@@ -31,6 +31,9 @@ public class AgentTokenAuth {
     }
 
     public void verify(Project project, String token) {
+        if (project.isAgentTokenDisabled()) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Agent token disabled");
+        }
         String expected = project.getAgentToken();
         if (token == null || token.isBlank() || expected == null || expected.isBlank()
                 || !MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),

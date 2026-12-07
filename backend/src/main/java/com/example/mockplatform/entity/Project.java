@@ -12,7 +12,7 @@ import java.time.Instant;
 @Getter
 @Setter
 @NoArgsConstructor
-public class Project {
+public class Project extends Auditable {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -39,13 +39,37 @@ public class Project {
     @Column(name = "agent_token", length = 128, unique = true)
     private String agentToken;
 
+    /**
+     * When true the agent token is revoked (/api/agent/** returns 401) until rotated or re-enabled.
+     */
+    @Column(name = "agent_token_disabled", nullable = false, columnDefinition = "boolean default false")
+    private boolean agentTokenDisabled = false;
+
+    /**
+     * Per-project token required by /mock/** when the platform is exposed beyond loopback
+     * (or when mock.require-token=true). Sent as X-Mock-Token header or ?token=.
+     */
+    @Column(name = "mock_token", length = 128, unique = true)
+    private String mockToken;
+
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 
+    private Instant updatedAt;
+
     @PrePersist
     void onCreate() {
+        Instant now = Instant.now();
         if (createdAt == null) {
-            createdAt = Instant.now();
+            createdAt = now;
         }
+        if (updatedAt == null) {
+            updatedAt = now;
+        }
+    }
+
+    @PreUpdate
+    void onUpdate() {
+        updatedAt = Instant.now();
     }
 }

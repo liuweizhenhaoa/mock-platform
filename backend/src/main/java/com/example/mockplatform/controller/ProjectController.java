@@ -74,6 +74,24 @@ public class ProjectController {
         return projectService.createEnvironment(id, request);
     }
 
+    @PostMapping("/{id}/agent-token/rotate")
+    public Project rotateAgentToken(@PathVariable Long id) {
+        projectGuard.requireProject(id);
+        return projectService.rotateAgentToken(id);
+    }
+
+    @PostMapping("/{id}/agent-token/disable")
+    public Project disableAgentToken(@PathVariable Long id) {
+        projectGuard.requireProject(id);
+        return projectService.disableAgentToken(id);
+    }
+
+    @PostMapping("/{id}/agent-token/enable")
+    public Project enableAgentToken(@PathVariable Long id) {
+        projectGuard.requireProject(id);
+        return projectService.enableAgentToken(id);
+    }
+
     @GetMapping("/{id}/stats")
     public Map<String, Object> stats(@PathVariable Long id) {
         projectGuard.requireProject(id);

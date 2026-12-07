@@ -80,6 +80,7 @@ public class ProjectService {
         project.setDescription(request.description());
         project.setOwner(owner);
         project.setAgentToken(newAgentToken());
+        project.setMockToken(newMockToken());
         return projectRepository.save(project);
     }
 
@@ -87,6 +88,32 @@ public class ProjectService {
         byte[] bytes = new byte[32];
         TOKEN_RANDOM.nextBytes(bytes);
         return HexFormat.of().formatHex(bytes);
+    }
+
+    public static String newMockToken() {
+        return newAgentToken();
+    }
+
+    @Transactional
+    public Project rotateAgentToken(Long id) {
+        Project project = get(id);
+        project.setAgentToken(newAgentToken());
+        project.setAgentTokenDisabled(false);
+        return projectRepository.save(project);
+    }
+
+    @Transactional
+    public Project disableAgentToken(Long id) {
+        Project project = get(id);
+        project.setAgentTokenDisabled(true);
+        return projectRepository.save(project);
+    }
+
+    @Transactional
+    public Project enableAgentToken(Long id) {
+        Project project = get(id);
+        project.setAgentTokenDisabled(false);
+        return projectRepository.save(project);
     }
 
     @Transactional

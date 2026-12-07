@@ -1,19 +1,30 @@
 package com.example.mockplatform.config;
 
 import com.example.mockplatform.dto.*;
+import com.example.mockplatform.entity.Auditable;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.MqTopic;
 import com.example.mockplatform.entity.Project;
+import com.example.mockplatform.repository.CacheEntryRepository;
+import com.example.mockplatform.repository.HttpMockRuleRepository;
+import com.example.mockplatform.repository.MethodMockRuleRepository;
+import com.example.mockplatform.repository.MqRuleRepository;
+import com.example.mockplatform.repository.MqTopicRepository;
 import com.example.mockplatform.repository.ProjectRepository;
 import com.example.mockplatform.service.*;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 @Component
 public class DataSeeder implements ApplicationRunner {
+
+    private static final String LEGACY_ACTOR = "admin";
 
     private final ProjectRepository projectRepository;
     private final ProjectService projectService;
@@ -21,19 +32,34 @@ public class DataSeeder implements ApplicationRunner {
     private final MethodRuleService methodRuleService;
     private final MqService mqService;
     private final CacheService cacheService;
+    private final HttpMockRuleRepository httpMockRuleRepository;
+    private final MethodMockRuleRepository methodMockRuleRepository;
+    private final MqTopicRepository mqTopicRepository;
+    private final MqRuleRepository mqRuleRepository;
+    private final CacheEntryRepository cacheEntryRepository;
 
     public DataSeeder(ProjectRepository projectRepository,
                       ProjectService projectService,
                       HttpRuleService httpRuleService,
                       MethodRuleService methodRuleService,
                       MqService mqService,
-                      CacheService cacheService) {
+                      CacheService cacheService,
+                      HttpMockRuleRepository httpMockRuleRepository,
+                      MethodMockRuleRepository methodMockRuleRepository,
+                      MqTopicRepository mqTopicRepository,
+                      MqRuleRepository mqRuleRepository,
+                      CacheEntryRepository cacheEntryRepository) {
         this.projectRepository = projectRepository;
         this.projectService = projectService;
         this.httpRuleService = httpRuleService;
         this.methodRuleService = methodRuleService;
         this.mqService = mqService;
         this.cacheService = cacheService;
+        this.httpMockRuleRepository = httpMockRuleRepository;
+        this.methodMockRuleRepository = methodMockRuleRepository;
+        this.mqTopicRepository = mqTopicRepository;
+        this.mqRuleRepository = mqRuleRepository;
+        this.cacheEntryRepository = cacheEntryRepository;
     }
 
     @Override
@@ -42,22 +68,64 @@ public class DataSeeder implements ApplicationRunner {
             seedDemoProject();
         }
         backfillOwnership();
+        backfillAudit();
     }
 
     private void backfillOwnership() {
         for (Project project : projectRepository.findAll()) {
             boolean changed = false;
             if (project.getOwner() == null || project.getOwner().isBlank()) {
-                project.setOwner("admin");
+                project.setOwner(LEGACY_ACTOR);
                 changed = true;
             }
             if (project.getAgentToken() == null || project.getAgentToken().isBlank()) {
                 project.setAgentToken(ProjectService.newAgentToken());
                 changed = true;
             }
+            if (project.getMockToken() == null || project.getMockToken().isBlank()) {
+                project.setMockToken(ProjectService.newMockToken());
+                changed = true;
+            }
+            if (project.getCreatedBy() == null || project.getCreatedBy().isBlank()) {
+                project.setCreatedBy(LEGACY_ACTOR);
+                changed = true;
+            }
+            if (project.getUpdatedBy() == null || project.getUpdatedBy().isBlank()) {
+                project.setUpdatedBy(LEGACY_ACTOR);
+                changed = true;
+            }
             if (changed) {
                 projectRepository.save(project);
             }
+        }
+    }
+
+    private void backfillAudit() {
+        backfillAuditColumns(httpMockRuleRepository.findAll(), httpMockRuleRepository::saveAll);
+        backfillAuditColumns(methodMockRuleRepository.findAll(), methodMockRuleRepository::saveAll);
+        backfillAuditColumns(mqTopicRepository.findAll(), mqTopicRepository::saveAll);
+        backfillAuditColumns(mqRuleRepository.findAll(), mqRuleRepository::saveAll);
+        backfillAuditColumns(cacheEntryRepository.findAll(), cacheEntryRepository::saveAll);
+    }
+
+    private <T extends Auditable> void backfillAuditColumns(List<T> items, Consumer<List<T>> saver) {
+        List<T> changed = new ArrayList<>();
+        for (T item : items) {
+            boolean dirty = false;
+            if (item.getCreatedBy() == null || item.getCreatedBy().isBlank()) {
+                item.setCreatedBy(LEGACY_ACTOR);
+                dirty = true;
+            }
+            if (item.getUpdatedBy() == null || item.getUpdatedBy().isBlank()) {
+                item.setUpdatedBy(LEGACY_ACTOR);
+                dirty = true;
+            }
+            if (dirty) {
+                changed.add(item);
+            }
+        }
+        if (!changed.isEmpty()) {
+            saver.accept(changed);
         }
     }
 

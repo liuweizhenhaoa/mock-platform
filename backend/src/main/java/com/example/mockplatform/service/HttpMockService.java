@@ -4,6 +4,7 @@ import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.repository.HttpMockRuleRepository;
 import com.example.mockplatform.repository.ProjectRepository;
+import com.example.mockplatform.security.MockTokenAuth;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
@@ -26,15 +27,18 @@ public class HttpMockService {
     private final HttpMockRuleRepository ruleRepository;
     private final LogService logService;
     private final JsonSupport jsonSupport;
+    private final MockTokenAuth mockTokenAuth;
 
     public HttpMockService(ProjectRepository projectRepository,
                            HttpMockRuleRepository ruleRepository,
                            LogService logService,
-                           JsonSupport jsonSupport) {
+                           JsonSupport jsonSupport,
+                           MockTokenAuth mockTokenAuth) {
         this.projectRepository = projectRepository;
         this.ruleRepository = ruleRepository;
         this.logService = logService;
         this.jsonSupport = jsonSupport;
+        this.mockTokenAuth = mockTokenAuth;
     }
 
     public ResponseEntity<byte[]> handle(String projectCode, HttpServletRequest request) {
@@ -48,6 +52,17 @@ public class HttpMockService {
 
         String path = extractPath(request, projectCode);
         String queryString = request.getQueryString();
+
+        if (mockTokenAuth.isRequired()
+                && !mockTokenAuth.verify(project, request.getHeader("X-Mock-Token"), request.getParameter("token"))) {
+            long elapsedMs = elapsedMs(startedAt);
+            logService.record(project.getId(), "HTTP", request.getMethod() + " " + path, false,
+                    requestSummary(request, path, queryString), "invalid or missing mock token", elapsedMs);
+            return error(HttpStatus.UNAUTHORIZED, Map.of(
+                    "matched", false,
+                    "message", "Invalid or missing X-Mock-Token"));
+        }
+
         List<HttpMockRule> rules =
                 ruleRepository.findByProjectIdAndEnabledTrueOrderByPriorityDescIdAsc(project.getId());
 

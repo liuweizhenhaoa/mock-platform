@@ -12,7 +12,7 @@ import java.time.Instant;
 @Getter
 @Setter
 @NoArgsConstructor
-public class MqRule {
+public class MqRule extends Auditable {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

@@ -34,7 +34,9 @@
 - 可选第二账号（用于隔离验证/多人）：同时设置 `MOCK_USER_USER` 与 `MOCK_USER_PASSWORD` 才会创建，角色 `USER`。
 - 会话 cookie：`HttpOnly`、`SameSite=Lax`；CORS 只允许 `MOCK_CORS_ALLOWED_ORIGINS`（默认 `http://localhost:5173,http://127.0.0.1:5173`），不允许 `*`，允许 credentials。
 - 项目归属：项目有 `owner`；按 `projectId` 访问的接口都会校验 owner，越权返回 403/404；规则、MQ Topic、缓存等子资源会反查所属项目。
-- Java Agent：每个项目有独立 `agentToken`，Agent 请求 `/api/agent/**` 必须带 `X-Agent-Token` 或 `token` 参数，否则 401。
+- 审计字段：Project、HTTP/方法规则、MQ Topic/MQ Rule、缓存条目均带只读的 `createdBy` / `updatedBy`，创建/更新时自动记录当前登录用户；历史数据回填为 `admin`。
+- Java Agent：每个项目有独立 `agentToken`，Agent 请求 `/api/agent/**` 必须带 `X-Agent-Token` 或 `token` 参数，否则 401。可轮换或吊销，旧 Token 立即失效。
+- `/mock/**`：默认仅在 `127.0.0.1` 监听时公开；一旦监听非 loopback 地址（或设置 `mock.require-token=true`），必须携带项目级 `mockToken`（`X-Mock-Token` 或 `?token=`），否则 401。
 
 > 本机实际运行时 JDK 为 21，`pom.xml` 以 `release=17` 编译，因此产物可在 Java 17+ 运行。
 
@@ -209,9 +211,22 @@ curl -i "$BASE/api/projects"
 # 登出
 curl -s -b "$COOKIE" -X POST "$BASE/api/auth/logout"
 
-# 项目列表（含 owner、agentToken）
+# 项目列表（含 owner、agentToken、mockToken、createdBy/updatedBy）
 curl -s -b "$COOKIE" "$BASE/api/projects"
 ```
+
+Token 管理（登录且为项目 owner）：
+
+```bash
+# 轮换 Agent Token：旧 Token 立即 401，返回新 Token
+curl -s -b "$COOKIE" -X POST "$BASE/api/projects/1/agent-token/rotate" | jq '{agentToken,updatedBy,updatedAt}'
+
+# 吊销 / 启用 Agent Token
+curl -s -b "$COOKIE" -X POST "$BASE/api/projects/1/agent-token/disable"
+curl -s -b "$COOKIE" -X POST "$BASE/api/projects/1/agent-token/enable"
+```
+
+管理台「项目 / 环境」页的 `Token` 菜单也可完成查看/复制/轮换/吊销/启用（轮换与吊销均有二次确认）。`mockToken` 与完整 Mock Base URL 在同一弹窗查看。
 
 后续章节的 `/api/**` curl 都默认已执行上面的登录并带上 `-b "$COOKIE"`；`/mock/**` 与健康检查无需登录。
 
@@ -240,6 +255,8 @@ curl -s -b "$COOKIE" "$BASE/api/projects"
    curl -s "$BASE/mock/PAY/pay/orders/123"
    ```
 
+   本机 `127.0.0.1` 监听时无需 Token。**开放局域网必须开启 Token**：`server.address` 非 loopback（或设置 `mock.require-token=true`）后，请求必须带 `X-Mock-Token: <项目 mockToken>` 或 `?token=<mockToken>`，否则 401。`mockToken` 在「项目 / 环境」→ `Token` 弹窗查看/复制。
+
    业务侧只需把目标服务地址从真实服务切到 `http://<mock-host>:8081/mock/PAY`（路径保持不变），无需登录。
 
 5. **方法 Mock（可选）**：在「方法 Mock」页按“类名 + 方法名 + 参数匹配”配置规则，业务 JVM 增加启动参数：
@@ -259,7 +276,8 @@ curl -s -b "$COOKIE" "$BASE/api/projects"
 
 ## 6. HTTP Mock
 
-- 统一入口：`/mock/{projectCode}/**`，公开访问，例如 `/mock/DEMO/api/users/1`。
+- 统一入口：`/mock/{projectCode}/**`，例如 `/mock/DEMO/api/users/1`。
+- 访问控制：监听 `127.0.0.1` 且未开启 `mock.require-token` 时公开；否则必须带项目级 `X-Mock-Token` 或 `?token=`，错误/缺失返回 401。**开放局域网必须开 token。**
 - 匹配顺序：`priority` 降序、`id` 升序，取第一条命中的启用规则。
 - 路径支持：精确匹配、`*` 匹配单段、`{var}` 匹配单段、`**` 匹配任意多段。
 - 请求头：值为 `*` 表示只要求存在；否则大小写不敏感地做“包含”匹配。
@@ -486,10 +504,10 @@ cd /path/to/mock-platform
 ./scripts/verify-all.sh
 ```
 
-脚本先以 `MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD`（默认 `admin/admin123`）登录拿会话，再覆盖 26 项检查：
+脚本先以 `MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD`（默认 `admin/admin123`）登录拿会话，再覆盖 28 项检查：
 
 - 健康检查、DEMO 项目存在；
-- HTTP：创建规则、状态码、响应体、延迟、`X-Mock-Rule-Id`、请求头+Query 匹配、缺失请求头 404、未命中提示；
+- HTTP：创建规则、`createdBy`、更新后 `updatedBy`、状态码、响应体、延迟、`X-Mock-Rule-Id`、请求头+Query 匹配、缺失请求头 404、未命中提示；
 - 缓存：SET/GET、TTL 到期、删除、删除后未命中；
 - MQ：Topic/规则创建、自动回复、消费、未命中不回复、消息记录持久化；
 - Java Agent：实例方法 Mock、静态方法 Mock、`RESULT: PASS`；
@@ -515,7 +533,9 @@ MOCK_USER_USER=user1 MOCK_USER_PASSWORD=user1pass \
 - 匿名访问 `/swagger-ui/index.html` 被拒，H2 控制台不可用；
 - 错误密码 → 401，正确登录 → 200，会话 `/api/auth/me` 可用；
 - 第二账号无法读取/修改他人项目的规则、统计（403/404）；
-- Agent 无 Token / 错误 Token → 401，正确 Token → 200；
+- `createdBy` / `updatedBy` 记录真实操作人（项目、规则）；
+- Agent Token：无/错误 → 401；轮换后旧 Token 401、新 Token 200；吊销后 401；重新启用后 200；轮换会刷新 `updatedAt`；
+- 临时实例（8082 + 0.0.0.0 + `mock.require-token=true`）验证 `/mock` 无 Token 401、正确 Token 200、错误 Token 401，测完立即停止；
 - 非法 Origin 的 CORS 预检被拒，`http://localhost:5173` 被允许；
 - 后端只监听 `127.0.0.1`，不监听 `*`。
 
@@ -530,6 +550,9 @@ cd frontend && npm run build
 ### 11.4 已知限制（MVP 范围）
 
 - 账号为内存账号（环境变量配置），不支持注册/改密/用户管理；默认密码必须在共享环境修改。多用户需显式设置 `MOCK_USER_USER` / `MOCK_USER_PASSWORD`，暂不支持任意多账号。
+- 审计字段 `createdBy` / `updatedBy` 为只读展示，不支持编辑；历史数据统一回填 `admin`。
+- Agent Token 轮换/吊销只影响 `/api/agent/**`；吊销期间 Agent 无法拉取规则或上报命中，恢复需启用或轮换。
+- `/mock/**` 的 mockToken 仅在非 loopback 或显式开启时生效；反向代理/容器场景请确认实际 `server.address` 与 `mock.require-token` 配置。
 - 会话保存在单实例内存，重启后需重新登录；多实例部署需引入共享会话或改为 Token 鉴权。
 - MQ 与缓存均为单进程内存 + H2 模拟，仅适用于本地/团队内开发联调；不支持多实例共享。
 - Java Agent 仅织入启动时规则涉及的类；新增类需重启业务 JVM。已加载类在 attach 时通过 retransform 生效。

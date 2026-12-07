@@ -14,7 +14,7 @@ import java.time.Instant;
 @Getter
 @Setter
 @NoArgsConstructor
-public class MethodMockRule {
+public class MethodMockRule extends Auditable {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

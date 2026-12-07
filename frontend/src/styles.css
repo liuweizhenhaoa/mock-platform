@@ -135,3 +135,27 @@ body,
   border: 1px solid rgba(126, 200, 255, 0.4);
   border-radius: 10px;
 }
+
+.token-block {
+  margin-bottom: 4px;
+}
+
+.token-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.token-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.token-actions {
+  margin-top: 8px;
+  display: flex;
+  gap: 8px;
+}

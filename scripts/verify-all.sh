@@ -83,9 +83,11 @@ rule_payload="$(jq -n \
   --arg path "/verify/http-$suffix" \
   '{name:$name, path:$path, method:"GET", statusCode:200, contentType:"application/json",
     responseBody:"{\"verify\":true}", delayMs:150, priority:0, enabled:true}')"
-rule_id="$(curl -X POST "$BASE/api/projects/$project_id/http-rules" \
-  -H 'Content-Type: application/json' -d "$rule_payload" | jq -r '.id')"
+rule_json="$(curl -X POST "$BASE/api/projects/$project_id/http-rules" \
+  -H 'Content-Type: application/json' -d "$rule_payload")"
+rule_id="$(echo "$rule_json" | jq -r '.id')"
 cleanup_urls+=("$BASE/api/http-rules/$rule_id")
+check_eq "HTTP rule createdBy recorded" "$(echo "$rule_json" | jq -r '.createdBy')" "$ADMIN_USER"
 
 start_ms="$(date +%s%3N)"
 response="$(curl -w $'\n%{http_code}' "$BASE/mock/$PROJECT_CODE/verify/http-$suffix")"
@@ -102,6 +104,15 @@ fi
 
 headers_dump="$(curl -D - -o /dev/null "$BASE/mock/$PROJECT_CODE/verify/http-$suffix")"
 check_contains "mock rule header returned" "$headers_dump" "X-Mock-Rule-Id"
+
+update_payload="$(jq -n \
+  --arg name "verify-http-$suffix-updated" \
+  --arg path "/verify/http-$suffix" \
+  '{name:$name, path:$path, method:"GET", statusCode:200, contentType:"application/json",
+    responseBody:"{\"verify\":true}", delayMs:150, priority:0, enabled:true}')"
+update_json="$(curl -X PUT "$BASE/api/http-rules/$rule_id" \
+  -H 'Content-Type: application/json' -d "$update_payload")"
+check_eq "HTTP rule updatedBy recorded" "$(echo "$update_json" | jq -r '.updatedBy')" "$ADMIN_USER"
 
 match_payload="$(jq -n \
   --arg name "verify-match-$suffix" \

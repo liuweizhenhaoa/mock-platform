@@ -7,8 +7,11 @@ import {
   createProject,
   deleteEnvironment,
   deleteProject,
+  disableAgentToken,
+  enableAgentToken,
   getStats,
   listEnvironments,
+  rotateAgentToken,
   updateProject
 } from '../api/projects'
 
@@ -127,15 +130,76 @@ function openToken(project) {
   tokenDialog.value = true
 }
 
-async function copyToken() {
-  const token = tokenProject.value?.agentToken
-  if (!token) return
+async function copyText(text, label) {
+  if (!text) return
   try {
-    await navigator.clipboard.writeText(token)
-    ElMessage.success('Agent Token 已复制')
+    await navigator.clipboard.writeText(text)
+    ElMessage.success(`${label}已复制`)
   } catch (error) {
     ElMessage.warning('浏览器阻止了剪贴板，请手动选中复制')
   }
+}
+
+function copyToken() {
+  copyText(tokenProject.value?.agentToken, 'Agent Token ')
+}
+
+function copyMockToken() {
+  copyText(tokenProject.value?.mockToken, 'Mock Token ')
+}
+
+function copyMockBaseUrl() {
+  copyText(mockBaseUrl.value, 'Mock Base URL ')
+}
+
+const mockBaseUrl = computed(() => {
+  const code = tokenProject.value?.code
+  return code ? `http://localhost:8081/mock/${code}` : ''
+})
+
+async function handleTokenCommand(command, project) {
+  if (command === 'view') {
+    openToken(project)
+    return
+  }
+  try {
+    if (command === 'rotate') {
+      await ElMessageBox.confirm(
+        `轮换后 ${project.name} 的旧 Agent Token 会立即失效，所有 Agent 需更新配置。确定轮换吗？`,
+        '轮换 Agent Token',
+        { type: 'warning', confirmButtonText: '轮换', cancelButtonText: '取消' }
+      )
+    } else if (command === 'disable') {
+      await ElMessageBox.confirm(
+        `吊销后 ${project.name} 的 Java Agent 将无法拉取规则或上报命中。确定吊销吗？`,
+        '吊销 Agent Token',
+        { type: 'warning', confirmButtonText: '吊销', cancelButtonText: '取消' }
+      )
+    } else if (command === 'enable') {
+      await ElMessageBox.confirm(
+        `启用后 ${project.name} 当前 Agent Token 立即恢复可用。确定启用吗？`,
+        '启用 Agent Token',
+        { type: 'info', confirmButtonText: '启用', cancelButtonText: '取消' }
+      )
+    } else {
+      return
+    }
+  } catch (error) {
+    return
+  }
+
+  if (command === 'rotate') {
+    await rotateAgentToken(project.id)
+  } else if (command === 'disable') {
+    await disableAgentToken(project.id)
+  } else if (command === 'enable') {
+    await enableAgentToken(project.id)
+  }
+  await store.loadProjects()
+  if (tokenProject.value?.id === project.id) {
+    tokenProject.value = store.projects.find((item) => item.id === project.id) || null
+  }
+  ElMessage.success('Token 状态已更新')
 }
 
 function formatToken(token) {
@@ -182,11 +246,21 @@ function formatToken(token) {
       <el-table-column label="创建时间" width="180">
         <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="420" fixed="right">
+      <el-table-column label="操作" width="460" fixed="right">
         <template #default="{ row }">
           <el-button size="small" type="primary" plain @click="store.selectProject(row.id)">切换</el-button>
           <el-button size="small" @click="openEnvironments(row)">环境</el-button>
-          <el-button size="small" @click="openToken(row)">Token</el-button>
+          <el-dropdown trigger="click" @command="(command) => handleTokenCommand(command, row)">
+            <el-button size="small">Token</el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="view">查看 / 复制 Token</el-dropdown-item>
+                <el-dropdown-item command="rotate">轮换 Agent Token</el-dropdown-item>
+                <el-dropdown-item v-if="row.agentTokenDisabled" command="enable">启用 Agent Token</el-dropdown-item>
+                <el-dropdown-item v-else command="disable">吊销 Agent Token</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <el-button size="small" @click="openEdit(row)">编辑</el-button>
           <el-button size="small" type="danger" plain @click="removeProject(row)">删除</el-button>
         </template>
@@ -235,18 +309,63 @@ function formatToken(token) {
       </el-table>
     </el-dialog>
 
-    <el-dialog v-model="tokenDialog" :title="`Agent Token - ${tokenProject?.name || ''}`" width="640px">
-      <p class="muted">
-        启动 Java Agent 时通过参数 <span class="mono">token=...</span> 传入；Agent 拉取规则和上报命中都会带上
-        <span class="mono">X-Agent-Token</span> 请求头。 Token 等同于该项目的代理身份，请勿写入公开仓库。
-      </p>
-      <el-input :model-value="tokenProject?.agentToken || ''" readonly class="mono" />
-      <div class="muted" style="margin-top: 8px">
-        示例：<span class="mono">-javaagent:mock-agent.jar=server=http://localhost:8081,projectCode={{ tokenProject?.code }},token=&lt;上方 Token&gt;</span>
+    <el-dialog v-model="tokenDialog" :title="`Token 管理 - ${tokenProject?.name || ''}`" width="680px">
+      <div class="token-block">
+        <div class="token-title">
+          <span>Agent Token</span>
+          <el-tag v-if="tokenProject" :type="tokenProject.agentTokenDisabled ? 'danger' : 'success'" size="small">
+            {{ tokenProject.agentTokenDisabled ? '已吊销' : '有效' }}
+          </el-tag>
+        </div>
+        <p class="muted">
+          Java Agent 通过参数 <span class="mono">token=...</span> 传入，请求头 <span class="mono">X-Agent-Token</span>。
+        </p>
+        <div class="token-row">
+          <el-input :model-value="tokenProject?.agentToken || ''" readonly class="mono" />
+          <el-button @click="copyToken">复制</el-button>
+        </div>
+        <div class="token-actions">
+          <el-button size="small" type="warning" plain @click="handleTokenCommand('rotate', tokenProject)">轮换</el-button>
+          <el-button
+            v-if="tokenProject?.agentTokenDisabled"
+            size="small"
+            type="success"
+            plain
+            @click="handleTokenCommand('enable', tokenProject)"
+          >启用</el-button>
+          <el-button
+            v-else
+            size="small"
+            type="danger"
+            plain
+            @click="handleTokenCommand('disable', tokenProject)"
+          >吊销</el-button>
+        </div>
+      </div>
+
+      <el-divider />
+
+      <div class="token-block">
+        <div class="token-title"><span>Mock Token</span></div>
+        <p class="muted">
+          仅当平台监听非 127.0.0.1（或设置 <span class="mono">mock.require-token=true</span>）时生效；
+          请求需带 <span class="mono">X-Mock-Token</span> 或 <span class="mono">?token=</span>。
+        </p>
+        <div class="token-row">
+          <el-input :model-value="tokenProject?.mockToken || ''" readonly class="mono" />
+          <el-button @click="copyMockToken">复制</el-button>
+        </div>
+        <div class="token-row" style="margin-top: 8px">
+          <el-input :model-value="mockBaseUrl" readonly class="mono" />
+          <el-button @click="copyMockBaseUrl">复制地址</el-button>
+        </div>
+      </div>
+
+      <div class="muted" style="margin-top: 12px">
+        Agent 示例：<span class="mono">-javaagent:mock-agent.jar=server=http://localhost:8081,projectCode={{ tokenProject?.code }},token=&lt;Agent Token&gt;</span>
       </div>
       <template #footer>
         <el-button @click="tokenDialog = false">关闭</el-button>
-        <el-button type="primary" @click="copyToken">复制 Token</el-button>
       </template>
     </el-dialog>
   </div>
