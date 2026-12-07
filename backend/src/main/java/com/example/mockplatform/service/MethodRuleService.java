@@ -323,6 +323,11 @@ public class MethodRuleService {
                 .filter(other -> !Objects.equals(other.getId(), ignoreId))
                 .filter(other -> candidate.getClassName().equals(other.getClassName()))
                 .filter(other -> candidate.getMethodName().equals(other.getMethodName()))
+                // Overloads share class and method but mock different parameter types; only
+                // the exact same signature is a real conflict.
+                .filter(other -> Objects.equals(
+                        candidate.getParamTypes() == null ? "" : candidate.getParamTypes(),
+                        other.getParamTypes() == null ? "" : other.getParamTypes()))
                 .filter(other -> !actor.equals(ownerOf(other)))
                 .map(other -> {
                     Map<String, Object> conflict = new LinkedHashMap<>();
