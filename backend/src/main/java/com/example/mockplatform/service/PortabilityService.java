@@ -195,6 +195,7 @@ public class PortabilityService {
         boolean merge = existing != null && mode == Mode.MERGE;
         Simulation simulation = simulate(parsed, merge ? existing : null, true);
         List<String> notes = new ArrayList<>(parsed.notes());
+        notes.add("导入只新增或覆盖文件内出现的配置，不会删除目标项目中不在文件里的规则、环境或 Topic；不存在双向同步。");
         if (existing != null && mode == Mode.COPY) {
             notes.add("已新建副本项目 " + target.getCode() + "，原项目保持不变");
         } else if (existing != null) {

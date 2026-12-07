@@ -285,6 +285,7 @@ check_eq "merge targets the existing project" "$(jf "$WORK/exec.json" '.projectI
 check_eq "merge keeps the existing code" "$(jf "$WORK/exec.json" '.projectCode')" "$SRC"
 check_eq "merge execute counts equal dry-run" "$(jq -S -c '.counts' "$WORK/exec.json")" "$DRY_COUNTS"
 check_eq "merge result reports merge mode" "$(jf "$WORK/exec.json" '.mode')" "merge"
+check_contains "merge result states one-way import" "$(jf "$WORK/exec.json" '.notes | join(" ")')" "不会删除"
 
 admin_api "$BASE/api/projects/$SRC_ID/tokens" > "$WORK/tokens-after.json"
 TOKEN_AFTER="$(jf "$WORK/tokens-after.json" '.agentToken')"
