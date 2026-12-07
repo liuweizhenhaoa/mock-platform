@@ -1,9 +1,15 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import { useProjectStore } from '../store/project'
-import { listLogs } from '../api/logs'
+import { getLog, listLogs } from '../api/logs'
+import { listHttpRules, updateHttpRule } from '../api/httpRules'
+import { backendBaseUrl } from '../utils/endpoint'
 
 const store = useProjectStore()
+const route = useRoute()
+const router = useRouter()
 const project = computed(() => store.currentProject)
 
 const logs = ref([])
@@ -12,9 +18,11 @@ const page = ref(1)
 const size = ref(20)
 const type = ref('')
 const matched = ref('')
+const traceFilter = ref(route.query.traceId || '')
 const loading = ref(false)
 const detail = ref(null)
 const drawerVisible = ref(false)
+const actionLoading = ref(false)
 
 // The top switcher is the single environment scope for logs as well.
 watch(
@@ -29,6 +37,14 @@ watch(
   { immediate: true }
 )
 
+watch(
+  () => route.query.traceId,
+  (value) => {
+    traceFilter.value = value || ''
+    onFilterChange()
+  }
+)
+
 async function load() {
   if (!store.currentId) return
   loading.value = true
@@ -37,6 +53,7 @@ async function load() {
       type: type.value || undefined,
       matched: matched.value === '' ? undefined : matched.value === 'true',
       environment: store.currentEnvironmentCode || undefined,
+      traceId: traceFilter.value || undefined,
       page: page.value - 1,
       size: size.value
     })
@@ -52,9 +69,22 @@ function onFilterChange() {
   load()
 }
 
-function openDetail(row) {
+async function openDetail(row) {
   detail.value = row
   drawerVisible.value = true
+  try {
+    const { data } = await getLog(store.currentId, row.id)
+    if (detail.value?.id === row.id) {
+      detail.value = data
+    }
+  } catch (error) {
+    ElMessage.warning('日志详情加载失败，已显示列表中的摘要')
+  }
+}
+
+function filterByTrace(traceId) {
+  traceFilter.value = traceId
+  onFilterChange()
 }
 
 function formatTime(value) {
@@ -73,27 +103,145 @@ function pretty(value) {
     return value
   }
 }
+
+const diagnostics = computed(() => {
+  if (!detail.value?.diagnostics) return null
+  try {
+    return JSON.parse(detail.value.diagnostics)
+  } catch (error) {
+    return null
+  }
+})
+
+function sectionPath(section) {
+  return route.meta.scoped
+    ? `/p/${route.params.projectCode}/e/${route.params.envCode}/${section}`
+    : `/${section}`
+}
+
+const httpMockUrl = computed(() => {
+  if (!detail.value || detail.value.type !== 'HTTP' || !project.value) return ''
+  const path = detail.value.requestPath || detail.value.target || '/'
+  const query = detail.value.requestQuery ? `?${detail.value.requestQuery}` : ''
+  return `${backendBaseUrl}/mock/${project.value.code}${path}${query}`
+})
+
+function curlCommand() {
+  if (!httpMockUrl.value) return ''
+  const method = detail.value.httpMethod || 'GET'
+  const lines = [`curl -X ${method} '${httpMockUrl.value}'`]
+  const headers = (detail.value.requestHeaders || '').split('\n').filter(Boolean)
+  for (const header of headers) {
+    lines.push(`  -H '${header.replace(/'/g, "'\\''")}'`)
+  }
+  if (detail.value.requestBody && method !== 'GET' && method !== 'HEAD') {
+    lines.push(`  --data-raw '${detail.value.requestBody.replace(/'/g, "'\\''")}'`)
+  }
+  return lines.join(' \\\n')
+}
+
+async function copyCurl() {
+  const command = curlCommand()
+  if (!command) return
+  try {
+    await navigator.clipboard.writeText(command)
+    ElMessage.success('curl 已复制（敏感请求头已脱敏为 ***）')
+  } catch (error) {
+    ElMessage.warning('复制失败，请手动选择命令')
+  }
+}
+
+function replay() {
+  if (!detail.value) return
+  const log = detail.value
+  router.push({
+    path: sectionPath('debug'),
+    query: {
+      method: log.httpMethod || '',
+      path: log.requestPath || '',
+      query: log.requestQuery || '',
+      headers: log.requestHeaders || '',
+      body: log.requestBody || '',
+      autoSend: '1',
+      traceId: log.traceId || ''
+    }
+  })
+}
+
+function editRule() {
+  if (!detail.value) return
+  const section = detail.value.type === 'METHOD' ? 'method-rules' : 'http-rules'
+  router.push({
+    path: sectionPath(section),
+    query: { editRuleId: detail.value.ruleId }
+  })
+}
+
+function debugSame() {
+  router.push({
+    path: sectionPath('debug'),
+    query: {
+      method: detail.value?.httpMethod || '',
+      path: detail.value?.requestPath || '',
+      query: detail.value?.requestQuery || '',
+      autoSend: '1'
+    }
+  })
+}
+
+async function disableRule() {
+  if (!detail.value?.ruleId || detail.value.type !== 'HTTP') return
+  actionLoading.value = true
+  try {
+    const { data } = await listHttpRules(store.currentId)
+    const rule = (data || []).find((item) => item.id === detail.value.ruleId)
+    if (!rule) {
+      ElMessage.warning('规则已不存在，可能已被删除')
+      return
+    }
+    await updateHttpRule(rule.id, { ...rule, enabled: false })
+    ElMessage.success(`已停用规则「${rule.name}」，可在 HTTP Mock 列表重新启用`)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '停用规则失败')
+  } finally {
+    actionLoading.value = false
+  }
+}
 </script>
 
 <template>
   <div class="page">
     <div class="page-head">
-      <h2 class="page-title">调用日志 <small>HTTP / 方法 / 消息 / 缓存命中记录</small></h2>
+      <h2 class="page-title">
+        调用日志
+        <small>
+          HTTP / 方法 / 消息 / 缓存命中记录
+          <template v-if="project">· {{ project.code }}</template>
+          <template v-if="store.currentEnvironment">/ {{ store.currentEnvironment.code }}</template>
+        </small>
+      </h2>
       <div class="toolbar">
-        <el-select v-model="type" placeholder="全部类型" clearable style="width: 150px" @change="onFilterChange">
+        <el-select v-model="type" placeholder="全部类型" clearable style="width: 140px" @change="onFilterChange">
           <el-option label="HTTP" value="HTTP" />
           <el-option label="METHOD" value="METHOD" />
           <el-option label="MQ" value="MQ" />
           <el-option label="CACHE" value="CACHE" />
         </el-select>
-        <el-select v-model="matched" placeholder="命中情况" clearable style="width: 140px" @change="onFilterChange">
+        <el-select v-model="matched" placeholder="命中情况" clearable style="width: 130px" @change="onFilterChange">
           <el-option label="仅命中" value="true" />
           <el-option label="仅未命中" value="false" />
         </el-select>
+        <el-input
+          v-model="traceFilter"
+          placeholder="按 trace 定位"
+          clearable
+          style="width: 210px"
+          @keyup.enter="onFilterChange"
+          @clear="onFilterChange"
+        />
         <el-tag v-if="store.currentEnvironment" type="info">
-          日志环境：{{ store.currentEnvironment.name }} ({{ store.currentEnvironment.code }})
+          {{ store.currentEnvironment.name }} ({{ store.currentEnvironment.code }})
         </el-tag>
-        <span v-else class="muted">未选择环境</span>
         <el-button @click="load">刷新</el-button>
       </div>
     </div>
@@ -107,53 +255,53 @@ function pretty(value) {
     />
 
     <template v-if="project">
-      <el-alert
-        type="info"
-        :closable="false"
-        :title="`当前按顶部环境筛选 HTTP / METHOD 日志${store.currentEnvironment ? '：' + store.currentEnvironment.code : ''}；MQ 与缓存为项目级，environment 为空，不随环境隔离。`"
-        style="margin-bottom: 12px"
-      />
       <el-table :data="logs" v-loading="loading" border>
         <el-table-column prop="id" label="ID" width="70" fixed="left" />
-        <el-table-column label="类型" width="100">
+        <el-table-column label="类型" width="92">
           <template #default="{ row }">
             <el-tag size="small" :type="typeTag(row.type)">{{ row.type }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="环境" width="110">
+        <el-table-column label="trace" width="170">
           <template #default="{ row }">
-            <span v-if="row.environment" class="mono">{{ row.environment }}</span>
-            <span v-else class="muted">项目级</span>
+            <el-button v-if="row.traceId" link type="primary" class="mono" @click="filterByTrace(row.traceId)">
+              {{ row.traceId }}
+            </el-button>
+            <span v-else class="muted">-</span>
           </template>
         </el-table-column>
-        <el-table-column prop="target" label="目标" min-width="220" show-overflow-tooltip />
+        <el-table-column label="目标" min-width="210" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="mono">{{ row.target }}</span>
+          </template>
+        </el-table-column>
         <el-table-column label="规则" min-width="150" show-overflow-tooltip>
           <template #default="{ row }">
             <template v-if="row.ruleId || row.ruleName">
               <span>#{{ row.ruleId ?? '-' }}</span>
               <span v-if="row.ruleName" style="margin-left: 6px; color: #606266">{{ row.ruleName }}</span>
             </template>
-            <span v-else>-</span>
+            <span v-else class="muted">-</span>
           </template>
         </el-table-column>
-        <el-table-column label="命中" width="80">
+        <el-table-column label="命中" width="74">
           <template #default="{ row }">
             <el-tag size="small" :type="row.matched ? 'success' : 'danger'">{{ row.matched ? '是' : '否' }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="未命中原因" width="170" show-overflow-tooltip>
+        <el-table-column label="未命中原因" width="160" show-overflow-tooltip>
           <template #default="{ row }">
             <el-tag v-if="row.missReason" size="small" type="info">{{ row.missReason }}</el-tag>
             <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column prop="durationMs" label="耗时(ms)" width="100" />
-        <el-table-column label="时间" width="180">
+        <el-table-column prop="durationMs" label="耗时(ms)" width="90" />
+        <el-table-column label="时间" width="165">
           <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="90" fixed="right">
+        <el-table-column label="操作" width="88" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+            <el-button link type="primary" @click="openDetail(row)">定位</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -170,13 +318,31 @@ function pretty(value) {
         />
       </div>
 
-      <el-drawer v-model="drawerVisible" title="调用详情" size="60%">
+      <el-drawer v-model="drawerVisible" title="调用详情" size="62%">
         <template v-if="detail">
+          <div class="detail-actions">
+            <el-button v-if="detail.type === 'HTTP'" size="small" @click="replay">重放请求</el-button>
+            <el-button v-if="detail.type === 'HTTP'" size="small" @click="copyCurl">复制 curl</el-button>
+            <el-button v-if="detail.ruleId" size="small" @click="editRule">编辑规则</el-button>
+            <el-button v-if="detail.type === 'HTTP' && detail.ruleId" size="small" type="danger" plain :loading="actionLoading" @click="disableRule">
+              停用规则
+            </el-button>
+            <el-button v-if="detail.type === 'HTTP'" size="small" plain @click="debugSame">去调试面板</el-button>
+          </div>
+
           <el-descriptions :column="2" border>
             <el-descriptions-item label="ID">{{ detail.id }}</el-descriptions-item>
+            <el-descriptions-item label="trace">
+              <el-button v-if="detail.traceId" link type="primary" class="mono" @click="filterByTrace(detail.traceId)">
+                {{ detail.traceId }}
+              </el-button>
+              <span v-else>-</span>
+            </el-descriptions-item>
             <el-descriptions-item label="类型">{{ detail.type }}</el-descriptions-item>
             <el-descriptions-item label="环境">{{ detail.environment || '项目级' }}</el-descriptions-item>
-            <el-descriptions-item label="目标" :span="2">{{ detail.target || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="方法 / 路径" :span="2">
+              <span class="mono">{{ detail.httpMethod || '-' }} {{ detail.requestPath || detail.target || '-' }}</span>
+            </el-descriptions-item>
             <el-descriptions-item label="命中">{{ detail.matched ? '是' : '否' }}</el-descriptions-item>
             <el-descriptions-item label="耗时">{{ detail.durationMs }} ms</el-descriptions-item>
             <el-descriptions-item label="规则 ID">{{ detail.ruleId ?? '-' }}</el-descriptions-item>
@@ -185,8 +351,44 @@ function pretty(value) {
             <el-descriptions-item label="时间">{{ formatTime(detail.createdAt) }}</el-descriptions-item>
           </el-descriptions>
 
+          <div v-if="diagnostics" class="detail-section">
+            <h4>候选规则与失败条件</h4>
+            <div class="muted" style="margin-bottom: 8px">
+              共 {{ diagnostics.totalCandidates ?? (diagnostics.candidates || []).length }} 条候选
+              <template v-if="diagnostics.matchedRuleId">，命中规则 #{{ diagnostics.matchedRuleId }}</template>
+              <template v-else-if="diagnostics.hint">，{{ diagnostics.hint }}</template>
+            </div>
+            <el-empty v-if="!(diagnostics.candidates || []).length" description="没有类名/方法名或路径匹配的候选规则" :image-size="60" />
+            <div v-for="candidate in diagnostics.candidates || []" :key="candidate.ruleId" class="candidate">
+              <div class="candidate-head">
+                <span>
+                  <b>#{{ candidate.ruleId }}</b>
+                  <span style="margin-left: 6px">{{ candidate.ruleName }}</span>
+                </span>
+                <el-tag size="small" :type="candidate.matched ? 'success' : 'danger'">
+                  {{ candidate.matched ? '命中' : '未命中' }}
+                </el-tag>
+              </div>
+              <div v-if="candidate.failedConditions?.length" class="condition-list">
+                <div v-for="(condition, index) in candidate.failedConditions" :key="index" class="condition">
+                  <el-tag size="small" type="warning">{{ condition.type }} · {{ condition.key }}</el-tag>
+                  <span class="condition-text">
+                    期望：<code>{{ condition.expected ?? '-' }}</code>
+                    · 实际：<code>{{ condition.actual ?? '-' }}</code>
+                    · {{ condition.message }}
+                  </span>
+                </div>
+              </div>
+              <div v-else class="muted">没有失败条件</div>
+            </div>
+          </div>
+
           <div class="detail-section">
-            <h4>请求头</h4>
+            <h4>请求地址</h4>
+            <pre class="json-box">{{ httpMockUrl || '-' }}</pre>
+          </div>
+          <div class="detail-section">
+            <h4>请求头（敏感值脱敏）</h4>
             <pre class="json-box">{{ detail.requestHeaders || '-' }}</pre>
           </div>
           <div class="detail-section">
@@ -216,5 +418,51 @@ function pretty(value) {
   margin: 0 0 8px;
   font-size: 14px;
   color: #303133;
+}
+
+.detail-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.candidate {
+  padding: 10px 12px;
+  border: 1px solid #ebeef5;
+  border-radius: 6px;
+  margin-bottom: 8px;
+}
+
+.candidate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.condition-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.condition {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 12px;
+}
+
+.condition-text {
+  color: #606266;
+  word-break: break-all;
+}
+
+.condition-text code {
+  background: #f5f7fa;
+  padding: 1px 4px;
+  border-radius: 3px;
 }
 </style>
