@@ -100,12 +100,23 @@ public class MqService {
 
     @Transactional
     public MqRule createRule(Long topicId, MqRuleRequest request, String versionSummary) {
+        return createRuleInternal(topicId, request, versionSummary, ActivityService.ACTION_CREATED);
+    }
+
+    /** Recreates a deleted rule from its recycle snapshot, recorded as RESTORED. */
+    @Transactional
+    public MqRule restoreRule(Long topicId, MqRuleRequest request, String versionSummary) {
+        return createRuleInternal(topicId, request, versionSummary, ActivityService.ACTION_RESTORED);
+    }
+
+    private MqRule createRuleInternal(Long topicId, MqRuleRequest request, String versionSummary,
+                                      String action) {
         getTopic(topicId);
         MqRule rule = new MqRule();
         rule.setTopicId(topicId);
         apply(rule, request);
         ruleRepository.save(rule);
-        recordChange(rule, ActivityService.ACTION_CREATED, versionSummary, null);
+        recordChange(rule, action, versionSummary, null);
         return rule;
     }
 
@@ -306,6 +317,7 @@ public class MqService {
             case ActivityService.ACTION_ENABLED -> "启用";
             case ActivityService.ACTION_DISABLED -> "停用";
             case ActivityService.ACTION_EXPIRED -> "到期自动停用";
+            case ActivityService.ACTION_RESTORED -> "恢复";
             default -> "变更";
         };
         activityService.record(topic.getProjectId(), null, action, RESOURCE_TYPE, rule.getId(),

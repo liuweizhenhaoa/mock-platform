@@ -51,6 +51,19 @@ public class RecycleBinItem {
     @Column(nullable = false)
     private String snapshot;
 
+    /** Restored with the snapshot so annotation rules do not silently downgrade to MANUAL. */
+    @Column(name = "rule_source", length = 16)
+    private String ruleSource;
+
+    @Column(name = "annotation_key", length = 512)
+    private String annotationKey;
+
+    @Column(name = "agent_id", length = 128)
+    private String agentId;
+
+    @Column(name = "annotation_confirmed")
+    private Boolean annotationConfirmed;
+
     @Column(name = "deleted_by", nullable = false, length = 128)
     private String deletedBy;
 

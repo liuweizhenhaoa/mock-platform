@@ -36,7 +36,11 @@ async function restore(row) {
     { type: 'info' }
   )
   const { data } = await restoreRecycleItem(store.currentId, row.id)
-  ElMessage.success(`已恢复「${data.name}」`)
+  if (data.restoredAsDisabled) {
+    ElMessage.warning(`已恢复「${data.name}」：${data.message}`)
+  } else {
+    ElMessage.success(`已恢复「${data.name}」`)
+  }
   await load()
 }
 

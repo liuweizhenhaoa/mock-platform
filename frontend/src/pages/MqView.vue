@@ -234,9 +234,13 @@ async function undoDeleteRule(rule, recycleItemId) {
     return
   }
   try {
-    await restoreRecycleItem(store.currentId, recycleItemId)
+    const { data } = await restoreRecycleItem(store.currentId, recycleItemId)
     await loadRules()
-    ElMessage.success(`已恢复「${rule.name}」`)
+    if (data.restoredAsDisabled) {
+      ElMessage.warning(`已恢复「${rule.name}」：${data.message}`)
+    } else {
+      ElMessage.success(`已恢复「${rule.name}」`)
+    }
   } catch (error) {
     ElMessage.error(error.response?.data?.message || '撤销失败，请到回收站恢复')
   }

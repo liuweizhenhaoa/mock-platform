@@ -83,6 +83,32 @@ public class MethodRuleService {
         return rule;
     }
 
+    /**
+     * Recreates a deleted method rule from its recycle snapshot as RESTORED. Annotation
+     * provenance is carried over so a restored annotation rule is not treated as MANUAL.
+     */
+    @Transactional
+    public MethodMockRule restore(Long projectId, MethodRuleRequest request, String source,
+                                  String annotationKey, String agentId, Boolean annotationConfirmed,
+                                  String summary) {
+        projectService.get(projectId);
+        MethodMockRule rule = new MethodMockRule();
+        rule.setProjectId(projectId);
+        boolean annotation = AnnotationRuleService.SOURCE_ANNOTATION.equals(source);
+        rule.setSource(annotation ? AnnotationRuleService.SOURCE_ANNOTATION
+                : AnnotationRuleService.SOURCE_MANUAL);
+        rule.setAnnotationConfirmed(annotation
+                ? !Boolean.FALSE.equals(annotationConfirmed) : true);
+        if (annotation) {
+            rule.setAnnotationKey(annotationKey);
+            rule.setAgentId(agentId);
+        }
+        apply(rule, projectId, request, null);
+        ruleRepository.save(rule);
+        recordChange(rule, ActivityService.ACTION_RESTORED, summary, null);
+        return rule;
+    }
+
     @Transactional
     public MethodMockRule update(Long ruleId, MethodRuleRequest request) {
         return update(ruleId, request, false, null);
@@ -146,6 +172,10 @@ public class MethodRuleService {
         item.setResourceId(rule.getId());
         item.setResourceName(displayName(rule));
         item.setSnapshot(versionService.snapshotJson(toRequest(rule)));
+        item.setRuleSource(rule.getSource());
+        item.setAnnotationKey(rule.getAnnotationKey());
+        item.setAgentId(rule.getAgentId());
+        item.setAnnotationConfirmed(rule.getAnnotationConfirmed());
         item.setDeletedBy(AuditSupport.currentActor());
         recycleRepository.save(item);
         Map<String, Object> detail = new LinkedHashMap<>();
@@ -368,6 +398,7 @@ public class MethodRuleService {
             case ActivityService.ACTION_ENABLED -> "启用";
             case ActivityService.ACTION_DISABLED -> "停用";
             case ActivityService.ACTION_EXPIRED -> "到期自动停用";
+            case ActivityService.ACTION_RESTORED -> "恢复";
             default -> "变更";
         };
         activityService.record(rule.getProjectId(), rule.getEnvironmentId(), action, RESOURCE_TYPE,

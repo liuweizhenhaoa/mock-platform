@@ -68,6 +68,17 @@ public class HttpRuleService {
 
     @Transactional
     public HttpMockRule create(Long projectId, HttpRuleRequest request, boolean skipConflict, String summary) {
+        return createInternal(projectId, request, skipConflict, summary, ActivityService.ACTION_CREATED);
+    }
+
+    /** Recreates a deleted rule from its recycle snapshot, recorded as RESTORED. */
+    @Transactional
+    public HttpMockRule restore(Long projectId, HttpRuleRequest request, String summary) {
+        return createInternal(projectId, request, true, summary, ActivityService.ACTION_RESTORED);
+    }
+
+    private HttpMockRule createInternal(Long projectId, HttpRuleRequest request, boolean skipConflict,
+                                        String summary, String action) {
         projectService.get(projectId);
         HttpMockRule rule = new HttpMockRule();
         rule.setProjectId(projectId);
@@ -76,7 +87,7 @@ public class HttpRuleService {
             requireNoConflict(rule, null);
         }
         ruleRepository.save(rule);
-        recordChange(rule, ActivityService.ACTION_CREATED, summary, null);
+        recordChange(rule, action, summary, null);
         return rule;
     }
 
@@ -261,6 +272,7 @@ public class HttpRuleService {
             case ActivityService.ACTION_ENABLED -> "启用";
             case ActivityService.ACTION_DISABLED -> "停用";
             case ActivityService.ACTION_EXPIRED -> "到期自动停用";
+            case ActivityService.ACTION_RESTORED -> "恢复";
             default -> "变更";
         };
         activityService.record(rule.getProjectId(), rule.getEnvironmentId(), action, RESOURCE_TYPE,

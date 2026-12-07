@@ -82,22 +82,40 @@ public class RuleRecycleService {
             throw new IllegalArgumentException("该回收站条目已恢复");
         }
         Long newRuleId;
+        boolean restoredAsDisabled = false;
         try {
             switch (item.getResourceType()) {
                 case HttpRuleService.RESOURCE_TYPE -> {
-                    HttpRuleRequest request = objectMapper.readValue(item.getSnapshot(), HttpRuleRequest.class);
-                    newRuleId = httpRuleService.create(projectId, request, true, "恢复自回收站").getId();
+                    HttpRuleRequest snapshot = objectMapper.readValue(item.getSnapshot(), HttpRuleRequest.class);
+                    HttpRuleRequest request = snapshot;
+                    if (isExpired(snapshot.expiresAt())) {
+                        request = withEnabled(snapshot, false);
+                        restoredAsDisabled = true;
+                    }
+                    newRuleId = httpRuleService.restore(projectId, request, "恢复自回收站").getId();
                 }
                 case MethodRuleService.RESOURCE_TYPE -> {
-                    MethodRuleRequest request = objectMapper.readValue(item.getSnapshot(), MethodRuleRequest.class);
-                    newRuleId = methodRuleService.create(projectId, request, true, "恢复自回收站").getId();
+                    MethodRuleRequest snapshot = objectMapper.readValue(item.getSnapshot(), MethodRuleRequest.class);
+                    MethodRuleRequest request = snapshot;
+                    if (isExpired(snapshot.expiresAt())) {
+                        request = withEnabled(snapshot, false);
+                        restoredAsDisabled = true;
+                    }
+                    newRuleId = methodRuleService.restore(projectId, request, item.getRuleSource(),
+                            item.getAnnotationKey(), item.getAgentId(), item.getAnnotationConfirmed(),
+                            "恢复自回收站").getId();
                 }
                 case MqService.RESOURCE_TYPE -> {
                     if (item.getContainerId() == null) {
                         throw new IllegalArgumentException("回收站条目缺少 MQ Topic，无法恢复");
                     }
-                    MqRuleRequest request = objectMapper.readValue(item.getSnapshot(), MqRuleRequest.class);
-                    newRuleId = mqService.createRule(item.getContainerId(), request, "恢复自回收站").getId();
+                    MqRuleRequest snapshot = objectMapper.readValue(item.getSnapshot(), MqRuleRequest.class);
+                    MqRuleRequest request = snapshot;
+                    if (isExpired(snapshot.expiresAt())) {
+                        request = withEnabled(snapshot, false);
+                        restoredAsDisabled = true;
+                    }
+                    newRuleId = mqService.restoreRule(item.getContainerId(), request, "恢复自回收站").getId();
                 }
                 default -> throw new IllegalArgumentException("不支持的规则类型: " + item.getResourceType());
             }
@@ -111,7 +129,37 @@ public class RuleRecycleService {
         payload.put("type", item.getResourceType());
         payload.put("restoredRuleId", newRuleId);
         payload.put("name", item.getResourceName());
+        payload.put("source", item.getRuleSource());
+        payload.put("restoredAsDisabled", restoredAsDisabled);
+        payload.put("message", restoredAsDisabled
+                ? "规则已过期，已恢复为停用状态，请延长有效期后手动启用" : null);
         return payload;
+    }
+
+    private boolean isExpired(Instant expiresAt) {
+        return expiresAt != null && !expiresAt.isAfter(Instant.now());
+    }
+
+    private HttpRuleRequest withEnabled(HttpRuleRequest request, boolean enabled) {
+        return new HttpRuleRequest(request.name(), request.path(), request.method(),
+                request.matchHeaders(), request.matchQuery(), request.bodyMatchType(),
+                request.bodyMatchValue(), request.statusCode(), request.contentType(),
+                request.responseBody(), request.responseHeaders(), request.delayMs(),
+                request.priority(), enabled, request.environmentId(), request.expiresAt(),
+                request.permanent());
+    }
+
+    private MethodRuleRequest withEnabled(MethodRuleRequest request, boolean enabled) {
+        return new MethodRuleRequest(request.className(), request.methodName(),
+                request.argMatchType(), request.argMatchValue(), request.returnJson(),
+                request.priority(), enabled, request.environmentId(),
+                request.confirmAnnotation(), request.expiresAt(), request.permanent());
+    }
+
+    private MqRuleRequest withEnabled(MqRuleRequest request, boolean enabled) {
+        return new MqRuleRequest(request.name(), request.matchType(), request.matchValue(),
+                request.replyBody(), request.delayMs(), enabled, request.expiresAt(),
+                request.permanent());
     }
 
     @Transactional
