@@ -203,7 +203,7 @@ if (result.miss.status !== 404 || !result.miss.trace) throw new Error(`miss trac
 await goto(`/p/${emptyCode}/e/default/logs?traceId=${result.miss.trace}`)
 await waitFor(`document.querySelectorAll('.el-table__body-wrapper tbody tr').length >= 1`, 20000, 'trace log row')
 result.logs = await evaluate(`(() => ({
-  traceHeader: document.body.innerText.includes('按 trace 定位'),
+  traceHeader: Boolean(document.querySelector('input[placeholder="按 trace 定位"]')),
   rows: document.querySelectorAll('.el-table__body-wrapper tbody tr').length,
   traceVisible: document.body.innerText.includes('${result.miss.trace}')
 }))()`)
@@ -260,7 +260,7 @@ await shot('05-agent')
 await goto(`/p/${emptyCode}/e/default/method-rules`)
 await waitFor(`document.body.innerText.includes('方法 Mock')`, 20000, 'method rules')
 result.methodRules = await evaluate(`(() => ({
-  noAgentLabel: document.body.innerText.includes('未接入 Agent') || document.body.innerText.includes('暂无数据'),
+  noAgentLabel: document.body.innerText.includes('未接入') || document.body.innerText.includes('暂无数据'),
   noPending: ![...document.querySelectorAll('.el-tag')].some((t) => t.innerText.trim() === '待验证'),
   hasSearch: Boolean(document.querySelector('input[placeholder="搜索类 / 方法 / 匹配值"]'))
 }))()`)

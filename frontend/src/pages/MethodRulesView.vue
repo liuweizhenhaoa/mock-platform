@@ -619,7 +619,7 @@ async function batchDelete() {
         v-else
         type="info"
         :closable="false"
-        title="新建后状态为“待验证”；保存只做格式校验，在线 Agent 刷新规则后回填校验结果。"
+        title="新建后等待 Agent 校验；环境未接入 Agent 时显示“未接入 Agent”，不会一直停在“待验证”。保存只做格式校验，在线 Agent 刷新规则后回填校验结果。"
         style="margin-bottom: 14px"
       />
       <el-form label-width="110px">
