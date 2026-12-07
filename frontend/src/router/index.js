@@ -10,6 +10,9 @@ import LoginView from '../pages/LoginView.vue'
 import ChangePasswordView from '../pages/ChangePasswordView.vue'
 import OverviewView from '../pages/OverviewView.vue'
 import AgentView from '../pages/AgentView.vue'
+import ActiveRulesView from '../pages/ActiveRulesView.vue'
+import ActivityView from '../pages/ActivityView.vue'
+import RecycleView from '../pages/RecycleView.vue'
 import { useAuthStore } from '../store/auth'
 import { useProjectStore } from '../store/project'
 
@@ -26,6 +29,9 @@ const router = createRouter({
     { path: '/logs', name: 'logs', component: LogsView },
     { path: '/debug', name: 'debug', component: DebugView },
     { path: '/agent', name: 'agent-legacy', component: AgentView },
+    { path: '/active-rules', name: 'active-rules', component: ActiveRulesView },
+    { path: '/activity', name: 'activity', component: ActivityView },
+    { path: '/recycle', name: 'recycle', component: RecycleView },
     // Shareable scoped URLs: /p/PAY/e/prod/http-rules. Legacy flat routes above stay
     // available for old bookmarks and existing automation.
     { path: '/p/:projectCode/e/:envCode/overview', name: 'overview', component: OverviewView, meta: { scoped: true, section: 'overview' } },
@@ -36,6 +42,9 @@ const router = createRouter({
     { path: '/p/:projectCode/e/:envCode/logs', name: 'scoped-logs', component: LogsView, meta: { scoped: true, section: 'logs' } },
     { path: '/p/:projectCode/e/:envCode/debug', name: 'scoped-debug', component: DebugView, meta: { scoped: true, section: 'debug' } },
     { path: '/p/:projectCode/e/:envCode/agent', name: 'scoped-agent', component: AgentView, meta: { scoped: true, section: 'agent' } },
+    { path: '/p/:projectCode/e/:envCode/active-rules', name: 'scoped-active-rules', component: ActiveRulesView, meta: { scoped: true, section: 'active-rules' } },
+    { path: '/p/:projectCode/e/:envCode/activity', name: 'scoped-activity', component: ActivityView, meta: { scoped: true, section: 'activity' } },
+    { path: '/p/:projectCode/e/:envCode/recycle', name: 'scoped-recycle', component: RecycleView, meta: { scoped: true, section: 'recycle' } },
     { path: '/p/:projectCode/e/:envCode/settings', name: 'scoped-settings', component: ProjectsView, meta: { scoped: true, section: 'settings' } }
   ]
 })

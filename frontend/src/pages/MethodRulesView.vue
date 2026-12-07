@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import {
   createMethodRule,
@@ -9,8 +9,12 @@ import {
   listMethodRules,
   updateMethodRule
 } from '../api/methodRules'
+import { restoreRecycleItem } from '../api/collaboration'
 import { listAgents, listEnvironments } from '../api/projects'
+import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry } from '../utils/expiry'
 import { agentCommand } from '../utils/endpoint'
+import { actorLabel } from '../utils/actor'
+import RuleHistoryDrawer from '../components/RuleHistoryDrawer.vue'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -22,6 +26,12 @@ const dialogVisible = ref(false)
 const editingId = ref(null)
 const searchKeyword = ref('')
 const selectedRules = ref([])
+const expiryMode = ref('24h')
+const conflicts = ref([])
+const conflictVisible = ref(false)
+const pendingSave = ref(null)
+const historyVisible = ref(false)
+const historyRule = ref(null)
 let liveTimer = null
 
 const form = reactive({
@@ -290,6 +300,7 @@ function openCreate() {
     enabled: true,
     environmentId: store.currentEnvironmentId ?? environments.value[0]?.id ?? null
   })
+  expiryMode.value = '24h'
   dialogVisible.value = true
 }
 
@@ -305,6 +316,7 @@ function openEdit(rule) {
     enabled: rule.annotationState === 'ORPHANED' ? false : rule.enabled,
     environmentId: rule.environmentId
   })
+  expiryMode.value = 'keep'
   dialogVisible.value = true
 }
 
@@ -323,7 +335,7 @@ function payloadFromRule(rule, overrides = {}) {
   }
 }
 
-async function save(confirmAnnotation = false) {
+async function save(confirmAnnotation = false, force = false) {
   const editing = editingRule.value
   if (!form.className || !form.methodName) {
     ElMessage.warning('请填写类名和方法名')
@@ -350,14 +362,26 @@ async function save(confirmAnnotation = false) {
   const enabled = confirmAnnotation ? true : form.enabled
   const payload = {
     ...form,
+    ...expiryPayload(expiryMode.value),
     enabled,
     argMatchValue: form.argMatchType === 'NONE' ? null : form.argMatchValue,
     confirmAnnotation
   }
-  if (editingId.value) {
-    await updateMethodRule(editingId.value, payload)
-  } else {
-    await createMethodRule(store.currentId, payload)
+  try {
+    if (editingId.value) {
+      await updateMethodRule(editingId.value, payload, force)
+    } else {
+      await createMethodRule(store.currentId, payload, force)
+    }
+  } catch (error) {
+    if (error.response?.status === 409) {
+      conflicts.value = error.response.data?.conflicts || []
+      pendingSave.value = { confirmAnnotation }
+      conflictVisible.value = true
+      return
+    }
+    ElMessage.error(error.response?.data?.message || '保存失败')
+    return
   }
   dialogVisible.value = false
   await Promise.all([loadRules(), loadAgents()])
@@ -367,21 +391,94 @@ async function save(confirmAnnotation = false) {
   ElMessage.success(confirmAnnotation ? '已确认并启用' : '保存成功')
 }
 
+async function confirmForceSave() {
+  const pending = pendingSave.value
+  conflictVisible.value = false
+  await save(Boolean(pending?.confirmAnnotation), true)
+  pendingSave.value = null
+}
+
+function viewConflictRule(conflict) {
+  const rule = rules.value.find((item) => item.id === conflict.ruleId)
+  if (rule) {
+    conflictVisible.value = false
+    openEdit(rule)
+  } else {
+    ElMessage.info(`冲突规则 #${conflict.ruleId} 不在当前环境列表中`)
+  }
+}
+
+function openHistory(rule) {
+  historyRule.value = rule
+  historyVisible.value = true
+}
+
+async function onRolledBack() {
+  await Promise.all([loadRules(), loadAgents()])
+  if (editingId.value) {
+    const rule = rules.value.find((item) => item.id === editingId.value)
+    if (rule) openEdit(rule)
+  }
+}
+
 async function disable(rule) {
   await updateMethodRule(rule.id, payloadFromRule(rule, { enabled: false }))
   await Promise.all([loadRules(), loadAgents()])
-  ElMessage.success('已停用')
+  notifyDisabled(rule)
+}
+
+function notifyDisabled(rule) {
+  ElNotification({
+    title: '已停用方法规则',
+    message: `${rule.className}#${rule.methodName}：调用将走真实方法；5 秒内可撤销`,
+    type: 'warning',
+    duration: 5000,
+    onClick: () => undoDisable(rule)
+  })
+}
+
+async function undoDisable(rule) {
+  try {
+    await updateMethodRule(rule.id, payloadFromRule(rule, {
+      enabled: true,
+      confirmAnnotation: Boolean(isAnnotation(rule) && rule.annotationConfirmed)
+    }))
+    await Promise.all([loadRules(), loadAgents()])
+    ElMessage.success('已重新启用')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '撤销失败')
+  }
 }
 
 async function remove(rule) {
   await ElMessageBox.confirm(
-    `确定删除方法规则 ${rule.className}#${rule.methodName} 吗？`,
+    `确定删除方法规则 ${rule.className}#${rule.methodName} 吗？删除后进入回收站保留 30 天。`,
     '删除规则',
     { type: 'warning' }
   )
-  await deleteMethodRule(rule.id)
+  const { data } = await deleteMethodRule(rule.id)
   await Promise.all([loadRules(), loadAgents()])
-  ElMessage.success('已删除')
+  ElNotification({
+    title: '已删除方法规则',
+    message: `${rule.className}#${rule.methodName} 已移入回收站，5 秒内可撤销`,
+    type: 'success',
+    duration: 5000,
+    onClick: () => undoDelete(rule, data?.recycleItemId)
+  })
+}
+
+async function undoDelete(rule, recycleItemId) {
+  if (!recycleItemId) {
+    ElMessage.error('回收站记录缺失，请到回收站恢复')
+    return
+  }
+  try {
+    await restoreRecycleItem(store.currentId, recycleItemId)
+    await Promise.all([loadRules(), loadAgents()])
+    ElMessage.success(`已恢复 ${rule.className}#${rule.methodName}`)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '撤销失败，请到回收站恢复')
+  }
 }
 
 async function toggleEnabled(rule) {
@@ -401,7 +498,11 @@ async function toggleEnabled(rule) {
       enabled: next,
       confirmAnnotation: Boolean(isAnnotation(rule) && rule.annotationConfirmed)
     }))
-    ElMessage.success(next ? '规则已启用' : '规则已停用')
+    if (next) {
+      ElMessage.success('规则已启用')
+    } else {
+      notifyDisabled(rule)
+    }
     await loadRules()
   } catch (error) {
     rule.enabled = !next
@@ -531,6 +632,18 @@ async function batchDelete() {
           </div>
         </template>
       </el-table-column>
+      <el-table-column label="Owner" width="100">
+        <template #default="{ row }">
+          <el-tag v-if="row.createdBy" size="small" type="info">{{ actorLabel(row.createdBy) }}</el-tag>
+          <span v-else class="muted">-</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="有效期至" width="170">
+        <template #default="{ row }">
+          <span v-if="row.expiresAt" class="mono">{{ formatExpiry(row.expiresAt) }}</span>
+          <el-tag v-else size="small" type="success">永久</el-tag>
+        </template>
+      </el-table-column>
       <el-table-column label="类名" min-width="220">
         <template #default="{ row }"><span class="mono">{{ row.className }}</span></template>
       </el-table-column>
@@ -573,12 +686,13 @@ async function batchDelete() {
           />
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="250" fixed="right">
+      <el-table-column label="操作" width="320" fixed="right">
         <template #default="{ row }">
           <el-button size="small" type="primary" plain @click="openEdit(row)">
             {{ isAnnotation(row) ? '确认/编辑' : '编辑' }}
           </el-button>
           <el-button v-if="row.enabled" size="small" @click="disable(row)">停用</el-button>
+          <el-button size="small" plain @click="openHistory(row)">版本</el-button>
           <el-button size="small" type="danger" plain @click="remove(row)">删除</el-button>
         </template>
       </el-table-column>
@@ -690,6 +804,22 @@ async function batchDelete() {
             </el-form-item>
           </el-col>
         </el-row>
+        <el-form-item label="有效期">
+          <el-select v-model="expiryMode" style="width: 100%">
+            <el-option
+              v-for="option in (editingId ? EXPIRY_OPTIONS_WITH_KEEP : EXPIRY_OPTIONS)"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-alert
+          type="info"
+          :closable="false"
+          title="方法规则停用或到期后，Agent 会放行真实方法；没有规则时同样调用真实方法。删除后进入回收站保留 30 天。"
+          style="margin-bottom: 8px"
+        />
       </el-form>
       <template #footer>
         <template v-if="editingRule?.source === 'ANNOTATION' && isDraft(editingRule) && editingRule.annotationState !== 'ORPHANED'">
@@ -703,6 +833,50 @@ async function batchDelete() {
         </template>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="conflictVisible" title="与已有规则冲突" width="640px">
+      <el-alert
+        type="warning"
+        :closable="false"
+        title="同一环境下已有他人创建的相同类 + 方法 + 参数匹配规则。请先确认对方规则，再决定是否仍然创建。"
+        style="margin-bottom: 12px"
+      />
+      <el-table :data="conflicts" border size="small">
+        <el-table-column label="规则" min-width="150">
+          <template #default="{ row }">#{{ row.ruleId }} {{ row.ruleName || '' }}</template>
+        </el-table-column>
+        <el-table-column label="Owner" width="110">
+          <template #default="{ row }">{{ actorLabel(row.owner) }}</template>
+        </el-table-column>
+        <el-table-column label="方法" min-width="220">
+          <template #default="{ row }"><span class="mono">{{ row.className }}#{{ row.methodName }}</span></template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '停用' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="viewConflictRule(row)">查看</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="conflictVisible = false">取消</el-button>
+        <el-button type="warning" @click="confirmForceSave">仍然创建</el-button>
+      </template>
+    </el-dialog>
+
+    <RuleHistoryDrawer
+      v-if="historyRule"
+      v-model="historyVisible"
+      :project-id="store.currentId"
+      resource-type="METHOD"
+      :rule-id="historyRule.id"
+      :rule-label="`${historyRule.className}#${historyRule.methodName}`"
+      @rolled-back="onRolledBack"
+    />
   </div>
 </template>
 

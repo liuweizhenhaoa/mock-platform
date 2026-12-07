@@ -6,12 +6,16 @@ import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import { listEnvironments } from '../api/projects'
 import { backendBaseUrl, concreteMockPath, exampleMockUrl, mockBaseUrl } from '../utils/endpoint'
+import { actorLabel } from '../utils/actor'
 import {
   createHttpRule,
   deleteHttpRule,
   listHttpRules,
   updateHttpRule
 } from '../api/httpRules'
+import { restoreRecycleItem } from '../api/collaboration'
+import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry } from '../utils/expiry'
+import RuleHistoryDrawer from '../components/RuleHistoryDrawer.vue'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -29,6 +33,12 @@ const baseline = ref('')
 const testing = ref(false)
 const testResult = ref(null)
 const testBody = ref('')
+const expiryMode = ref('24h')
+const conflicts = ref([])
+const conflictVisible = ref(false)
+const pendingSave = ref(null)
+const historyVisible = ref(false)
+const historyRule = ref(null)
 
 const form = reactive({
   name: '',
@@ -103,6 +113,7 @@ const dirty = computed(() => drawerVisible.value && JSON.stringify(snapshot()) !
 function snapshot() {
   return {
     form: { ...form },
+    expiryMode: expiryMode.value,
     headerRows: headerRows.value,
     queryRows: queryRows.value,
     responseHeaderRows: responseHeaderRows.value
@@ -247,6 +258,7 @@ function openCreate() {
   headerRows.value = []
   queryRows.value = []
   responseHeaderRows.value = []
+  expiryMode.value = '24h'
   testBody.value = ''
   testResult.value = null
   drawerVisible.value = true
@@ -272,6 +284,7 @@ function openEdit(rule) {
   headerRows.value = rowsFromJson(rule.matchHeaders)
   queryRows.value = rowsFromJson(rule.matchQuery)
   responseHeaderRows.value = responseHeaderRowsOf(rule)
+  expiryMode.value = 'keep'
   testBody.value = rule.bodyMatchType === 'JSON' ? prettyJson(rule.bodyMatchValue) : (rule.bodyMatchValue || '')
   testResult.value = null
   drawerVisible.value = true
@@ -302,6 +315,7 @@ function buildPayload() {
   }
   return {
     ...form,
+    ...expiryPayload(expiryMode.value),
     bodyMatchValue: form.bodyMatchType === 'NONE' ? null : form.bodyMatchValue,
     matchHeaders,
     matchQuery,
@@ -319,7 +333,7 @@ function validate() {
   return ''
 }
 
-async function save(runAfter = false) {
+async function save(runAfter = false, force = false) {
   const error = validate()
   if (error) {
     ElMessage.warning(error)
@@ -335,8 +349,8 @@ async function save(runAfter = false) {
   saving.value = true
   try {
     const response = editingId.value
-      ? await updateHttpRule(editingId.value, payload)
-      : await createHttpRule(store.currentId, payload)
+      ? await updateHttpRule(editingId.value, payload, force)
+      : await createHttpRule(store.currentId, payload, force)
     editingId.value = response.data?.id || editingId.value
     await loadRules()
     markClean()
@@ -350,9 +364,45 @@ async function save(runAfter = false) {
       drawerVisible.value = false
     }
   } catch (saveError) {
+    if (saveError.response?.status === 409) {
+      conflicts.value = saveError.response.data?.conflicts || []
+      pendingSave.value = { runAfter }
+      conflictVisible.value = true
+      return
+    }
     ElMessage.error(saveError.response?.data?.message || '保存失败')
   } finally {
     saving.value = false
+  }
+}
+
+async function confirmForceSave() {
+  const pending = pendingSave.value
+  conflictVisible.value = false
+  await save(Boolean(pending?.runAfter), true)
+  pendingSave.value = null
+}
+
+function viewConflictRule(conflict) {
+  const rule = rules.value.find((item) => item.id === conflict.ruleId)
+  if (rule) {
+    conflictVisible.value = false
+    openEdit(rule)
+  } else {
+    ElMessage.info(`冲突规则 #${conflict.ruleId} 不在当前环境列表中`)
+  }
+}
+
+function openHistory(rule) {
+  historyRule.value = rule
+  historyVisible.value = true
+}
+
+async function onRolledBack() {
+  await loadRules()
+  if (editingId.value) {
+    const rule = rules.value.find((item) => item.id === editingId.value)
+    if (rule) openEdit(rule)
   }
 }
 
@@ -376,43 +426,30 @@ function resetEditor() {
 }
 
 async function remove(rule) {
-  await ElMessageBox.confirm(`确定删除规则「${rule.name}」吗？删除后可通过通知里的“撤销”恢复。`, '删除规则', { type: 'warning' })
-  const payload = { ...rule }
-  await deleteHttpRule(rule.id)
+  await ElMessageBox.confirm(`确定删除规则「${rule.name}」吗？删除后进入回收站保留 30 天。`, '删除规则', { type: 'warning' })
+  const { data } = await deleteHttpRule(rule.id)
   await loadRules()
-  const notification = ElNotification({
+  const recycleItemId = data?.recycleItemId
+  ElNotification({
     title: '已删除规则',
-    message: `${rule.name} 已删除，5 秒内可撤销`,
+    message: `${rule.name} 已移入回收站，5 秒内可撤销`,
     type: 'success',
     duration: 5000,
-    onClick: () => undoDelete(payload, notification)
+    onClick: () => undoDelete(rule, recycleItemId)
   })
 }
 
-async function undoDelete(rule, notification) {
+async function undoDelete(rule, recycleItemId) {
+  if (!recycleItemId) {
+    ElMessage.error('回收站记录缺失，请到回收站恢复')
+    return
+  }
   try {
-    await createHttpRule(store.currentId, {
-      name: rule.name,
-      path: rule.path,
-      method: rule.method,
-      matchHeaders: rule.matchHeaders ? JSON.parse(rule.matchHeaders) : null,
-      matchQuery: rule.matchQuery ? JSON.parse(rule.matchQuery) : null,
-      bodyMatchType: rule.bodyMatchType,
-      bodyMatchValue: rule.bodyMatchValue,
-      statusCode: rule.statusCode,
-      contentType: rule.contentType,
-      responseBody: rule.responseBody,
-      responseHeaders: rule.responseHeaders,
-      delayMs: rule.delayMs,
-      priority: rule.priority,
-      enabled: rule.enabled,
-      environmentId: rule.environmentId
-    })
-    notification.close()
+    await restoreRecycleItem(store.currentId, recycleItemId)
     await loadRules()
-    ElMessage.success('已撤销删除')
+    ElMessage.success(`已恢复「${rule.name}」`)
   } catch (error) {
-    ElMessage.error(error.response?.data?.message || '撤销失败，请手动重建规则')
+    ElMessage.error(error.response?.data?.message || '撤销失败，请到回收站恢复')
   }
 }
 
@@ -421,10 +458,30 @@ async function toggleEnabled(rule) {
   const next = rule.enabled
   try {
     await updateHttpRule(rule.id, { ...rule, enabled: next })
-    ElMessage.success(next ? '规则已启用' : '规则已停用')
+    if (next) {
+      ElMessage.success('规则已启用')
+    } else {
+      ElNotification({
+        title: '已停用规则',
+        message: `${rule.name}：请求将返回 404 NO_RULE，不会回落真实接口；5 秒内可撤销`,
+        type: 'warning',
+        duration: 5000,
+        onClick: () => undoDisable(rule)
+      })
+    }
   } catch (error) {
     rule.enabled = !next
     ElMessage.error(error.response?.data?.message || '切换启用状态失败')
+  }
+}
+
+async function undoDisable(rule) {
+  try {
+    await updateHttpRule(rule.id, { ...rule, enabled: true })
+    await loadRules()
+    ElMessage.success(`已重新启用「${rule.name}」`)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '撤销失败')
   }
 }
 
@@ -609,6 +666,18 @@ function testStatusType(code) {
         <el-table-column label="路径" min-width="180">
           <template #default="{ row }"><span class="mono">{{ row.path }}</span></template>
         </el-table-column>
+        <el-table-column label="Owner" width="100">
+          <template #default="{ row }">
+            <el-tag v-if="row.createdBy" size="small" type="info">{{ actorLabel(row.createdBy) }}</el-tag>
+            <span v-else class="muted">-</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="有效期至" width="170">
+          <template #default="{ row }">
+            <span v-if="row.expiresAt" class="mono">{{ formatExpiry(row.expiresAt) }}</span>
+            <el-tag v-else size="small" type="success">永久</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="匹配条件" min-width="190">
           <template #default="{ row }">
             <div v-if="row.matchHeaders" class="muted mono">H: {{ row.matchHeaders }}</div>
@@ -632,11 +701,12 @@ function testStatusType(code) {
             <el-switch v-model="row.enabled" size="small" @change="toggleEnabled(row)" />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="286" fixed="right">
+        <el-table-column label="操作" width="360" fixed="right">
           <template #default="{ row }">
             <el-button size="small" @click="copyMockUrl(row)">复制地址</el-button>
             <el-button size="small" plain type="primary" @click="openDebug(row)">调试</el-button>
             <el-button size="small" @click="openEdit(row)">编辑</el-button>
+            <el-button size="small" plain @click="openHistory(row)">版本</el-button>
             <el-button size="small" type="danger" plain @click="remove(row)">删除</el-button>
           </template>
         </el-table-column>
@@ -701,6 +771,26 @@ function testStatusType(code) {
                 </el-form-item>
               </el-col>
             </el-row>
+            <el-row :gutter="10">
+              <el-col :span="14">
+                <el-form-item label="有效期">
+                  <el-select v-model="expiryMode" style="width: 100%">
+                    <el-option
+                      v-for="option in (editingId ? EXPIRY_OPTIONS_WITH_KEEP : EXPIRY_OPTIONS)"
+                      :key="option.value"
+                      :label="option.label"
+                      :value="option.value"
+                    />
+                  </el-select>
+                </el-form-item>
+              </el-col>
+            </el-row>
+            <el-alert
+              type="info"
+              :closable="false"
+              title="HTTP 规则停用或到期后，命中该路径的请求返回 404 NO_RULE，不会回落真实接口；删除后进入回收站保留 30 天。"
+              style="margin-bottom: 12px"
+            />
 
             <el-form-item label="Headers 匹配（键值行）">
               <div class="kv-editor">
@@ -802,6 +892,50 @@ function testStatusType(code) {
         <el-button :loading="saving" type="primary" @click="save(false)">保存</el-button>
       </template>
     </el-drawer>
+
+    <el-dialog v-model="conflictVisible" title="与已有规则冲突" width="640px">
+      <el-alert
+        type="warning"
+        :closable="false"
+        title="同一环境下已有他人创建的相同方法 + 路径规则。请先确认对方规则，再决定是否仍然创建。"
+        style="margin-bottom: 12px"
+      />
+      <el-table :data="conflicts" border size="small">
+        <el-table-column label="规则" min-width="160">
+          <template #default="{ row }">#{{ row.ruleId }} {{ row.ruleName }}</template>
+        </el-table-column>
+        <el-table-column label="Owner" width="110">
+          <template #default="{ row }">{{ actorLabel(row.owner) }}</template>
+        </el-table-column>
+        <el-table-column label="目标" min-width="160">
+          <template #default="{ row }"><span class="mono">{{ row.method }} {{ row.path }}</span></template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '停用' }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="viewConflictRule(row)">查看</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="conflictVisible = false">取消</el-button>
+        <el-button type="warning" :loading="saving" @click="confirmForceSave">仍然创建</el-button>
+      </template>
+    </el-dialog>
+
+    <RuleHistoryDrawer
+      v-if="historyRule"
+      v-model="historyVisible"
+      :project-id="store.currentId"
+      resource-type="HTTP"
+      :rule-id="historyRule.id"
+      :rule-label="historyRule.name"
+      @rolled-back="onRolledBack"
+    />
   </div>
 </template>
 

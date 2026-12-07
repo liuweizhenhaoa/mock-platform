@@ -1,6 +1,6 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import {
   consumeMessages,
@@ -14,6 +14,10 @@ import {
   publishMessage,
   updateMqRule
 } from '../api/mq'
+import { restoreRecycleItem } from '../api/collaboration'
+import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry } from '../utils/expiry'
+import { actorLabel } from '../utils/actor'
+import RuleHistoryDrawer from '../components/RuleHistoryDrawer.vue'
 
 const store = useProjectStore()
 const project = computed(() => store.currentProject)
@@ -42,6 +46,9 @@ const ruleForm = reactive({
 const publishForm = reactive({ content: '{"orderId":"1001"}', headersText: '{}' })
 const publishResult = ref(null)
 const consumeResult = ref(null)
+const expiryMode = ref('permanent')
+const historyVisible = ref(false)
+const historyRule = ref(null)
 
 watch(
   () => store.currentId,
@@ -166,6 +173,7 @@ function openCreateRule() {
     delayMs: 0,
     enabled: true
   })
+  expiryMode.value = 'permanent'
   ruleDialog.value = true
 }
 
@@ -179,6 +187,7 @@ function openEditRule(rule) {
     delayMs: rule.delayMs,
     enabled: rule.enabled
   })
+  expiryMode.value = 'keep'
   ruleDialog.value = true
 }
 
@@ -193,6 +202,7 @@ async function saveRule() {
   }
   const payload = {
     ...ruleForm,
+    ...expiryPayload(expiryMode.value),
     matchValue: ruleForm.matchType === 'ANY' ? null : ruleForm.matchValue
   }
   if (editingRuleId.value) {
@@ -206,10 +216,39 @@ async function saveRule() {
 }
 
 async function removeRule(rule) {
-  await ElMessageBox.confirm(`确定删除规则「${rule.name}」吗？`, '删除规则', { type: 'warning' })
-  await deleteMqRule(rule.id)
+  await ElMessageBox.confirm(`确定删除规则「${rule.name}」吗？删除后进入回收站保留 30 天。`, '删除规则', { type: 'warning' })
+  const { data } = await deleteMqRule(rule.id)
   await loadRules()
-  ElMessage.success('已删除')
+  ElNotification({
+    title: '已删除 MQ 规则',
+    message: `${rule.name} 已移入回收站，5 秒内可撤销`,
+    type: 'success',
+    duration: 5000,
+    onClick: () => undoDeleteRule(rule, data?.recycleItemId)
+  })
+}
+
+async function undoDeleteRule(rule, recycleItemId) {
+  if (!recycleItemId) {
+    ElMessage.error('回收站记录缺失，请到回收站恢复')
+    return
+  }
+  try {
+    await restoreRecycleItem(store.currentId, recycleItemId)
+    await loadRules()
+    ElMessage.success(`已恢复「${rule.name}」`)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '撤销失败，请到回收站恢复')
+  }
+}
+
+function openHistory(rule) {
+  historyRule.value = rule
+  historyVisible.value = true
+}
+
+async function onRolledBack() {
+  await loadRules()
 }
 
 function formatTime(value) {
@@ -309,15 +348,28 @@ function pretty(value) {
             <el-table-column label="回复内容" min-width="260">
               <template #default="{ row }"><span class="mono">{{ row.replyBody }}</span></template>
             </el-table-column>
+            <el-table-column label="Owner" width="100">
+              <template #default="{ row }">
+                <el-tag v-if="row.createdBy" size="small" type="info">{{ actorLabel(row.createdBy) }}</el-tag>
+                <span v-else class="muted">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="有效期至" width="170">
+              <template #default="{ row }">
+                <span v-if="row.expiresAt" class="mono">{{ formatExpiry(row.expiresAt) }}</span>
+                <el-tag v-else size="small" type="success">永久</el-tag>
+              </template>
+            </el-table-column>
             <el-table-column prop="delayMs" label="延迟(ms)" width="90" />
             <el-table-column label="启用" width="80">
               <template #default="{ row }">
                 <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '是' : '否' }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="150">
+            <el-table-column label="操作" width="190">
               <template #default="{ row }">
                 <el-button size="small" @click="openEditRule(row)">编辑</el-button>
+                <el-button size="small" plain @click="openHistory(row)">版本</el-button>
                 <el-button size="small" type="danger" plain @click="removeRule(row)">删除</el-button>
               </template>
             </el-table-column>
@@ -404,11 +456,32 @@ function pretty(value) {
             </el-form-item>
           </el-col>
         </el-row>
+        <el-form-item label="有效期">
+          <el-select v-model="expiryMode" style="width: 100%">
+            <el-option
+              v-for="option in (editingRuleId ? EXPIRY_OPTIONS_WITH_KEEP : EXPIRY_OPTIONS.filter((item) => item.value !== '24h'))"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+          <div class="muted">消息 Mock 为项目级；到期后自动停用，消息不再命中该规则。</div>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="ruleDialog = false">取消</el-button>
         <el-button type="primary" @click="saveRule">保存</el-button>
       </template>
     </el-dialog>
+
+    <RuleHistoryDrawer
+      v-if="historyRule"
+      v-model="historyVisible"
+      :project-id="store.currentId"
+      resource-type="MQ"
+      :rule-id="historyRule.id"
+      :rule-label="historyRule.name"
+      @rolled-back="onRolledBack"
+    />
   </div>
 </template>
