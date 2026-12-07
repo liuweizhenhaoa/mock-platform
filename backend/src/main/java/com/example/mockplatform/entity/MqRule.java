@@ -1,0 +1,55 @@
+package com.example.mockplatform.entity;
+
+import jakarta.persistence.*;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+import java.time.Instant;
+
+@Entity
+@Table(name = "mq_rules")
+@Getter
+@Setter
+@NoArgsConstructor
+public class MqRule {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(name = "topic_id", nullable = false)
+    private Long topicId;
+
+    @Column(nullable = false, length = 128)
+    private String name;
+
+    /**
+     * ANY / CONTAINS / REGEX
+     */
+    @Column(nullable = false, length = 16)
+    private String matchType = "ANY";
+
+    @Column(name = "match_value", length = 1024)
+    private String matchValue;
+
+    @Lob
+    @Column(name = "reply_body", nullable = false)
+    private String replyBody;
+
+    @Column(nullable = false)
+    private int delayMs = 0;
+
+    @Column(nullable = false)
+    private boolean enabled = true;
+
+    @Column(nullable = false, updatable = false)
+    private Instant createdAt;
+
+    @PrePersist
+    void onCreate() {
+        if (createdAt == null) {
+            createdAt = Instant.now();
+        }
+    }
+}

@@ -1,0 +1,93 @@
+package com.example.mockplatform.service;
+
+import com.example.mockplatform.common.NotFoundException;
+import com.example.mockplatform.dto.HttpRuleRequest;
+import com.example.mockplatform.entity.HttpMockRule;
+import com.example.mockplatform.repository.HttpMockRuleRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+@Service
+public class HttpRuleService {
+
+    private static final Set<String> ALLOWED_METHODS =
+            Set.of("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "ANY");
+
+    private final HttpMockRuleRepository ruleRepository;
+    private final ProjectService projectService;
+    private final JsonSupport jsonSupport;
+
+    public HttpRuleService(HttpMockRuleRepository ruleRepository,
+                           ProjectService projectService,
+                           JsonSupport jsonSupport) {
+        this.ruleRepository = ruleRepository;
+        this.projectService = projectService;
+        this.jsonSupport = jsonSupport;
+    }
+
+    @Transactional(readOnly = true)
+    public List<HttpMockRule> list(Long projectId) {
+        projectService.get(projectId);
+        return ruleRepository.findByProjectIdOrderByPriorityDescIdAsc(projectId);
+    }
+
+    @Transactional
+    public HttpMockRule create(Long projectId, HttpRuleRequest request) {
+        projectService.get(projectId);
+        HttpMockRule rule = new HttpMockRule();
+        rule.setProjectId(projectId);
+        apply(rule, request);
+        return ruleRepository.save(rule);
+    }
+
+    @Transactional
+    public HttpMockRule update(Long ruleId, HttpRuleRequest request) {
+        HttpMockRule rule = ruleRepository.findById(ruleId)
+                .orElseThrow(() -> new NotFoundException("HTTP rule " + ruleId + " not found"));
+        apply(rule, request);
+        return ruleRepository.save(rule);
+    }
+
+    @Transactional
+    public void delete(Long ruleId) {
+        HttpMockRule rule = ruleRepository.findById(ruleId)
+                .orElseThrow(() -> new NotFoundException("HTTP rule " + ruleId + " not found"));
+        ruleRepository.delete(rule);
+    }
+
+    private void apply(HttpMockRule rule, HttpRuleRequest request) {
+        String method = request.method().trim().toUpperCase(Locale.ROOT);
+        if (!ALLOWED_METHODS.contains(method)) {
+            throw new IllegalArgumentException("Unsupported HTTP method: " + request.method());
+        }
+        String path = request.path().trim();
+        if (!path.startsWith("/")) {
+            path = "/" + path;
+        }
+        rule.setName(request.name());
+        rule.setPath(path);
+        rule.setMethod(method);
+        rule.setMatchHeaders(toJson(request.matchHeaders()));
+        rule.setMatchQuery(toJson(request.matchQuery()));
+        rule.setStatusCode(request.statusCode() == null ? 200 : request.statusCode());
+        rule.setContentType(isBlank(request.contentType()) ? "application/json" : request.contentType());
+        rule.setResponseBody(request.responseBody() == null ? "" : request.responseBody());
+        rule.setDelayMs(request.delayMs() == null ? 0 : request.delayMs());
+        rule.setPriority(request.priority() == null ? 0 : request.priority());
+        rule.setEnabled(request.enabled() == null || request.enabled());
+        rule.setEnvironmentId(request.environmentId());
+    }
+
+    private String toJson(Map<String, String> map) {
+        return (map == null || map.isEmpty()) ? null : jsonSupport.write(map);
+    }
+
+    private boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+}

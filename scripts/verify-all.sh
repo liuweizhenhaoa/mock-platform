@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+BASE="${BASE_URL:-http://localhost:8080}"
+PROJECT_CODE="${MOCK_PROJECT:-DEMO}"
+PASS=0
+FAIL=0
+cleanup_urls=()
+
+cleanup() {
+  for url in "${cleanup_urls[@]:-}"; do
+    curl -s -X DELETE "$url" >/dev/null 2>&1 || true
+  done
+}
+trap cleanup EXIT
+
+ok() {
+  PASS=$((PASS + 1))
+  echo "  [PASS] $1"
+}
+
+bad() {
+  FAIL=$((FAIL + 1))
+  echo "  [FAIL] $1"
+}
+
+check_contains() {
+  local desc="$1" text="$2" needle="$3"
+  if [[ "$text" == *"$needle"* ]]; then ok "$desc"; else bad "$desc (actual: ${text:0:180})"; fi
+}
+
+check_eq() {
+  local desc="$1" actual="$2" expected="$3"
+  if [[ "$actual" == "$expected" ]]; then ok "$desc"; else bad "$desc (expected '$expected', got '$actual')"; fi
+}
+
+echo "== Health =="
+health="$(curl -s "$BASE/api/health")"
+check_contains "backend health endpoint" "$health" '"status":"UP"'
+
+project_id="$(curl -s "$BASE/api/projects" | jq -r --arg code "$PROJECT_CODE" '.[] | select(.code==$code) | .id' | head -1)"
+if [[ -z "$project_id" || "$project_id" == "null" ]]; then
+  echo "Project '$PROJECT_CODE' not found. Start the backend to seed it, or create it in the Web UI."
+  exit 1
+fi
+echo "  project $PROJECT_CODE id=$project_id"
+
+suffix="$RANDOM$RANDOM"
+
+echo "== HTTP mock =="
+rule_payload="$(jq -n \
+  --arg name "verify-http-$suffix" \
+  --arg path "/verify/http-$suffix" \
+  '{name:$name, path:$path, method:"GET", statusCode:200, contentType:"application/json",
+    responseBody:"{\"verify\":true}", delayMs:150, priority:0, enabled:true}')"
+rule_id="$(curl -s -X POST "$BASE/api/projects/$project_id/http-rules" \
+  -H 'Content-Type: application/json' -d "$rule_payload" | jq -r '.id')"
+cleanup_urls+=("$BASE/api/http-rules/$rule_id")
+
+start_ms="$(date +%s%3N)"
+response="$(curl -s -w $'\n%{http_code}' "$BASE/mock/$PROJECT_CODE/verify/http-$suffix")"
+elapsed_ms="$(( $(date +%s%3N) - start_ms ))"
+code="${response##*$'\n'}"
+body="${response%$'\n'*}"
+check_eq "HTTP mock status" "$code" "200"
+check_contains "HTTP mock body" "$body" '"verify":true'
+if [[ "$elapsed_ms" -ge 140 ]]; then
+  ok "HTTP mock delay applied (${elapsed_ms}ms)"
+else
+  bad "HTTP mock delay expected >=140ms, got ${elapsed_ms}ms"
+fi
+
+headers_dump="$(curl -s -D - -o /dev/null "$BASE/mock/$PROJECT_CODE/verify/http-$suffix")"
+check_contains "mock rule header returned" "$headers_dump" "X-Mock-Rule-Id"
+
+match_payload="$(jq -n \
+  --arg name "verify-match-$suffix" \
+  --arg path "/verify/match-$suffix" \
+  '{name:$name, path:$path, method:"GET", statusCode:200, contentType:"application/json",
+    responseBody:"{\"matched\":\"header-query\"}", matchQuery:{k:"v"}, matchHeaders:{"X-Verify":"yes"},
+    delayMs:0, priority:0, enabled:true}')"
+match_id="$(curl -s -X POST "$BASE/api/projects/$project_id/http-rules" \
+  -H 'Content-Type: application/json' -d "$match_payload" | jq -r '.id')"
+cleanup_urls+=("$BASE/api/http-rules/$match_id")
+
+match_response="$(curl -s -w $'\n%{http_code}' -H 'X-Verify: yes' \
+  "$BASE/mock/$PROJECT_CODE/verify/match-$suffix?k=v")"
+check_eq "HTTP header+query match status" "${match_response##*$'\n'}" "200"
+check_contains "HTTP header+query match body" "${match_response%$'\n'*}" 'header-query'
+
+miss_response="$(curl -s -w $'\n%{http_code}' "$BASE/mock/$PROJECT_CODE/verify/match-$suffix?k=v")"
+check_eq "HTTP header miss status" "${miss_response##*$'\n'}" "404"
+check_contains "HTTP header miss payload" "${miss_response%$'\n'*}" '"matched":false'
+
+unmatched="$(curl -s -w $'\n%{http_code}' "$BASE/mock/$PROJECT_CODE/verify/not-found-$suffix")"
+check_eq "unmatched request status" "${unmatched##*$'\n'}" "404"
+check_contains "unmatched request hint" "${unmatched%$'\n'*}" "No mock rule matched"
+
+echo "== Cache mock =="
+curl -s -X PUT "$BASE/api/projects/$project_id/cache" -H 'Content-Type: application/json' \
+  -d '{"key":"verify:cache","value":"v1","ttlSeconds":2}' >/dev/null
+found="$(curl -s "$BASE/api/projects/$project_id/cache/item?key=verify:cache" | jq -r '.found')"
+check_eq "cache hit before TTL" "$found" "true"
+sleep 3
+found="$(curl -s "$BASE/api/projects/$project_id/cache/item?key=verify:cache" | jq -r '.found')"
+check_eq "cache expired after TTL" "$found" "false"
+curl -s -X PUT "$BASE/api/projects/$project_id/cache" -H 'Content-Type: application/json' \
+  -d '{"key":"verify:cache","value":"v2","ttlSeconds":0}' >/dev/null
+deleted="$(curl -s -X DELETE "$BASE/api/projects/$project_id/cache/item?key=verify:cache" | jq -r '.deleted')"
+check_eq "cache delete" "$deleted" "true"
+found="$(curl -s "$BASE/api/projects/$project_id/cache/item?key=verify:cache" | jq -r '.found')"
+check_eq "cache miss after delete" "$found" "false"
+
+echo "== MQ mock =="
+topic_payload="$(jq -n --arg name "verify-topic-$suffix" '{name:$name, description:"verification topic"}')"
+topic_id="$(curl -s -X POST "$BASE/api/projects/$project_id/mq/topics" \
+  -H 'Content-Type: application/json' -d "$topic_payload" | jq -r '.id')"
+cleanup_urls+=("$BASE/api/mq/topics/$topic_id")
+
+rule_payload='{"name":"ping reply","matchType":"CONTAINS","matchValue":"ping","replyBody":"{\"pong\":true}","delayMs":0,"enabled":true}'
+curl -s -X POST "$BASE/api/mq/topics/$topic_id/rules" \
+  -H 'Content-Type: application/json' -d "$rule_payload" >/dev/null
+
+publish_result="$(curl -s -X POST "$BASE/api/mq/topics/$topic_id/publish" \
+  -H 'Content-Type: application/json' -d '{"content":"ping","headers":{"traceId":"t-1"}}')"
+check_eq "MQ auto reply" "$(echo "$publish_result" | jq -r '.replies[0].content')" '{"pong":true}'
+
+consumed="$(curl -s -X POST "$BASE/api/mq/topics/$topic_id/consume")"
+check_eq "MQ consume pending produced message" "$(echo "$consumed" | jq 'length')" "1"
+
+no_reply="$(curl -s -X POST "$BASE/api/mq/topics/$topic_id/publish" \
+  -H 'Content-Type: application/json' -d '{"content":"other"}')"
+check_eq "MQ no rule matched -> no reply" "$(echo "$no_reply" | jq '.replies | length')" "0"
+
+message_count="$(curl -s "$BASE/api/mq/topics/$topic_id/messages" | jq 'length')"
+if [[ "$message_count" -ge 3 ]]; then
+  ok "MQ message records persisted (${message_count})"
+else
+  bad "MQ message records expected >=3, got ${message_count}"
+fi
+
+echo "== Java method mock (agent) =="
+if MOCK_SERVER="$BASE" MOCK_PROJECT="$PROJECT_CODE" "$ROOT/scripts/demo-method.sh" > logs/verify-method.log 2>&1; then
+  demo_output="$(cat logs/verify-method.log)"
+  check_contains "agent demo RESULT PASS" "$demo_output" "RESULT: PASS"
+  check_contains "instance method mocked" "$demo_output" "getUser(\"1\") -> User{id='1', name='Mocked Alice', age=18}"
+  check_contains "static method mocked" "$demo_output" 'greeting("agent") -> "Hello from mock platform"'
+else
+  bad "agent demo exit code non-zero"
+  tail -30 logs/verify-method.log
+fi
+
+echo "== Call logs =="
+logs="$(curl -s "$BASE/api/projects/$project_id/logs?size=200")"
+for type in HTTP METHOD MQ CACHE; do
+  check_contains "call log type $type" "$logs" "\"type\":\"$type\""
+done
+
+echo
+echo "RESULT: PASS=$PASS FAIL=$FAIL"
+if [[ "$FAIL" -ne 0 ]]; then
+  exit 1
+fi

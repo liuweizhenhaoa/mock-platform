@@ -1,0 +1,215 @@
+package com.example.mockagent;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.lang.reflect.Method;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
+
+/**
+ * Holds the rules pulled from the platform and performs matching / JSON conversion.
+ */
+public final class RuleRegistry {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final HttpClient CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(2))
+            .build();
+    private static final Map<String, Pattern> PATTERN_CACHE = new ConcurrentHashMap<>();
+
+    private static volatile List<MethodRule> rules = List.of();
+    private static volatile AgentConfig config = AgentConfig.parse(null);
+
+    private RuleRegistry() {
+    }
+
+    public static void configure(AgentConfig agentConfig) {
+        config = agentConfig;
+    }
+
+    public static void setRules(List<MethodRule> newRules) {
+        rules = List.copyOf(newRules);
+    }
+
+    public static List<MethodRule> getRules() {
+        return rules;
+    }
+
+    public static Set<String> classNames() {
+        Set<String> names = new LinkedHashSet<>();
+        for (MethodRule rule : rules) {
+            if (rule.getClassName() != null) {
+                names.add(rule.getClassName());
+            }
+        }
+        return names;
+    }
+
+    public static Set<String> methodNames(String className) {
+        Set<String> names = new LinkedHashSet<>();
+        for (MethodRule rule : rules) {
+            if (className.equals(rule.getClassName()) && rule.getMethodName() != null) {
+                names.add(rule.getMethodName());
+            }
+        }
+        return names;
+    }
+
+    public static List<MethodRule> fetchRules(AgentConfig agentConfig) throws Exception {
+        String url = agentConfig.getServer() + "/api/agent/rules?projectCode="
+                + URLEncoder.encode(agentConfig.getProjectCode(), StandardCharsets.UTF_8);
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(3))
+                .GET()
+                .build();
+        HttpResponse<String> response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() != 200) {
+            throw new IllegalStateException("platform returned HTTP " + response.statusCode());
+        }
+        List<MethodRule> parsed = MAPPER.readValue(response.body(), new TypeReference<List<MethodRule>>() {
+        });
+        return parsed == null ? List.of() : parsed;
+    }
+
+    public static void loadWithRetry(AgentConfig agentConfig) {
+        configure(agentConfig);
+        int attempts = 10;
+        for (int i = 1; i <= attempts; i++) {
+            try {
+                List<MethodRule> fetched = fetchRules(agentConfig);
+                setRules(fetched);
+                MockAgent.log("loaded " + fetched.size() + " method rule(s) from " + agentConfig.getServer());
+                return;
+            } catch (Exception e) {
+                MockAgent.log("rule fetch attempt " + i + "/" + attempts + " failed: " + e.getMessage());
+                if (i < attempts) {
+                    sleep(1000);
+                }
+            }
+        }
+        MockAgent.log("could not load rules, agent will only pass through calls");
+    }
+
+    public static void startRefreshThread() {
+        int interval = config.getRefreshSeconds();
+        if (interval <= 0) {
+            return;
+        }
+        Thread thread = new Thread(() -> {
+            while (!Thread.currentThread().isInterrupted()) {
+                sleep(interval * 1000L);
+                try {
+                    setRules(fetchRules(config));
+                } catch (Exception e) {
+                    MockAgent.log("rule refresh failed: " + e.getMessage());
+                }
+            }
+        }, "mock-agent-refresh");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    public static MethodRule match(Method method, Object[] args) {
+        String className = method.getDeclaringClass().getName();
+        String methodName = method.getName();
+        String argsText = argsText(args);
+        for (MethodRule rule : rules) {
+            if (!className.equals(rule.getClassName()) || !methodName.equals(rule.getMethodName())) {
+                continue;
+            }
+            String matchType = rule.getArgMatchType() == null ? "NONE" : rule.getArgMatchType().toUpperCase();
+            String expected = rule.getArgMatchValue();
+            boolean matched = switch (matchType) {
+                case "NONE" -> true;
+                case "EQUALS" -> expected != null && argsText.equals(expected);
+                case "CONTAINS" -> expected != null && argsText.contains(expected);
+                case "REGEX" -> expected != null && pattern(expected).matcher(argsText).find();
+                default -> false;
+            };
+            if (matched) {
+                return rule;
+            }
+        }
+        return null;
+    }
+
+    public static String argsText(Object[] args) {
+        if (args == null || args.length == 0) {
+            return "";
+        }
+        if (args.length == 1) {
+            return String.valueOf(args[0]);
+        }
+        try {
+            return MAPPER.writeValueAsString(args);
+        } catch (Exception e) {
+            return Arrays.toString(args);
+        }
+    }
+
+    public static Object convert(String json, Class<?> returnType) throws Exception {
+        if (returnType == void.class || returnType == Void.class) {
+            return null;
+        }
+        if (returnType == String.class) {
+            JsonNode node = MAPPER.readTree(json);
+            return node.isTextual() ? node.asText() : json;
+        }
+        return MAPPER.readValue(json, returnType);
+    }
+
+    public static void reportHit(MethodRule rule, Method method, Object[] args, Object result) {
+        try {
+            Map<String, Object> payload = new HashMap<>();
+            payload.put("projectCode", config.getProjectCode());
+            payload.put("className", method.getDeclaringClass().getName());
+            payload.put("methodName", method.getName());
+            payload.put("args", argsText(args));
+            payload.put("ruleId", rule.getRuleId());
+            payload.put("returned", rule.getReturnJson());
+            HttpRequest request = HttpRequest.newBuilder(
+                            URI.create(config.getServer() + "/api/agent/hits"))
+                    .timeout(Duration.ofSeconds(2))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(payload)))
+                    .build();
+            CLIENT.send(request, HttpResponse.BodyHandlers.discarding());
+        } catch (Exception e) {
+            MockAgent.log("unable to report hit: " + e.getMessage());
+        }
+    }
+
+    private static Pattern pattern(String regex) {
+        return PATTERN_CACHE.computeIfAbsent(regex, value -> {
+            try {
+                return Pattern.compile(value);
+            } catch (PatternSyntaxException e) {
+                return Pattern.compile("\\A\\z");
+            }
+        });
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}

@@ -1,0 +1,53 @@
+package com.example.mockplatform.controller;
+
+import com.example.mockplatform.dto.CacheGetResponse;
+import com.example.mockplatform.dto.CacheSetRequest;
+import com.example.mockplatform.entity.CacheEntry;
+import com.example.mockplatform.service.CacheService;
+import jakarta.validation.Valid;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+import java.util.Map;
+
+@RestController
+@RequestMapping("/api/projects/{projectId}/cache")
+public class CacheController {
+
+    private final CacheService cacheService;
+
+    public CacheController(CacheService cacheService) {
+        this.cacheService = cacheService;
+    }
+
+    @GetMapping
+    public List<CacheEntry> list(@PathVariable Long projectId) {
+        return cacheService.list(projectId);
+    }
+
+    @GetMapping("/item")
+    public CacheGetResponse get(@PathVariable Long projectId, @RequestParam String key) {
+        if (key.isBlank()) {
+            throw new IllegalArgumentException("key must not be blank");
+        }
+        return cacheService.get(projectId, key);
+    }
+
+    @PutMapping
+    public CacheEntry set(@PathVariable Long projectId, @Valid @RequestBody CacheSetRequest request) {
+        return cacheService.set(projectId, request);
+    }
+
+    @DeleteMapping("/item")
+    public Map<String, Object> delete(@PathVariable Long projectId, @RequestParam String key) {
+        if (key.isBlank()) {
+            throw new IllegalArgumentException("key must not be blank");
+        }
+        return Map.of("deleted", cacheService.delete(projectId, key));
+    }
+
+    @DeleteMapping
+    public Map<String, Object> flush(@PathVariable Long projectId) {
+        return Map.of("deleted", cacheService.flush(projectId));
+    }
+}

@@ -1,0 +1,14 @@
+target/
+node_modules/
+dist/
+
+data/
+logs/
+
+*.pid
+*.log
+
+.idea/
+*.iml
+.vscode/
+.DS_Store

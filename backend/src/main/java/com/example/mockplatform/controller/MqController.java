@@ -1,0 +1,81 @@
+package com.example.mockplatform.controller;
+
+import com.example.mockplatform.dto.MqRuleRequest;
+import com.example.mockplatform.dto.MqTopicRequest;
+import com.example.mockplatform.dto.PublishRequest;
+import com.example.mockplatform.dto.PublishResponse;
+import com.example.mockplatform.entity.MqMessage;
+import com.example.mockplatform.entity.MqRule;
+import com.example.mockplatform.entity.MqTopic;
+import com.example.mockplatform.service.MqService;
+import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+
+@RestController
+@RequestMapping("/api")
+public class MqController {
+
+    private final MqService mqService;
+
+    public MqController(MqService mqService) {
+        this.mqService = mqService;
+    }
+
+    @GetMapping("/projects/{projectId}/mq/topics")
+    public List<MqTopic> topics(@PathVariable Long projectId) {
+        return mqService.listTopics(projectId);
+    }
+
+    @PostMapping("/projects/{projectId}/mq/topics")
+    @ResponseStatus(HttpStatus.CREATED)
+    public MqTopic createTopic(@PathVariable Long projectId, @Valid @RequestBody MqTopicRequest request) {
+        return mqService.createTopic(projectId, request);
+    }
+
+    @DeleteMapping("/mq/topics/{topicId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteTopic(@PathVariable Long topicId) {
+        mqService.deleteTopic(topicId);
+    }
+
+    @GetMapping("/mq/topics/{topicId}/rules")
+    public List<MqRule> rules(@PathVariable Long topicId) {
+        return mqService.listRules(topicId);
+    }
+
+    @PostMapping("/mq/topics/{topicId}/rules")
+    @ResponseStatus(HttpStatus.CREATED)
+    public MqRule createRule(@PathVariable Long topicId, @Valid @RequestBody MqRuleRequest request) {
+        return mqService.createRule(topicId, request);
+    }
+
+    @PutMapping("/mq/rules/{ruleId}")
+    public MqRule updateRule(@PathVariable Long ruleId, @Valid @RequestBody MqRuleRequest request) {
+        return mqService.updateRule(ruleId, request);
+    }
+
+    @DeleteMapping("/mq/rules/{ruleId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteRule(@PathVariable Long ruleId) {
+        mqService.deleteRule(ruleId);
+    }
+
+    @PostMapping("/mq/topics/{topicId}/publish")
+    public PublishResponse publish(@PathVariable Long topicId, @Valid @RequestBody PublishRequest request) {
+        return mqService.publish(topicId, request);
+    }
+
+    @PostMapping("/mq/topics/{topicId}/consume")
+    public List<MqMessage> consume(@PathVariable Long topicId) {
+        return mqService.consume(topicId);
+    }
+
+    @GetMapping("/mq/topics/{topicId}/messages")
+    public List<MqMessage> messages(@PathVariable Long topicId,
+                                    @RequestParam(defaultValue = "100") int limit) {
+        return mqService.messages(topicId, limit);
+    }
+}
