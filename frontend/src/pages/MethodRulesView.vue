@@ -10,6 +10,7 @@ import {
   updateMethodRule
 } from '../api/methodRules'
 import { restoreRecycleItem } from '../api/collaboration'
+import { createRuleTemplate, deleteRuleTemplate, listRuleTemplates } from '../api/templates'
 import { listAgents, listEnvironments } from '../api/projects'
 import { getLog } from '../api/logs'
 import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry } from '../utils/expiry'
@@ -34,6 +35,10 @@ const conflictVisible = ref(false)
 const pendingSave = ref(null)
 const historyVisible = ref(false)
 const historyRule = ref(null)
+const templates = ref([])
+const templateId = ref(null)
+const templateSaving = ref(false)
+const templateManagerVisible = ref(false)
 let liveTimer = null
 let handledFromLogId = null
 
@@ -76,6 +81,7 @@ const environmentAgents = computed(() =>
 const onlineAgents = computed(() => environmentAgents.value.filter((agent) => agent.online))
 const hasAgents = computed(() => environmentAgents.value.length > 0)
 const editingRule = computed(() => rules.value.find((rule) => rule.id === editingId.value) || null)
+const methodTemplates = computed(() => templates.value.filter((item) => item.resourceType === 'METHOD'))
 const editingValidation = computed(() =>
   editingRule.value ? validationDescriptor(editingRule.value) : null
 )
@@ -213,11 +219,13 @@ watch(
     rules.value = []
     agents.value = []
     environments.value = []
+    templates.value = []
+    templateId.value = null
     clearLiveTimer()
     if (!id) return
     const envResponse = await listEnvironments(id)
     environments.value = envResponse.data || []
-    await Promise.all([loadRules(), loadAgents()])
+    await Promise.all([loadRules(), loadAgents(), loadTemplates()])
     openDeepLink()
     if (store.currentId === id) {
       liveTimer = setInterval(() => refreshLive(id), 5000)
@@ -346,6 +354,98 @@ async function loadRules() {
   }
 }
 
+async function loadTemplates() {
+  if (!store.currentId) return
+  try {
+    const { data } = await listRuleTemplates(store.currentId)
+    templates.value = data || []
+  } catch (error) {
+    templates.value = []
+  }
+}
+
+function applyTemplate(id) {
+  if (!id) return
+  const template = methodTemplates.value.find((item) => item.id === id)
+  if (!template) return
+  let payload
+  try {
+    payload = JSON.parse(template.payload)
+  } catch (error) {
+    ElMessage.error('模板内容解析失败')
+    return
+  }
+  Object.assign(form, {
+    className: payload.className || form.className,
+    methodName: payload.methodName || form.methodName,
+    argMatchType: payload.argMatchType || 'NONE',
+    argMatchValue: payload.argMatchValue || '',
+    returnJson: payload.returnJson || '{\n  "ok": true\n}',
+    priority: payload.priority ?? 0,
+    enabled: true,
+    environmentId: form.environmentId
+  })
+  expiryMode.value = '24h'
+  ElMessage.success(`已应用模板「${template.name}」`)
+}
+
+async function saveAsTemplate() {
+  if (!form.className || !form.methodName) {
+    ElMessage.warning('请先填写类名和方法名')
+    return
+  }
+  try {
+    JSON.parse(form.returnJson)
+  } catch (error) {
+    ElMessage.error('返回 JSON 不合法；返回字符串时需写成 "Hello"（带双引号）')
+    return
+  }
+  const { value } = await ElMessageBox.prompt(
+    '保存当前方法规则为项目模板，环境与有效期不会写入模板。',
+    '存为模板',
+    {
+      inputValue: form.methodName || '常用方法规则',
+      inputPattern: /\S+/,
+      inputErrorMessage: '请填写模板名称',
+      confirmButtonText: '保存模板'
+    }
+  )
+  templateSaving.value = true
+  try {
+    const { data } = await createRuleTemplate(store.currentId, {
+      name: value.trim(),
+      resourceType: 'METHOD',
+      payload: JSON.stringify({
+        className: form.className,
+        methodName: form.methodName,
+        argMatchType: form.argMatchType,
+        argMatchValue: form.argMatchType === 'NONE' ? null : form.argMatchValue,
+        returnJson: form.returnJson,
+        priority: form.priority
+      })
+    })
+    await loadTemplates()
+    templateId.value = data?.id ?? null
+    ElMessage.success('模板已保存，可在新建方法规则时复用')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '保存模板失败')
+  } finally {
+    templateSaving.value = false
+  }
+}
+
+async function removeTemplate(template) {
+  await ElMessageBox.confirm(`删除模板「${template.name}」？规则不会受影响。`, '删除模板', { type: 'warning' })
+  try {
+    await deleteRuleTemplate(store.currentId, template.id)
+    await loadTemplates()
+    if (templateId.value === template.id) templateId.value = null
+    ElMessage.success('模板已删除')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '删除模板失败')
+  }
+}
+
 function envName(id) {
   return environments.value.find((environment) => environment.id === id)?.name || '-'
 }
@@ -367,6 +467,7 @@ function openCreate() {
     environmentId: store.currentEnvironmentId ?? environments.value[0]?.id ?? null
   })
   expiryMode.value = '24h'
+  templateId.value = null
   dialogVisible.value = true
 }
 
@@ -383,6 +484,7 @@ function openEdit(rule) {
     environmentId: rule.environmentId
   })
   expiryMode.value = 'keep'
+  templateId.value = null
   dialogVisible.value = true
 }
 
@@ -807,6 +909,30 @@ async function batchDelete() {
         title="新建后等待 Agent 校验；环境未接入 Agent 时显示“未接入 Agent”，不会一直停在“待验证”。保存只做格式校验，在线 Agent 刷新规则后回填校验结果。"
         style="margin-bottom: 14px"
       />
+      <div class="toolbar" style="margin-bottom: 12px">
+        <el-select
+          v-model="templateId"
+          clearable
+          placeholder="从模板填充"
+          style="width: 220px"
+          :disabled="editingRule?.source === 'ANNOTATION'"
+          @change="applyTemplate"
+        >
+          <el-option v-for="template in methodTemplates" :key="template.id" :label="template.name" :value="template.id" />
+        </el-select>
+        <el-button
+          size="small"
+          :loading="templateSaving"
+          :disabled="editingRule?.source === 'ANNOTATION'"
+          @click="saveAsTemplate"
+        >
+          存为模板
+        </el-button>
+        <el-button size="small" @click="templateManagerVisible = true">
+          管理模板（{{ methodTemplates.length }}）
+        </el-button>
+        <span class="muted">模板为项目共享，不包含环境与有效期</span>
+      </div>
       <el-form label-width="110px">
         <el-form-item label="环境" required>
           <el-select v-model="form.environmentId" placeholder="选择环境" style="width: 100%"
@@ -903,6 +1029,31 @@ async function batchDelete() {
           <el-button type="primary" @click="save(false)">保存</el-button>
         </template>
       </template>
+    </el-dialog>
+
+    <el-dialog v-model="templateManagerVisible" title="方法规则模板" width="640px">
+      <el-alert
+        type="info"
+        :closable="false"
+        title="模板保存类名、方法名、参数匹配、返回 JSON 与优先级；应用后仍需选择环境并保存，有效期按新建默认 24 小时。"
+        style="margin-bottom: 12px"
+      />
+      <el-table :data="methodTemplates" border size="small" max-height="360">
+        <el-table-column prop="name" label="模板名称" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="createdBy" label="创建人" width="110">
+          <template #default="{ row }">{{ actorLabel(row.createdBy) }}</template>
+        </el-table-column>
+        <el-table-column label="创建时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="120">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="templateId = row.id; applyTemplate(row.id)">应用</el-button>
+            <el-button link type="danger" size="small" @click="removeTemplate(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-if="!methodTemplates.length" description="还没有模板，可在新建方法规则时点“存为模板”" :image-size="60" />
     </el-dialog>
 
     <el-dialog v-model="conflictVisible" title="与已有规则冲突" width="640px">

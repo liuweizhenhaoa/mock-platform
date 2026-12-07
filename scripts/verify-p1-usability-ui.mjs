@@ -325,6 +325,57 @@ if (!String(result.methodPrefill['匹配值'] || '').includes('"abc"')) {
 }
 await shot('04-method-prefilled')
 
+console.error('step: save and reuse a METHOD template')
+const methodTemplateName = `MTpl ${runTag}`
+if (!(await evaluate(`(() => {
+  const dialog = [...document.querySelectorAll('.el-dialog')].find((d) => d.offsetParent)
+  const button = dialog && [...dialog.querySelectorAll('button')].find((b) => b.innerText.trim() === '存为模板')
+  if (!button) return false
+  button.click()
+  return true
+})()`))) throw new Error('method save-as-template button missing')
+await waitFor(`Boolean([...document.querySelectorAll('.el-message-box')].find((d) => d.offsetParent))`, 10000, 'method template prompt')
+await evaluate(`(() => {
+  const box = [...document.querySelectorAll('.el-message-box')].find((d) => d.offsetParent)
+  const input = box.querySelector('input')
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+  setter.call(input, ${JSON.stringify(methodTemplateName)})
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  const button = [...box.querySelectorAll('button')].find((b) => b.innerText.trim() === '保存模板')
+  if (button) button.click()
+  return true
+})()`)
+await waitFor(`document.body.innerText.includes('模板已保存')`, 15000, 'method template saved notice')
+const methodTemplates = await api(`/api/projects/${projectId}/rule-templates`)
+const savedMethodTemplate = (methodTemplates.data || [])
+  .find((item) => item.name === methodTemplateName && item.resourceType === 'METHOD')
+if (!savedMethodTemplate) {
+  throw new Error(`method template missing in API: ${JSON.stringify(methodTemplates.data)}`)
+}
+await setInput('.el-dialog', '方法名', 'changed')
+await evaluate(`(() => {
+  const dialog = [...document.querySelectorAll('.el-dialog')].find((d) => d.offsetParent)
+  const button = dialog && [...dialog.querySelectorAll('button')].find((b) => b.innerText.includes('管理模板'))
+  if (button) button.click()
+  return true
+})()`)
+await waitFor(`[...document.querySelectorAll('.el-dialog')].some((d) => d.offsetParent && (d.querySelector('.el-dialog__title')?.innerText || '').includes('方法规则模板'))`, 10000, 'method template manager')
+if (!(await evaluate(`(() => {
+  const dialog = [...document.querySelectorAll('.el-dialog')].find((d) => d.offsetParent && (d.querySelector('.el-dialog__title')?.innerText || '').includes('方法规则模板'))
+  const row = dialog && [...dialog.querySelectorAll('tbody tr')].find((tr) => tr.innerText.includes(${JSON.stringify(methodTemplateName)}))
+  const button = row && [...row.querySelectorAll('button')].find((b) => b.innerText.trim() === '应用')
+  if (!button) return false
+  button.click()
+  return true
+})()`))) throw new Error('method template apply button missing')
+await new Promise((resolve) => setTimeout(resolve, 500))
+const methodApplied = await containerInputValues('.el-dialog', ['方法名'])
+if (methodApplied['方法名'] !== 'load') {
+  throw new Error(`method template not applied: ${JSON.stringify(methodApplied)}`)
+}
+result.methodTemplate = { name: methodTemplateName, appliedMethodName: methodApplied['方法名'] }
+await shot('05-method-template-applied')
+
 console.log(JSON.stringify(result, null, 2))
 console.log('P1 usability UI smoke passed')
 ws.close()
