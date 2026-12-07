@@ -7,14 +7,16 @@ public final class AgentConfig {
     private final int refreshSeconds;
     private final int heartbeatSeconds;
     private final String token;
+    private final String environment;
 
     private AgentConfig(String server, String projectCode, int refreshSeconds,
-                        int heartbeatSeconds, String token) {
+                        int heartbeatSeconds, String token, String environment) {
         this.server = server;
         this.projectCode = projectCode;
         this.refreshSeconds = refreshSeconds;
         this.heartbeatSeconds = heartbeatSeconds;
         this.token = token;
+        this.environment = environment;
     }
 
     public static AgentConfig parse(String args) {
@@ -23,6 +25,7 @@ public final class AgentConfig {
         int refreshSeconds = 3;
         int heartbeatSeconds = 10;
         String token = "";
+        String environment = "";
         if (args != null && !args.isBlank()) {
             for (String part : args.split("[,;]")) {
                 String[] pair = part.split("=", 2);
@@ -35,13 +38,14 @@ public final class AgentConfig {
                     case "server" -> server = stripTrailingSlash(value);
                     case "projectCode", "project" -> projectCode = value;
                     case "token", "agentToken" -> token = value;
+                    case "environment", "env" -> environment = value;
                     case "refreshSeconds" -> refreshSeconds = Math.max(0, parseInt(value, 3));
                     case "heartbeatSeconds" -> heartbeatSeconds = clampHeartbeat(parseInt(value, 10));
                     default -> MockAgent.log("unknown agent option: " + key);
                 }
             }
         }
-        return new AgentConfig(server, projectCode, refreshSeconds, heartbeatSeconds, token);
+        return new AgentConfig(server, projectCode, refreshSeconds, heartbeatSeconds, token, environment);
     }
 
     private static String stripTrailingSlash(String value) {
@@ -80,10 +84,16 @@ public final class AgentConfig {
         return token;
     }
 
+    /** Environment code; blank means the project default is used. */
+    public String getEnvironment() {
+        return environment;
+    }
+
     @Override
     public String toString() {
         return "server=" + server + ", projectCode=" + projectCode + ", refreshSeconds=" + refreshSeconds
                 + ", heartbeatSeconds=" + heartbeatSeconds
+                + ", environment=" + (environment == null || environment.isBlank() ? "<default>" : environment)
                 + ", token=" + (token == null || token.isBlank() ? "<unset>" : "<set>");
     }
 }

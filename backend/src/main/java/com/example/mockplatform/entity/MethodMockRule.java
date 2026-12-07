@@ -23,6 +23,14 @@ public class MethodMockRule extends Auditable {
     @Column(name = "project_id", nullable = false)
     private Long projectId;
 
+    /**
+     * Rules are strictly environment-scoped. Nullable only at the DB level so Hibernate can add
+     * the column to a legacy non-empty table; SchemaMigrations backfills every row to the default
+     * environment and then enforces NOT NULL.
+     */
+    @Column(name = "environment_id")
+    private Long environmentId;
+
     @Column(nullable = false, length = 512)
     private String className;
 

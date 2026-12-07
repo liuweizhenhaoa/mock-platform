@@ -33,6 +33,10 @@ public class AgentStatus {
     @Column(name = "agent_id", nullable = false, length = 64)
     private String agentId;
 
+    /** Environment code reported by the agent; blank selects the project default. */
+    @Column(length = 64)
+    private String environment;
+
     @Column(nullable = false)
     private Instant lastHeartbeatAt;
 

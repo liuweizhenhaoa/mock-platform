@@ -4,6 +4,10 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
+/**
+ * Create payload. {@code code} is immutable afterwards; use {@link EnvironmentUpdateRequest}
+ * to change the display name or description.
+ */
 public record EnvironmentRequest(
         @NotBlank
         @Size(max = 64)
@@ -11,6 +15,8 @@ public record EnvironmentRequest(
         String code,
         @NotBlank
         @Size(max = 128)
-        String name
+        String name,
+        @Size(max = 512)
+        String description
 ) {
 }

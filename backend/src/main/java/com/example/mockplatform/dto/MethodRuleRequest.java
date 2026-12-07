@@ -11,6 +11,7 @@ public record MethodRuleRequest(
         @Size(max = 1024) String argMatchValue,
         @NotBlank String returnJson,
         Integer priority,
-        Boolean enabled
+        Boolean enabled,
+        Long environmentId
 ) {
 }

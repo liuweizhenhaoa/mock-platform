@@ -2,12 +2,15 @@ package com.example.mockplatform.service;
 
 import com.example.mockplatform.common.NotFoundException;
 import com.example.mockplatform.dto.EnvironmentRequest;
+import com.example.mockplatform.dto.EnvironmentUpdateRequest;
 import com.example.mockplatform.dto.ProjectRequest;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.repository.*;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.security.SecureRandom;
 import java.util.HexFormat;
@@ -84,7 +87,11 @@ public class ProjectService {
         project.setOwner(owner);
         project.setAgentToken(newAgentToken());
         project.setMockToken(newMockToken());
-        return projectRepository.save(project);
+        Project saved = projectRepository.save(project);
+        // Every project always has exactly one default environment. It is the resolution target
+        // when a request omits X-Mock-Env and it cannot be deleted.
+        createDefaultEnvironment(saved.getId());
+        return saved;
     }
 
     public static String newAgentToken() {
@@ -156,23 +163,149 @@ public class ProjectService {
         return environmentRepository.findByProjectIdOrderByIdAsc(projectId);
     }
 
+    /**
+     * Returns the project's default environment, creating it for legacy projects that predate
+     * environment defaults.
+     */
+    @Transactional
+    public Environment ensureDefaultEnvironment(Long projectId) {
+        List<Environment> environments = environmentRepository.findByProjectIdOrderByIdAsc(projectId);
+        for (Environment environment : environments) {
+            if (environment.isDefault()) {
+                return environment;
+            }
+        }
+        if (environments.isEmpty()) {
+            return createDefaultEnvironment(projectId);
+        }
+        // Legacy project: the oldest environment becomes the default.
+        Environment environment = environments.get(0);
+        environment.setDefault(true);
+        if (environment.getUpdatedAt() == null) {
+            environment.setUpdatedAt(java.time.Instant.now());
+        }
+        return environmentRepository.save(environment);
+    }
+
+    @Transactional(readOnly = true)
+    public Environment getDefaultEnvironment(Long projectId) {
+        return environmentRepository.findByProjectIdAndIsDefaultTrue(projectId).stream()
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException(
+                        "Project " + projectId + " has no default environment"));
+    }
+
+    /**
+     * Resolves the environment a request targets. A blank/missing code selects the project
+     * default; an explicit but unknown code fails instead of silently falling back.
+     */
+    @Transactional
+    public Environment resolveEnvironment(Long projectId, String requestedCode) {
+        String code = requestedCode == null ? null : requestedCode.trim();
+        if (code == null || code.isEmpty()) {
+            return ensureDefaultEnvironment(projectId);
+        }
+        return environmentRepository.findByProjectIdAndCode(projectId, code)
+                .orElseThrow(() -> new NotFoundException(
+                        "Environment code '" + code + "' not found in project " + projectId));
+    }
+
+    /**
+     * Rule writes may only reference an environment of the same project.
+     */
+    @Transactional(readOnly = true)
+    public Environment requireProjectEnvironment(Long projectId, Long environmentId) {
+        if (environmentId == null) {
+            throw new IllegalArgumentException("environmentId is required");
+        }
+        Environment environment = getEnvironment(environmentId);
+        if (!projectId.equals(environment.getProjectId())) {
+            throw new IllegalArgumentException(
+                    "Environment " + environmentId + " does not belong to project " + projectId);
+        }
+        return environment;
+    }
+
+    @Transactional(readOnly = true)
+    public java.util.Optional<Environment> findEnvironment(Long projectId, String code) {
+        return environmentRepository.findByProjectIdAndCode(projectId, code);
+    }
+
     @Transactional
     public Environment createEnvironment(Long projectId, EnvironmentRequest request) {
         get(projectId);
-        if (environmentRepository.existsByProjectIdAndCode(projectId, request.code())) {
-            throw new IllegalArgumentException("Environment code '" + request.code() + "' already exists in project");
+        String code = request.code().trim();
+        if (environmentRepository.existsByProjectIdAndCode(projectId, code)) {
+            throw new IllegalArgumentException("Environment code '" + code + "' already exists in project");
         }
         Environment environment = new Environment();
         environment.setProjectId(projectId);
-        environment.setCode(request.code());
-        environment.setName(request.name());
+        environment.setCode(code);
+        environment.setName(request.name().trim());
+        environment.setDescription(request.description());
+        environment.setDefault(false);
+        return environmentRepository.save(environment);
+    }
+
+    /**
+     * Updates mutable fields only. The code is intentionally immutable because it is the value
+     * clients send in X-Mock-Env and logs/rules may reference it.
+     */
+    @Transactional
+    public Environment updateEnvironment(Long environmentId, EnvironmentUpdateRequest request) {
+        Environment environment = getEnvironment(environmentId);
+        environment.setName(request.name().trim());
+        environment.setDescription(request.description());
+        return environmentRepository.save(environment);
+    }
+
+    @Transactional
+    public Environment setDefaultEnvironment(Long environmentId) {
+        Environment environment = getEnvironment(environmentId);
+        if (environment.isDefault()) {
+            return environment;
+        }
+        List<Environment> environments = environmentRepository.findByProjectIdOrderByIdAsc(environment.getProjectId());
+        for (Environment item : environments) {
+            if (item.isDefault()) {
+                item.setDefault(false);
+                environmentRepository.save(item);
+            }
+        }
+        environment.setDefault(true);
         return environmentRepository.save(environment);
     }
 
     @Transactional
     public void deleteEnvironment(Long environmentId) {
-        Environment environment = environmentRepository.findById(environmentId)
-                .orElseThrow(() -> new NotFoundException("Environment " + environmentId + " not found"));
+        Environment environment = getEnvironment(environmentId);
+        if (environment.isDefault()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Default environment '" + environment.getCode() + "' cannot be deleted");
+        }
+        long httpRules = httpMockRuleRepository.countByEnvironmentId(environmentId);
+        long methodRules = methodMockRuleRepository.countByEnvironmentId(environmentId);
+        if (httpRules > 0 || methodRules > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Environment '" + environment.getCode() + "' is referenced by "
+                            + httpRules + " HTTP rule(s) and " + methodRules + " method rule(s); "
+                            + "move or delete them first");
+        }
         environmentRepository.delete(environment);
+    }
+
+    private Environment getEnvironment(Long environmentId) {
+        return environmentRepository.findById(environmentId)
+                .orElseThrow(() -> new NotFoundException("Environment " + environmentId + " not found"));
+    }
+
+    private Environment createDefaultEnvironment(Long projectId) {
+        Environment environment = new Environment();
+        environment.setProjectId(projectId);
+        environment.setCode("default");
+        environment.setName("默认环境");
+        environment.setDescription("未指定 X-Mock-Env 时使用；不可删除");
+        environment.setDefault(true);
+        return environmentRepository.save(environment);
     }
 }

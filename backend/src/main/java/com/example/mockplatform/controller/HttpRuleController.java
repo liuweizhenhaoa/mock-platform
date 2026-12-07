@@ -23,9 +23,10 @@ public class HttpRuleController {
     }
 
     @GetMapping("/projects/{projectId}/http-rules")
-    public List<HttpMockRule> list(@PathVariable Long projectId) {
+    public List<HttpMockRule> list(@PathVariable Long projectId,
+                                   @RequestParam(required = false) String environment) {
         projectGuard.requireProject(projectId);
-        return ruleService.list(projectId);
+        return ruleService.list(projectId, environment);
     }
 
     @PostMapping("/projects/{projectId}/http-rules")

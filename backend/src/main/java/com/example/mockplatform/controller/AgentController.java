@@ -10,6 +10,7 @@ import com.example.mockplatform.service.AgentStatusService;
 import com.example.mockplatform.service.LogSanitizer;
 import com.example.mockplatform.service.LogService;
 import com.example.mockplatform.service.MethodRuleService;
+import com.example.mockplatform.service.ProjectService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
@@ -25,26 +26,30 @@ public class AgentController {
     private final LogService logService;
     private final AgentTokenAuth agentTokenAuth;
     private final AgentStatusService agentStatusService;
+    private final ProjectService projectService;
 
     public AgentController(MethodRuleService methodRuleService,
                            ProjectRepository projectRepository,
                            LogService logService,
                            AgentTokenAuth agentTokenAuth,
-                           AgentStatusService agentStatusService) {
+                           AgentStatusService agentStatusService,
+                           ProjectService projectService) {
         this.methodRuleService = methodRuleService;
         this.projectRepository = projectRepository;
         this.logService = logService;
         this.agentTokenAuth = agentTokenAuth;
         this.agentStatusService = agentStatusService;
+        this.projectService = projectService;
     }
 
     @GetMapping("/rules")
     public List<AgentRule> rules(@RequestParam String projectCode,
+                                 @RequestParam(required = false) String environment,
                                  @RequestHeader(value = "X-Agent-Token", required = false) String headerToken,
                                  @RequestParam(value = "token", required = false) String paramToken) {
         Project project = agentTokenAuth.requireProject(projectCode);
         agentTokenAuth.verify(project, token(headerToken, paramToken));
-        return methodRuleService.rulesForAgent(projectCode);
+        return methodRuleService.rulesForAgent(projectCode, environment);
     }
 
     @PostMapping("/heartbeat")
@@ -74,8 +79,9 @@ public class AgentController {
                 ? request.returned()
                 : "miss: " + (request.missReason() == null ? "UNKNOWN" : request.missReason());
         long durationMs = request.durationMs() == null ? 0 : Math.max(0, request.durationMs());
+        String environment = projectService.resolveEnvironment(project.getId(), request.environment()).getCode();
 
-        logService.record(project.getId(), "METHOD",
+        logService.record(project.getId(), environment, "METHOD",
                 request.className() + "#" + request.methodName(),
                 matched,
                 request.ruleId(), request.ruleName(), request.missReason(),

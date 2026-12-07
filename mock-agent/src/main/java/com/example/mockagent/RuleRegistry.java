@@ -76,6 +76,10 @@ public final class RuleRegistry {
     public static List<MethodRule> fetchRules(AgentConfig agentConfig) throws Exception {
         String url = agentConfig.getServer() + "/api/agent/rules?projectCode="
                 + URLEncoder.encode(agentConfig.getProjectCode(), StandardCharsets.UTF_8);
+        if (agentConfig.getEnvironment() != null && !agentConfig.getEnvironment().isBlank()) {
+            url += "&environment="
+                    + URLEncoder.encode(agentConfig.getEnvironment().trim(), StandardCharsets.UTF_8);
+        }
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(3))
                 .GET();
@@ -249,6 +253,7 @@ public final class RuleRegistry {
     private static Map<String, Object> basePayload(Method method, Object[] args) {
         Map<String, Object> payload = new HashMap<>();
         payload.put("projectCode", config.getProjectCode());
+        payload.put("environment", config.getEnvironment());
         payload.put("className", method.getDeclaringClass().getName());
         payload.put("methodName", method.getName());
         payload.put("args", argsText(args));

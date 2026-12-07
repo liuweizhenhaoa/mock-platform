@@ -1,5 +1,6 @@
 package com.example.mockplatform.service;
 
+import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.repository.HttpMockRuleRepository;
@@ -44,17 +45,20 @@ public class HttpMockService {
     private final LogService logService;
     private final JsonSupport jsonSupport;
     private final MockTokenAuth mockTokenAuth;
+    private final ProjectService projectService;
 
     public HttpMockService(ProjectRepository projectRepository,
                            HttpMockRuleRepository ruleRepository,
                            LogService logService,
                            JsonSupport jsonSupport,
-                           MockTokenAuth mockTokenAuth) {
+                           MockTokenAuth mockTokenAuth,
+                           ProjectService projectService) {
         this.projectRepository = projectRepository;
         this.ruleRepository = ruleRepository;
         this.logService = logService;
         this.jsonSupport = jsonSupport;
         this.mockTokenAuth = mockTokenAuth;
+        this.projectService = projectService;
     }
 
     public ResponseEntity<byte[]> handle(String projectCode, HttpServletRequest request) {
@@ -95,14 +99,40 @@ public class HttpMockService {
                     "message", "Invalid or missing X-Mock-Token"));
         }
 
-        List<HttpMockRule> rules =
-                ruleRepository.findByProjectIdAndEnabledTrueOrderByPriorityDescIdAsc(project.getId());
+        // X-Mock-Env only accepts the immutable environment code. A present but unknown code is
+        // a hard 404 and must never silently fall back to the default environment.
+        String requestedEnvironment = trimToNull(request.getHeader("X-Mock-Env"));
+        Environment environment;
+        if (requestedEnvironment == null) {
+            environment = projectService.ensureDefaultEnvironment(project.getId());
+        } else {
+            environment = projectService.findEnvironment(project.getId(), requestedEnvironment).orElse(null);
+            if (environment == null) {
+                logService.record(project.getId(), requestedEnvironment, "HTTP", target, false, null, null,
+                        "ENV_NOT_FOUND", requestSummary(method, path, queryString), headers, body,
+                        "404 environment code '" + requestedEnvironment + "' not found",
+                        elapsedMsCeil(startedAt));
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("matched", false);
+                payload.put("missReason", "ENV_NOT_FOUND");
+                payload.put("environment", requestedEnvironment);
+                payload.put("message", "Environment '" + requestedEnvironment + "' not found in project");
+                payload.put("project", projectCode);
+                return error(HttpStatus.NOT_FOUND, payload);
+            }
+        }
+        String environmentCode = environment.getCode();
+
+        List<HttpMockRule> rules = ruleRepository
+                .findByProjectIdAndEnabledTrueAndEnvironmentIdOrderByPriorityDescIdAsc(
+                        project.getId(), environment.getId());
         rules = orderBySpecificity(rules);
 
         String missReason = "NO_RULE";
         for (HttpMockRule rule : rules) {
             if (matches(rule, request, path, requestBody)) {
-                return respond(project, rule, request, method, path, queryString, headers, body, startedAt);
+                return respond(project, environmentCode, rule, request, method, path, queryString,
+                        headers, body, startedAt);
             }
             String reason = missReasonFor(rule, request, path, requestBody);
             if ("NO_RULE".equals(missReason) && reason != null) {
@@ -110,12 +140,14 @@ public class HttpMockService {
             }
         }
 
-        logService.record(project.getId(), "HTTP", target, false, null, null, missReason,
+        logService.record(project.getId(), environmentCode, "HTTP", target, false, null, null, missReason,
                 requestSummary(method, path, queryString), headers, body,
                 "404 No mock rule matched", elapsedMsCeil(startedAt));
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("matched", false);
+        payload.put("missReason", missReason);
+        payload.put("environment", environmentCode);
         payload.put("message", "No mock rule matched this request");
         payload.put("project", projectCode);
         payload.put("method", method);
@@ -123,7 +155,8 @@ public class HttpMockService {
         return error(HttpStatus.NOT_FOUND, payload);
     }
 
-    private ResponseEntity<byte[]> respond(Project project, HttpMockRule rule, HttpServletRequest request,
+    private ResponseEntity<byte[]> respond(Project project, String environmentCode, HttpMockRule rule,
+                                           HttpServletRequest request,
                                            String method, String path, String queryString,
                                            String headers, String body, long startedAt) {
         try {
@@ -132,7 +165,7 @@ public class HttpMockService {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            logService.record(project.getId(), "HTTP", method + " " + path, false,
+            logService.record(project.getId(), environmentCode, "HTTP", method + " " + path, false,
                     rule.getId(), rule.getName(), "DELAY_INTERRUPTED",
                     requestSummary(method, path, queryString), headers, body,
                     "500 mock delay interrupted", elapsedMsCeil(startedAt));
@@ -152,7 +185,7 @@ public class HttpMockService {
         responseHeaders.set("X-Mock-Rule-Id", String.valueOf(rule.getId()));
         responseHeaders.set("X-Mock-Delay-Ms", String.valueOf(rule.getDelayMs()));
 
-        logService.record(project.getId(), "HTTP", method + " " + path, true,
+        logService.record(project.getId(), environmentCode, "HTTP", method + " " + path, true,
                 rule.getId(), rule.getName(), null,
                 requestSummary(method, path, queryString), headers, body,
                 rule.getStatusCode() + " " + snippet(responseBody), elapsedMsCeil(startedAt));
@@ -542,6 +575,14 @@ public class HttpMockService {
             }
         }
         return StandardCharsets.UTF_8;
+    }
+
+    private String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private String snippet(String body) {

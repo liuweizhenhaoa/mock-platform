@@ -96,6 +96,13 @@ function formatTime(value) {
       title="请先在「项目 / 环境」中选择或创建项目"
       style="margin-bottom: 16px"
     />
+    <el-alert
+      v-if="project"
+      type="warning"
+      :closable="false"
+      title="缓存 Mock 为项目级能力，本轮不随环境隔离；顶部环境切换只影响 HTTP / 方法 Mock 与日志筛选。"
+      style="margin-bottom: 16px"
+    />
 
     <el-row v-if="project" :gutter="16">
       <el-col :span="9">

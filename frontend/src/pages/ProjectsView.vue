@@ -14,6 +14,8 @@ import {
   listAgents,
   listEnvironments,
   rotateAgentToken,
+  setDefaultEnvironment,
+  updateEnvironment,
   updateProject
 } from '../api/projects'
 import { listMethodRules } from '../api/methodRules'
@@ -32,7 +34,10 @@ const projectForm = reactive({ code: '', name: '', description: '' })
 const envDialog = ref(false)
 const envProject = ref(null)
 const environments = ref([])
-const envForm = reactive({ code: '', name: '' })
+const envForm = reactive({ code: '', name: '', description: '' })
+const envEditDialog = ref(false)
+const envEditing = ref(null)
+const envEditForm = reactive({ name: '', description: '' })
 
 const tokenDialog = ref(false)
 const tokenProject = ref(null)
@@ -171,21 +176,35 @@ async function refreshAgentData() {
   await loadAgentData(store.currentId)
 }
 
+async function loadStats() {
+  const id = store.currentId
+  if (!id) {
+    stats.value = null
+    return
+  }
+  const code = store.currentEnvironmentCode
+  try {
+    const { data } = await getStats(id, code ? { environment: code } : undefined)
+    if (store.currentId === id) stats.value = data
+  } catch (error) {
+    if (store.currentId === id) stats.value = null
+  }
+}
+
+watch(
+  () => [store.currentId, store.currentEnvironmentId],
+  loadStats,
+  { immediate: true }
+)
+
 watch(
   () => store.currentId,
   async (id) => {
-    stats.value = null
     agents.value = []
     methodRules.value = []
     failureKeyword.value = ''
     clearAgentTimer()
     if (!id) return
-    try {
-      const { data } = await getStats(id)
-      if (store.currentId === id) stats.value = data
-    } catch (error) {
-      stats.value = null
-    }
     await loadAgentData(id)
     if (store.currentId === id) {
       agentTimer = setInterval(() => loadAgentData(id), 5000)
@@ -240,6 +259,7 @@ async function openEnvironments(project) {
   envProject.value = project
   envForm.code = ''
   envForm.name = ''
+  envForm.description = ''
   envDialog.value = true
   await loadEnvironments()
 }
@@ -248,6 +268,9 @@ async function loadEnvironments() {
   if (!envProject.value) return
   const { data } = await listEnvironments(envProject.value.id)
   environments.value = data
+  if (store.currentId === envProject.value.id) {
+    await store.loadEnvironments(envProject.value.id)
+  }
 }
 
 async function addEnvironment() {
@@ -255,17 +278,63 @@ async function addEnvironment() {
     ElMessage.warning('请填写环境编码和名称')
     return
   }
-  await createEnvironment(envProject.value.id, { ...envForm })
+  try {
+    await createEnvironment(envProject.value.id, { ...envForm })
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '创建环境失败')
+    return
+  }
   envForm.code = ''
   envForm.name = ''
+  envForm.description = ''
   await loadEnvironments()
   ElMessage.success('环境已创建')
 }
 
-async function removeEnvironment(environment) {
-  await ElMessageBox.confirm(`确定删除环境 ${environment.name} 吗？`, '删除环境', { type: 'warning' })
-  await deleteEnvironment(environment.id)
+function editEnvironment(environment) {
+  envEditing.value = environment
+  envEditForm.name = environment.name
+  envEditForm.description = environment.description || ''
+  envEditDialog.value = true
+}
+
+async function saveEnvironment() {
+  if (!envEditForm.name) {
+    ElMessage.warning('请填写环境名称')
+    return
+  }
+  try {
+    await updateEnvironment(envEditing.value.id, { ...envEditForm })
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '保存环境失败')
+    return
+  }
+  envEditDialog.value = false
   await loadEnvironments()
+  ElMessage.success('环境已更新；编码保持不变，引用不会中断')
+}
+
+async function makeDefault(environment) {
+  await ElMessageBox.confirm(
+    `将环境 ${environment.name} (${environment.code}) 设为默认？未携带 X-Mock-Env 的请求会使用它。`,
+    '设为默认环境',
+    { type: 'warning' }
+  )
+  await setDefaultEnvironment(environment.id)
+  await loadEnvironments()
+  ElMessage.success('默认环境已切换')
+}
+
+async function removeEnvironment(environment) {
+  await ElMessageBox.confirm(`确定删除环境 ${environment.name} (${environment.code}) 吗？`, '删除环境', { type: 'warning' })
+  try {
+    await deleteEnvironment(environment.id)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '删除环境失败')
+    return
+  }
+  await loadEnvironments()
+  ElMessage.success('环境已删除')
 }
 
 function openToken(project) {
@@ -374,6 +443,13 @@ async function handleTokenCommand(command, project) {
       </div>
     </div>
 
+    <div v-if="store.currentId" class="muted" style="margin-bottom: 8px">
+      统计环境：
+      <b v-if="store.currentEnvironment">{{ store.currentEnvironment.name }} ({{ store.currentEnvironment.code }})</b>
+      <b v-else>全部环境</b>
+      ；MQ 与缓存为项目级，不随环境隔离。
+    </div>
+
     <el-row v-if="stats" :gutter="12" class="stat-card">
       <el-col :span="4"><el-card shadow="never"><div class="muted">HTTP 规则</div><b>{{ stats.httpRules }}</b></el-card></el-col>
       <el-col :span="4"><el-card shadow="never"><div class="muted">方法规则</div><b>{{ stats.methodRules }}</b></el-card></el-col>
@@ -423,9 +499,9 @@ async function handleTokenCommand(command, project) {
             <div class="muted">已织入类 {{ displayAgent.instrumentedClasses ?? 0 }}</div>
           </el-col>
           <el-col :span="4">
-            <div class="muted">版本</div>
+            <div class="muted">版本 / 环境</div>
             <b class="mono">{{ displayAgent.version || '-' }}</b>
-            <div class="muted mono">{{ displayAgent.agentId }}</div>
+            <div class="muted">环境：{{ displayAgent.environment || '默认' }}</div>
           </el-col>
           <el-col :span="4">
             <div class="muted">最近规则刷新</div>
@@ -561,27 +637,84 @@ async function handleTokenCommand(command, project) {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="envDialog" :title="`环境管理 - ${envProject?.name || ''}`" width="620px">
+    <el-dialog v-model="envDialog" :title="`环境管理 - ${envProject?.name || ''}`" width="760px">
+      <el-alert
+        type="info"
+        :closable="false"
+        title="环境编码创建后不可修改，X-Mock-Env 只识别编码；显示名可随时改名且不影响引用。默认环境不可删除。"
+        style="margin-bottom: 12px"
+      />
       <el-form :inline="true">
         <el-form-item label="编码">
-          <el-input v-model="envForm.code" placeholder="dev" style="width: 130px" />
+          <el-input v-model="envForm.code" placeholder="dev" style="width: 120px" />
         </el-form-item>
         <el-form-item label="名称">
-          <el-input v-model="envForm.name" placeholder="开发环境" style="width: 160px" />
+          <el-input v-model="envForm.name" placeholder="开发环境" style="width: 150px" />
+        </el-form-item>
+        <el-form-item label="描述">
+          <el-input v-model="envForm.description" placeholder="可选" style="width: 180px" />
         </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="addEnvironment">添加</el-button>
         </el-form-item>
       </el-form>
       <el-table :data="environments" border size="small">
-        <el-table-column prop="code" label="编码" width="140" />
-        <el-table-column prop="name" label="名称" />
-        <el-table-column label="操作" width="90">
+        <el-table-column prop="code" label="编码（不可改）" width="140">
+          <template #default="{ row }"><span class="mono">{{ row.code }}</span></template>
+        </el-table-column>
+        <el-table-column prop="name" label="显示名" width="150" />
+        <el-table-column prop="description" label="描述" min-width="180" show-overflow-tooltip />
+        <el-table-column label="默认" width="80">
           <template #default="{ row }">
-            <el-button size="small" type="danger" link @click="removeEnvironment(row)">删除</el-button>
+            <el-tag v-if="row.isDefault" size="small" type="success">默认</el-tag>
+            <span v-else class="muted">-</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="更新时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.updatedAt) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="220">
+          <template #default="{ row }">
+            <el-button size="small" link type="primary" @click="editEnvironment(row)">编辑</el-button>
+            <el-button
+              v-if="!row.isDefault"
+              size="small"
+              link
+              type="warning"
+              @click="makeDefault(row)"
+            >设为默认</el-button>
+            <el-button
+              size="small"
+              link
+              type="danger"
+              :disabled="row.isDefault"
+              @click="removeEnvironment(row)"
+            >删除</el-button>
           </template>
         </el-table-column>
       </el-table>
+    </el-dialog>
+
+    <el-dialog v-model="envEditDialog" :title="`编辑环境 - ${envEditing?.code || ''}`" width="480px">
+      <el-alert
+        v-if="envEditing"
+        type="info"
+        :closable="false"
+        :title="`编码 ${envEditing.code} 不可修改，改名不会影响 X-Mock-Env 引用。`"
+        style="margin-bottom: 12px"
+      />
+      <el-form label-width="80px">
+        <el-form-item label="显示名" required>
+          <el-input v-model="envEditForm.name" />
+        </el-form-item>
+        <el-form-item label="描述">
+          <el-input v-model="envEditForm.description" type="textarea" :rows="2" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="envEditDialog = false">取消</el-button>
+        <el-button type="primary" @click="saveEnvironment">保存</el-button>
+      </template>
     </el-dialog>
 
     <el-dialog v-model="tokenDialog" :title="`Token 管理 - ${tokenProject?.name || ''}`" width="680px">

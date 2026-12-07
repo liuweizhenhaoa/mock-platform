@@ -8,11 +8,13 @@ import {
   listMethodRules,
   updateMethodRule
 } from '../api/methodRules'
-import { listAgents } from '../api/projects'
+import { listAgents, listEnvironments } from '../api/projects'
 
 const store = useProjectStore()
 const rules = ref([])
 const agents = ref([])
+const environments = ref([])
+const envFilter = ref('')
 const loading = ref(false)
 const dialogVisible = ref(false)
 const editingId = ref(null)
@@ -25,10 +27,14 @@ const form = reactive({
   argMatchValue: '',
   returnJson: '{\n  "ok": true\n}',
   priority: 0,
-  enabled: true
+  enabled: true,
+  environmentId: null
 })
 
 const project = computed(() => store.currentProject)
+const filteredRules = computed(() =>
+  envFilter.value ? rules.value.filter((rule) => rule.environmentId === envFilter.value) : rules.value
+)
 const onlineAgents = computed(() => agents.value.filter((agent) => agent.online))
 const hasAgents = computed(() => agents.value.length > 0)
 const editingRule = computed(() => rules.value.find((rule) => rule.id === editingId.value) || null)
@@ -108,8 +114,12 @@ watch(
   async (id) => {
     rules.value = []
     agents.value = []
+    environments.value = []
+    envFilter.value = ''
     clearLiveTimer()
     if (!id) return
+    const envResponse = await listEnvironments(id)
+    environments.value = envResponse.data || []
     await Promise.all([loadRules(), loadAgents()])
     if (store.currentId === id) {
       liveTimer = setInterval(() => refreshLive(id), 5000)
@@ -154,6 +164,14 @@ async function loadRules() {
   }
 }
 
+function envName(id) {
+  return environments.value.find((environment) => environment.id === id)?.name || '-'
+}
+
+function envCode(id) {
+  return environments.value.find((environment) => environment.id === id)?.code || ''
+}
+
 function openCreate() {
   editingId.value = null
   Object.assign(form, {
@@ -163,7 +181,8 @@ function openCreate() {
     argMatchValue: '1',
     returnJson: '{\n  "id": "1",\n  "name": "Mocked Alice"\n}',
     priority: 0,
-    enabled: true
+    enabled: true,
+    environmentId: store.currentEnvironmentId ?? environments.value[0]?.id ?? null
   })
   dialogVisible.value = true
 }
@@ -177,7 +196,8 @@ function openEdit(rule) {
     argMatchValue: rule.argMatchValue || '',
     returnJson: rule.returnJson,
     priority: rule.priority,
-    enabled: rule.enabled
+    enabled: rule.enabled,
+    environmentId: rule.environmentId
   })
   dialogVisible.value = true
 }
@@ -189,6 +209,10 @@ async function save() {
   }
   if (form.argMatchType !== 'NONE' && !form.argMatchValue) {
     ElMessage.warning('匹配方式不是 NONE 时必须填写匹配值')
+    return
+  }
+  if (!form.environmentId) {
+    ElMessage.warning('请选择环境；规则必须且只能属于一个环境')
     return
   }
   try {
@@ -228,6 +252,14 @@ async function remove(rule) {
     <div class="page-head">
       <h2 class="page-title">方法 Mock <small>Java Agent 按类名 + 方法名 + 参数匹配</small></h2>
       <div class="toolbar">
+        <el-select v-model="envFilter" placeholder="全部环境" clearable style="width: 180px">
+          <el-option
+            v-for="environment in environments"
+            :key="environment.id"
+            :label="`${environment.name} (${environment.code})`"
+            :value="environment.id"
+          />
+        </el-select>
         <el-button @click="Promise.all([loadRules(), loadAgents()])">刷新</el-button>
         <el-button type="primary" :disabled="!project" @click="openCreate">新建规则</el-button>
       </div>
@@ -244,7 +276,7 @@ async function remove(rule) {
       v-else
       type="info"
       :closable="false"
-      title="Agent 启动参数示例：-javaagent:mock-agent.jar=server=http://localhost:8081,projectCode=PROJECT_CODE,token=<项目 Agent Token>,heartbeatSeconds=10（Token 在「项目 / 环境」页查看）"
+      title="Agent 启动参数示例：-javaagent:mock-agent.jar=server=http://localhost:8081,projectCode=PROJECT_CODE,environment=dev,token=<项目 Agent Token>,heartbeatSeconds=10；environment 省略时使用项目默认环境（Token 在「项目 / 环境」页查看）"
       style="margin-bottom: 16px"
     />
     <el-alert
@@ -255,9 +287,15 @@ async function remove(rule) {
       style="margin-bottom: 16px"
     />
 
-    <el-table v-if="project" :data="rules" v-loading="loading" border>
+    <el-table v-if="project" :data="filteredRules" v-loading="loading" border>
       <el-table-column label="规则 ID" width="90">
         <template #default="{ row }"><span class="mono">#{{ row.id }}</span></template>
+      </el-table-column>
+      <el-table-column label="环境" width="130">
+        <template #default="{ row }">
+          <el-tag size="small" type="info">{{ envName(row.environmentId) }}</el-tag>
+          <div class="muted mono">{{ envCode(row.environmentId) }}</div>
+        </template>
       </el-table-column>
       <el-table-column label="类名" min-width="220">
         <template #default="{ row }"><span class="mono">{{ row.className }}</span></template>
@@ -327,6 +365,17 @@ async function remove(rule) {
         style="margin-bottom: 14px"
       />
       <el-form label-width="110px">
+        <el-form-item label="环境" required>
+          <el-select v-model="form.environmentId" placeholder="选择环境" style="width: 100%">
+            <el-option
+              v-for="environment in environments"
+              :key="environment.id"
+              :label="`${environment.name} (${environment.code})`"
+              :value="environment.id"
+            />
+          </el-select>
+          <div class="muted">Agent 只加载其 environment 参数对应环境的规则；未传时使用默认环境。</div>
+        </el-form-item>
         <el-form-item label="类名" required>
           <el-input v-model="form.className" placeholder="com.example.demo.UserService" />
         </el-form-item>

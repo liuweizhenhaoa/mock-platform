@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useProjectStore } from '../store/project'
 import { listLogs } from '../api/logs'
+import { listEnvironments } from '../api/projects'
 
 const store = useProjectStore()
 const project = computed(() => store.currentProject)
@@ -12,6 +13,8 @@ const page = ref(1)
 const size = ref(20)
 const type = ref('')
 const matched = ref('')
+const environment = ref('')
+const environments = ref([])
 const loading = ref(false)
 const detail = ref(null)
 const drawerVisible = ref(false)
@@ -20,9 +23,14 @@ watch(
   () => store.currentId,
   async (id) => {
     logs.value = []
+    environments.value = []
     total.value = 0
     page.value = 1
-    if (id) await load()
+    environment.value = ''
+    if (!id) return
+    const { data } = await listEnvironments(id)
+    environments.value = data || []
+    await load()
   },
   { immediate: true }
 )
@@ -34,6 +42,7 @@ async function load() {
     const { data } = await listLogs(store.currentId, {
       type: type.value || undefined,
       matched: matched.value === '' ? undefined : matched.value === 'true',
+      environment: environment.value || undefined,
       page: page.value - 1,
       size: size.value
     })
@@ -87,6 +96,14 @@ function pretty(value) {
           <el-option label="仅命中" value="true" />
           <el-option label="仅未命中" value="false" />
         </el-select>
+        <el-select v-model="environment" placeholder="全部环境" clearable style="width: 170px" @change="onFilterChange">
+          <el-option
+            v-for="env in environments"
+            :key="env.id"
+            :label="`${env.name} (${env.code})`"
+            :value="env.code"
+          />
+        </el-select>
         <el-button @click="load">刷新</el-button>
       </div>
     </div>
@@ -100,11 +117,23 @@ function pretty(value) {
     />
 
     <template v-if="project">
+      <el-alert
+        type="info"
+        :closable="false"
+        title="HTTP / 方法日志带环境字段并可筛选；MQ 与缓存是项目级能力，日志环境为空，不随环境隔离。"
+        style="margin-bottom: 12px"
+      />
       <el-table :data="logs" v-loading="loading" border>
         <el-table-column prop="id" label="ID" width="70" />
         <el-table-column label="类型" width="100">
           <template #default="{ row }">
             <el-tag size="small" :type="typeTag(row.type)">{{ row.type }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="环境" width="110">
+          <template #default="{ row }">
+            <span v-if="row.environment" class="mono">{{ row.environment }}</span>
+            <span v-else class="muted">项目级</span>
           </template>
         </el-table-column>
         <el-table-column prop="target" label="目标" min-width="220" show-overflow-tooltip />
@@ -156,6 +185,7 @@ function pretty(value) {
           <el-descriptions :column="2" border>
             <el-descriptions-item label="ID">{{ detail.id }}</el-descriptions-item>
             <el-descriptions-item label="类型">{{ detail.type }}</el-descriptions-item>
+            <el-descriptions-item label="环境">{{ detail.environment || '项目级' }}</el-descriptions-item>
             <el-descriptions-item label="目标" :span="2">{{ detail.target || '-' }}</el-descriptions-item>
             <el-descriptions-item label="命中">{{ detail.matched ? '是' : '否' }}</el-descriptions-item>
             <el-descriptions-item label="耗时">{{ detail.durationMs }} ms</el-descriptions-item>

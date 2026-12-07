@@ -7,6 +7,9 @@ import org.springframework.core.annotation.Order;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
+import java.util.Map;
+
 /**
  * Small idempotent widenings that Hibernate's {@code ddl-auto=update} does not apply.
  */
@@ -57,6 +60,92 @@ public class SchemaMigrations implements ApplicationRunner {
             }
         } catch (RuntimeException e) {
             log.debug("mock_method_rules validation backfill skipped: {}", e.getMessage());
+        }
+
+        migrateEnvironments();
+    }
+
+    /**
+     * P0-6: every project gets exactly one default environment and every existing HTTP/Method
+     * rule is moved onto it. Rules are never allowed to keep a null/global environment.
+     */
+    private void migrateEnvironments() {
+        try {
+            List<Long> projectIds = jdbcTemplate.queryForList("SELECT id FROM projects", Long.class);
+            for (Long projectId : projectIds) {
+                ensureProjectDefault(projectId);
+            }
+
+            jdbcTemplate.update("UPDATE mock_environments SET updated_at = created_at "
+                    + "WHERE updated_at IS NULL");
+
+            int httpBackfilled = jdbcTemplate.update(
+                    "UPDATE mock_http_rules r SET environment_id = "
+                            + "(SELECT e.id FROM mock_environments e "
+                            + " WHERE e.project_id = r.project_id AND e.is_default = TRUE) "
+                            + "WHERE NOT EXISTS (SELECT 1 FROM mock_environments e2 "
+                            + " WHERE e2.id = r.environment_id AND e2.project_id = r.project_id)");
+            int methodBackfilled = jdbcTemplate.update(
+                    "UPDATE mock_method_rules r SET environment_id = "
+                            + "(SELECT e.id FROM mock_environments e "
+                            + " WHERE e.project_id = r.project_id AND e.is_default = TRUE) "
+                            + "WHERE NOT EXISTS (SELECT 1 FROM mock_environments e2 "
+                            + " WHERE e2.id = r.environment_id AND e2.project_id = r.project_id)");
+            if (httpBackfilled > 0 || methodBackfilled > 0) {
+                log.info("Migrated {} HTTP and {} method rules to their default environment",
+                        httpBackfilled, methodBackfilled);
+            }
+
+            enforceNotNull("mock_http_rules");
+            enforceNotNull("mock_method_rules");
+            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_log_environment ON invocation_logs(environment)");
+        } catch (RuntimeException e) {
+            log.warn("Environment migration failed: {}", e.getMessage(), e);
+        }
+    }
+
+    private void ensureProjectDefault(Long projectId) {
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT id, is_default FROM mock_environments WHERE project_id = ? ORDER BY id", projectId);
+        if (rows.isEmpty()) {
+            jdbcTemplate.update(
+                    "INSERT INTO mock_environments "
+                            + "(project_id, code, name, description, is_default, created_at, updated_at) "
+                            + "VALUES (?, 'default', '默认环境', '未指定 X-Mock-Env 时使用；不可删除', TRUE, "
+                            + "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                    projectId);
+            log.info("Created default environment for project {}", projectId);
+            return;
+        }
+        Long defaultId = null;
+        for (Map<String, Object> row : rows) {
+            Number id = (Number) row.get("ID") != null ? (Number) row.get("ID") : (Number) row.get("id");
+            Object flag = row.get("IS_DEFAULT") != null ? row.get("IS_DEFAULT") : row.get("is_default");
+            boolean isDefault = flag instanceof Boolean value ? value
+                    : flag != null && !"0".equals(flag.toString()) && !"false".equalsIgnoreCase(flag.toString());
+            if (!isDefault) {
+                continue;
+            }
+            if (defaultId == null) {
+                defaultId = id.longValue();
+            } else {
+                // Repair duplicate defaults: only the oldest one stays default.
+                jdbcTemplate.update("UPDATE mock_environments SET is_default = FALSE WHERE id = ?", id.longValue());
+            }
+        }
+        if (defaultId == null) {
+            Number firstId = (Number) rows.get(0).get("ID") != null
+                    ? (Number) rows.get(0).get("ID") : (Number) rows.get(0).get("id");
+            jdbcTemplate.update("UPDATE mock_environments SET is_default = TRUE WHERE id = ?", firstId.longValue());
+            log.info("Promoted environment {} to default for project {}", firstId, projectId);
+        }
+    }
+
+    private void enforceNotNull(String table) {
+        try {
+            jdbcTemplate.execute("ALTER TABLE " + table + " ALTER COLUMN environment_id SET NOT NULL");
+        } catch (RuntimeException e) {
+            log.debug("{} environment_id NOT NULL already enforced: {}", table, e.getMessage());
         }
     }
 }

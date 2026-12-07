@@ -33,9 +33,13 @@ public class HttpRuleService {
     }
 
     @Transactional(readOnly = true)
-    public List<HttpMockRule> list(Long projectId) {
+    public List<HttpMockRule> list(Long projectId, String environmentCode) {
         projectService.get(projectId);
-        return ruleRepository.findByProjectIdOrderByPriorityDescIdAsc(projectId);
+        if (environmentCode == null || environmentCode.isBlank()) {
+            return ruleRepository.findByProjectIdOrderByPriorityDescIdAsc(projectId);
+        }
+        Long environmentId = projectService.resolveEnvironment(projectId, environmentCode).getId();
+        return ruleRepository.findByProjectIdAndEnvironmentIdOrderByPriorityDescIdAsc(projectId, environmentId);
     }
 
     @Transactional
@@ -43,7 +47,7 @@ public class HttpRuleService {
         projectService.get(projectId);
         HttpMockRule rule = new HttpMockRule();
         rule.setProjectId(projectId);
-        apply(rule, request);
+        apply(rule, projectId, request, null);
         return ruleRepository.save(rule);
     }
 
@@ -51,7 +55,7 @@ public class HttpRuleService {
     public HttpMockRule update(Long ruleId, HttpRuleRequest request) {
         HttpMockRule rule = ruleRepository.findById(ruleId)
                 .orElseThrow(() -> new NotFoundException("HTTP rule " + ruleId + " not found"));
-        apply(rule, request);
+        apply(rule, rule.getProjectId(), request, rule.getEnvironmentId());
         return ruleRepository.save(rule);
     }
 
@@ -62,7 +66,8 @@ public class HttpRuleService {
         ruleRepository.delete(rule);
     }
 
-    private void apply(HttpMockRule rule, HttpRuleRequest request) {
+    private void apply(HttpMockRule rule, Long projectId, HttpRuleRequest request,
+                       Long existingEnvironmentId) {
         String method = request.method().trim().toUpperCase(Locale.ROOT);
         if (!ALLOWED_METHODS.contains(method)) {
             throw new IllegalArgumentException("Unsupported HTTP method: " + request.method());
@@ -84,7 +89,18 @@ public class HttpRuleService {
         rule.setDelayMs(request.delayMs() == null ? 0 : request.delayMs());
         rule.setPriority(request.priority() == null ? 0 : request.priority());
         rule.setEnabled(request.enabled() == null || request.enabled());
-        rule.setEnvironmentId(request.environmentId());
+        // Rules are always bound to exactly one environment. Omitting environmentId selects the
+        // project default; an explicit value must belong to the same project.
+        Long environmentId;
+        if (request.environmentId() != null) {
+            environmentId = projectService.requireProjectEnvironment(projectId, request.environmentId()).getId();
+        } else if (existingEnvironmentId != null) {
+            // Updating without environmentId must not silently move a rule to the default.
+            environmentId = existingEnvironmentId;
+        } else {
+            environmentId = projectService.ensureDefaultEnvironment(projectId).getId();
+        }
+        rule.setEnvironmentId(environmentId);
     }
 
     private void applyBodyMatch(HttpMockRule rule, HttpRuleRequest request) {

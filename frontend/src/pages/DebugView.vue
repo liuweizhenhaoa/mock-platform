@@ -9,6 +9,7 @@ import { listHttpRules } from '../api/httpRules'
 const store = useProjectStore()
 const route = useRoute()
 const project = computed(() => store.currentProject)
+const activeEnvironment = computed(() => store.currentEnvironment)
 
 const form = reactive({
   method: 'GET',
@@ -35,6 +36,11 @@ watch(
 onMounted(() => {
   if (route.query.path) form.path = String(route.query.path)
   if (route.query.method) form.method = String(route.query.method)
+  const environmentCode = route.query.environment ? String(route.query.environment) : ''
+  if (environmentCode) {
+    const environment = store.environments.find((item) => item.code === environmentCode)
+    if (environment) store.selectEnvironment(environment.id)
+  }
 })
 
 const requestUrl = computed(() => {
@@ -59,6 +65,8 @@ function fillFromRule(ruleId) {
   if (!rule) return
   form.method = rule.method === 'ANY' ? 'GET' : rule.method
   form.path = rule.path
+  const environment = store.environments.find((item) => item.id === rule.environmentId)
+  if (environment) store.selectEnvironment(environment.id)
   const query = rule.matchQuery ? JSON.parse(rule.matchQuery) : null
   form.queryString = query
     ? Object.entries(query)
@@ -113,6 +121,11 @@ async function send() {
   }
   if (form.body && !Object.keys(headers).some((key) => key.toLowerCase() === 'content-type')) {
     headers['Content-Type'] = 'application/json'
+  }
+  // X-Mock-Env only accepts the immutable environment code. The selected environment is
+  // injected automatically unless the headers editor already sets it explicitly.
+  if (activeEnvironment.value?.code && !Object.keys(headers).some((key) => key.toLowerCase() === 'x-mock-env')) {
+    headers['X-Mock-Env'] = activeEnvironment.value.code
   }
   loading.value = true
   response.value = null
@@ -169,13 +182,21 @@ function statusType(code) {
     <el-row v-else :gutter="16">
       <el-col :span="11">
         <el-card shadow="never">
+          <div class="toolbar" style="margin-bottom: 12px">
+            <span class="muted">请求环境</span>
+            <el-tag v-if="activeEnvironment" type="success">
+              {{ activeEnvironment.name }} ({{ activeEnvironment.code }})
+            </el-tag>
+            <el-tag v-else type="warning">未选择环境</el-tag>
+            <span class="muted">发送时自动注入 X-Mock-Env: 环境编码</span>
+          </div>
           <el-form label-width="80px">
             <el-form-item label="从规则填充">
               <el-select placeholder="选择 HTTP 规则" style="width: 100%" @change="fillFromRule">
                 <el-option
                   v-for="rule in rules"
                   :key="rule.id"
-                  :label="`${rule.method} ${rule.path} (${rule.name})`"
+                  :label="`${rule.method} ${rule.path} (${rule.name}) · ${store.environments.find((env) => env.id === rule.environmentId)?.code || '未知环境'}`"
                   :value="rule.id"
                 />
               </el-select>

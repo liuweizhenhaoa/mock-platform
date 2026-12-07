@@ -132,8 +132,11 @@ public class DataSeeder implements ApplicationRunner {
     private void seedDemoProject() {
         Project project = projectService.create(new ProjectRequest(
                 "DEMO", "Demo project", "Seeded project used by the verification scripts"), "admin");
-        Environment env = projectService.createEnvironment(project.getId(),
-                new EnvironmentRequest("dev", "Development"));
+        // Every project is created with a default environment; seeded rules live there so the
+        // zero-header demo path keeps working.
+        Environment env = projectService.ensureDefaultEnvironment(project.getId());
+        projectService.createEnvironment(project.getId(),
+                new EnvironmentRequest("dev", "Development", "Seeded non-default environment"));
 
         httpRuleService.create(project.getId(), new HttpRuleRequest(
                 "Demo user by id",
@@ -176,7 +179,8 @@ public class DataSeeder implements ApplicationRunner {
                 "1",
                 "{\"id\":\"1\",\"name\":\"Mocked Alice\",\"age\":18}",
                 10,
-                true));
+                true,
+                env.getId()));
 
         methodRuleService.create(project.getId(), new MethodRuleRequest(
                 "com.example.demo.DemoUtils",
@@ -185,7 +189,8 @@ public class DataSeeder implements ApplicationRunner {
                 "agent",
                 "\"Hello from mock platform\"",
                 9,
-                true));
+                true,
+                env.getId()));
 
         MqTopic topic = mqService.createTopic(project.getId(), new MqTopicRequest(
                 "demo-topic", "Seeded demo topic with auto reply"));

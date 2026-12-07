@@ -7,6 +7,7 @@ public record AgentStatusView(
         Long id,
         Long projectId,
         String agentId,
+        String environment,
         Long pid,
         String host,
         Instant startedAt,

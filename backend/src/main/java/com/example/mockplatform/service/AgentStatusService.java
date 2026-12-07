@@ -25,15 +25,18 @@ public class AgentStatusService {
 
     private final AgentStatusRepository agentStatusRepository;
     private final MethodMockRuleRepository methodRuleRepository;
+    private final ProjectService projectService;
     private final JsonSupport jsonSupport;
     private final long configuredOfflineAfterSeconds;
 
     public AgentStatusService(AgentStatusRepository agentStatusRepository,
                               MethodMockRuleRepository methodRuleRepository,
+                              ProjectService projectService,
                               JsonSupport jsonSupport,
                               @Value("${mock.agent.offline-after-seconds:0}") long configuredOfflineAfterSeconds) {
         this.agentStatusRepository = agentStatusRepository;
         this.methodRuleRepository = methodRuleRepository;
+        this.projectService = projectService;
         this.jsonSupport = jsonSupport;
         this.configuredOfflineAfterSeconds = configuredOfflineAfterSeconds;
     }
@@ -46,6 +49,8 @@ public class AgentStatusService {
                 .orElseGet(AgentStatus::new);
         status.setProjectId(project.getId());
         status.setAgentId(request.agentId());
+        // Missing environment selects the project default; an unknown code fails the heartbeat.
+        status.setEnvironment(projectService.resolveEnvironment(project.getId(), request.environment()).getCode());
         status.setLastHeartbeatAt(now);
         if (request.startedAt() != null) {
             status.setStartedAt(request.startedAt());
@@ -87,6 +92,7 @@ public class AgentStatusService {
                 status.getId(),
                 status.getProjectId(),
                 status.getAgentId(),
+                status.getEnvironment(),
                 status.getPid(),
                 status.getHost(),
                 status.getStartedAt(),

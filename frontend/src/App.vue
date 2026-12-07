@@ -52,6 +52,22 @@ async function logout() {
             :value="project.id"
           />
         </el-select>
+        <span class="label">当前环境</span>
+        <el-select
+          :model-value="store.currentEnvironmentId"
+          placeholder="选择环境"
+          size="small"
+          style="width: 200px"
+          :disabled="!store.environments.length"
+          @change="store.selectEnvironment"
+        >
+          <el-option
+            v-for="environment in store.environments"
+            :key="environment.id"
+            :label="`${environment.name} (${environment.code})${environment.isDefault ? ' · 默认' : ''}`"
+            :value="environment.id"
+          />
+        </el-select>
         <el-link href="/swagger-ui.html" target="_blank" :underline="false" style="color: #7ec8ff">
           API 文档
         </el-link>

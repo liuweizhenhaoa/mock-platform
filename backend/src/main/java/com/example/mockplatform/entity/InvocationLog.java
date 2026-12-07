@@ -35,6 +35,13 @@ public class InvocationLog {
     @Column(name = "log_type", nullable = false, length = 16)
     private String type;
 
+    /**
+     * Environment code for HTTP/METHOD calls. Null for project-level MQ/CACHE logs and for
+     * legacy rows created before environments were enforced.
+     */
+    @Column(length = 64)
+    private String environment;
+
     @Column(length = 512)
     private String target;
 

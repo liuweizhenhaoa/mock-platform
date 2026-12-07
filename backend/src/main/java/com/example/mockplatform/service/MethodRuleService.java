@@ -33,9 +33,13 @@ public class MethodRuleService {
     }
 
     @Transactional(readOnly = true)
-    public List<MethodMockRule> list(Long projectId) {
+    public List<MethodMockRule> list(Long projectId, String environmentCode) {
         projectService.get(projectId);
-        return ruleRepository.findByProjectIdOrderByPriorityDescIdAsc(projectId);
+        if (environmentCode == null || environmentCode.isBlank()) {
+            return ruleRepository.findByProjectIdOrderByPriorityDescIdAsc(projectId);
+        }
+        Long environmentId = projectService.resolveEnvironment(projectId, environmentCode).getId();
+        return ruleRepository.findByProjectIdAndEnvironmentIdOrderByPriorityDescIdAsc(projectId, environmentId);
     }
 
     @Transactional
@@ -43,7 +47,7 @@ public class MethodRuleService {
         projectService.get(projectId);
         MethodMockRule rule = new MethodMockRule();
         rule.setProjectId(projectId);
-        apply(rule, request);
+        apply(rule, projectId, request, null);
         return ruleRepository.save(rule);
     }
 
@@ -51,7 +55,7 @@ public class MethodRuleService {
     public MethodMockRule update(Long ruleId, MethodRuleRequest request) {
         MethodMockRule rule = ruleRepository.findById(ruleId)
                 .orElseThrow(() -> new NotFoundException("Method rule " + ruleId + " not found"));
-        apply(rule, request);
+        apply(rule, rule.getProjectId(), request, rule.getEnvironmentId());
         return ruleRepository.save(rule);
     }
 
@@ -62,11 +66,19 @@ public class MethodRuleService {
         ruleRepository.delete(rule);
     }
 
-    @Transactional(readOnly = true)
-    public List<AgentRule> rulesForAgent(String projectCode) {
+    /**
+     * Loads only the rules of the Agent's environment. A missing environment selects the project
+     * default; an unknown environment is a hard error so the Agent never silently loads rules
+     * from another environment.
+     */
+    @Transactional
+    public List<AgentRule> rulesForAgent(String projectCode, String environmentCode) {
         Project project = projectRepository.findByCode(projectCode)
                 .orElseThrow(() -> new NotFoundException("Project code '" + projectCode + "' not found"));
-        return ruleRepository.findByProjectIdAndEnabledTrueOrderByPriorityDescIdAsc(project.getId()).stream()
+        Long environmentId = projectService.resolveEnvironment(project.getId(), environmentCode).getId();
+        return ruleRepository
+                .findByProjectIdAndEnabledTrueAndEnvironmentIdOrderByPriorityDescIdAsc(project.getId(), environmentId)
+                .stream()
                 .map(r -> new AgentRule(r.getId(), displayName(r), r.getClassName(), r.getMethodName(),
                         r.getArgMatchType(), r.getArgMatchValue(), r.getReturnJson()))
                 .toList();
@@ -84,7 +96,8 @@ public class MethodRuleService {
         return rule.getMethodName() + " [" + match + "=" + rule.getArgMatchValue() + "]";
     }
 
-    private void apply(MethodMockRule rule, MethodRuleRequest request) {
+    private void apply(MethodMockRule rule, Long projectId, MethodRuleRequest request,
+                       Long existingEnvironmentId) {
         String matchType = request.argMatchType().trim().toUpperCase();
         String matchValue = request.argMatchValue();
         if (!"NONE".equals(matchType)) {
@@ -110,6 +123,15 @@ public class MethodRuleService {
         rule.setReturnJson(request.returnJson());
         rule.setPriority(request.priority() == null ? 0 : request.priority());
         rule.setEnabled(request.enabled() == null || request.enabled());
+        Long environmentId;
+        if (request.environmentId() != null) {
+            environmentId = projectService.requireProjectEnvironment(projectId, request.environmentId()).getId();
+        } else if (existingEnvironmentId != null) {
+            environmentId = existingEnvironmentId;
+        } else {
+            environmentId = projectService.ensureDefaultEnvironment(projectId).getId();
+        }
+        rule.setEnvironmentId(environmentId);
 
         // Saving only performs format validation. Class/method existence is validated by an
         // online Java agent, so a rule is always reset to UNVERIFIED and is never blocked by

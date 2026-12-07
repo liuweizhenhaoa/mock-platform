@@ -31,16 +31,37 @@ public class StatsService {
         this.invocationLogRepository = invocationLogRepository;
     }
 
+    /**
+     * Counts for the whole project, or for one environment when {@code environmentCode} is set.
+     * MQ topics and cache entries stay project-level by design and are never environment-filtered.
+     */
     @Transactional(readOnly = true)
-    public Map<String, Object> stats(Long projectId) {
+    public Map<String, Object> stats(Long projectId, String environmentCode) {
         projectService.get(projectId);
+        Long environmentId = null;
+        String normalizedCode = null;
+        if (environmentCode != null && !environmentCode.isBlank()) {
+            var environment = projectService.resolveEnvironment(projectId, environmentCode);
+            environmentId = environment.getId();
+            normalizedCode = environment.getCode();
+        }
         Map<String, Object> stats = new LinkedHashMap<>();
-        stats.put("httpRules", httpMockRuleRepository.countByProjectId(projectId));
-        stats.put("methodRules", methodMockRuleRepository.countByProjectId(projectId));
+        stats.put("environment", normalizedCode);
+        stats.put("httpRules", environmentId == null
+                ? httpMockRuleRepository.countByProjectId(projectId)
+                : httpMockRuleRepository.countByProjectIdAndEnvironmentId(projectId, environmentId));
+        stats.put("methodRules", environmentId == null
+                ? methodMockRuleRepository.countByProjectId(projectId)
+                : methodMockRuleRepository.countByProjectIdAndEnvironmentId(projectId, environmentId));
+        // MQ and cache are project-level and deliberately not environment-scoped.
         stats.put("mqTopics", mqTopicRepository.countByProjectId(projectId));
         stats.put("cacheEntries", cacheEntryRepository.countByProjectId(projectId));
-        stats.put("logs", invocationLogRepository.countByProjectId(projectId));
-        stats.put("matchedLogs", invocationLogRepository.countByProjectIdAndMatchedTrue(projectId));
+        stats.put("logs", normalizedCode == null
+                ? invocationLogRepository.countByProjectId(projectId)
+                : invocationLogRepository.countByProjectIdAndEnvironment(projectId, normalizedCode));
+        stats.put("matchedLogs", normalizedCode == null
+                ? invocationLogRepository.countByProjectIdAndMatchedTrue(projectId)
+                : invocationLogRepository.countByProjectIdAndEnvironmentAndMatchedTrue(projectId, normalizedCode));
         return stats;
     }
 }

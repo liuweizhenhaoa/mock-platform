@@ -126,6 +126,7 @@ public final class AgentStatusReporter {
             payload.put("loadedRules", loadedRules);
             payload.put("instrumentedClasses", instrumentedClasses);
             payload.put("version", version);
+            payload.put("environment", current.getEnvironment());
             List<Map<String, Object>> statusPayload = new ArrayList<>();
             for (RuleValidator.RuleStatus status : ruleStatuses) {
                 Map<String, Object> item = new LinkedHashMap<>();

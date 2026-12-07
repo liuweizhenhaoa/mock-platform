@@ -16,6 +16,7 @@ const router = useRouter()
 
 const rules = ref([])
 const environments = ref([])
+const envFilter = ref('')
 const loading = ref(false)
 const dialogVisible = ref(false)
 const editingId = ref(null)
@@ -39,12 +40,16 @@ const queryText = ref('{}')
 const responseHeaderRows = ref([])
 
 const project = computed(() => store.currentProject)
+const filteredRules = computed(() =>
+  envFilter.value ? rules.value.filter((rule) => rule.environmentId === envFilter.value) : rules.value
+)
 
 watch(
   () => store.currentId,
   async (id) => {
     rules.value = []
     environments.value = []
+    envFilter.value = ''
     if (!id) return
     await loadRules()
     const { data } = await listEnvironments(id)
@@ -52,6 +57,14 @@ watch(
   },
   { immediate: true }
 )
+
+function envName(id) {
+  return environments.value.find((environment) => environment.id === id)?.name || '-'
+}
+
+function envCode(id) {
+  return environments.value.find((environment) => environment.id === id)?.code || ''
+}
 
 async function loadRules() {
   if (!store.currentId) return
@@ -141,7 +154,7 @@ function openCreate() {
     delayMs: 0,
     priority: 0,
     enabled: true,
-    environmentId: environments.value[0]?.id ?? null
+    environmentId: store.currentEnvironmentId ?? environments.value[0]?.id ?? null
   })
   headersText.value = '{}'
   queryText.value = '{}'
@@ -174,6 +187,10 @@ function openEdit(rule) {
 async function save() {
   if (!form.name || !form.path) {
     ElMessage.warning('请填写规则名称和路径')
+    return
+  }
+  if (!form.environmentId) {
+    ElMessage.warning('请选择环境；规则必须且只能属于一个环境')
     return
   }
   if (form.bodyMatchType !== 'NONE' && !(form.bodyMatchValue || '').trim()) {
@@ -241,7 +258,11 @@ async function copyMockUrl(rule) {
 function openDebug(rule) {
   router.push({
     path: '/debug',
-    query: { method: rule.method === 'ANY' ? 'GET' : rule.method, path: rule.path }
+    query: {
+      method: rule.method === 'ANY' ? 'GET' : rule.method,
+      path: rule.path,
+      environment: envCode(rule.environmentId)
+    }
   })
 }
 
@@ -259,6 +280,14 @@ function methodTag(method) {
         <small v-if="project">项目 {{ project.code }} · 入口 /mock/{{ project.code }}/**</small>
       </h2>
       <div class="toolbar">
+        <el-select v-model="envFilter" placeholder="全部环境" clearable style="width: 180px">
+          <el-option
+            v-for="environment in environments"
+            :key="environment.id"
+            :label="`${environment.name} (${environment.code})`"
+            :value="environment.id"
+          />
+        </el-select>
         <el-button @click="loadRules">刷新</el-button>
         <el-button type="primary" :disabled="!project" @click="openCreate">新建规则</el-button>
       </div>
@@ -272,8 +301,14 @@ function methodTag(method) {
       style="margin-bottom: 16px"
     />
 
-    <el-table v-if="project" :data="rules" v-loading="loading" border>
+    <el-table v-if="project" :data="filteredRules" v-loading="loading" border>
       <el-table-column prop="name" label="规则名称" min-width="160" show-overflow-tooltip />
+      <el-table-column label="环境" width="140">
+        <template #default="{ row }">
+          <el-tag size="small" type="info">{{ envName(row.environmentId) }}</el-tag>
+          <div class="muted mono">{{ envCode(row.environmentId) }}</div>
+        </template>
+      </el-table-column>
       <el-table-column label="方法" width="90">
         <template #default="{ row }">
           <el-tag :type="methodTag(row.method)" size="small">{{ row.method }}</el-tag>
@@ -357,10 +392,11 @@ function methodTag(method) {
         </el-row>
         <el-row :gutter="12">
           <el-col :span="12">
-            <el-form-item label="环境">
-              <el-select v-model="form.environmentId" clearable placeholder="不限" style="width: 100%">
+            <el-form-item label="环境" required>
+              <el-select v-model="form.environmentId" placeholder="选择环境" style="width: 100%">
                 <el-option v-for="env in environments" :key="env.id" :label="`${env.name} (${env.code})`" :value="env.id" />
               </el-select>
+              <div class="muted">规则只在该环境生效；请求通过 X-Mock-Env: 编码 选择环境。</div>
             </el-form-item>
           </el-col>
           <el-col :span="6">

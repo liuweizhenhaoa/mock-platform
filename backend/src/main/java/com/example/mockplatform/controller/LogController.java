@@ -26,9 +26,10 @@ public class LogController {
     public Page<InvocationLog> list(@PathVariable Long projectId,
                                     @RequestParam(required = false) String type,
                                     @RequestParam(required = false) Boolean matched,
+                                    @RequestParam(required = false) String environment,
                                     @RequestParam(defaultValue = "0") int page,
                                     @RequestParam(defaultValue = "20") int size) {
         projectGuard.requireProject(projectId);
-        return logService.query(projectId, type, matched, page, size);
+        return logService.query(projectId, type, matched, environment, page, size);
     }
 }

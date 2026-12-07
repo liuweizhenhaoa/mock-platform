@@ -17,6 +17,7 @@ public record AgentHeartbeatRequest(
         Integer loadedRules,
         Integer instrumentedClasses,
         @Size(max = 64) String version,
+        @Size(max = 64) String environment,
         List<AgentRuleStatus> ruleStatuses
 ) {
 }

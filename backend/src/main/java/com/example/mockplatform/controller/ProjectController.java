@@ -106,8 +106,9 @@ public class ProjectController {
     }
 
     @GetMapping("/{id}/stats")
-    public Map<String, Object> stats(@PathVariable Long id) {
+    public Map<String, Object> stats(@PathVariable Long id,
+                                     @RequestParam(required = false) String environment) {
         projectGuard.requireProject(id);
-        return statsService.stats(id);
+        return statsService.stats(id, environment);
     }
 }

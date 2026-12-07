@@ -289,13 +289,29 @@ curl -s -b "$COOKIE" -X POST "$BASE/api/projects/1/agent-token/enable"
 
 6. **MQ / 缓存 Mock**：在「消息 Mock」「缓存 Mock」页创建 Topic/规则、读写缓存。当前仅提供 REST 模拟（无 Kafka/Redis SDK 适配），业务代码可通过一层轻量 Adapter 把本地发送/读取切换到平台 REST 接口。
 
-7. **看日志**：业务调用后进入「调用日志」，可按 HTTP/METHOD/MQ/CACHE 过滤，核对命中规则与请求/响应摘要。
+7. **看日志**：业务调用后进入「调用日志」，可按 HTTP/METHOD/MQ/CACHE 与环境过滤，核对命中规则与请求/响应摘要。
+
+---
+
+## 5.1 环境（P0-6）
+
+环境用于在同一项目内隔离不同阶段（如 dev / test / prod）的规则。
+
+- **编码（code）不可变**：创建后不可修改、项目内唯一，`X-Mock-Env` 只接受编码，不接受显示名；显示名可随时修改，改名不影响已有引用。
+- **默认环境**：每个项目自动创建且仅有一个默认环境（`code=default`）。请求未携带 `X-Mock-Env` 时使用默认环境。
+- **未知环境不回落**：携带 `X-Mock-Env` 但环境不存在时返回 HTTP 404，响应体 `matched=false`、`missReason=ENV_NOT_FOUND`，并记录带请求环境名的调用日志；绝不静默使用默认环境。
+- **严格隔离**：请求环境 A 只匹配 `environmentId=A` 的 HTTP / 方法规则，不做默认环境兜底，也没有“所有环境生效”的全局规则。新建规则默认归属当前环境，`environmentId` 必须属于当前项目且非空。
+- **存量数据**：启动时自动把 `environmentId` 为空或不属于本项目的规则迁移到项目默认环境，并补齐缺失的默认环境。
+- **删除保护**：默认环境不可删除；删除其他环境前检查 HTTP / 方法规则引用，存在引用返回 409 并给出数量，无引用才允许删除，不会留下悬空 `environmentId`。
+- **Agent**：方法规则只加载 Agent 参数 `environment` 对应环境的规则；未传时使用默认环境，环境不存在时规则拉取/心跳返回明确错误。
+- **MQ / 缓存仍为项目级**：本轮不做环境隔离，顶部环境切换只影响 HTTP / 方法 Mock、统计与日志筛选。
 
 ---
 
 ## 6. HTTP Mock
 
 - 统一入口：`/mock/{projectCode}/**`，例如 `/mock/DEMO/api/users/1`。
+- 环境选择：请求头 `X-Mock-Env: <环境编码>`；缺省使用项目默认环境，未知编码返回 404 + `missReason=ENV_NOT_FOUND`（详见 5.1）。
 - 访问控制：监听 `127.0.0.1` 且未开启 `mock.require-token` 时公开；否则必须带项目级 `X-Mock-Token` 或 `?token=`，错误/缺失返回 401。**开放局域网必须开 token。**
 - 路径支持：精确匹配、`*` 匹配单段、`{var}` 匹配单段、`**` 匹配任意多段。
 - 请求头：值为 `*` 表示只要求存在；否则大小写不敏感地做“包含”匹配。
@@ -459,7 +475,7 @@ cd /path/to/mock-platform
 等价命令：
 
 ```bash
-java -javaagent:mock-agent/target/mock-agent.jar=server=http://localhost:8081,projectCode=DEMO,token=<agentToken>,refreshSeconds=3 \
+java -javaagent:mock-agent/target/mock-agent.jar=server=http://localhost:8081,projectCode=DEMO,token=<agentToken>,environment=default,refreshSeconds=3 \
   -cp demo-app/target/classes com.example.demo.DemoMain
 ```
 
@@ -470,6 +486,7 @@ Agent 参数：
 | `server` | `http://localhost:8081` | 平台地址，规则拉取与命中上报都走它 |
 | `projectCode` | `DEMO` | 拉取哪个项目的规则 |
 | `token` / `agentToken` | 无 | 项目的 Agent Token，必填；心跳、规则拉取与命中上报都复用它（请求头 `X-Agent-Token`） |
+| `environment` / `env` | 默认环境 | 只加载该项目指定环境的方法规则；编码不存在时拉取/心跳明确报错 |
 | `refreshSeconds` | `3` | 规则刷新周期；`0` 表示只在启动时拉取一次 |
 | `heartbeatSeconds` | `10` | 心跳周期，范围 1–3600 秒；启动立即上报一次，之后按周期上报 |
 
@@ -508,7 +525,7 @@ curl -X POST http://localhost:8081/api/agent/hits \
 
 Agent 启动后立即向 `POST /api/agent/heartbeat` 上报，之后按 `heartbeatSeconds` 周期上报；请求同样使用项目级 `X-Agent-Token`。心跳失败（网络错误、401、超时等）只写本地日志，不抛出异常、不影响业务方法返回，也不会阻断启动；心跳线程是 daemon 线程。
 
-心跳字段：`projectCode`、`agentId`（每个 JVM 一个 UUID）、`pid`、`hostname`、`startedAt`、`lastRefreshAt`、`heartbeatSeconds`、`loadedRules`、`instrumentedClasses`、`version`、`ruleStatuses[]`（`ruleId` / `status` / `message`）。
+心跳字段：`projectCode`、`agentId`（每个 JVM 一个 UUID）、`pid`、`hostname`、`startedAt`、`lastRefreshAt`、`heartbeatSeconds`、`loadedRules`、`instrumentedClasses`、`version`、`environment`、`ruleStatuses[]`（`ruleId` / `status` / `message`）。
 
 平台按 `(projectId, agentId)` 保存 `AgentStatus`，`GET /api/projects/{id}/agents` 返回当前项目的 Agent 列表（需登录且校验项目 owner）：
 
@@ -629,11 +646,12 @@ TTL 到期后读取会返回 `found=false`，并清理数据库记录；读写/�
 功能要点：
 
 - 未登录访问任意页面会跳转 `/login`；首次登录（`mustChangePassword=true`）会强制进入 `/change-password`，改密成功后进入控制台。路由守卫以 `/api/auth/me` 的 `authenticated` 字段为准，而不是只看 HTTP 状态。
-- 顶部切换当前项目，状态存 localStorage；项目只能看到自己的。
-- 项目支持新增/编辑/删除，环境支持新增/删除；项目列表仅展示掩码 Token 与有效性。点击 `Token` → 「查看 / 复制」时才请求完整 Token，复制后 30 秒自动隐藏，关闭弹窗立即清空；不写入 localStorage 或状态仓库。
-- HTTP/方法/MQ Topic/MQ 规则/缓存均可直接在页面操作。HTTP 规则编辑支持 Body 匹配类型/值、可重复响应头条目；列表展示 Body 匹配方式与响应头数量。
+- 顶部切换当前项目与环境，状态存 localStorage；项目只能看到自己的。环境下拉展示名称、编码与默认标记。
+- 项目支持新增/编辑/删除；项目行的「环境」按钮打开环境管理：编码不可改、显示名/描述可编辑、可切换默认、默认环境禁删、被规则引用的环境删除返回 409。项目列表仅展示掩码 Token 与有效性。点击 `Token` → 「查看 / 复制」时才请求完整 Token，复制后 30 秒自动隐藏，关闭弹窗立即清空；不写入 localStorage 或状态仓库。
+- HTTP/方法/MQ Topic/MQ 规则/缓存均可直接在页面操作。HTTP/方法规则列表展示并可筛选环境，新建规则默认当前环境；HTTP 规则编辑支持 Body 匹配类型/值、可重复响应头条目；列表展示 Body 匹配方式与响应头数量。
+- 「在线调试」自动带上当前环境的 `X-Mock-Env`（编码）；MQ / 缓存页明确标注为项目级，不随环境隔离。
 - “在线调试”支持从规则回填 method/path/query/body，手工填写任意请求体并查看真实响应头与响应体。
-- “调用日志”支持按类型（HTTP/METHOD/MQ/CACHE）与命中情况（命中/未命中）过滤、分页，列表展示规则 ID、未命中原因与耗时；“详情”抽屉可查看请求头、请求体、请求/响应摘要。
+- “调用日志”支持按类型（HTTP/METHOD/MQ/CACHE）、命中情况（命中/未命中）与环境过滤、分页，列表展示环境、规则 ID、未命中原因与耗时；“详情”抽屉可查看请求头、请求体、请求/响应摘要。
 - “在线调试”可直接向 `/mock/{projectCode}/...` 发请求并查看状态码、耗时、响应头、响应体。
 - 任意 API 返回 401 时会自动回登录页。
 
@@ -643,6 +661,7 @@ TTL 到期后读取会返回 `found=false`，并清理数据库记录；读写/�
 
 | 字段 | 说明 |
 | --- | --- |
+| `environment` | 本次请求解析出的环境编码（未知环境记录请求值），MQ/CACHE 为空 |
 | `ruleId` / `ruleName` | 实际命中的规则；未命中或无规则的场景为空 |
 | `missReason` | 未命中原因，`matched=false` 时必填 |
 | `requestHeaders` | HTTP 请求头（按行）；METHOD/MQ/CACHE 可为空 |
@@ -787,7 +806,26 @@ cd /path/to/mock-platform
 - 修改规则立即返回 `UNVERIFIED` 且清空旧结果，下一个心跳恢复 `VALID/LOADED`；
 - 停止 Agent 后按 TTL 变为离线，`offlineReason=HEARTBEAT_TIMEOUT`，最后心跳时间与规则状态仍保留。
 
-### 11.7 构建验证
+### 11.7 环境隔离验收
+
+```bash
+BASE_URL=http://127.0.0.1:8085 ./scripts/verify-environments.sh
+```
+
+脚本针对隔离实例执行 64 项检查（默认不指向常驻 8081），覆盖：
+
+- 项目创建后自动且仅有一个默认环境；环境编码重复 400；
+- 未指定环境的新规则归属默认环境；`X-Mock-Env` 只认编码；
+- dev/prod 严格隔离：prod 无规则时不会命中 dev 规则；未带请求头使用默认环境；
+- 未知环境 404 + `matched=false` + `missReason=ENV_NOT_FOUND`，不回落默认；
+- 跨项目 `environmentId` 被拒绝；
+- 环境改名后编码与规则引用不变；
+- 默认切换；默认环境删除 409；被引用环境删除 409 且带数量；无引用环境可删除；
+- 方法规则/`/api/agent/rules` 按环境过滤，未知环境明确 404；心跳记录环境；
+- 日志按环境筛选并记录 `ENV_NOT_FOUND`；统计带环境且 MQ 保持项目级；
+- 所有 HTTP / 方法规则 `environmentId` 非空。
+
+### 11.8 构建验证
 
 ```bash
 cd /path/to/mock-platform
@@ -795,7 +833,7 @@ cd /path/to/mock-platform
 cd frontend && npm run build
 ```
 
-### 11.8 已知限制（MVP 范围）
+### 11.9 已知限制（MVP 范围）
 
 - 账号持久化在 H2 的 `app_users` 表，首次启动按环境变量创建，之后不会被环境变量覆盖；改密通过 UI 或 `/api/auth/change-password`。多用户需显式设置 `MOCK_USER_USER` / `MOCK_USER_PASSWORD`，暂不支持任意多账号与用户管理。
 - 审计字段 `createdBy` / `updatedBy` 为只读展示，不支持编辑；历史数据统一回填 `admin`。
@@ -815,6 +853,8 @@ cd frontend && npm run build
 - 请求体日志上限 4KB；HTTP 请求体最多读取 1MB + 1 字节用于 body 匹配与超限判断，日志只保留脱敏后的前 4KB。
 - 不存在的项目代码会以 `project_id=null` 记录 `PROJECT_NOT_FOUND`，该记录不在任何项目的日志页展示（项目本身不存在），只用于本地排障。
 - MySQL profile 已提供但未在真实 MySQL 实例上验证；H2 文件库不支持多进程同时写。
+- 环境隔离只覆盖 HTTP 与方法 Mock；MQ 与缓存仍为项目级，不随 `X-Mock-Env` 切换（P0-6 范围）。
+- 环境编码创建后不可改；如需更换编码请新建环境并迁移规则（当前不提供一键迁移）。
 - 前端生产包约 1.20MB（gzip 395KB），Vite 仅提示 chunk 过大，未做代码分包；不影响 MVP 使用。
 - **P2 待办（P0-5 未做）**：HTTP 请求体在匹配前会预读最多 1MB；后续应按“当前项目是否存在 body 规则”短路，没有 body 规则时不读取请求体。
 

@@ -14,6 +14,7 @@ public record AgentHitRequest(
         String ruleName,
         Boolean matched,
         String missReason,
-        Long durationMs
+        Long durationMs,
+        String environment
 ) {
 }

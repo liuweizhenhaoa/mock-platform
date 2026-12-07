@@ -10,7 +10,16 @@ public interface HttpMockRuleRepository extends JpaRepository<HttpMockRule, Long
 
     List<HttpMockRule> findByProjectIdAndEnabledTrueOrderByPriorityDescIdAsc(Long projectId);
 
+    List<HttpMockRule> findByProjectIdAndEnvironmentIdOrderByPriorityDescIdAsc(Long projectId, Long environmentId);
+
+    List<HttpMockRule> findByProjectIdAndEnabledTrueAndEnvironmentIdOrderByPriorityDescIdAsc(
+            Long projectId, Long environmentId);
+
     void deleteByProjectId(Long projectId);
 
     long countByProjectId(Long projectId);
+
+    long countByProjectIdAndEnvironmentId(Long projectId, Long environmentId);
+
+    long countByEnvironmentId(Long environmentId);
 }

@@ -40,21 +40,15 @@ public class LogService {
     }
 
     @Transactional(readOnly = true)
-    public Page<InvocationLog> query(Long projectId, String type, Boolean matched, int page, int size) {
+    public Page<InvocationLog> query(Long projectId, String type, Boolean matched,
+                                     String environment, int page, int size) {
         projectService.get(projectId);
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)),
                 Sort.by(Sort.Direction.DESC, "id"));
         String normalizedType = type == null || type.isBlank() ? null : type.trim().toUpperCase();
-        if (normalizedType == null && matched == null) {
-            return logRepository.findByProjectId(projectId, pageable);
-        }
-        if (normalizedType == null) {
-            return logRepository.findByProjectIdAndMatched(projectId, matched, pageable);
-        }
-        if (matched == null) {
-            return logRepository.findByProjectIdAndType(projectId, normalizedType, pageable);
-        }
-        return logRepository.findByProjectIdAndTypeAndMatched(projectId, normalizedType, matched, pageable);
+        String normalizedEnvironment = environment == null || environment.isBlank()
+                ? null : environment.trim();
+        return logRepository.search(projectId, normalizedType, matched, normalizedEnvironment, pageable);
     }
 
     /**
@@ -66,8 +60,17 @@ public class LogService {
                        Long ruleId, String ruleName, String missReason,
                        String requestSummary, String requestHeaders, String requestBody,
                        String responseSummary, long durationMs) {
+        record(projectId, null, type, target, matched, ruleId, ruleName, missReason,
+                requestSummary, requestHeaders, requestBody, responseSummary, durationMs);
+    }
+
+    public void record(Long projectId, String environment, String type, String target, boolean matched,
+                       Long ruleId, String ruleName, String missReason,
+                       String requestSummary, String requestHeaders, String requestBody,
+                       String responseSummary, long durationMs) {
         InvocationLog entry = new InvocationLog();
         entry.setProjectId(projectId);
+        entry.setEnvironment(LogSanitizer.truncate(environment, 64));
         entry.setType(type);
         entry.setTarget(LogSanitizer.truncate(target, 512));
         entry.setMatched(matched);
