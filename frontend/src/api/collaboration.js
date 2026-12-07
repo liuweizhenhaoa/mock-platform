@@ -6,6 +6,9 @@ export const getActiveRules = (projectId, environment) =>
 export const emergencyStop = (projectId, environment) =>
   api.post(`/projects/${projectId}/emergency-stop`, null, { params: { environment } })
 
+export const emergencyRestore = (projectId, environment) =>
+  api.post(`/projects/${projectId}/emergency-restore`, null, { params: { environment } })
+
 export const requestDisable = (projectId, resourceType, ruleId, reason) =>
   api.post(`/projects/${projectId}/rules/${resourceType}/${ruleId}/request-disable`, { reason })
 

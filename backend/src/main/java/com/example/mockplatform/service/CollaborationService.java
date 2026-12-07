@@ -7,12 +7,14 @@ import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.entity.MethodMockRule;
 import com.example.mockplatform.entity.MqRule;
 import com.example.mockplatform.entity.MqTopic;
+import com.example.mockplatform.repository.ActivityEventRepository;
 import com.example.mockplatform.repository.HttpMockRuleRepository;
 import com.example.mockplatform.repository.InvocationLogRepository;
 import com.example.mockplatform.repository.MethodMockRuleRepository;
 import com.example.mockplatform.repository.MqRuleRepository;
 import com.example.mockplatform.repository.MqTopicRepository;
 import com.example.mockplatform.security.AuditSupport;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -38,6 +40,8 @@ public class CollaborationService {
     private final MqTopicRepository mqTopicRepository;
     private final InvocationLogRepository logRepository;
     private final ActivityService activityService;
+    private final ActivityEventRepository activityEventRepository;
+    private final JsonSupport jsonSupport;
     private final HttpRuleService httpRuleService;
     private final MethodRuleService methodRuleService;
     private final MqService mqService;
@@ -49,6 +53,8 @@ public class CollaborationService {
                                 MqTopicRepository mqTopicRepository,
                                 InvocationLogRepository logRepository,
                                 ActivityService activityService,
+                                ActivityEventRepository activityEventRepository,
+                                JsonSupport jsonSupport,
                                 HttpRuleService httpRuleService,
                                 MethodRuleService methodRuleService,
                                 MqService mqService) {
@@ -59,6 +65,8 @@ public class CollaborationService {
         this.mqTopicRepository = mqTopicRepository;
         this.logRepository = logRepository;
         this.activityService = activityService;
+        this.activityEventRepository = activityEventRepository;
+        this.jsonSupport = jsonSupport;
         this.httpRuleService = httpRuleService;
         this.methodRuleService = methodRuleService;
         this.mqService = mqService;
@@ -99,6 +107,7 @@ public class CollaborationService {
 
         long notMine = rules.stream().filter(entry -> Boolean.TRUE.equals(entry.get("notMine"))).count();
         long expiring = rules.stream().filter(entry -> Boolean.TRUE.equals(entry.get("expiringSoon"))).count();
+        RestorePlan restorePlan = restorePlan(projectId, environment);
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("environmentId", environment.getId());
@@ -106,6 +115,7 @@ public class CollaborationService {
         payload.put("activeCount", rules.size());
         payload.put("notMineCount", notMine);
         payload.put("expiringSoonCount", expiring);
+        payload.put("lastEmergencyStop", restorePlan == null ? null : restoreSummary(restorePlan));
         payload.put("rules", rules);
         return payload;
     }
@@ -140,11 +150,64 @@ public class CollaborationService {
         detail.put("httpDisabled", httpRules.size());
         detail.put("methodDisabled", methodRules.size());
         detail.put("totalDisabled", httpRules.size() + methodRules.size());
+        // Exact membership is recorded so a later "restore" only re-enables this batch.
+        detail.put("httpRuleIds", httpRules.stream().map(HttpMockRule::getId).toList());
+        detail.put("methodRuleIds", methodRules.stream().map(MethodMockRule::getId).toList());
         activityService.record(projectId, environment.getId(), ActivityService.ACTION_EMERGENCY_STOP,
                 "ENVIRONMENT", environment.getId(), environment.getCode(),
                 "环境「" + environment.getName() + "」应急全停：停用 "
                         + (httpRules.size() + methodRules.size()) + " 条生效中的 Mock", detail);
         return detail;
+    }
+
+    /**
+     * Re-enables only the rules disabled by the most recent emergency stop in this environment.
+     * Rules that were already disabled, deleted or have expired in the meantime are left alone.
+     */
+    @Transactional
+    public Map<String, Object> emergencyRestore(Long projectId, String environmentCode) {
+        projectService.get(projectId);
+        Environment environment = projectService.resolveEnvironment(projectId, environmentCode);
+        RestorePlan plan = restorePlan(projectId, environment);
+        int restoredHttp = plan == null ? 0 : plan.httpRules.size();
+        int restoredMethod = plan == null ? 0 : plan.methodRules.size();
+        int totalRestored = restoredHttp + restoredMethod;
+        int stoppedTotal = plan == null ? 0 : plan.stoppedTotal;
+        int skipped = Math.max(0, stoppedTotal - totalRestored);
+
+        if (totalRestored > 0) {
+            plan.httpRules.forEach(rule -> rule.setEnabled(true));
+            plan.methodRules.forEach(rule -> rule.setEnabled(true));
+            httpRuleRepository.saveAll(plan.httpRules);
+            methodRuleRepository.saveAll(plan.methodRules);
+
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("environmentId", environment.getId());
+            detail.put("environmentCode", environment.getCode());
+            detail.put("restoredHttp", restoredHttp);
+            detail.put("restoredMethod", restoredMethod);
+            detail.put("totalRestored", totalRestored);
+            detail.put("skipped", skipped);
+            detail.put("stopActivityId", plan.event.getId());
+            detail.put("stoppedAt", plan.event.getCreatedAt());
+            activityService.record(projectId, environment.getId(),
+                    ActivityService.ACTION_EMERGENCY_RESTORED,
+                    "ENVIRONMENT", environment.getId(), environment.getCode(),
+                    "环境「" + environment.getName() + "」解除应急全停：恢复 "
+                            + totalRestored + " 条 Mock" + (skipped > 0 ? "（跳过 " + skipped + " 条）" : ""),
+                    detail);
+        }
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("environmentId", environment.getId());
+        payload.put("environmentCode", environment.getCode());
+        payload.put("restoredHttp", restoredHttp);
+        payload.put("restoredMethod", restoredMethod);
+        payload.put("totalRestored", totalRestored);
+        payload.put("skipped", skipped);
+        payload.put("stoppedTotal", stoppedTotal);
+        payload.put("stopActivityId", plan == null ? null : plan.event.getId());
+        return payload;
     }
 
     @Transactional
@@ -230,8 +293,74 @@ public class CollaborationService {
         };
     }
 
-    private Map<String, Object> activeEntry(String type, Long id, String name, String owner,
-                                            Instant createdAt, Instant updatedAt, Instant expiresAt,
+    private RestorePlan restorePlan(Long projectId, Environment environment) {
+        return activityEventRepository
+                .findFirstByProjectIdAndEnvironmentIdAndActionOrderByIdDesc(
+                        projectId, environment.getId(), ActivityService.ACTION_EMERGENCY_STOP)
+                .map(event -> {
+                    JsonNode detail = jsonSupport.readTreeStrictOrNull(event.getDetail());
+                    List<Long> httpIds = ids(detail, "httpRuleIds");
+                    List<Long> methodIds = ids(detail, "methodRuleIds");
+                    int declared = detail != null && detail.hasNonNull("totalDisabled")
+                            ? detail.get("totalDisabled").asInt() : 0;
+                    int stoppedTotal = Math.max(declared, httpIds.size() + methodIds.size());
+                    Instant now = Instant.now();
+
+                    List<HttpMockRule> restorableHttp = new ArrayList<>();
+                    for (Long id : httpIds) {
+                        httpRuleRepository.findById(id)
+                                .filter(rule -> projectId.equals(rule.getProjectId()))
+                                .filter(rule -> environment.getId().equals(rule.getEnvironmentId()))
+                                .filter(rule -> !rule.isEnabled())
+                                .filter(rule -> rule.getExpiresAt() == null || rule.getExpiresAt().isAfter(now))
+                                .ifPresent(restorableHttp::add);
+                    }
+                    List<MethodMockRule> restorableMethod = new ArrayList<>();
+                    for (Long id : methodIds) {
+                        methodRuleRepository.findById(id)
+                                .filter(rule -> projectId.equals(rule.getProjectId()))
+                                .filter(rule -> environment.getId().equals(rule.getEnvironmentId()))
+                                .filter(rule -> !rule.isEnabled())
+                                .filter(rule -> rule.getExpiresAt() == null || rule.getExpiresAt().isAfter(now))
+                                .filter(rule -> !AnnotationRuleService.STATE_ORPHANED
+                                        .equals(rule.getAnnotationState()))
+                                .filter(rule -> !AnnotationRuleService.SOURCE_ANNOTATION
+                                        .equals(rule.getSource())
+                                        || Boolean.TRUE.equals(rule.getAnnotationConfirmed()))
+                                .ifPresent(restorableMethod::add);
+                    }
+                    return new RestorePlan(event, restorableHttp, restorableMethod, stoppedTotal);
+                })
+                .orElse(null);
+    }
+
+    private List<Long> ids(JsonNode detail, String field) {
+        if (detail == null || !detail.has(field) || !detail.get(field).isArray()) {
+            return List.of();
+        }
+        List<Long> result = new ArrayList<>();
+        for (JsonNode node : detail.get(field)) {
+            if (node.isNumber()) {
+                result.add(node.asLong());
+            }
+        }
+        return result;
+    }
+
+    private Map<String, Object> restoreSummary(RestorePlan plan) {
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("activityId", plan.event.getId());
+        summary.put("stoppedAt", plan.event.getCreatedAt());
+        summary.put("stoppedTotal", plan.stoppedTotal);
+        summary.put("restoreableCount", plan.httpRules.size() + plan.methodRules.size());
+        return summary;
+    }
+
+    private record RestorePlan(ActivityEvent event, List<HttpMockRule> httpRules,
+                               List<MethodMockRule> methodRules, int stoppedTotal) {
+    }
+
+    private Map<String, Object> activeEntry(String type, Long id, String name, String owner,                                            Instant createdAt, Instant updatedAt, Instant expiresAt,
                                             Instant lastHitAt, String target, boolean enabled,
                                             String source, String annotationKey, String agentId,
                                             String actor, Instant now) {

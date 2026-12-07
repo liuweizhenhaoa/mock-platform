@@ -52,6 +52,13 @@ public class CollaborationController {
         return collaborationService.emergencyStop(projectId, environment);
     }
 
+    @PostMapping("/emergency-restore")
+    public Map<String, Object> emergencyRestore(@PathVariable Long projectId,
+                                                @RequestParam(required = false) String environment) {
+        projectGuard.requireProject(projectId);
+        return collaborationService.emergencyRestore(projectId, environment);
+    }
+
     @PostMapping("/rules/{resourceType}/{ruleId}/request-disable")
     public ActivityEvent requestDisable(@PathVariable Long projectId,
                                         @PathVariable String resourceType,

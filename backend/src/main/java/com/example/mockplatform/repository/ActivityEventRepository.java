@@ -23,4 +23,7 @@ public interface ActivityEventRepository extends JpaRepository<ActivityEvent, Lo
                                Pageable pageable);
 
     void deleteByProjectId(Long projectId);
+
+    java.util.Optional<ActivityEvent> findFirstByProjectIdAndEnvironmentIdAndActionOrderByIdDesc(
+            Long projectId, Long environmentId, String action);
 }

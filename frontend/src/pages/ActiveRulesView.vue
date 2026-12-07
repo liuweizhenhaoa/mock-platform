@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useProjectStore } from '../store/project'
-import { disableRule, emergencyStop, enableRule, getActiveRules } from '../api/collaboration'
+import { disableRule, emergencyRestore, emergencyStop, enableRule, getActiveRules } from '../api/collaboration'
 import { remainingText } from '../utils/expiry'
 import { actorLabel } from '../utils/actor'
 
@@ -12,7 +12,10 @@ const route = useRoute()
 const router = useRouter()
 const loading = ref(false)
 const stopping = ref(false)
-const payload = ref({ rules: [], activeCount: 0, notMineCount: 0, expiringSoonCount: 0 })
+const restoring = ref(false)
+const payload = ref({
+  rules: [], activeCount: 0, notMineCount: 0, expiringSoonCount: 0, lastEmergencyStop: null
+})
 const renewVisible = ref(false)
 const renewTarget = ref(null)
 const renewMode = ref('1h')
@@ -22,7 +25,9 @@ const rules = computed(() => payload.value.rules || [])
 watch(
   () => [store.currentId, store.currentEnvironmentId],
   async ([id]) => {
-    payload.value = { rules: [], activeCount: 0, notMineCount: 0, expiringSoonCount: 0 }
+    payload.value = {
+      rules: [], activeCount: 0, notMineCount: 0, expiringSoonCount: 0, lastEmergencyStop: null
+    }
     if (id) await load()
   },
   { immediate: true }
@@ -96,6 +101,26 @@ async function stopAll() {
   }
 }
 
+async function restoreAll() {
+  const count = payload.value.lastEmergencyStop?.restoreableCount
+  if (!count) return
+  await ElMessageBox.confirm(
+    `将恢复本次应急全停停用的 ${count} 条 Mock。已过期、已删除或已手动启用的规则不会恢复，未停用的规则保持不动。`,
+    '解除应急全停',
+    { type: 'warning', confirmButtonText: '确认恢复' }
+  )
+  restoring.value = true
+  try {
+    const { data } = await emergencyRestore(store.currentId, store.currentEnvironmentCode || undefined)
+    ElMessage.success(data.totalRestored
+      ? `已恢复 ${data.totalRestored} 条 Mock，活动流已记录`
+      : '没有可恢复的规则（可能已过期或被删除）')
+    await load()
+  } finally {
+    restoring.value = false
+  }
+}
+
 function formatTime(value) {
   return value ? new Date(value).toLocaleString() : '-'
 }
@@ -117,6 +142,16 @@ function typeTag(type) {
       </h2>
       <div class="toolbar">
         <el-button @click="load">刷新</el-button>
+        <el-button
+          v-if="payload.lastEmergencyStop"
+          type="warning"
+          plain
+          :loading="restoring"
+          :disabled="!payload.lastEmergencyStop.restoreableCount"
+          @click="restoreAll"
+        >
+          解除全停（{{ payload.lastEmergencyStop.restoreableCount }}）
+        </el-button>
         <el-button type="danger" plain :loading="stopping" :disabled="!payload.activeCount" @click="stopAll">
           环境应急全停（{{ payload.activeCount }}）
         </el-button>

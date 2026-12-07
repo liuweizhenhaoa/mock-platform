@@ -35,6 +35,7 @@ public class ActivityService {
     public static final String ACTION_ROLLED_BACK = "ROLLED_BACK";
     public static final String ACTION_REQUESTED_DISABLE = "REQUESTED_DISABLE";
     public static final String ACTION_EMERGENCY_STOP = "EMERGENCY_STOP";
+    public static final String ACTION_EMERGENCY_RESTORED = "EMERGENCY_RESTORED";
 
     private final ActivityEventRepository eventRepository;
     private final EnvironmentRepository environmentRepository;
