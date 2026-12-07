@@ -933,6 +933,7 @@ BASE_URL=http://127.0.0.1:8084 ./scripts/verify-import-export.sh
 - 缺失或不支持的 `schemaVersion` 返回 400 `UNSUPPORTED_SCHEMA_VERSION`；任一字段非法时整包 400，返回文件/规则/字段明细且不落库；
 - dry-run 与 execute 的新增/覆盖/跳过数量完全一致；
 - 同名项目合并按「环境 code + 规则 name + method/path」匹配，二次导入全部跳过；新建副本自动生成 `-2` 后缀并标记 `(副本)`；
+- 导入只会新增或覆盖文件内出现的配置，**绝不会删除目标项目中不在文件里的规则、环境或 Topic**；不存在双向同步或镜像语义；
 - 合并/导入后重新生成 Agent Token 并提示重新接入；
 - 默认环境冲突时保留目标项目现有默认环境，并在预览冲突与结果说明中注明；
 - 超过 20MB 返回结构化 413 `IMPORT_FILE_TOO_LARGE`，非法 JSON 返回 400。
