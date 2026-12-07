@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 @Component
@@ -30,6 +31,17 @@ public class JsonSupport {
             return objectMapper.writeValueAsString(value);
         } catch (JsonProcessingException e) {
             throw new IllegalArgumentException("Unable to serialize value to JSON: " + e.getOriginalMessage());
+        }
+    }
+
+    public <T> List<T> readList(String json, Class<T> type) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readerForListOf(type).readValue(json);
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("Invalid JSON list: " + e.getOriginalMessage());
         }
     }
 

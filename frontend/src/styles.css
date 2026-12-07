@@ -124,6 +124,45 @@ body,
   margin-bottom: 16px;
 }
 
+.agent-card {
+  margin-bottom: 16px;
+}
+
+.agent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.agent-head .muted {
+  margin-left: 8px;
+}
+
+.agent-grid {
+  margin-top: 14px;
+  row-gap: 10px;
+}
+
+.agent-grid b {
+  display: block;
+  margin-top: 2px;
+}
+
+.agent-offline-reason {
+  margin-top: 12px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  background: #fef0f0;
+  color: #c45656;
+  font-size: 13px;
+}
+
+.danger-text {
+  color: #c45656;
+}
+
 .el-main {
   background: #f4f6f9;
 }

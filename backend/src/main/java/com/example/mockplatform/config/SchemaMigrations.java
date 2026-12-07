@@ -42,5 +42,21 @@ public class SchemaMigrations implements ApplicationRunner {
         } catch (RuntimeException e) {
             log.debug("mock_http_rules body_match_type backfill skipped: {}", e.getMessage());
         }
+
+        // P0-5 adds agent-driven validation columns. Existing rules have never been checked by
+        // an agent, so they must start as UNVERIFIED instead of accidentally looking valid.
+        try {
+            int updated = jdbcTemplate.update(
+                    "UPDATE mock_method_rules SET validation_status = 'UNVERIFIED' "
+                            + "WHERE validation_status IS NULL OR validation_status = ''");
+            jdbcTemplate.update(
+                    "UPDATE mock_method_rules SET validation_message = '等待 Agent 校验' "
+                            + "WHERE validation_message IS NULL");
+            if (updated > 0) {
+                log.info("Normalized {} legacy method rules to validationStatus=UNVERIFIED", updated);
+            }
+        } catch (RuntimeException e) {
+            log.debug("mock_method_rules validation backfill skipped: {}", e.getMessage());
+        }
     }
 }

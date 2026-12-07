@@ -1,0 +1,171 @@
+package com.example.mockagent;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.net.InetAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Sends agent heartbeats to the platform.
+ *
+ * <p>All network and serialization errors are logged locally and never propagate. The heartbeat
+ * runs on a daemon thread, so it cannot block or keep the business JVM alive.</p>
+ */
+public final class AgentStatusReporter {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final HttpClient CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(2))
+            .build();
+    private static final String AGENT_ID = UUID.randomUUID().toString();
+    private static final Instant STARTED_AT = Instant.now();
+    private static final long PID = ProcessHandle.current().pid();
+    private static volatile String hostname;
+    private static volatile String version;
+
+    private static final Object START_LOCK = new Object();
+
+    private static volatile AgentConfig config;
+    private static volatile boolean started;
+    private static volatile Instant lastRefreshAt;
+    private static volatile int loadedRules;
+    private static volatile int instrumentedClasses;
+    private static volatile List<RuleValidator.RuleStatus> ruleStatuses = List.of();
+
+    private AgentStatusReporter() {
+    }
+
+    public static void start(AgentConfig agentConfig) {
+        synchronized (START_LOCK) {
+            if (started) {
+                return;
+            }
+            config = agentConfig;
+            started = true;
+            Thread thread = new Thread(AgentStatusReporter::heartbeatLoop, "mock-agent-heartbeat");
+            thread.setDaemon(true);
+            thread.start();
+        }
+    }
+
+    public static void recordRefresh(List<MethodRule> rules, List<RuleValidator.RuleStatus> statuses) {
+        loadedRules = rules == null ? 0 : rules.size();
+        ruleStatuses = statuses == null ? List.of() : List.copyOf(statuses);
+        lastRefreshAt = Instant.now();
+        requestReport();
+    }
+
+    public static void setInstrumentedClasses(int count) {
+        if (instrumentedClasses != count) {
+            instrumentedClasses = Math.max(0, count);
+            requestReport();
+        }
+    }
+
+    public static String agentId() {
+        return AGENT_ID;
+    }
+
+    private static void heartbeatLoop() {
+        AgentConfig current = config;
+        if (current == null) {
+            return;
+        }
+        reportOnce();
+        long intervalMillis = Math.max(1, current.getHeartbeatSeconds()) * 1000L;
+        while (!Thread.currentThread().isInterrupted()) {
+            try {
+                Thread.sleep(intervalMillis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            reportOnce();
+        }
+    }
+
+    private static void requestReport() {
+        if (!started) {
+            return;
+        }
+        Thread thread = new Thread(AgentStatusReporter::reportOnce, "mock-agent-heartbeat-now");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private static void reportOnce() {
+        AgentConfig current = config;
+        if (current == null) {
+            return;
+        }
+        try {
+            if (hostname == null) {
+                hostname = resolveHostname();
+            }
+            if (version == null) {
+                version = resolveVersion();
+            }
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("projectCode", current.getProjectCode());
+            payload.put("agentId", AGENT_ID);
+            payload.put("pid", PID);
+            payload.put("hostname", hostname);
+            payload.put("startedAt", STARTED_AT.toString());
+            payload.put("lastRefreshAt", lastRefreshAt == null ? null : lastRefreshAt.toString());
+            payload.put("heartbeatSeconds", current.getHeartbeatSeconds());
+            payload.put("loadedRules", loadedRules);
+            payload.put("instrumentedClasses", instrumentedClasses);
+            payload.put("version", version);
+            List<Map<String, Object>> statusPayload = new ArrayList<>();
+            for (RuleValidator.RuleStatus status : ruleStatuses) {
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("ruleId", status.ruleId());
+                item.put("status", status.status());
+                item.put("message", status.message());
+                statusPayload.add(item);
+            }
+            payload.put("ruleStatuses", statusPayload);
+
+            HttpRequest.Builder builder = HttpRequest.newBuilder(
+                            URI.create(current.getServer() + "/api/agent/heartbeat"))
+                    .timeout(Duration.ofSeconds(3))
+                    .header("Content-Type", "application/json");
+            if (current.getToken() != null && !current.getToken().isBlank()) {
+                builder.header("X-Agent-Token", current.getToken());
+            }
+            HttpRequest request = builder
+                    .POST(HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(payload)))
+                    .build();
+            HttpResponse<String> response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                MockAgent.log("heartbeat rejected with HTTP " + response.statusCode());
+            }
+        } catch (Exception e) {
+            MockAgent.log("unable to report heartbeat: " + e.getMessage());
+        }
+    }
+
+    private static String resolveHostname() {
+        try {
+            return InetAddress.getLocalHost().getHostName();
+        } catch (Exception e) {
+            return "unknown";
+        }
+    }
+
+    private static String resolveVersion() {
+        Package pkg = AgentStatusReporter.class.getPackage();
+        String version = pkg == null ? null : pkg.getImplementationVersion();
+        return version == null || version.isBlank() ? "dev" : version;
+    }
+}

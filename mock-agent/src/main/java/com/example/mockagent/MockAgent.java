@@ -10,8 +10,11 @@ import net.bytebuddy.utility.JavaModule;
 import java.lang.instrument.Instrumentation;
 import java.security.ProtectionDomain;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class MockAgent {
+
+    private static final Set<String> INSTRUMENTED_CLASSES = ConcurrentHashMap.newKeySet();
 
     private MockAgent() {
     }
@@ -19,6 +22,9 @@ public final class MockAgent {
     public static void premain(String agentArgs, Instrumentation instrumentation) {
         log("starting, args: " + agentArgs);
         AgentConfig config = AgentConfig.parse(agentArgs);
+        // Start heartbeat before fetching rules so an unreachable platform only delays this
+        // daemon thread, never premain / business startup.
+        AgentStatusReporter.start(config);
         RuleRegistry.loadWithRetry(config);
 
         Set<String> classNames = RuleRegistry.classNames();
@@ -33,11 +39,24 @@ public final class MockAgent {
                     .ignore(ElementMatchers.nameStartsWith("net.bytebuddy.")
                             .or(ElementMatchers.nameStartsWith("com.example.mockagent."))
                             .or(ElementMatchers.nameStartsWith("com.fasterxml.jackson.")))
+                    .with(new AgentBuilder.Listener.Adapter() {
+                        @Override
+                        public void onTransformation(TypeDescription typeDescription,
+                                                     ClassLoader classLoader,
+                                                     JavaModule module,
+                                                     boolean loaded,
+                                                     DynamicType dynamicType) {
+                            INSTRUMENTED_CLASSES.add(typeDescription.getName());
+                            AgentStatusReporter.setInstrumentedClasses(INSTRUMENTED_CLASSES.size());
+                        }
+                    })
                     .type(ElementMatchers.namedOneOf(classNames.toArray(String[]::new)))
                     .transform(new RuleTransformer())
                     .installOn(instrumentation);
             RuleRegistry.startRefreshThread();
             log("installed on classes " + classNames);
+            // Validate after installation so class loading for validation cannot precede weaving.
+            RuleRegistry.validateAndReport();
         } catch (Throwable t) {
             log("failed to install agent: " + t);
             t.printStackTrace();

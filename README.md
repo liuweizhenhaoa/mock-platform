@@ -57,7 +57,8 @@ mock-platform/
 │   ├── verify-security.sh      # 鉴权/隔离/CORS/监听地址/Agent Token 验收
 │   ├── verify-hardening.sh     # 强制改密 + Token 脱敏/显式获取验收（临时 8083）
 │   ├── verify-http-completeness.sh # Body 匹配 + 多值响应头 + 规则排序验收
-│   └── verify-observability.sh # 命中原因/规则 ID/耗时/脱敏 验收
+│   ├── verify-observability.sh # 命中原因/规则 ID/耗时/脱敏 验收
+│   └── verify-agent-status.sh  # 心跳/在线离线/规则校验验收（临时 8083）
 ├── backend/
 │   └── src/main/java/com/example/mockplatform/
 │       ├── controller/     # REST 接口 + /mock 统一入口
@@ -280,11 +281,11 @@ curl -s -b "$COOKIE" -X POST "$BASE/api/projects/1/agent-token/enable"
 5. **方法 Mock（可选）**：在「方法 Mock」页按“类名 + 方法名 + 参数匹配”配置规则，业务 JVM 增加启动参数：
 
    ```bash
-   java -javaagent:/path/to/mock-agent.jar=server=http://localhost:8081,projectCode=PAY,token=<PAY 的 agentToken>,refreshSeconds=3 \
+   java -javaagent:/path/to/mock-agent.jar=server=http://localhost:8081,projectCode=PAY,token=<PAY 的 agentToken>,refreshSeconds=3,heartbeatSeconds=10 \
      -cp ... com.example.YourMain
    ```
 
-   `refreshSeconds=0` 表示仅启动时拉取一次。Token 在「项目 / 环境」页点 `Token` 查看/复制。
+   `refreshSeconds=0` 表示仅启动时拉取一次。Token 在「项目 / 环境」页点 `Token` 查看/复制。Agent 启动即上报心跳，项目页可看到在线状态、PID/主机、加载规则数和规则校验失败清单。
 
 6. **MQ / 缓存 Mock**：在「消息 Mock」「缓存 Mock」页创建 Topic/规则、读写缓存。当前仅提供 REST 模拟（无 Kafka/Redis SDK 适配），业务代码可通过一层轻量 Adapter 把本地发送/读取切换到平台 REST 接口。
 
@@ -468,8 +469,9 @@ Agent 参数：
 | --- | --- | --- |
 | `server` | `http://localhost:8081` | 平台地址，规则拉取与命中上报都走它 |
 | `projectCode` | `DEMO` | 拉取哪个项目的规则 |
-| `token` / `agentToken` | 无 | 项目的 Agent Token，必填；请求头 `X-Agent-Token` |
+| `token` / `agentToken` | 无 | 项目的 Agent Token，必填；心跳、规则拉取与命中上报都复用它（请求头 `X-Agent-Token`） |
 | `refreshSeconds` | `3` | 规则刷新周期；`0` 表示只在启动时拉取一次 |
+| `heartbeatSeconds` | `10` | 心跳周期，范围 1–3600 秒；启动立即上报一次，之后按周期上报 |
 
 Demo 预期输出（节选）：
 
@@ -501,6 +503,50 @@ curl -X POST http://localhost:8081/api/agent/hits \
 ```
 
 也支持 `?token=<agentToken>` 查询参数；缺失或错误返回 401。
+
+### 7.3 Agent 心跳与规则校验（P0-5）
+
+Agent 启动后立即向 `POST /api/agent/heartbeat` 上报，之后按 `heartbeatSeconds` 周期上报；请求同样使用项目级 `X-Agent-Token`。心跳失败（网络错误、401、超时等）只写本地日志，不抛出异常、不影响业务方法返回，也不会阻断启动；心跳线程是 daemon 线程。
+
+心跳字段：`projectCode`、`agentId`（每个 JVM 一个 UUID）、`pid`、`hostname`、`startedAt`、`lastRefreshAt`、`heartbeatSeconds`、`loadedRules`、`instrumentedClasses`、`version`、`ruleStatuses[]`（`ruleId` / `status` / `message`）。
+
+平台按 `(projectId, agentId)` 保存 `AgentStatus`，`GET /api/projects/{id}/agents` 返回当前项目的 Agent 列表（需登录且校验项目 owner）：
+
+| 字段 | 含义 |
+| --- | --- |
+| `online` | `lastHeartbeatAt` 未超过 TTL 时为 `true` |
+| `offlineReason` | 在线为空；离线为 `HEARTBEAT_TIMEOUT`；无任何记录时列表为空（UI 显示“未接入/从未上报”） |
+| `ttlSeconds` | 默认 `3 × heartbeatSeconds`；设置 `MOCK_AGENT_OFFLINE_AFTER_SECONDS`（配置项 `mock.agent.offline-after-seconds`）为正数时覆盖 |
+| `lastHeartbeatAgeSeconds` | 距最后一次心跳的秒数 |
+| `loadedRules` / `instrumentedClasses` | Agent 已加载的规则数 / 已实际织入的类数 |
+| `pid` / `host` / `version` | JVM 进程号、主机名、agent jar 版本 |
+| `ruleStatuses` | 最近一次上报的逐规则校验结果 |
+
+**在线判定**：默认 3 个心跳周期没有上报即离线（默认 10 秒周期 → 30 秒 TTL）。离线分为两种情况：从未收到任何心跳时接口返回空数组，UI 显示“未接入/从未上报”；收到过心跳但超时则返回 `offlineReason=HEARTBEAT_TIMEOUT`，UI 显示最后心跳时间和“心跳超时”。
+
+**规则校验**：方法规则保存时平台只做格式校验（必填、正则、`returnJson` 合法性），不访问业务 classpath，也**不会因为 Agent 离线而拒绝保存**。新规则或修改后的规则立即重置为：
+
+- `validationStatus=UNVERIFIED`，`validationMessage=等待 Agent 校验`，`validatedAt=null`。
+
+在线 Agent 在启动或每次刷新规则后，用目标 JVM 的 ClassLoader 检查类、方法是否存在，并随心跳上报；平台按 `ruleId` 回填：
+
+| `validationStatus` | Agent `status` | 含义 |
+| --- | --- | --- |
+| `VALID` | `LOADED` | 类与方法存在，规则已加载 |
+| `INVALID` | `CLASS_NOT_FOUND` | Agent classpath 中不存在该类 |
+| `INVALID` | `METHOD_NOT_FOUND` | 类存在，但不存在该名字的方法 |
+| `INVALID` | `ARG_TYPE_MISMATCH` | 方法存在，但没有任何重载能接受规则的参数匹配值（启发式，见下） |
+| `INVALID` | `VALIDATION_ERROR` | 其他反射/链接异常 |
+
+`ARG_TYPE_MISMATCH` 判定依据（规则参数文本与现有拦截语义一致）：
+
+- `NONE`：只要方法名存在即可；
+- `EQUALS`：匹配值若是 JSON 数组（以 `[` 开头且可解析），则要求存在参数个数等于数组长度的重载；否则要求存在 1 个参数的重载（0 参数和多参数方法无法产生该文本）；
+- `CONTAINS` / `REGEX`：参数文本可能是单个参数值或多参数 JSON 数组，只要存在至少 1 个参数的重载即可；`REGEX` 额外允许仅 0 参数的重载在正则能匹配空串时通过。
+
+校验状态在「方法 Mock」列表中显示徽标，编辑弹窗显示规则 ID、类/方法、状态、原因和最后上报时间；失败清单在「项目 / 环境」页展示类名、方法、原因、最后上报时间，支持按当前项目过滤和关键字搜索。**Agent 未接入或离线时，界面统一显示“未接入/离线，无法校验”，即使历史上报过 `LOADED` 也不会显示为当前通过。**
+
+> 校验只针对启动/刷新时 Agent 收到的启用规则。禁用规则不参与上报；重新启用或修改后会先回到 `UNVERIFIED`，由下一次刷新回填。多个 Agent 同时连接同一项目时，`mock_method_rules` 保存最后一次上报结果，不做按 Agent 的聚合；UI 的在线判断为“至少一个 Agent 在线”。
 
 ---
 
@@ -726,7 +772,22 @@ BASE_URL=http://127.0.0.1:8083 ./scripts/verify-http-completeness.sh
 - `responseHeaders` 中的 `X-Mock-Rule-Id` 被忽略，平台值不被覆盖；`Content-Type` 以顶层字段为准；
 - 404 响应不带规则响应头；日志含命中 `ruleId` 与未命中 `missReason`。
 
-### 11.6 构建验证
+### 11.6 Agent 状态与规则校验验收
+
+```bash
+cd /path/to/mock-platform
+./scripts/verify-agent-status.sh
+```
+
+脚本自动在 `127.0.0.1:8083` 启动独立 H2 临时实例（`MOCK_SKIP_PASSWORD_CHANGE=true`，`mock.agent.offline-after-seconds=4`），启动长驻 demo Agent，结束后清理，不影响 8081。覆盖：
+
+- 启动前 `GET /api/projects/{id}/agents` 为空（从未上报）；启动后在线、PID 与 JVM 一致、hostname/version、`loadedRules` 与 `instrumentedClasses` 正确；
+- 心跳 Token：错误/缺失 → 401，未知 `projectCode` → 404；
+- 种子规则 → `VALID/LOADED`；错误类名 → `CLASS_NOT_FOUND`；错误方法名 → `METHOD_NOT_FOUND`；`EQUALS [1,2]` 打到单参数方法 → `ARG_TYPE_MISMATCH`；
+- 修改规则立即返回 `UNVERIFIED` 且清空旧结果，下一个心跳恢复 `VALID/LOADED`；
+- 停止 Agent 后按 TTL 变为离线，`offlineReason=HEARTBEAT_TIMEOUT`，最后心跳时间与规则状态仍保留。
+
+### 11.7 构建验证
 
 ```bash
 cd /path/to/mock-platform
@@ -734,7 +795,7 @@ cd /path/to/mock-platform
 cd frontend && npm run build
 ```
 
-### 11.7 已知限制（MVP 范围）
+### 11.8 已知限制（MVP 范围）
 
 - 账号持久化在 H2 的 `app_users` 表，首次启动按环境变量创建，之后不会被环境变量覆盖；改密通过 UI 或 `/api/auth/change-password`。多用户需显式设置 `MOCK_USER_USER` / `MOCK_USER_PASSWORD`，暂不支持任意多账号与用户管理。
 - 审计字段 `createdBy` / `updatedBy` 为只读展示，不支持编辑；历史数据统一回填 `admin`。
@@ -744,7 +805,9 @@ cd frontend && npm run build
 - MQ 与缓存均为单进程内存 + H2 模拟，仅适用于本地/团队内开发联调；不支持多实例共享。
 - Java Agent 仅织入启动时规则涉及的类；新增类需重启业务 JVM。已加载类在 attach 时通过 retransform 生效。
 - 方法返回值转换基于 Jackson 尽力而为：泛型擦除、复杂泛型、无法反序列化的类型会回退真实方法；`void` 返回 `null`。
-- 方法参数匹配基于参数文本（单参数 `String.valueOf`，多参数 JSON 数组），不区分参数类型。
+- 方法参数匹配基于参数文本（单参数 `String.valueOf`，多参数 JSON 数组），不区分参数类型；`ARG_TYPE_MISMATCH` 只按重载参数个数做启发式判断，不解析真实参数类型/泛型。
+- Agent 状态按 `(projectId, agentId)` 保留历史；业务 JVM 重启会产生新行，旧行会继续显示但为离线，暂不自动清理。多 Agent 同一项目的规则校验结果以最后一次上报为准，不按 Agent 分别保存。
+- 心跳与命中上报失败只记录本地日志，不重试排队；Agent 离线期间平台不会把历史 `VALID` 显示为当前通过。
 - HTTP 匹配不支持正则；请求头为包含匹配，Query 为等值匹配（均忽略大小写）；body 支持 EXACT / CONTAINS / JSON 子集，不支持 JSONPath、通配符或正则。
 - HTTP body 匹配只读取请求最多 1MB；超出后 body 规则不命中（`BODY_TOO_LARGE`），无 body 条件的规则仍可命中。
 - 每条 MQ 消息最多触发一条自动回复规则。
@@ -752,7 +815,8 @@ cd frontend && npm run build
 - 请求体日志上限 4KB；HTTP 请求体最多读取 1MB + 1 字节用于 body 匹配与超限判断，日志只保留脱敏后的前 4KB。
 - 不存在的项目代码会以 `project_id=null` 记录 `PROJECT_NOT_FOUND`，该记录不在任何项目的日志页展示（项目本身不存在），只用于本地排障。
 - MySQL profile 已提供但未在真实 MySQL 实例上验证；H2 文件库不支持多进程同时写。
-- 前端生产包约 1.17MB（gzip 386KB），Vite 仅提示 chunk 过大，未做代码分包；不影响 MVP 使用。
+- 前端生产包约 1.20MB（gzip 395KB），Vite 仅提示 chunk 过大，未做代码分包；不影响 MVP 使用。
+- **P2 待办（P0-5 未做）**：HTTP 请求体在匹配前会预读最多 1MB；后续应按“当前项目是否存在 body 规则”短路，没有 body 规则时不读取请求体。
 
 ---
 
@@ -768,6 +832,7 @@ cd /path/to/mock-platform
 ./scripts/verify-observability.sh # 日志排障验收
 ./scripts/verify-hardening.sh   # 强制改密 + Token 脱敏验收（临时 8083）
 ./scripts/verify-http-completeness.sh # Body 匹配 + 多值响应头验收
+./scripts/verify-agent-status.sh # 心跳/在线离线/规则校验验收（临时 8083）
 ./scripts/demo-method.sh        # 方法 Mock 演示（自动读取 agent token）
 
 curl http://localhost:8081/api/health

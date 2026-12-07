@@ -27,6 +27,7 @@ public class ProjectService {
     private final MqMessageRepository mqMessageRepository;
     private final CacheEntryRepository cacheEntryRepository;
     private final InvocationLogRepository invocationLogRepository;
+    private final AgentStatusRepository agentStatusRepository;
 
     public ProjectService(ProjectRepository projectRepository,
                           EnvironmentRepository environmentRepository,
@@ -36,7 +37,8 @@ public class ProjectService {
                           MqRuleRepository mqRuleRepository,
                           MqMessageRepository mqMessageRepository,
                           CacheEntryRepository cacheEntryRepository,
-                          InvocationLogRepository invocationLogRepository) {
+                          InvocationLogRepository invocationLogRepository,
+                          AgentStatusRepository agentStatusRepository) {
         this.projectRepository = projectRepository;
         this.environmentRepository = environmentRepository;
         this.httpMockRuleRepository = httpMockRuleRepository;
@@ -46,6 +48,7 @@ public class ProjectService {
         this.mqMessageRepository = mqMessageRepository;
         this.cacheEntryRepository = cacheEntryRepository;
         this.invocationLogRepository = invocationLogRepository;
+        this.agentStatusRepository = agentStatusRepository;
     }
 
     @Transactional(readOnly = true)
@@ -143,6 +146,7 @@ public class ProjectService {
         methodMockRuleRepository.deleteByProjectId(id);
         cacheEntryRepository.deleteByProjectId(id);
         invocationLogRepository.deleteByProjectId(id);
+        agentStatusRepository.deleteByProjectId(id);
         projectRepository.delete(project);
     }
 

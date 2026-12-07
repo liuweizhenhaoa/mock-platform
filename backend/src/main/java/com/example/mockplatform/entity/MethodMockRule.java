@@ -48,6 +48,26 @@ public class MethodMockRule extends Auditable {
     @Column(nullable = false)
     private boolean enabled = true;
 
+    /**
+     * UNVERIFIED / VALID / INVALID. Existence validation is performed by the Java agent,
+     * because only the target JVM can see its classpath. Saving a rule never waits for an agent.
+     */
+    @Column(name = "validation_status", nullable = false, length = 16)
+    private String validationStatus = "UNVERIFIED";
+
+    /**
+     * Agent-side result code: LOADED / CLASS_NOT_FOUND / METHOD_NOT_FOUND /
+     * ARG_TYPE_MISMATCH / VALIDATION_ERROR.
+     */
+    @Column(name = "validation_code", length = 64)
+    private String validationCode;
+
+    @Column(name = "validation_message", length = 1024)
+    private String validationMessage = "等待 Agent 校验";
+
+    @Column(name = "validated_at")
+    private Instant validatedAt;
+
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -59,6 +79,12 @@ public class MethodMockRule extends Auditable {
         Instant now = Instant.now();
         if (createdAt == null) {
             createdAt = now;
+        }
+        if (validationStatus == null || validationStatus.isBlank()) {
+            validationStatus = "UNVERIFIED";
+        }
+        if (validationMessage == null) {
+            validationMessage = "等待 Agent 校验";
         }
         updatedAt = now;
     }

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import {
@@ -8,12 +8,15 @@ import {
   listMethodRules,
   updateMethodRule
 } from '../api/methodRules'
+import { listAgents } from '../api/projects'
 
 const store = useProjectStore()
 const rules = ref([])
+const agents = ref([])
 const loading = ref(false)
 const dialogVisible = ref(false)
 const editingId = ref(null)
+let liveTimer = null
 
 const form = reactive({
   className: '',
@@ -26,15 +29,119 @@ const form = reactive({
 })
 
 const project = computed(() => store.currentProject)
+const onlineAgents = computed(() => agents.value.filter((agent) => agent.online))
+const hasAgents = computed(() => agents.value.length > 0)
+const editingRule = computed(() => rules.value.find((rule) => rule.id === editingId.value) || null)
+const editingValidation = computed(() =>
+  editingRule.value ? validationDescriptor(editingRule.value) : null
+)
+
+const validationCodeLabels = {
+  LOADED: '已加载',
+  VALID: '已加载',
+  CLASS_NOT_FOUND: '类不存在',
+  METHOD_NOT_FOUND: '方法不存在',
+  ARG_TYPE_MISMATCH: '参数类型不匹配',
+  VALIDATION_ERROR: '校验失败'
+}
+
+function validationCodeLabel(code) {
+  return validationCodeLabels[code] || code || '校验失败'
+}
+
+function validationDescriptor(rule) {
+  if (!hasAgents.value) {
+    return {
+      label: '未接入，无法校验',
+      type: 'info',
+      code: 'NO_AGENT',
+      detail: '尚未收到该项目 Agent 的心跳；保存只做格式校验，不显示为已加载。'
+    }
+  }
+  if (!onlineAgents.value.length) {
+    return {
+      label: '离线，无法校验',
+      type: 'info',
+      code: 'AGENT_OFFLINE',
+      detail: 'Agent 心跳超时，当前不是实时校验结果；不会显示为通过。'
+    }
+  }
+  if (rule.validationStatus === 'VALID') {
+    return {
+      label: '已加载',
+      type: 'success',
+      code: rule.validationCode || 'LOADED',
+      detail: rule.validationMessage || '类与方法已在 Agent classpath 中加载'
+    }
+  }
+  if (rule.validationStatus === 'INVALID') {
+    return {
+      label: validationCodeLabel(rule.validationCode),
+      type: 'danger',
+      code: rule.validationCode || 'VALIDATION_ERROR',
+      detail: rule.validationMessage || 'Agent 校验失败'
+    }
+  }
+  return {
+    label: '待验证',
+    type: 'warning',
+    code: rule.validationCode || null,
+    detail: rule.validationMessage || '等待 Agent 校验'
+  }
+}
+
+function formatTime(value) {
+  return value ? new Date(value).toLocaleString() : '-'
+}
+
+function clearLiveTimer() {
+  if (liveTimer) {
+    clearInterval(liveTimer)
+    liveTimer = null
+  }
+}
+
+onUnmounted(clearLiveTimer)
 
 watch(
   () => store.currentId,
   async (id) => {
     rules.value = []
-    if (id) await loadRules()
+    agents.value = []
+    clearLiveTimer()
+    if (!id) return
+    await Promise.all([loadRules(), loadAgents()])
+    if (store.currentId === id) {
+      liveTimer = setInterval(() => refreshLive(id), 5000)
+    }
   },
   { immediate: true }
 )
+
+async function loadAgents() {
+  if (!store.currentId) return
+  try {
+    const { data } = await listAgents(store.currentId)
+    agents.value = data || []
+  } catch (error) {
+    agents.value = []
+  }
+}
+
+async function refreshLive(projectId) {
+  if (!projectId || store.currentId !== projectId) return
+  try {
+    const [agentResponse, ruleResponse] = await Promise.all([
+      listAgents(projectId),
+      listMethodRules(projectId)
+    ])
+    if (store.currentId !== projectId) return
+    agents.value = agentResponse.data || []
+    rules.value = ruleResponse.data || []
+  } catch (error) {
+    // Keep the last known state; the next poll retries.
+  }
+}
 
 async function loadRules() {
   if (!store.currentId) return
@@ -100,7 +207,7 @@ async function save() {
     await createMethodRule(store.currentId, payload)
   }
   dialogVisible.value = false
-  await loadRules()
+  await Promise.all([loadRules(), loadAgents()])
   ElMessage.success('保存成功')
 }
 
@@ -111,7 +218,7 @@ async function remove(rule) {
     { type: 'warning' }
   )
   await deleteMethodRule(rule.id)
-  await loadRules()
+  await Promise.all([loadRules(), loadAgents()])
   ElMessage.success('已删除')
 }
 </script>
@@ -121,7 +228,7 @@ async function remove(rule) {
     <div class="page-head">
       <h2 class="page-title">方法 Mock <small>Java Agent 按类名 + 方法名 + 参数匹配</small></h2>
       <div class="toolbar">
-        <el-button @click="loadRules">刷新</el-button>
+        <el-button @click="Promise.all([loadRules(), loadAgents()])">刷新</el-button>
         <el-button type="primary" :disabled="!project" @click="openCreate">新建规则</el-button>
       </div>
     </div>
@@ -137,11 +244,21 @@ async function remove(rule) {
       v-else
       type="info"
       :closable="false"
-      title="Agent 启动参数示例：-javaagent:mock-agent.jar=server=http://localhost:8081,projectCode=PROJECT_CODE,token=<项目 Agent Token>（Token 在「项目 / 环境」页查看）"
+      title="Agent 启动参数示例：-javaagent:mock-agent.jar=server=http://localhost:8081,projectCode=PROJECT_CODE,token=<项目 Agent Token>,heartbeatSeconds=10（Token 在「项目 / 环境」页查看）"
+      style="margin-bottom: 16px"
+    />
+    <el-alert
+      v-if="project"
+      type="info"
+      :closable="false"
+      title="保存只做格式校验；类/方法是否存在由在线 Agent 校验。Agent 未接入或离线时显示“无法校验”，不会显示为已加载。"
       style="margin-bottom: 16px"
     />
 
     <el-table v-if="project" :data="rules" v-loading="loading" border>
+      <el-table-column label="规则 ID" width="90">
+        <template #default="{ row }"><span class="mono">#{{ row.id }}</span></template>
+      </el-table-column>
       <el-table-column label="类名" min-width="220">
         <template #default="{ row }"><span class="mono">{{ row.className }}</span></template>
       </el-table-column>
@@ -152,6 +269,16 @@ async function remove(rule) {
         <template #default="{ row }">
           <el-tag size="small" :type="row.argMatchType === 'NONE' ? 'info' : 'warning'">{{ row.argMatchType }}</el-tag>
           <span v-if="row.argMatchValue" class="mono" style="margin-left: 6px">{{ row.argMatchValue }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="Agent 校验" width="170">
+        <template #default="{ row }">
+          <el-tooltip :content="validationDescriptor(row).detail" placement="top">
+            <el-tag :type="validationDescriptor(row).type" size="small">
+              {{ validationDescriptor(row).label }}
+            </el-tag>
+          </el-tooltip>
+          <div class="muted mono">{{ validationDescriptor(row).code }}</div>
         </template>
       </el-table-column>
       <el-table-column label="返回 JSON" min-width="240">
@@ -174,6 +301,31 @@ async function remove(rule) {
     </el-table>
 
     <el-dialog v-model="dialogVisible" :title="editingId ? '编辑方法规则' : '新建方法规则'" width="680px">
+      <el-alert
+        v-if="editingValidation"
+        :type="editingValidation.type"
+        :closable="false"
+        style="margin-bottom: 14px"
+      >
+        <template #title>
+          校验状态：{{ editingValidation.label }}
+          <span v-if="editingValidation.code" class="mono">（{{ editingValidation.code }}）</span>
+        </template>
+        <div>{{ editingValidation.detail }}</div>
+        <div v-if="editingRule?.validatedAt" class="muted">
+          最后上报：{{ formatTime(editingRule.validatedAt) }}
+        </div>
+        <div v-if="editingRule" class="muted mono">
+          规则 #{{ editingRule.id }} · {{ editingRule.className }}#{{ editingRule.methodName }}
+        </div>
+      </el-alert>
+      <el-alert
+        v-else
+        type="info"
+        :closable="false"
+        title="新建后状态为“待验证”；保存只做格式校验，在线 Agent 刷新规则后回填校验结果。"
+        style="margin-bottom: 14px"
+      />
       <el-form label-width="110px">
         <el-form-item label="类名" required>
           <el-input v-model="form.className" placeholder="com.example.demo.UserService" />

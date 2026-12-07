@@ -95,7 +95,10 @@ public final class RuleRegistry {
         for (int i = 1; i <= attempts; i++) {
             try {
                 List<MethodRule> fetched = fetchRules(agentConfig);
+                // Do not load rule classes here: validation happens after instrumentation is
+                // installed, otherwise target classes are loaded before the agent can weave them.
                 setRules(fetched);
+                AgentStatusReporter.recordRefresh(fetched, List.of());
                 MockAgent.log("loaded " + fetched.size() + " method rule(s) from " + agentConfig.getServer());
                 return;
             } catch (Exception e) {
@@ -108,6 +111,25 @@ public final class RuleRegistry {
         MockAgent.log("could not load rules, agent will only pass through calls");
     }
 
+    /**
+     * Replaces the active rules, validates class/method existence against this JVM's classpath,
+     * and triggers an immediate heartbeat so the platform sees both the rule count and each
+     * rule's validation result without waiting for the next heartbeat period.
+     */
+    private static void applyFetchedRules(List<MethodRule> fetched) {
+        setRules(fetched);
+        validateAndReport();
+    }
+
+    /**
+     * Loads target classes for validation. This must only run after AgentBuilder has been
+     * installed, otherwise validation itself would load classes before they can be woven.
+     */
+    public static void validateAndReport() {
+        List<MethodRule> current = rules;
+        AgentStatusReporter.recordRefresh(current, RuleValidator.validate(current));
+    }
+
     public static void startRefreshThread() {
         int interval = config.getRefreshSeconds();
         if (interval <= 0) {
@@ -117,7 +139,7 @@ public final class RuleRegistry {
             while (!Thread.currentThread().isInterrupted()) {
                 sleep(interval * 1000L);
                 try {
-                    setRules(fetchRules(config));
+                    applyFetchedRules(fetchRules(config));
                 } catch (Exception e) {
                     MockAgent.log("rule refresh failed: " + e.getMessage());
                 }

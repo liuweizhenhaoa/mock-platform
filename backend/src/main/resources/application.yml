@@ -36,6 +36,10 @@ mock:
     allowed-origins: ${MOCK_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
   # Test-only escape hatch for temporary verification instances.
   skip-password-change: ${MOCK_SKIP_PASSWORD_CHANGE:false}
+  agent:
+    # 0 means derive TTL from the heartbeatSeconds reported by each agent (3 periods).
+    # Set a positive value to override TTL, mainly for offline-state verification.
+    offline-after-seconds: ${MOCK_AGENT_OFFLINE_AFTER_SECONDS:0}
 
 springdoc:
   swagger-ui:

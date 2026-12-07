@@ -110,5 +110,13 @@ public class MethodRuleService {
         rule.setReturnJson(request.returnJson());
         rule.setPriority(request.priority() == null ? 0 : request.priority());
         rule.setEnabled(request.enabled() == null || request.enabled());
+
+        // Saving only performs format validation. Class/method existence is validated by an
+        // online Java agent, so a rule is always reset to UNVERIFIED and is never blocked by
+        // the absence of an agent.
+        rule.setValidationStatus("UNVERIFIED");
+        rule.setValidationCode(null);
+        rule.setValidationMessage("等待 Agent 校验");
+        rule.setValidatedAt(null);
     }
 }

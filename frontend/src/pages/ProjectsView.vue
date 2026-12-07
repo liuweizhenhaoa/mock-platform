@@ -11,13 +11,19 @@ import {
   enableAgentToken,
   getProjectTokens,
   getStats,
+  listAgents,
   listEnvironments,
   rotateAgentToken,
   updateProject
 } from '../api/projects'
+import { listMethodRules } from '../api/methodRules'
 
 const store = useProjectStore()
 const stats = ref(null)
+const agents = ref([])
+const methodRules = ref([])
+const failureKeyword = ref('')
+let agentTimer = null
 
 const projectDialog = ref(false)
 const editingProject = ref(null)
@@ -82,26 +88,111 @@ watch(tokenDialog, (open) => {
   }
 })
 
-onUnmounted(hideTokenSecrets)
+function clearAgentTimer() {
+  if (agentTimer) {
+    clearInterval(agentTimer)
+    agentTimer = null
+  }
+}
+
+onUnmounted(() => {
+  hideTokenSecrets()
+  clearAgentTimer()
+})
+
+const onlineAgents = computed(() => agents.value.filter((agent) => agent.online))
+const displayAgent = computed(() => onlineAgents.value[0] || agents.value[0] || null)
+const agentState = computed(() => {
+  if (!store.currentId) {
+    return { label: '未选择项目', type: 'info', detail: '' }
+  }
+  if (!agents.value.length) {
+    return { label: '未接入', type: 'info', detail: '从未上报心跳' }
+  }
+  if (onlineAgents.value.length) {
+    return { label: '在线', type: 'success', detail: `${onlineAgents.value.length} 个 Agent 在线` }
+  }
+  return { label: '离线', type: 'danger', detail: '心跳超时' }
+})
+const failedRules = computed(() =>
+  methodRules.value.filter((rule) => rule.validationStatus === 'INVALID')
+)
+const filteredFailedRules = computed(() => {
+  const keyword = failureKeyword.value.trim().toLowerCase()
+  if (!keyword) return failedRules.value
+  return failedRules.value.filter((rule) =>
+    [rule.id, rule.className, rule.methodName, rule.validationCode, rule.validationMessage]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(keyword))
+  )
+})
+
+const validationCodeLabels = {
+  LOADED: '已加载',
+  VALID: '已加载',
+  CLASS_NOT_FOUND: '类不存在',
+  METHOD_NOT_FOUND: '方法不存在',
+  ARG_TYPE_MISMATCH: '参数类型不匹配',
+  VALIDATION_ERROR: '校验失败'
+}
+
+function validationCodeLabel(code) {
+  return validationCodeLabels[code] || '校验失败'
+}
+
+function formatTime(value) {
+  return value ? new Date(value).toLocaleString() : '-'
+}
+
+async function loadAgentData(projectId) {
+  if (!projectId) {
+    agents.value = []
+    methodRules.value = []
+    return
+  }
+  try {
+    const [agentResponse, ruleResponse] = await Promise.all([
+      listAgents(projectId),
+      listMethodRules(projectId)
+    ])
+    if (store.currentId !== projectId) return
+    agents.value = agentResponse.data || []
+    methodRules.value = ruleResponse.data || []
+  } catch (error) {
+    if (store.currentId === projectId) {
+      agents.value = []
+      methodRules.value = []
+    }
+  }
+}
+
+async function refreshAgentData() {
+  if (!store.currentId) return
+  await loadAgentData(store.currentId)
+}
 
 watch(
   () => store.currentId,
   async (id) => {
     stats.value = null
+    agents.value = []
+    methodRules.value = []
+    failureKeyword.value = ''
+    clearAgentTimer()
     if (!id) return
     try {
       const { data } = await getStats(id)
-      stats.value = data
+      if (store.currentId === id) stats.value = data
     } catch (error) {
       stats.value = null
+    }
+    await loadAgentData(id)
+    if (store.currentId === id) {
+      agentTimer = setInterval(() => loadAgentData(id), 5000)
     }
   },
   { immediate: true }
 )
-
-function formatTime(value) {
-  return value ? new Date(value).toLocaleString() : '-'
-}
 
 function openCreate() {
   editingProject.value = null
@@ -291,6 +382,124 @@ async function handleTokenCommand(command, project) {
       <el-col :span="4"><el-card shadow="never"><div class="muted">日志总数</div><b>{{ stats.logs }}</b></el-card></el-col>
       <el-col :span="4"><el-card shadow="never"><div class="muted">命中日志</div><b>{{ stats.matchedLogs }}</b></el-card></el-col>
     </el-row>
+
+    <el-card v-if="store.currentId" class="agent-card" shadow="never">
+      <div class="agent-head">
+        <div>
+          <b>Agent 状态</b>
+          <span class="muted">
+            最后心跳超过 TTL 判离线；默认 TTL = 3 × heartbeatSeconds，未上报时显示未接入。
+          </span>
+        </div>
+        <div class="toolbar">
+          <el-tag :type="agentState.type">{{ agentState.label }}</el-tag>
+          <span class="muted">{{ agentState.detail }}</span>
+          <el-button size="small" text @click="refreshAgentData">刷新</el-button>
+        </div>
+      </div>
+
+      <el-alert
+        v-if="!agents.length"
+        type="info"
+        :closable="false"
+        title="未接入：从未收到该项目的 Agent 心跳"
+        style="margin-top: 10px"
+      />
+      <template v-else>
+        <el-row :gutter="12" class="agent-grid">
+          <el-col :span="4">
+            <div class="muted">最后心跳</div>
+            <b>{{ formatTime(displayAgent.lastHeartbeatAt) }}</b>
+            <div class="muted">{{ displayAgent.lastHeartbeatAgeSeconds }} 秒前 / TTL {{ displayAgent.ttlSeconds }} 秒</div>
+          </el-col>
+          <el-col :span="4">
+            <div class="muted">PID / 主机</div>
+            <b class="mono">{{ displayAgent.pid ?? '-' }}</b>
+            <div class="mono muted">{{ displayAgent.host || '-' }}</div>
+          </el-col>
+          <el-col :span="4">
+            <div class="muted">加载规则数</div>
+            <b>{{ displayAgent.loadedRules ?? 0 }}</b>
+            <div class="muted">已织入类 {{ displayAgent.instrumentedClasses ?? 0 }}</div>
+          </el-col>
+          <el-col :span="4">
+            <div class="muted">版本</div>
+            <b class="mono">{{ displayAgent.version || '-' }}</b>
+            <div class="muted mono">{{ displayAgent.agentId }}</div>
+          </el-col>
+          <el-col :span="4">
+            <div class="muted">最近规则刷新</div>
+            <b>{{ formatTime(displayAgent.lastRefreshAt) }}</b>
+          </el-col>
+          <el-col :span="4">
+            <div class="muted">校验失败规则</div>
+            <b :class="{ 'danger-text': failedRules.length }">{{ failedRules.length }}</b>
+            <div class="muted">{{ agents.length }} 个 Agent 记录</div>
+          </el-col>
+        </el-row>
+        <div v-if="!displayAgent.online" class="agent-offline-reason">
+          离线原因：{{ displayAgent.offlineReason === 'NEVER_REPORTED' ? '从未上报' : '心跳超时' }}；
+          最后心跳 {{ formatTime(displayAgent.lastHeartbeatAt) }}，超过 {{ displayAgent.ttlSeconds }} 秒未上报。
+        </div>
+      </template>
+    </el-card>
+
+    <el-card v-if="store.currentId" class="agent-card" shadow="never">
+      <div class="agent-head">
+        <div>
+          <b>规则校验失败清单</b>
+          <span class="muted">按当前项目过滤；类名与方法来自规则，原因和最后上报来自 Agent。</span>
+        </div>
+        <el-input
+          v-model="failureKeyword"
+          placeholder="搜索类名 / 方法 / 原因"
+          clearable
+          style="width: 280px"
+        />
+      </div>
+
+      <el-alert
+        v-if="!agents.length"
+        type="info"
+        :closable="false"
+        title="Agent 未接入，无法校验；保存规则不受影响，接入后由 Agent 回填结果。"
+        style="margin: 10px 0"
+      />
+      <el-alert
+        v-else-if="!onlineAgents.length"
+        type="warning"
+        :closable="false"
+        title="Agent 离线，无法校验；下表仅代表最后一次上报结果，不视为当前通过。"
+        style="margin: 10px 0"
+      />
+
+      <el-table
+        :data="filteredFailedRules"
+        border
+        size="small"
+        empty-text="暂无校验失败规则"
+      >
+        <el-table-column label="规则 ID" width="90">
+          <template #default="{ row }"><span class="mono">#{{ row.id }}</span></template>
+        </el-table-column>
+        <el-table-column label="类名" min-width="240">
+          <template #default="{ row }"><span class="mono">{{ row.className }}</span></template>
+        </el-table-column>
+        <el-table-column label="方法" width="160">
+          <template #default="{ row }"><span class="mono">{{ row.methodName }}</span></template>
+        </el-table-column>
+        <el-table-column label="原因" min-width="280">
+          <template #default="{ row }">
+            <el-tag type="danger" size="small">{{ validationCodeLabel(row.validationCode) }}</el-tag>
+            <span class="muted" style="margin-left: 8px">{{ row.validationCode }}</span>
+            <div class="muted">{{ row.validationMessage }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="最后上报" width="190">
+          <template #default="{ row }">{{ formatTime(row.validatedAt) }}</template>
+        </el-table-column>
+      </el-table>
+    </el-card>
 
     <el-table :data="projects" v-loading="store.loading" border>
       <el-table-column label="项目" min-width="200">
