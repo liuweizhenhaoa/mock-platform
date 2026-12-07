@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import { listEnvironments } from '../api/projects'
+import { exampleMockUrl, mockBaseUrl } from '../utils/endpoint'
 import {
   createHttpRule,
   deleteHttpRule,
@@ -16,7 +17,6 @@ const router = useRouter()
 
 const rules = ref([])
 const environments = ref([])
-const envFilter = ref('')
 const loading = ref(false)
 const dialogVisible = ref(false)
 const editingId = ref(null)
@@ -40,16 +40,21 @@ const queryText = ref('{}')
 const responseHeaderRows = ref([])
 
 const project = computed(() => store.currentProject)
-const filteredRules = computed(() =>
-  envFilter.value ? rules.value.filter((rule) => rule.environmentId === envFilter.value) : rules.value
-)
+const currentEnvironment = computed(() => store.currentEnvironment)
+const entryBase = computed(() => mockBaseUrl(project.value?.code))
+// The top switcher is the single environment scope: the list always follows it.
+const filteredRules = computed(() => {
+  const environmentId = store.currentEnvironmentId
+  return environmentId
+    ? rules.value.filter((rule) => rule.environmentId === environmentId)
+    : rules.value
+})
 
 watch(
   () => store.currentId,
   async (id) => {
     rules.value = []
     environments.value = []
-    envFilter.value = ''
     if (!id) return
     await loadRules()
     const { data } = await listEnvironments(id)
@@ -235,6 +240,9 @@ async function save() {
   }
   dialogVisible.value = false
   await loadRules()
+  if (form.environmentId && form.environmentId !== store.currentEnvironmentId) {
+    store.selectEnvironment(form.environmentId)
+  }
   ElMessage.success('保存成功')
 }
 
@@ -246,10 +254,11 @@ async function remove(rule) {
 }
 
 async function copyMockUrl(rule) {
-  const url = `${window.location.origin}/mock/${project.value.code}${rule.path}`
+  const url = exampleMockUrl(project.value?.code, rule.path)
+  const hint = rule.environmentId ? `；请求头 X-Mock-Env: ${envCode(rule.environmentId)}` : ''
   try {
     await navigator.clipboard.writeText(url)
-    ElMessage.success(`已复制：${url}`)
+    ElMessage.success(`已复制：${url}${hint}`)
   } catch (error) {
     ElMessage.info(url)
   }
@@ -277,17 +286,13 @@ function methodTag(method) {
     <div class="page-head">
       <h2 class="page-title">
         HTTP Mock
-        <small v-if="project">项目 {{ project.code }} · 入口 /mock/{{ project.code }}/**</small>
+        <small v-if="project">项目 {{ project.code }} · 入口 {{ entryBase }}/**</small>
       </h2>
       <div class="toolbar">
-        <el-select v-model="envFilter" placeholder="全部环境" clearable style="width: 180px">
-          <el-option
-            v-for="environment in environments"
-            :key="environment.id"
-            :label="`${environment.name} (${environment.code})`"
-            :value="environment.id"
-          />
-        </el-select>
+        <el-tag v-if="currentEnvironment" type="info">
+          列表环境：{{ currentEnvironment.name }} ({{ currentEnvironment.code }})
+        </el-tag>
+        <span v-else class="muted">未选择环境</span>
         <el-button @click="loadRules">刷新</el-button>
         <el-button type="primary" :disabled="!project" @click="openCreate">新建规则</el-button>
       </div>
@@ -302,7 +307,7 @@ function methodTag(method) {
     />
 
     <el-table v-if="project" :data="filteredRules" v-loading="loading" border>
-      <el-table-column prop="name" label="规则名称" min-width="160" show-overflow-tooltip />
+      <el-table-column prop="name" label="规则名称" min-width="160" fixed="left" show-overflow-tooltip />
       <el-table-column label="环境" width="140">
         <template #default="{ row }">
           <el-tag size="small" type="info">{{ envName(row.environmentId) }}</el-tag>
@@ -343,7 +348,7 @@ function methodTag(method) {
           <el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '是' : '否' }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="280">
+      <el-table-column label="操作" width="280" fixed="right">
         <template #default="{ row }">
           <el-button size="small" @click="copyMockUrl(row)">复制地址</el-button>
           <el-button size="small" plain type="primary" @click="openDebug(row)">调试</el-button>
@@ -371,7 +376,7 @@ function methodTag(method) {
         </el-row>
         <el-form-item label="路径" required>
           <el-input v-model="form.path" placeholder="/api/users/1 或 /api/users/**" />
-          <div class="muted">支持 * 单段、** 多段、{id} 占位；请求地址为 /mock/{{ project?.code }}{{ form.path }}</div>
+          <div class="muted">支持 * 单段、** 多段、{id} 占位；请求示例：{{ exampleMockUrl(project?.code, form.path) }}</div>
         </el-form-item>
         <el-row :gutter="12">
           <el-col :span="8">

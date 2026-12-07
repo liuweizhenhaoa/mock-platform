@@ -9,12 +9,12 @@ import {
   updateMethodRule
 } from '../api/methodRules'
 import { listAgents, listEnvironments } from '../api/projects'
+import { agentCommand } from '../utils/endpoint'
 
 const store = useProjectStore()
 const rules = ref([])
 const agents = ref([])
 const environments = ref([])
-const envFilter = ref('')
 const loading = ref(false)
 const dialogVisible = ref(false)
 const editingId = ref(null)
@@ -32,9 +32,20 @@ const form = reactive({
 })
 
 const project = computed(() => store.currentProject)
-const filteredRules = computed(() =>
-  envFilter.value ? rules.value.filter((rule) => rule.environmentId === envFilter.value) : rules.value
+const currentEnvironment = computed(() => store.currentEnvironment)
+const agentExample = computed(() =>
+  agentCommand({
+    projectCode: project.value?.code,
+    environmentCode: store.currentEnvironmentCode
+  })
 )
+// The top switcher is the single environment scope: the list always follows it.
+const filteredRules = computed(() => {
+  const environmentId = store.currentEnvironmentId
+  return environmentId
+    ? rules.value.filter((rule) => rule.environmentId === environmentId)
+    : rules.value
+})
 const onlineAgents = computed(() => agents.value.filter((agent) => agent.online))
 const hasAgents = computed(() => agents.value.length > 0)
 const editingRule = computed(() => rules.value.find((rule) => rule.id === editingId.value) || null)
@@ -115,7 +126,6 @@ watch(
     rules.value = []
     agents.value = []
     environments.value = []
-    envFilter.value = ''
     clearLiveTimer()
     if (!id) return
     const envResponse = await listEnvironments(id)
@@ -232,6 +242,9 @@ async function save() {
   }
   dialogVisible.value = false
   await Promise.all([loadRules(), loadAgents()])
+  if (form.environmentId && form.environmentId !== store.currentEnvironmentId) {
+    store.selectEnvironment(form.environmentId)
+  }
   ElMessage.success('保存成功')
 }
 
@@ -252,14 +265,10 @@ async function remove(rule) {
     <div class="page-head">
       <h2 class="page-title">方法 Mock <small>Java Agent 按类名 + 方法名 + 参数匹配</small></h2>
       <div class="toolbar">
-        <el-select v-model="envFilter" placeholder="全部环境" clearable style="width: 180px">
-          <el-option
-            v-for="environment in environments"
-            :key="environment.id"
-            :label="`${environment.name} (${environment.code})`"
-            :value="environment.id"
-          />
-        </el-select>
+        <el-tag v-if="currentEnvironment" type="info">
+          列表环境：{{ currentEnvironment.name }} ({{ currentEnvironment.code }})
+        </el-tag>
+        <span v-else class="muted">未选择环境</span>
         <el-button @click="Promise.all([loadRules(), loadAgents()])">刷新</el-button>
         <el-button type="primary" :disabled="!project" @click="openCreate">新建规则</el-button>
       </div>
@@ -276,7 +285,7 @@ async function remove(rule) {
       v-else
       type="info"
       :closable="false"
-      title="Agent 启动参数示例：-javaagent:mock-agent.jar=server=http://localhost:8081,projectCode=PROJECT_CODE,environment=dev,token=<项目 Agent Token>,heartbeatSeconds=10；environment 省略时使用项目默认环境（Token 在「项目 / 环境」页查看）"
+      :title="`Agent 启动参数示例：${agentExample}；environment 省略时使用项目默认环境（Token 在「项目 / 环境」页查看）`"
       style="margin-bottom: 16px"
     />
     <el-alert
@@ -288,7 +297,7 @@ async function remove(rule) {
     />
 
     <el-table v-if="project" :data="filteredRules" v-loading="loading" border>
-      <el-table-column label="规则 ID" width="90">
+      <el-table-column label="规则 ID" width="90" fixed="left">
         <template #default="{ row }"><span class="mono">#{{ row.id }}</span></template>
       </el-table-column>
       <el-table-column label="环境" width="130">
@@ -330,7 +339,7 @@ async function remove(rule) {
           <el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '是' : '否' }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="160">
+      <el-table-column label="操作" width="160" fixed="right">
         <template #default="{ row }">
           <el-button size="small" @click="openEdit(row)">编辑</el-button>
           <el-button size="small" type="danger" plain @click="remove(row)">删除</el-button>

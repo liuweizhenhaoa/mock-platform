@@ -100,7 +100,7 @@ function formatTime(value) {
       v-if="project"
       type="warning"
       :closable="false"
-      title="缓存 Mock 为项目级能力，本轮不随环境隔离；顶部环境切换只影响 HTTP / 方法 Mock 与日志筛选。"
+      title="缓存 Mock 为项目级能力，环境不生效：顶部环境切换对本页无效，缓存 Key 不按环境隔离。"
       style="margin-bottom: 16px"
     />
 

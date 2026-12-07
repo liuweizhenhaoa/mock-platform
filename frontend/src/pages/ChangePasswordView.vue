@@ -3,8 +3,10 @@ import { reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '../store/auth'
+import { useProjectStore } from '../store/project'
 
 const auth = useAuthStore()
+const store = useProjectStore()
 const router = useRouter()
 
 const form = reactive({ oldPassword: '', newPassword: '', confirmPassword: '' })
@@ -31,6 +33,12 @@ async function submit() {
   try {
     await auth.changePassword(form.oldPassword, form.newPassword)
     ElMessage.success('密码已修改')
+    try {
+      if (!store.loading) await store.loadProjects()
+    } catch (error) {
+      // App.vue also reloads when mustChangePassword flips; a failed load should
+      // not turn a successful password change into an error dialog.
+    }
     router.replace('/')
   } catch (error) {
     ElMessage.error(error.response?.data?.message || '修改密码失败')

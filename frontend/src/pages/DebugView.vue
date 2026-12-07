@@ -5,6 +5,7 @@ import axios from 'axios'
 import { ElMessage } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import { listHttpRules } from '../api/httpRules'
+import { backendBaseUrl } from '../utils/endpoint'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -229,7 +230,7 @@ function statusType(code) {
               <el-button type="primary" :loading="loading" @click="send">发送请求</el-button>
             </el-form-item>
           </el-form>
-          <div class="muted mono">URL: {{ requestUrl }}</div>
+          <div class="muted mono">URL: {{ backendBaseUrl }}{{ requestUrl }}</div>
         </el-card>
       </el-col>
 

@@ -10,15 +10,17 @@ const route = useRoute()
 const router = useRouter()
 
 const isStandalone = computed(() => ['/login', '/change-password'].includes(route.path))
+const envScopeDisabled = computed(() => ['/mq', '/cache'].includes(route.path))
 
 function loadProjectsIfNeeded() {
-  if (auth.user && !auth.user.mustChangePassword) {
+  if (auth.user && !auth.user.mustChangePassword && !store.loading) {
     store.loadProjects()
   }
 }
 
 onMounted(loadProjectsIfNeeded)
 watch(() => auth.user, loadProjectsIfNeeded)
+watch(() => auth.user?.mustChangePassword, loadProjectsIfNeeded)
 
 function onProjectChange(id) {
   store.selectProject(id)
@@ -58,7 +60,8 @@ async function logout() {
           placeholder="选择环境"
           size="small"
           style="width: 200px"
-          :disabled="!store.environments.length"
+          :disabled="!store.environments.length || envScopeDisabled"
+          :title="envScopeDisabled ? 'MQ / 缓存为项目级，环境不生效' : ''"
           @change="store.selectEnvironment"
         >
           <el-option
@@ -68,6 +71,7 @@ async function logout() {
             :value="environment.id"
           />
         </el-select>
+        <span v-if="envScopeDisabled" class="label" style="opacity: 0.7">项目级，环境不生效</span>
         <el-link href="/swagger-ui.html" target="_blank" :underline="false" style="color: #7ec8ff">
           API 文档
         </el-link>

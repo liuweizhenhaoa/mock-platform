@@ -1,7 +1,9 @@
 <script setup>
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useProjectStore } from '../store/project'
+import { agentCommand, backendBaseUrl, environmentHint, mockBaseUrl as buildMockBaseUrl } from '../utils/endpoint'
 import {
   createEnvironment,
   createProject,
@@ -21,6 +23,7 @@ import {
 import { listMethodRules } from '../api/methodRules'
 
 const store = useProjectStore()
+const router = useRouter()
 const stats = ref(null)
 const agents = ref([])
 const methodRules = ref([])
@@ -234,13 +237,19 @@ async function saveProject() {
     ElMessage.warning('请填写项目编码和名称')
     return
   }
+  let created = null
   if (editingProject.value) {
     await updateProject(editingProject.value.id, { ...projectForm })
   } else {
-    await createProject({ ...projectForm })
+    const { data } = await createProject({ ...projectForm })
+    created = data
   }
   projectDialog.value = false
   await store.loadProjects()
+  if (created?.id) {
+    store.selectProject(created.id)
+    await router.replace('/')
+  }
   ElMessage.success('保存成功')
 }
 
@@ -370,13 +379,15 @@ function copyMockBaseUrl() {
   copyText(mockBaseUrl.value, 'Mock Base URL ')
 }
 
-const mockBaseUrl = computed(() => {
-  const code = tokenProject.value?.code
-  if (!code) return ''
-  return `${window.location.origin}/mock/${code}`
-})
-
-const serverBase = computed(() => window.location.origin)
+const mockBaseUrl = computed(() => buildMockBaseUrl(tokenProject.value?.code))
+const serverBase = backendBaseUrl
+const tokenEnvironmentCode = computed(() =>
+  tokenProject.value?.id === store.currentId ? store.currentEnvironmentCode : ''
+)
+const tokenEnvironmentText = computed(() => environmentHint(tokenEnvironmentCode.value))
+const tokenAgentCommand = computed(() =>
+  agentCommand({ projectCode: tokenProject.value?.code, environmentCode: tokenEnvironmentCode.value })
+)
 
 async function refreshTokenProject(projectId) {
   const row = store.projects.find((item) => item.id === projectId) || null
@@ -447,7 +458,7 @@ async function handleTokenCommand(command, project) {
       统计环境：
       <b v-if="store.currentEnvironment">{{ store.currentEnvironment.name }} ({{ store.currentEnvironment.code }})</b>
       <b v-else>全部环境</b>
-      ；MQ 与缓存为项目级，不随环境隔离。
+      ；MQ 与缓存为项目级，环境不生效。
     </div>
 
     <el-row v-if="stats" :gutter="12" class="stat-card">
@@ -781,10 +792,15 @@ async function handleTokenCommand(command, project) {
           <el-input :model-value="mockBaseUrl" readonly class="mono" />
           <el-button @click="copyMockBaseUrl">复制地址</el-button>
         </div>
+        <p class="muted" style="margin: 8px 0 0">
+          接入环境：<span class="mono">{{ tokenEnvironmentText }}</span>；真实后端 <span class="mono">{{ serverBase }}</span>，
+          非 loopback 时还需带 <span class="mono">X-Mock-Token</span>。
+        </p>
       </div>
 
       <div class="muted" style="margin-top: 12px">
-        Agent 示例：<span class="mono">-javaagent:mock-agent.jar=server={{ serverBase }},projectCode={{ tokenProject?.code }},token=&lt;Agent Token&gt;</span>
+        Agent 示例：<span class="mono">{{ tokenAgentCommand }}</span>
+        （Token 点上方「复制」获取）
       </div>
       <template #footer>
         <el-button @click="tokenDialog = false">关闭</el-button>
