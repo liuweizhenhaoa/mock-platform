@@ -9,12 +9,15 @@ import net.bytebuddy.utility.JavaModule;
 
 import java.lang.instrument.Instrumentation;
 import java.security.ProtectionDomain;
+import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class MockAgent {
 
     private static final Set<String> INSTRUMENTED_CLASSES = ConcurrentHashMap.newKeySet();
+    private static volatile Map<String, Set<String>> annotationMethods = Map.of();
 
     private MockAgent() {
     }
@@ -27,9 +30,13 @@ public final class MockAgent {
         AgentStatusReporter.start(config);
         RuleRegistry.loadWithRetry(config);
 
-        Set<String> classNames = RuleRegistry.classNames();
+        AnnotationScanner.ScanResult scanResult = AnnotationScanner.scan();
+        annotationMethods = scanResult.methodsByClass();
+
+        Set<String> classNames = new LinkedHashSet<>(RuleRegistry.classNames());
+        classNames.addAll(scanResult.methodsByClass().keySet());
         if (classNames.isEmpty()) {
-            log("no method rules loaded, skipping class transformation");
+            log("no method rules or @Mock annotations found, skipping class transformation");
             return;
         }
 
@@ -55,6 +62,9 @@ public final class MockAgent {
                     .installOn(instrumentation);
             RuleRegistry.startRefreshThread();
             log("installed on classes " + classNames);
+            // Annotation drafts are reported after weaving so confirming one on the platform can
+            // take effect on the next rule refresh without restarting the business JVM.
+            AnnotationReporter.start(config, scanResult);
             // Validate after installation so class loading for validation cannot precede weaving.
             RuleRegistry.validateAndReport();
         } catch (Throwable t) {
@@ -76,7 +86,9 @@ public final class MockAgent {
                                                 JavaModule module,
                                                 ProtectionDomain protectionDomain) {
             String className = typeDescription.getName();
-            for (String methodName : RuleRegistry.methodNames(className)) {
+            Set<String> methods = new LinkedHashSet<>(RuleRegistry.methodNames(className));
+            methods.addAll(annotationMethods.getOrDefault(className, Set.of()));
+            for (String methodName : methods) {
                 log("weaving " + className + "#" + methodName);
                 builder = builder.method(ElementMatchers.named(methodName))
                         .intercept(MethodDelegation.to(MockMethodInterceptor.class));

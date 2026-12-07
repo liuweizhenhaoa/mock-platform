@@ -66,7 +66,67 @@ function validationCodeLabel(code) {
   return validationCodeLabels[code] || code || '校验失败'
 }
 
+function isAnnotation(rule) {
+  return rule?.source === 'ANNOTATION'
+}
+
+function isDraft(rule) {
+  return isAnnotation(rule) && !rule.annotationConfirmed
+}
+
+function sourceLabel(rule) {
+  return isAnnotation(rule) ? '注解' : '手动'
+}
+
+function annotationStateLabel(state) {
+  return {
+    ACTIVE: '已发现',
+    ORPHANED: '注解已移除',
+    CONFLICT: '与手工规则冲突'
+  }[state] || state
+}
+
+function annotationStateType(state) {
+  return {
+    ACTIVE: 'success',
+    ORPHANED: 'danger',
+    CONFLICT: 'warning'
+  }[state] || 'info'
+}
+
 function validationDescriptor(rule) {
+  if (rule.annotationState === 'ORPHANED') {
+    return {
+      label: '注解已移除',
+      type: 'danger',
+      code: 'ORPHANED',
+      detail: '代码中已不再扫描到该注解；规则不会自动删除。请停用或删除，重新加注解并重启业务 JVM 可恢复。'
+    }
+  }
+  if (isAnnotation(rule) && !rule.enabled) {
+    if (!rule.annotationConfirmed) {
+      return {
+        label: '未确认草稿',
+        type: 'warning',
+        code: 'DRAFT',
+        detail: '草稿默认不参与命中；请填写业务返回值并点击“确认并启用”。'
+      }
+    }
+    return {
+      label: '已确认 · 未启用',
+      type: 'info',
+      code: 'DISABLED',
+      detail: '规则已确认但处于停用状态，不参与命中。'
+    }
+  }
+  if (rule.annotationState === 'CONFLICT') {
+    return {
+      label: '手工规则优先',
+      type: 'warning',
+      code: 'CONFLICT',
+      detail: '同一 class#method 已有手工规则，未新建注解草稿；仅关联展示，不会覆盖手工规则。'
+    }
+  }
   if (!hasAgents.value) {
     return {
       label: '未接入，无法校验',
@@ -202,17 +262,33 @@ function openEdit(rule) {
   Object.assign(form, {
     className: rule.className,
     methodName: rule.methodName,
-    argMatchType: rule.argMatchType,
-    argMatchValue: rule.argMatchValue || '',
+    argMatchType: isAnnotation(rule) ? 'NONE' : rule.argMatchType,
+    argMatchValue: isAnnotation(rule) ? '' : (rule.argMatchValue || ''),
     returnJson: rule.returnJson,
     priority: rule.priority,
-    enabled: rule.enabled,
+    enabled: rule.annotationState === 'ORPHANED' ? false : rule.enabled,
     environmentId: rule.environmentId
   })
   dialogVisible.value = true
 }
 
-async function save() {
+function payloadFromRule(rule, overrides = {}) {
+  return {
+    className: rule.className,
+    methodName: rule.methodName,
+    argMatchType: rule.argMatchType,
+    argMatchValue: rule.argMatchValue,
+    returnJson: rule.returnJson,
+    priority: rule.priority,
+    enabled: rule.enabled,
+    environmentId: rule.environmentId,
+    confirmAnnotation: false,
+    ...overrides
+  }
+}
+
+async function save(confirmAnnotation = false) {
+  const editing = editingRule.value
   if (!form.className || !form.methodName) {
     ElMessage.warning('请填写类名和方法名')
     return
@@ -225,15 +301,22 @@ async function save() {
     ElMessage.warning('请选择环境；规则必须且只能属于一个环境')
     return
   }
+  if (editing && isAnnotation(editing) && editing.annotationState === 'ORPHANED' && form.enabled) {
+    ElMessage.warning('注解已从代码移除，孤立规则不能启用；请停用或删除')
+    return
+  }
   try {
     JSON.parse(form.returnJson)
   } catch (error) {
     ElMessage.error('返回 JSON 不合法；返回字符串时需写成 "Hello"（带双引号）')
     return
   }
+  const enabled = confirmAnnotation ? true : form.enabled
   const payload = {
     ...form,
-    argMatchValue: form.argMatchType === 'NONE' ? null : form.argMatchValue
+    enabled,
+    argMatchValue: form.argMatchType === 'NONE' ? null : form.argMatchValue,
+    confirmAnnotation
   }
   if (editingId.value) {
     await updateMethodRule(editingId.value, payload)
@@ -245,7 +328,13 @@ async function save() {
   if (form.environmentId && form.environmentId !== store.currentEnvironmentId) {
     store.selectEnvironment(form.environmentId)
   }
-  ElMessage.success('保存成功')
+  ElMessage.success(confirmAnnotation ? '已确认并启用' : '保存成功')
+}
+
+async function disable(rule) {
+  await updateMethodRule(rule.id, payloadFromRule(rule, { enabled: false }))
+  await Promise.all([loadRules(), loadAgents()])
+  ElMessage.success('已停用')
 }
 
 async function remove(rule) {
@@ -295,6 +384,13 @@ async function remove(rule) {
       title="保存只做格式校验；类/方法是否存在由在线 Agent 校验。Agent 未接入或离线时显示“无法校验”，不会显示为已加载。"
       style="margin-bottom: 16px"
     />
+    <el-alert
+      v-if="project"
+      type="success"
+      :closable="false"
+      title="@Mock 注解：Agent 启动扫描后生成未启用的草稿规则；请填写返回值并点击“确认并启用”，草稿不会自动命中。"
+      style="margin-bottom: 16px"
+    />
 
     <el-table v-if="project" :data="filteredRules" v-loading="loading" border>
       <el-table-column label="规则 ID" width="90" fixed="left">
@@ -306,11 +402,24 @@ async function remove(rule) {
           <div class="muted mono">{{ envCode(row.environmentId) }}</div>
         </template>
       </el-table-column>
+      <el-table-column label="来源" width="130">
+        <template #default="{ row }">
+          <el-tag size="small" :type="isAnnotation(row) ? 'warning' : 'info'">{{ sourceLabel(row) }}</el-tag>
+          <div v-if="row.annotationState">
+            <el-tag size="small" :type="annotationStateType(row.annotationState)" style="margin-top: 4px">
+              {{ annotationStateLabel(row.annotationState) }}
+            </el-tag>
+          </div>
+        </template>
+      </el-table-column>
       <el-table-column label="类名" min-width="220">
         <template #default="{ row }"><span class="mono">{{ row.className }}</span></template>
       </el-table-column>
-      <el-table-column label="方法名" min-width="120">
-        <template #default="{ row }"><span class="mono">{{ row.methodName }}</span></template>
+      <el-table-column label="方法名" min-width="150">
+        <template #default="{ row }">
+          <span class="mono">{{ row.methodName }}</span>
+          <div v-if="row.paramTypes" class="muted mono">({{ row.paramTypes }})</div>
+        </template>
       </el-table-column>
       <el-table-column label="参数匹配" width="180">
         <template #default="{ row }">
@@ -318,7 +427,7 @@ async function remove(rule) {
           <span v-if="row.argMatchValue" class="mono" style="margin-left: 6px">{{ row.argMatchValue }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="Agent 校验" width="170">
+      <el-table-column label="状态" width="170">
         <template #default="{ row }">
           <el-tooltip :content="validationDescriptor(row).detail" placement="top">
             <el-tag :type="validationDescriptor(row).type" size="small">
@@ -331,6 +440,7 @@ async function remove(rule) {
       <el-table-column label="返回 JSON" min-width="240">
         <template #default="{ row }">
           <span class="mono" style="display: block; max-height: 44px; overflow: hidden">{{ row.returnJson }}</span>
+          <div v-if="isDraft(row)" class="muted">未确认，禁止直接启用</div>
         </template>
       </el-table-column>
       <el-table-column prop="priority" label="优先级" width="80" />
@@ -339,15 +449,19 @@ async function remove(rule) {
           <el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '是' : '否' }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="160" fixed="right">
+      <el-table-column label="操作" width="250" fixed="right">
         <template #default="{ row }">
-          <el-button size="small" @click="openEdit(row)">编辑</el-button>
+          <el-button size="small" type="primary" plain @click="openEdit(row)">
+            {{ isAnnotation(row) ? '确认/编辑' : '编辑' }}
+          </el-button>
+          <el-button v-if="row.enabled" size="small" @click="disable(row)">停用</el-button>
           <el-button size="small" type="danger" plain @click="remove(row)">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
 
-    <el-dialog v-model="dialogVisible" :title="editingId ? '编辑方法规则' : '新建方法规则'" width="680px">
+    <el-dialog v-model="dialogVisible" :title="editingId ? '编辑方法规则' : '新建方法规则'" width="680px"
+               top="5vh" class="rule-dialog">
       <el-alert
         v-if="editingValidation"
         :type="editingValidation.type"
@@ -365,6 +479,12 @@ async function remove(rule) {
         <div v-if="editingRule" class="muted mono">
           规则 #{{ editingRule.id }} · {{ editingRule.className }}#{{ editingRule.methodName }}
         </div>
+        <div v-if="editingRule?.source === 'ANNOTATION'" class="muted mono">
+          来源：@Mock · Agent：{{ editingRule.agentId || '-' }}
+        </div>
+        <div v-if="editingRule?.methodSignature" class="muted mono">
+          签名：{{ editingRule.methodSignature }}
+        </div>
       </el-alert>
       <el-alert
         v-else
@@ -375,7 +495,8 @@ async function remove(rule) {
       />
       <el-form label-width="110px">
         <el-form-item label="环境" required>
-          <el-select v-model="form.environmentId" placeholder="选择环境" style="width: 100%">
+          <el-select v-model="form.environmentId" placeholder="选择环境" style="width: 100%"
+                     :disabled="editingRule?.source === 'ANNOTATION'">
             <el-option
               v-for="environment in environments"
               :key="environment.id"
@@ -386,16 +507,22 @@ async function remove(rule) {
           <div class="muted">Agent 只加载其 environment 参数对应环境的规则；未传时使用默认环境。</div>
         </el-form-item>
         <el-form-item label="类名" required>
-          <el-input v-model="form.className" placeholder="com.example.demo.UserService" />
+          <el-input v-model="form.className" placeholder="com.example.demo.UserService"
+                    :disabled="editingRule?.source === 'ANNOTATION'" />
         </el-form-item>
         <el-form-item label="方法名" required>
-          <el-input v-model="form.methodName" placeholder="getUser" />
-          <div class="muted">同一方法的所有重载都会被拦截，再按参数匹配筛选。新增类名后需重启被测应用。</div>
+          <el-input v-model="form.methodName" placeholder="getUser"
+                    :disabled="editingRule?.source === 'ANNOTATION'" />
+          <div v-if="editingRule?.source === 'ANNOTATION'" class="muted">
+            类名/方法名/重载参数由注解与扫描结果决定，不能在平台修改。
+          </div>
+          <div v-else class="muted">同一方法的所有重载都会被拦截，再按参数匹配筛选。新增类名后需重启被测应用。</div>
         </el-form-item>
         <el-row :gutter="12">
           <el-col :span="10">
             <el-form-item label="参数匹配">
-              <el-select v-model="form.argMatchType" style="width: 100%">
+              <el-select v-model="form.argMatchType" style="width: 100%"
+                         :disabled="editingRule?.source === 'ANNOTATION'">
                 <el-option label="不限制" value="NONE" />
                 <el-option label="等于" value="EQUALS" />
                 <el-option label="包含" value="CONTAINS" />
@@ -405,13 +532,20 @@ async function remove(rule) {
           </el-col>
           <el-col :span="14">
             <el-form-item label="匹配值">
-              <el-input v-model="form.argMatchValue" :disabled="form.argMatchType === 'NONE'" placeholder="单个参数比较其字符串值，多参数比较 JSON 数组" />
+              <el-input v-model="form.argMatchValue" :disabled="form.argMatchType === 'NONE' || editingRule?.source === 'ANNOTATION'" placeholder="单个参数比较其字符串值，多参数比较 JSON 数组" />
             </el-form-item>
           </el-col>
         </el-row>
         <el-form-item label="返回 JSON" required>
           <el-input v-model="form.returnJson" type="textarea" :rows="7" class="mono" />
           <div class="muted">Agent 用 Jackson 转为方法返回类型；返回字符串时必须带双引号，例如 "Hello"。</div>
+          <el-alert
+            v-if="editingRule && isDraft(editingRule)"
+            type="warning"
+            :closable="false"
+            style="margin-top: 8px"
+            title="这是未确认草稿：当前值可能是按返回类型生成的占位值，不能直接启用。请填写业务返回值后点击“确认并启用”。"
+          />
         </el-form-item>
         <el-row :gutter="12">
           <el-col :span="12">
@@ -421,15 +555,31 @@ async function remove(rule) {
           </el-col>
           <el-col :span="12">
             <el-form-item label="启用">
-              <el-switch v-model="form.enabled" />
+              <el-switch v-model="form.enabled"
+                         :disabled="editingRule?.annotationState === 'ORPHANED' || (editingRule && isDraft(editingRule))" />
+              <div v-if="editingRule?.annotationState === 'ORPHANED'" class="muted">孤立规则不能启用</div>
             </el-form-item>
           </el-col>
         </el-row>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="save">保存</el-button>
+        <template v-if="editingRule?.source === 'ANNOTATION' && isDraft(editingRule) && editingRule.annotationState !== 'ORPHANED'">
+          <el-button @click="dialogVisible = false">取消</el-button>
+          <el-button @click="save(false)">保存草稿</el-button>
+          <el-button type="primary" @click="save(true)">确认并启用</el-button>
+        </template>
+        <template v-else>
+          <el-button @click="dialogVisible = false">取消</el-button>
+          <el-button type="primary" @click="save(false)">保存</el-button>
+        </template>
       </template>
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+:global(.rule-dialog .el-dialog__body) {
+  max-height: calc(85vh - 140px);
+  overflow-y: auto;
+}
+</style>

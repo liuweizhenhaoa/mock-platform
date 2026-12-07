@@ -13,6 +13,14 @@
     <artifactId>demo-app</artifactId>
     <name>demo-app</name>
 
+    <dependencies>
+        <dependency>
+            <groupId>com.example</groupId>
+            <artifactId>mock-annotations</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+    </dependencies>
+
     <build>
         <finalName>demo-app</finalName>
         <plugins>

@@ -62,6 +62,26 @@ public class SchemaMigrations implements ApplicationRunner {
             log.debug("mock_method_rules validation backfill skipped: {}", e.getMessage());
         }
 
+        // Annotation discovery columns: legacy rules are hand-written and already confirmed.
+        try {
+            int updated = jdbcTemplate.update(
+                    "UPDATE mock_method_rules SET source = 'MANUAL' WHERE source IS NULL OR source = ''");
+            jdbcTemplate.update(
+                    "UPDATE mock_method_rules SET annotation_confirmed = TRUE "
+                            + "WHERE source = 'MANUAL' AND annotation_confirmed IS NULL");
+            if (updated > 0) {
+                log.info("Marked {} legacy method rules as source=MANUAL", updated);
+            }
+        } catch (RuntimeException e) {
+            log.debug("mock_method_rules annotation source backfill skipped: {}", e.getMessage());
+        }
+        try {
+            jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_method_rule_annotation_key "
+                    + "ON mock_method_rules(annotation_key)");
+        } catch (RuntimeException e) {
+            log.debug("mock_method_rules annotation key index skipped: {}", e.getMessage());
+        }
+
         migrateEnvironments();
     }
 

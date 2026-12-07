@@ -19,6 +19,7 @@
     <description>Team internal mock platform (HTTP / Java method / MQ / cache)</description>
 
     <modules>
+        <module>mock-annotations</module>
         <module>backend</module>
         <module>mock-agent</module>
         <module>demo-app</module>

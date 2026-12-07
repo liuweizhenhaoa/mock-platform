@@ -79,6 +79,61 @@ public class MethodMockRule extends Auditable {
     @Column(name = "validated_at")
     private Instant validatedAt;
 
+    /**
+     * MANUAL / ANNOTATION. Annotation rules are drafts discovered by a Java agent; manual rules
+     * are created in the UI or imported.
+     */
+    @Column(length = 16)
+    private String source = "MANUAL";
+
+    /**
+     * Reporter identity for annotation discovery. This is the agent instance that most recently
+     * reported the annotation, never a guessed platform user.
+     */
+    @Column(name = "agent_id", length = 128)
+    private String agentId;
+
+    /**
+     * Canonical comma-separated parameter type names, for example
+     * {@code java.lang.String,int}. Empty means "any overload" (legacy/manual rules).
+     */
+    @Column(name = "param_types", length = 1024)
+    private String paramTypes;
+
+    @Column(name = "method_signature", length = 1536)
+    private String methodSignature;
+
+    @Column(name = "return_type", length = 512)
+    private String returnType;
+
+    /**
+     * ACTIVE / ORPHANED / CONFLICT. Only annotation-sourced rules (or a manual rule linked to a
+     * conflicting annotation) carry a state.
+     */
+    @Column(name = "annotation_state", length = 16)
+    private String annotationState;
+
+    /** True after a human reviewed the draft and confirmed its return value. */
+    @Column(name = "annotation_confirmed")
+    private Boolean annotationConfirmed;
+
+    /** True when the annotation itself supplied a JSON return value. */
+    @Column(name = "annotation_value_provided")
+    private Boolean annotationValueProvided;
+
+    /**
+     * Stable logical key of the most recent report:
+     * {@code agentId|projectId|environmentId|class#method(paramTypes)}.
+     */
+    @Column(name = "annotation_key", length = 1024)
+    private String annotationKey;
+
+    @Column(name = "last_reported_at")
+    private Instant lastReportedAt;
+
+    @Column(name = "orphaned_at")
+    private Instant orphanedAt;
+
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -96,6 +151,9 @@ public class MethodMockRule extends Auditable {
         }
         if (validationMessage == null) {
             validationMessage = "等待 Agent 校验";
+        }
+        if (source == null || source.isBlank()) {
+            source = "MANUAL";
         }
         updatedAt = now;
     }

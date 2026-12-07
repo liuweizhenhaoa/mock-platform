@@ -48,7 +48,7 @@
 
 ```
 mock-platform/
-├── pom.xml                 # Maven 聚合父工程（backend / mock-agent / demo-app）
+├── pom.xml                 # Maven 聚合父工程（backend / mock-agent / mock-annotations / demo-app）
 ├── start.sh                # 一键启动后端 + 前端（默认 8081/5173）
 ├── stop.sh                 # 停止由 start.sh 启动的进程
 ├── scripts/
@@ -58,7 +58,9 @@ mock-platform/
 │   ├── verify-hardening.sh     # 强制改密 + Token 脱敏/显式获取验收（临时 8083）
 │   ├── verify-http-completeness.sh # Body 匹配 + 多值响应头 + 规则排序验收
 │   ├── verify-observability.sh # 命中原因/规则 ID/耗时/脱敏 验收
-│   └── verify-agent-status.sh  # 心跳/在线离线/规则校验验收（临时 8083）
+│   ├── verify-agent-status.sh  # 心跳/在线离线/规则校验验收（临时 8083）
+│   ├── verify-annotation-mock.sh # @Mock 注解自动发现验收（临时 8086 + 可选 UI 冒烟）
+│   └── verify-annotation-ui.mjs  # @Mock 草稿确认的 1280x800 UI 冒烟（CDP）
 ├── backend/
 │   └── src/main/java/com/example/mockplatform/
 │       ├── controller/     # REST 接口 + /mock 统一入口
@@ -70,7 +72,8 @@ mock-platform/
 │       ├── config/         # OpenAPI、演示数据初始化
 │       └── common/         # 全局异常处理
 ├── mock-agent/             # -javaagent：拉取规则、字节码织入、返回值转换、命中上报
-├── demo-app/               # 方法 Mock 演示程序（静态/实例方法）
+├── mock-annotations/       # @Mock 注解（编译/开发期依赖，运行期保留注解元数据）
+├── demo-app/               # 方法 Mock 演示程序（静态/实例方法 + @Mock 注解样例）
 ├── frontend/               # Vue 3 管理台（含登录页、路由守卫）
 │   └── src/{pages,api,store,router}
 ├── data/                   # H2 文件库（运行时生成）
@@ -565,6 +568,90 @@ Agent 启动后立即向 `POST /api/agent/heartbeat` 上报，之后按 `heartbe
 
 > 校验只针对启动/刷新时 Agent 收到的启用规则。禁用规则不参与上报；重新启用或修改后会先回到 `UNVERIFIED`，由下一次刷新回填。多个 Agent 同时连接同一项目时，`mock_method_rules` 保存最后一次上报结果，不做按 Agent 的聚合；UI 的在线判断为“至少一个 Agent 在线”。
 
+### 7.4 `@Mock` 注解自动发现（草稿确认制）
+
+业务侧只需给类或方法加 `@Mock`，Agent 启动时会扫描 classpath 中的注解并上报平台，平台为每个方法生成一条**未启用草稿**；人工在「方法 Mock」页确认返回值并启用后才参与命中。注解依赖位于独立模块 `mock-annotations`：
+
+```xml
+<dependency>
+  <groupId>com.example</groupId>
+  <artifactId>mock-annotations</artifactId>
+  <version>1.0.0</version>
+</dependency>
+```
+
+```java
+import com.example.mockannotations.Mock;
+
+@Mock // 标在类上：作用于该类的所有声明方法
+public class UserFacade {
+
+    @Mock // 标在方法上：只作用于该方法，可覆盖类级注解
+    public User find(String id) {
+        return realLookup(id);
+    }
+
+    @Mock("{\"id\":\"42\",\"name\":\"Fixed User\"}") // 可选：直接给出返回 JSON
+    public User fixed() {
+        return realLookup("42");
+    }
+}
+```
+
+**扫描与上报**
+
+- Agent 在 `premain` 阶段扫描 `java.class.path` 中的字节码（目录与 jar），只解析注解元数据，**不上传源码或方法体**；上报字段仅包含类名、方法名、签名、参数类型、返回类型、`environment`、`agentId` 和注解里可选的返回 JSON。
+- `@Mock` 标在类上时，该类所有声明方法（跳过构造器、静态初始化块、桥接/抽象/原生方法）都生成草稿；方法级注解优先，注解值也以方法级为准。
+- 上报接口：`POST /api/agent/annotations`，使用项目级 `X-Agent-Token`（或 `?token=`）。请求体示例：
+
+```json
+{
+  "projectCode": "DEMO",
+  "agentId": "agent-006ba27bfc8761dd539eac85",
+  "environment": "dev",
+  "annotations": [{
+    "className": "com.example.demo.AnnotatedDemoService",
+    "methodName": "annotatedUser",
+    "signature": "com.example.demo.AnnotatedDemoService#annotatedUser(java.lang.String)",
+    "paramTypes": ["java.lang.String"],
+    "returnType": "com.example.demo.User",
+    "returnJson": ""
+  }]
+}
+```
+
+**草稿规则**
+
+- 新草稿固定为 `source=ANNOTATION`、`enabled=false`、`validationStatus=UNVERIFIED`、`annotationState=ACTIVE`、`annotationConfirmed=false`，因此不参与 Agent 规则下发，也不会命中。
+- 默认返回值按返回类型生成占位：对象/未知类型 `{}`、数组与集合 `[]`、`String` `""`、`char` `" "`、`boolean` `false`、数字 `0`、`void` `null`；若注解里带了合法 JSON，则直接作为初始值并标记 `annotationValueProvided=true`。
+- 唯一键：`project + environment + agent + class + method + paramTypes`（平台另有 `annotationKey` 唯一索引）。重复启动、重复扫描只刷新 `lastReportedAt`/签名/返回类型，不重复建行，也**不覆盖用户已确认或已编辑的返回值**。
+- `owner` 记录的是 Agent 身份而非登录用户：默认由 `host + projectCode + environment + 主类` 派生稳定 `agentId`（重启不变，便于识别注解移除），也可在 Agent 参数中显式传 `agentId=`。心跳仍使用每个 JVM 独立的 UUID，两者互不影响。
+- 多 Agent 上报同一逻辑规则时合并为一行，保留最后上报者与时间；不会按 Agent 复制规则。
+
+**确认、启用与保护**
+
+- UI 的「确认/编辑」弹窗会锁定环境、类名、方法名与参数匹配（均由代码决定），并展示来源 `@Mock`、Agent 身份、签名与“未确认草稿”提示。
+- 未确认草稿不能直接启用：不传 `confirmAnnotation=true` 返回 400「注解草稿需人工确认返回值后才能启用」；确认了但仍使用生成占位值返回 400「请先填写确认后的返回值」；两者都满足后才允许 `enabled=true`。
+- 保存草稿（`confirmAnnotation` 为空/false）只更新内容，不改变启用状态；确认并启用后，Agent 在下一次规则刷新（`refreshSeconds>0`）或重启时生效。
+
+**注解移除（孤立规则）**
+
+- 下一次扫描若缺少某个已上报签名，平台把对应注解规则标为 `annotationState=ORPHANED` 并记录 `orphanedAt`，**不自动删除**；UI 展示“注解已移除”，支持一键停用或删除，孤立规则禁止直接启用（400「注解已从代码移除（孤立规则）」）。
+- 注解恢复后再次扫描，规则回到 `ACTIVE` 并清空 `orphanedAt`，已确认的返回值保留。
+
+**与手工规则冲突**
+
+- 同一 `class#method` 已存在手工规则时，不新建注解行，而是给手工规则打上 `annotationState=CONFLICT`、Agent/签名/上报时间等关联信息，并保持手工规则的返回值、启用状态与匹配条件不变；UI 展示“与手工规则冲突”，提示人工决定保留手工规则还是删除后重新扫描。
+- 手工规则若修改类名/方法名或环境，平台会自动清除该关联，避免指向错误方法。
+
+**限制**
+
+- 扫描只发生在业务 JVM 启动时：**新增或删除 `@Mock` 方法后必须重启业务 JVM** 才会被发现；平台不会热加载 classpath。
+- 注解值必须是合法 JSON 且能按返回类型反序列化；非法值会回退为占位草稿，仍需人工填写确认。
+- 默认稳定 `agentId` 包含主机名与主类；同一台机器上多个业务进程若主类、项目、环境都相同，会共享一个注解身份，建议显式传 `agentId=` 区分。
+- 注解规则启用后与手工方法规则使用同一套匹配逻辑；参数类型以 Agent 上报的 `paramTypes` 精确定位重载，平台不允许修改。
+- 草稿只存在于平台数据库；删除项目/环境会级联清理规则，删除注解不会删除平台规则。
+
 ---
 
 ## 8. 消息 Mock（MQ）
@@ -850,7 +937,32 @@ BASE_URL=http://127.0.0.1:8084 ./scripts/verify-import-export.sh
 - 默认环境冲突时保留目标项目现有默认环境，并在预览冲突与结果说明中注明；
 - 超过 20MB 返回结构化 413 `IMPORT_FILE_TOO_LARGE`，非法 JSON 返回 400。
 
-### 11.10 已知限制（MVP 范围）
+### 11.10 `@Mock` 注解自动发现验收
+
+```bash
+# 默认启动隔离后端（8086，临时 H2）并跑 API 验收
+./scripts/verify-annotation-mock.sh
+
+# 同时构建/预览前端、启动无头 Chrome，验证 1280x800 下的草稿确认流程
+RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
+```
+
+脚本不读取 `BASE_URL`，始终使用临时实例，覆盖 101 项检查：
+
+- Agent 启动扫描 7 个注解方法，生成 7 条 `source=ANNOTATION` 草稿；全部 `enabled=false`、`UNVERIFIED`、`ACTIVE`，带稳定 `agentId` 与 `annotationKey`；
+- 占位值按返回类型生成（对象 `{}`、boolean `false`、int `0`、String `""`），注解提供的 JSON 原样保留并标记 `annotationValueProvided=true`；
+- 上报/规则 JSON 不含源码或方法体；`GET /api/agent/rules` 不返回禁用草稿；
+- 未确认启用、确认但仍用占位值均返回 400；编辑并确认后启用成功，Agent 下一次刷新即命中；
+- 重载方法按 `paramTypes` 只 mock 被确认的 `overloaded(int)`，`overloaded(String)` 保持真实；类级注解只命中已确认方法；
+- 重启幂等：`created=0`、`refreshed=7`、规则数不变、已确认返回值不被覆盖；
+- 第二个 Agent 上报同一批规则时合并，不重复建行，最后上报者成为 owner；
+- 手工规则同 `class#method` 时标记 `CONFLICT`，不新建重复行、不覆盖手工返回值；
+- `environment=dev` 的扫描只落在 dev，默认环境仍是 7 条；
+- 缺失/错误 Token 返回 401，未知项目 404，空注解列表因 `@NotEmpty` 返回 400；
+- 真实编译“删除一个 `@Mock`”的类并重启 Agent 后，该规则变 `ORPHANED` 且禁止启用；恢复注解后回到 `ACTIVE`、清空 `orphanedAt`；
+- 可选 UI 冒烟：在 1280x800 下打开 `classLevelNumber` 草稿，验证 6 个只读字段、草稿警告、占位值确认拦截、填写 `42` 后确认启用，并观察业务 JVM 输出 `classNumber=42`；截图保存在临时目录。
+
+### 11.11 已知限制（MVP 范围）
 
 - 账号持久化在 H2 的 `app_users` 表，首次启动按环境变量创建，之后不会被环境变量覆盖；改密通过 UI 或 `/api/auth/change-password`。多用户需显式设置 `MOCK_USER_USER` / `MOCK_USER_PASSWORD`，暂不支持任意多账号与用户管理。
 - 审计字段 `createdBy` / `updatedBy` 为只读展示，不支持编辑；历史数据统一回填 `admin`。
@@ -859,6 +971,8 @@ BASE_URL=http://127.0.0.1:8084 ./scripts/verify-import-export.sh
 - 会话保存在单实例内存，重启后需重新登录；多实例部署需引入共享会话或改为 Token 鉴权。
 - MQ 与缓存均为单进程内存 + H2 模拟，仅适用于本地/团队内开发联调；不支持多实例共享。
 - Java Agent 仅织入启动时规则涉及的类；新增类需重启业务 JVM。已加载类在 attach 时通过 retransform 生效。
+- `@Mock` 扫描只在业务 JVM 启动时执行：新增/删除注解方法必须重启业务 JVM；扫描只上传元数据，不上传源码。注解草稿默认禁用，必须人工确认返回值后才能启用；删除注解只会标为 `ORPHANED`，不会自动删除规则。
+- 导入/导出（P0-7）只覆盖手工方法规则的字段；注解规则的 `source` / `annotationState` / `agentId` / `paramTypes` 不会写入导出包，导入后会成为手工规则。跨项目迁移注解规则时，请在目标环境让 Agent 重新扫描并确认。
 - 方法返回值转换基于 Jackson 尽力而为：泛型擦除、复杂泛型、无法反序列化的类型会回退真实方法；`void` 返回 `null`。
 - 方法参数匹配基于参数文本（单参数 `String.valueOf`，多参数 JSON 数组），不区分参数类型；`ARG_TYPE_MISMATCH` 只按重载参数个数做启发式判断，不解析真实参数类型/泛型。
 - Agent 状态按 `(projectId, agentId)` 保留历史；业务 JVM 重启会产生新行，旧行会继续显示但为离线，暂不自动清理。多 Agent 同一项目的规则校验结果以最后一次上报为准，不按 Agent 分别保存。
@@ -892,6 +1006,8 @@ cd /path/to/mock-platform
 ./scripts/verify-hardening.sh   # 强制改密 + Token 脱敏验收（临时 8083）
 ./scripts/verify-http-completeness.sh # Body 匹配 + 多值响应头验收
 ./scripts/verify-agent-status.sh # 心跳/在线离线/规则校验验收（临时 8083）
+./scripts/verify-annotation-mock.sh # @Mock 注解自动发现验收（临时 8086）
+RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh # 含 1280x800 UI 冒烟
 BASE_URL=http://127.0.0.1:8084 ./scripts/verify-import-export.sh # 导入导出验收（隔离实例）
 ./scripts/demo-method.sh        # 方法 Mock 演示（自动读取 agent token）
 

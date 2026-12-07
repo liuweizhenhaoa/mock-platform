@@ -292,7 +292,7 @@ public class PortabilityService {
             Environment environment = environments.get(entry.environment());
             MethodRuleRequest request = new MethodRuleRequest(
                     entry.className(), entry.methodName(), entry.argMatchType(), entry.argMatchValue(),
-                    entry.returnJson(), entry.priority(), entry.enabled(), environment.getId());
+                    entry.returnJson(), entry.priority(), entry.enabled(), environment.getId(), null);
             if (action.kind() == Kind.CREATE) {
                 methodRuleService.create(target.getId(), request);
             } else {

@@ -47,6 +47,8 @@ public class MethodRuleService {
         projectService.get(projectId);
         MethodMockRule rule = new MethodMockRule();
         rule.setProjectId(projectId);
+        rule.setSource(AnnotationRuleService.SOURCE_MANUAL);
+        rule.setAnnotationConfirmed(true);
         apply(rule, projectId, request, null);
         return ruleRepository.save(rule);
     }
@@ -80,7 +82,7 @@ public class MethodRuleService {
                 .findByProjectIdAndEnabledTrueAndEnvironmentIdOrderByPriorityDescIdAsc(project.getId(), environmentId)
                 .stream()
                 .map(r -> new AgentRule(r.getId(), displayName(r), r.getClassName(), r.getMethodName(),
-                        r.getArgMatchType(), r.getArgMatchValue(), r.getReturnJson()))
+                        r.getParamTypes(), r.getArgMatchType(), r.getArgMatchValue(), r.getReturnJson()))
                 .toList();
     }
 
@@ -98,6 +100,18 @@ public class MethodRuleService {
 
     private void apply(MethodMockRule rule, Long projectId, MethodRuleRequest request,
                        Long existingEnvironmentId) {
+        boolean annotationRule = AnnotationRuleService.SOURCE_ANNOTATION.equals(rule.getSource());
+        String newClassName = request.className().trim();
+        String newMethodName = request.methodName().trim();
+        if (annotationRule && rule.getClassName() != null
+                && (!newClassName.equals(rule.getClassName()) || !newMethodName.equals(rule.getMethodName()))) {
+            throw new IllegalArgumentException("注解规则的类名/方法名由代码决定，不能在此修改");
+        }
+        if (annotationRule && request.environmentId() != null && rule.getEnvironmentId() != null
+                && !request.environmentId().equals(rule.getEnvironmentId())) {
+            throw new IllegalArgumentException("注解规则必须保留在原环境；请在对应环境重新扫描");
+        }
+
         String matchType = request.argMatchType().trim().toUpperCase();
         String matchValue = request.argMatchValue();
         if (!"NONE".equals(matchType)) {
@@ -116,13 +130,24 @@ public class MethodRuleService {
         }
         jsonSupport.requireValidJson(request.returnJson(), "returnJson");
 
-        rule.setClassName(request.className().trim());
-        rule.setMethodName(request.methodName().trim());
+        boolean confirm = Boolean.TRUE.equals(request.confirmAnnotation());
+        if (annotationRule && confirm && rule.getReturnType() != null
+                && !Boolean.TRUE.equals(rule.getAnnotationValueProvided())
+                && PlaceholderReturnGenerator.isPlaceholder(request.returnJson(), rule.getReturnType())) {
+            throw new IllegalArgumentException("请先填写确认后的返回值，不能直接启用占位草稿");
+        }
+
+        boolean codeChanged = rule.getClassName() != null
+                && (!newClassName.equals(rule.getClassName()) || !newMethodName.equals(rule.getMethodName()));
+        Long oldEnvironmentId = rule.getEnvironmentId();
+
+        rule.setClassName(newClassName);
+        rule.setMethodName(newMethodName);
         rule.setArgMatchType(matchType);
         rule.setArgMatchValue(matchValue);
         rule.setReturnJson(request.returnJson());
         rule.setPriority(request.priority() == null ? 0 : request.priority());
-        rule.setEnabled(request.enabled() == null || request.enabled());
+        boolean enabled = request.enabled() == null || request.enabled();
         Long environmentId;
         if (request.environmentId() != null) {
             environmentId = projectService.requireProjectEnvironment(projectId, request.environmentId()).getId();
@@ -132,6 +157,38 @@ public class MethodRuleService {
             environmentId = projectService.ensureDefaultEnvironment(projectId).getId();
         }
         rule.setEnvironmentId(environmentId);
+        boolean environmentChanged = oldEnvironmentId != null && !oldEnvironmentId.equals(environmentId);
+
+        if (annotationRule) {
+            if (confirm) {
+                rule.setAnnotationConfirmed(true);
+            }
+            if (enabled && AnnotationRuleService.STATE_ORPHANED.equals(rule.getAnnotationState())) {
+                throw new IllegalArgumentException("注解已从代码移除（孤立规则），请先删除或重新扫描，不能直接启用");
+            }
+            if (enabled && !Boolean.TRUE.equals(rule.getAnnotationConfirmed())) {
+                throw new IllegalArgumentException("注解草稿需人工确认返回值后才能启用");
+            }
+            if (enabled && rule.getReturnType() != null
+                    && !Boolean.TRUE.equals(rule.getAnnotationValueProvided())
+                    && PlaceholderReturnGenerator.isPlaceholder(request.returnJson(), rule.getReturnType())) {
+                throw new IllegalArgumentException("占位返回值未确认，请填写业务返回值并确认后再启用");
+            }
+        }
+        rule.setEnabled(enabled);
+
+        if (!annotationRule && AnnotationRuleService.STATE_CONFLICT.equals(rule.getAnnotationState())
+                && (codeChanged || environmentChanged)) {
+            // The linked manual rule no longer targets the annotated method.
+            rule.setAnnotationState(null);
+            rule.setAgentId(null);
+            rule.setAnnotationKey(null);
+            rule.setMethodSignature(null);
+            rule.setReturnType(null);
+            rule.setAnnotationValueProvided(null);
+            rule.setLastReportedAt(null);
+            rule.setOrphanedAt(null);
+        }
 
         // Saving only performs format validation. Class/method existence is validated by an
         // online Java agent, so a rule is always reset to UNVERIFIED and is never blocked by

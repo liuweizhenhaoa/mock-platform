@@ -9,6 +9,7 @@ public class MethodRule {
     private String name;
     private String className;
     private String methodName;
+    private String paramTypes;
     private String argMatchType;
     private String argMatchValue;
     private String returnJson;
@@ -43,6 +44,14 @@ public class MethodRule {
 
     public void setMethodName(String methodName) {
         this.methodName = methodName;
+    }
+
+    public String getParamTypes() {
+        return paramTypes;
+    }
+
+    public void setParamTypes(String paramTypes) {
+        this.paramTypes = paramTypes;
     }
 
     public String getArgMatchType() {

@@ -178,6 +178,10 @@ public final class RuleRegistry {
                 continue;
             }
             candidate = true;
+            if (rule.getParamTypes() != null && !rule.getParamTypes().isBlank()
+                    && !rule.getParamTypes().equals(parameterTypes(method))) {
+                continue;
+            }
             String matchType = rule.getArgMatchType() == null ? "NONE" : rule.getArgMatchType().toUpperCase();
             String expected = rule.getArgMatchValue();
             boolean matched = switch (matchType) {
@@ -192,6 +196,18 @@ public final class RuleRegistry {
             }
         }
         return MatchOutcome.miss(candidate ? "ARGS_MISMATCH" : "NO_RULE");
+    }
+
+    public static String parameterTypes(Method method) {
+        StringBuilder builder = new StringBuilder();
+        Class<?>[] types = method.getParameterTypes();
+        for (int i = 0; i < types.length; i++) {
+            if (i > 0) {
+                builder.append(',');
+            }
+            builder.append(types[i].getTypeName());
+        }
+        return builder.toString();
     }
 
     public static String argsText(Object[] args) {

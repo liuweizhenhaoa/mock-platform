@@ -4,6 +4,7 @@ import com.example.mockplatform.entity.MethodMockRule;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.List;
+import java.util.Optional;
 
 public interface MethodMockRuleRepository extends JpaRepository<MethodMockRule, Long> {
     List<MethodMockRule> findByProjectIdOrderByPriorityDescIdAsc(Long projectId);
@@ -14,6 +15,16 @@ public interface MethodMockRuleRepository extends JpaRepository<MethodMockRule, 
 
     List<MethodMockRule> findByProjectIdAndEnabledTrueAndEnvironmentIdOrderByPriorityDescIdAsc(
             Long projectId, Long environmentId);
+
+    Optional<MethodMockRule> findFirstByProjectIdAndEnvironmentIdAndClassNameAndMethodNameAndParamTypesAndSourceOrderByIdAsc(
+            Long projectId, Long environmentId, String className, String methodName,
+            String paramTypes, String source);
+
+    Optional<MethodMockRule> findFirstByProjectIdAndEnvironmentIdAndClassNameAndMethodNameAndSourceOrderByIdAsc(
+            Long projectId, Long environmentId, String className, String methodName, String source);
+
+    List<MethodMockRule> findByProjectIdAndEnvironmentIdAndAnnotationStateAndAgentId(
+            Long projectId, Long environmentId, String annotationState, String agentId);
 
     void deleteByProjectId(Long projectId);
 

@@ -180,7 +180,8 @@ public class DataSeeder implements ApplicationRunner {
                 "{\"id\":\"1\",\"name\":\"Mocked Alice\",\"age\":18}",
                 10,
                 true,
-                env.getId()));
+                env.getId(),
+                null));
 
         methodRuleService.create(project.getId(), new MethodRuleRequest(
                 "com.example.demo.DemoUtils",
@@ -190,7 +191,8 @@ public class DataSeeder implements ApplicationRunner {
                 "\"Hello from mock platform\"",
                 9,
                 true,
-                env.getId()));
+                env.getId(),
+                null));
 
         MqTopic topic = mqService.createTopic(project.getId(), new MqTopicRequest(
                 "demo-topic", "Seeded demo topic with auto reply"));

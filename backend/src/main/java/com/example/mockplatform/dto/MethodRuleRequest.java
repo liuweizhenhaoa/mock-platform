@@ -12,6 +12,7 @@ public record MethodRuleRequest(
         @NotBlank String returnJson,
         Integer priority,
         Boolean enabled,
-        Long environmentId
+        Long environmentId,
+        Boolean confirmAnnotation
 ) {
 }

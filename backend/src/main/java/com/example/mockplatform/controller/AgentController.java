@@ -1,12 +1,15 @@
 package com.example.mockplatform.controller;
 
+import com.example.mockplatform.dto.AgentAnnotationReport;
 import com.example.mockplatform.dto.AgentHeartbeatRequest;
 import com.example.mockplatform.dto.AgentHitRequest;
 import com.example.mockplatform.dto.AgentRule;
+import com.example.mockplatform.dto.AnnotationReportResult;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.repository.ProjectRepository;
 import com.example.mockplatform.security.AgentTokenAuth;
 import com.example.mockplatform.service.AgentStatusService;
+import com.example.mockplatform.service.AnnotationRuleService;
 import com.example.mockplatform.service.LogSanitizer;
 import com.example.mockplatform.service.LogService;
 import com.example.mockplatform.service.MethodRuleService;
@@ -27,19 +30,22 @@ public class AgentController {
     private final AgentTokenAuth agentTokenAuth;
     private final AgentStatusService agentStatusService;
     private final ProjectService projectService;
+    private final AnnotationRuleService annotationRuleService;
 
     public AgentController(MethodRuleService methodRuleService,
                            ProjectRepository projectRepository,
                            LogService logService,
                            AgentTokenAuth agentTokenAuth,
                            AgentStatusService agentStatusService,
-                           ProjectService projectService) {
+                           ProjectService projectService,
+                           AnnotationRuleService annotationRuleService) {
         this.methodRuleService = methodRuleService;
         this.projectRepository = projectRepository;
         this.logService = logService;
         this.agentTokenAuth = agentTokenAuth;
         this.agentStatusService = agentStatusService;
         this.projectService = projectService;
+        this.annotationRuleService = annotationRuleService;
     }
 
     @GetMapping("/rules")
@@ -60,6 +66,16 @@ public class AgentController {
         Project project = agentTokenAuth.requireProject(request.projectCode());
         agentTokenAuth.verify(project, token(headerToken, paramToken));
         agentStatusService.heartbeat(project, request);
+    }
+
+    @PostMapping("/annotations")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public AnnotationReportResult annotations(@Valid @RequestBody AgentAnnotationReport request,
+                                              @RequestHeader(value = "X-Agent-Token", required = false) String headerToken,
+                                              @RequestParam(value = "token", required = false) String paramToken) {
+        Project project = agentTokenAuth.requireProject(request.projectCode());
+        agentTokenAuth.verify(project, token(headerToken, paramToken));
+        return annotationRuleService.report(project, request);
     }
 
     @PostMapping("/hits")

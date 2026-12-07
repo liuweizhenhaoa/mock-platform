@@ -5,6 +5,7 @@ public record AgentRule(
         String name,
         String className,
         String methodName,
+        String paramTypes,
         String argMatchType,
         String argMatchValue,
         String returnJson
