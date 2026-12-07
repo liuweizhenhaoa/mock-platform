@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # P0-9 collaboration / effective-management / history verification.
 #
-# Requires an isolated instance (never resident 8081) with MOCK_SKIP_PASSWORD_CHANGE=true.
+# Requires an isolated instance (never resident 8081). Works in both local no-login mode and
+# authenticated mode; auth instances should set MOCK_SKIP_PASSWORD_CHANGE=true.
 # Covers expiry defaults, active panel, version diff/rollback, activity feed, quick state
 # changes, emergency stop, recycle bin and the expiry scheduler.
 set -uo pipefail
@@ -67,17 +68,25 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "== Login & fixture =="
-login_code="$(command curl -sS -o "$WORK_DIR/login.json" -w '%{http_code}' -c "$COOKIE_JAR" \
-  -H 'Content-Type: application/json' \
-  -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASSWORD\"}" \
-  "$BASE/api/auth/login")"
-if [[ "$login_code" != "200" ]]; then
-  echo "Login failed with HTTP $login_code: $(cat "$WORK_DIR/login.json" 2>/dev/null)" >&2
-  exit 1
+echo "== Mode & fixture =="
+me_json="$(command curl -sS "$BASE/api/auth/me")"
+mode="$(echo "$me_json" | jq -r '.mode // "authenticated"')"
+if [[ "$mode" == "local" ]]; then
+  ACTOR="$(echo "$me_json" | jq -r '.username // "local"')"
+  echo "  local single-user mode (actor=$ACTOR)"
+else
+  ACTOR="$ADMIN_USER"
+  login_code="$(command curl -sS -o "$WORK_DIR/login.json" -w '%{http_code}' -c "$COOKIE_JAR" \
+    -H 'Content-Type: application/json' \
+    -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASSWORD\"}" \
+    "$BASE/api/auth/login")"
+  if [[ "$login_code" != "200" ]]; then
+    echo "Login failed with HTTP $login_code: $(cat "$WORK_DIR/login.json" 2>/dev/null)" >&2
+    exit 1
+  fi
+  check_eq "login skips forced password change" \
+    "$(json_field "$WORK_DIR/login.json" '.mustChangePassword // false')" "false"
 fi
-check_eq "login skips forced password change" \
-  "$(json_field "$WORK_DIR/login.json" '.mustChangePassword // false')" "false"
 
 code="$(api -o "$WORK_DIR/project.json" -w '%{http_code}' -H 'Content-Type: application/json' \
   -d "{\"code\":\"$PROJECT_CODE\",\"name\":\"P09 verification\",\"description\":\"collaboration\"}" \
@@ -124,14 +133,14 @@ echo "== Active rules panel =="
 api "$BASE/api/projects/$PROJECT_ID/active-rules?environment=dev" > "$WORK_DIR/active.json"
 check_eq "active count" "$(json_field "$WORK_DIR/active.json" '.activeCount')" "2"
 check_eq "not-mine count is zero for own rules" "$(json_field "$WORK_DIR/active.json" '.notMineCount')" "0"
-check_eq "active rule owner" "$(json_field "$WORK_DIR/active.json" '.rules[0].owner')" "$ADMIN_USER"
+check_eq "active rule owner" "$(json_field "$WORK_DIR/active.json" '.rules[0].owner')" "$ACTOR"
 check_eq "active rule exposes last hit field" "$(jq -r '.rules[0] | has("lastHitAt") or (.lastHitAt == null)' "$WORK_DIR/active.json")" "true"
 
 echo "== Versions, diff, rollback =="
 api "$BASE/api/projects/$PROJECT_ID/rules/HTTP/$RULE_ID/versions" > "$WORK_DIR/versions.json"
 check_eq "created rule has one version" "$(jq 'length' "$WORK_DIR/versions.json")" "1"
 V1_ID="$(jq -r '.[0].id' "$WORK_DIR/versions.json")"
-check_eq "version actor" "$(jq -r '.[0].actor' "$WORK_DIR/versions.json")" "$ADMIN_USER"
+check_eq "version actor" "$(jq -r '.[0].actor' "$WORK_DIR/versions.json")" "$ACTOR"
 
 code="$(api -o "$WORK_DIR/rule2.json" -w '%{http_code}' -X PUT "$BASE/api/http-rules/$RULE_ID" \
   -H 'Content-Type: application/json' \
@@ -157,7 +166,7 @@ check_eq "rollback creates a new version" "$(jq 'length' "$WORK_DIR/versions3.js
 echo "== Activity feed =="
 api "$BASE/api/projects/$PROJECT_ID/activity?action=ROLLED_BACK&page=0&size=10" > "$WORK_DIR/activity.json"
 check_eq "activity records rollback" "$(jq '.totalElements' "$WORK_DIR/activity.json")" "1"
-check_eq "activity actor" "$(jq -r '.content[0].actor' "$WORK_DIR/activity.json")" "$ADMIN_USER"
+check_eq "activity actor" "$(jq -r '.content[0].actor' "$WORK_DIR/activity.json")" "$ACTOR"
 api "$BASE/api/projects/$PROJECT_ID/activity?resourceType=HTTP&page=0&size=20" > "$WORK_DIR/activity-http.json"
 check_eq "activity filter by resource type" "$(jq -r '.content | map(.resourceType) | unique | .[0]' "$WORK_DIR/activity-http.json")" "HTTP_RULE"
 
