@@ -21,10 +21,13 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
+import org.springframework.security.web.context.RequestAttributeSecurityContextRepository;
+import org.springframework.security.web.context.SecurityContextHolderFilter;
 import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import org.springframework.web.filter.CorsFilter;
 
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -56,12 +59,16 @@ public class SecurityConfig {
     }
 
     @Bean
-    public CorsConfigurationSource corsConfigurationSource(
+    public List<String> allowedCorsOrigins(
             @Value("${mock.cors.allowed-origins:http://localhost:5173,http://127.0.0.1:5173}") String allowedOrigins) {
-        List<String> origins = Arrays.stream(allowedOrigins.split(","))
+        return Arrays.stream(allowedOrigins.split(","))
                 .map(String::trim)
                 .filter(value -> !value.isEmpty())
                 .toList();
+    }
+
+    @Bean
+    public CorsConfigurationSource corsConfigurationSource(List<String> origins) {
         CorsConfiguration config = new CorsConfiguration();
         config.setAllowedOrigins(origins);
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"));
@@ -80,34 +87,62 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(HttpSecurity http,
                                                    SecurityContextRepository securityContextRepository,
                                                    AccountService accountService,
+                                                   AuthMode authMode,
+                                                   List<String> allowedCorsOrigins,
                                                    ObjectMapper objectMapper) throws Exception {
         http
-                .addFilterBefore(new PasswordChangeRequiredFilter(accountService, objectMapper),
-                        AuthorizationFilter.class)
+                // Local mode rejects proxy/forwarded traffic before anything else can run.
+                .addFilterBefore(new LocalModeGuardFilter(authMode, objectMapper),
+                        SecurityContextHolderFilter.class)
+                // CSRF via SameSite=Lax cookies is reinforced by an explicit Origin check.
+                // Run before CORS so rejected cross-site writes get the structured error code.
+                .addFilterBefore(new SameOriginFilter(allowedCorsOrigins, objectMapper),
+                        CorsFilter.class)
+                .addFilterAfter(new LocalIdentityFilter(authMode), SecurityContextHolderFilter.class)
                 .csrf(AbstractHttpConfigurer::disable)
                 .cors(cors -> {
                 })
-                .securityContext(context -> context
-                        .securityContextRepository(securityContextRepository)
-                        .requireExplicitSave(true))
-                .sessionManagement(session -> session
-                        .sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
                 .formLogin(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
-                .logout(AbstractHttpConfigurer::disable)
-                .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                        .requestMatchers("/api/health", "/api/auth/login", "/api/auth/me").permitAll()
-                        .requestMatchers("/mock/**").permitAll()
-                        // Agent endpoints are not session based; they require a project agent token
-                        // which is enforced inside AgentController.
-                        .requestMatchers("/api/agent/**").permitAll()
-                        .anyRequest().authenticated())
-                .exceptionHandling(ex -> ex
-                        .authenticationEntryPoint((request, response, authException) ->
-                                writeError(response, objectMapper, 401, "Unauthorized"))
-                        .accessDeniedHandler((request, response, accessDeniedException) ->
-                                writeError(response, objectMapper, 403, "Forbidden")));
+                .logout(AbstractHttpConfigurer::disable);
+
+        if (authMode.isEnabled()) {
+            http
+                    .securityContext(context -> context
+                            .securityContextRepository(securityContextRepository)
+                            .requireExplicitSave(true))
+                    .sessionManagement(session -> session
+                            .sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
+                    .addFilterBefore(new PasswordChangeRequiredFilter(accountService, objectMapper),
+                            AuthorizationFilter.class)
+                    .authorizeHttpRequests(auth -> auth
+                            .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                            .requestMatchers("/api/health", "/api/auth/login", "/api/auth/me").permitAll()
+                            .requestMatchers("/mock/**").permitAll()
+                            // Agent endpoints are not session based; they require a project agent token
+                            // which is enforced inside AgentController.
+                            .requestMatchers("/api/agent/**").permitAll()
+                            .anyRequest().authenticated());
+        } else {
+            // Local single-user mode: every endpoint is reachable as the fixed local identity.
+            // The identity is per-request only: a stateless chain avoids creating a session (and a
+            // JSESSIONID cookie) on every API/mock response, which would also leak extra Set-Cookie
+            // headers into mocked responses. The LocalModeGuardFilter and LocalIdentityFilter carry
+            // the safety/identity rules.
+            http
+                    .securityContext(context -> context
+                            .securityContextRepository(new RequestAttributeSecurityContextRepository())
+                            .requireExplicitSave(true))
+                    .sessionManagement(session -> session
+                            .sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                    .authorizeHttpRequests(auth -> auth.anyRequest().permitAll());
+        }
+
+        http.exceptionHandling(ex -> ex
+                .authenticationEntryPoint((request, response, authException) ->
+                        writeError(response, objectMapper, 401, "Unauthorized"))
+                .accessDeniedHandler((request, response, accessDeniedException) ->
+                        writeError(response, objectMapper, 403, "Forbidden")));
         return http.build();
     }
 

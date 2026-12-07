@@ -6,14 +6,20 @@ import org.springframework.security.core.context.SecurityContextHolder;
 
 /**
  * Resolves the actor used for createdBy / updatedBy audit fields.
- * Startup seeding and other unauthenticated writes fall back to "admin"
- * (the owner of legacy data).
+ *
+ * <p>HTTP requests in local no-login mode carry the fixed {@code local} identity. Startup
+ * seeding sets an explicit identity too; the fallback is only a last-resort default and is
+ * configured by AuthMode ({@code local} in local mode, {@code system} when authentication is on).</p>
  */
 public final class AuditSupport {
 
-    public static final String FALLBACK_ACTOR = "admin";
+    private static volatile String fallbackActor = "system";
 
     private AuditSupport() {
+    }
+
+    public static void setFallbackActor(String actor) {
+        fallbackActor = actor == null || actor.isBlank() ? "system" : actor;
     }
 
     public static String currentActor() {
@@ -23,7 +29,7 @@ public final class AuditSupport {
                 || authentication instanceof AnonymousAuthenticationToken
                 || authentication.getName() == null
                 || authentication.getName().isBlank()) {
-            return FALLBACK_ACTOR;
+            return fallbackActor;
         }
         return authentication.getName();
     }

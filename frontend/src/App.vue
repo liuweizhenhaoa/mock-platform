@@ -219,8 +219,9 @@ async function logout() {
         <el-link href="/swagger-ui.html" target="_blank" :underline="false" style="color: #7ec8ff">
           API 文档
         </el-link>
-        <span class="user-badge">{{ auth.user?.username }}</span>
-        <el-button size="small" text style="color: #7ec8ff" @click="logout">退出</el-button>
+        <span class="user-badge">{{ auth.displayName }}</span>
+        <el-tag v-if="auth.isLocal" size="small" effect="plain" class="mode-tag">本机免登录</el-tag>
+        <el-button v-if="!auth.isLocal" size="small" text style="color: #7ec8ff" @click="logout">退出</el-button>
       </div>
     </el-header>
 

@@ -136,19 +136,25 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "== Login =="
-login_code="$(command curl -sS -o "$WORK_DIR/login.json" -w '%{http_code}' -c "$COOKIE_JAR" \
-  -H 'Content-Type: application/json' \
-  -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASSWORD\"}" \
-  "$BASE/api/auth/login")"
-if [[ "$login_code" != "200" ]]; then
-  echo "Login as '$ADMIN_USER' failed with HTTP $login_code: $(cat "$WORK_DIR/login.json" 2>/dev/null)" >&2
-  exit 1
-fi
-if [[ "$(jq -r '.mustChangePassword // false' "$WORK_DIR/login.json")" == "true" ]]; then
-  echo "Account '$ADMIN_USER' must change its password first." >&2
-  echo "Use an isolated instance with MOCK_SKIP_PASSWORD_CHANGE=true or complete the change first." >&2
-  exit 1
+echo "== Mode =="
+mode="$(command curl -sS "$BASE/api/auth/me" | jq -r '.mode // "authenticated"')"
+if [[ "$mode" == "local" ]]; then
+  echo "  local single-user mode (no login)"
+else
+  echo "== Login =="
+  login_code="$(command curl -sS -o "$WORK_DIR/login.json" -w '%{http_code}' -c "$COOKIE_JAR" \
+    -H 'Content-Type: application/json' \
+    -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASSWORD\"}" \
+    "$BASE/api/auth/login")"
+  if [[ "$login_code" != "200" ]]; then
+    echo "Login as '$ADMIN_USER' failed with HTTP $login_code: $(cat "$WORK_DIR/login.json" 2>/dev/null)" >&2
+    exit 1
+  fi
+  if [[ "$(jq -r '.mustChangePassword // false' "$WORK_DIR/login.json")" == "true" ]]; then
+    echo "Account '$ADMIN_USER' must change its password first." >&2
+    echo "Use an isolated instance with MOCK_SKIP_PASSWORD_CHANGE=true or complete the change first." >&2
+    exit 1
+  fi
 fi
 
 project_id="$(api "$BASE/api/projects" | jq -r --arg code "$PROJECT_CODE" '.[] | select(.code==$code) | .id' | head -1)"

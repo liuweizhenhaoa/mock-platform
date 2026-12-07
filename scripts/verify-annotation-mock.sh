@@ -136,6 +136,7 @@ start_backend() {
   echo "== Start isolated backend on $BASE (temp DB) =="
   mkdir -p "$WORK/db"
   ( cd "$WORK" && MOCK_SKIP_PASSWORD_CHANGE=true \
+      MOCK_ADMIN_USER="$ADMIN_USER" MOCK_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
       MOCK_CORS_ALLOWED_ORIGINS="http://127.0.0.1:4177,http://localhost:4177" \
       java -jar "$BACKEND_JAR" --server.port="$PORT" \
       --spring.datasource.url="jdbc:h2:file:$WORK/db/mockdb" \

@@ -85,8 +85,12 @@ if [[ "$code" == "200" && "$(jq -r '.mustChangePassword // false' /tmp/mock-sec-
   echo; echo "RESULT: PASS=$PASS FAIL=$FAIL"; exit 1
 fi
 
+me_body="$(command curl -sS -b "$ADMIN_JAR" "$BASE/api/auth/me")"
 code="$(command curl -sS -o /dev/null -w '%{http_code}' -b "$ADMIN_JAR" "$BASE/api/auth/me")"
 check_code "session works (/api/auth/me)" "$code" 200
+check_eq "auth mode is reported" "$(echo "$me_body" | jq -r '.mode')" "authenticated"
+check_eq "auth mode reports authEnabled=true" "$(echo "$me_body" | jq -r '.authEnabled')" "true"
+check_eq "authenticated display name matches the login" "$(echo "$me_body" | jq -r '.displayName')" "$ADMIN_USER"
 
 code="$(login "$USER2_JAR" "$USER2_USER" "$USER2_PASSWORD")"
 if [[ "$code" != "200" ]]; then

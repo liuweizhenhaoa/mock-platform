@@ -29,25 +29,29 @@ public class ProjectGuard {
     private final MqTopicRepository mqTopicRepository;
     private final MqRuleRepository mqRuleRepository;
     private final EnvironmentRepository environmentRepository;
+    private final AuthMode authMode;
 
     public ProjectGuard(ProjectRepository projectRepository,
                         HttpMockRuleRepository httpMockRuleRepository,
                         MethodMockRuleRepository methodMockRuleRepository,
                         MqTopicRepository mqTopicRepository,
                         MqRuleRepository mqRuleRepository,
-                        EnvironmentRepository environmentRepository) {
+                        EnvironmentRepository environmentRepository,
+                        AuthMode authMode) {
         this.projectRepository = projectRepository;
         this.httpMockRuleRepository = httpMockRuleRepository;
         this.methodMockRuleRepository = methodMockRuleRepository;
         this.mqTopicRepository = mqTopicRepository;
         this.mqRuleRepository = mqRuleRepository;
         this.environmentRepository = environmentRepository;
+        this.authMode = authMode;
     }
 
     public Project requireProject(Long projectId) {
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new NotFoundException("Project " + projectId + " not found"));
-        if (!CurrentUser.username().equals(project.getOwner())) {
+        // Local single-user mode has no cross-user/cross-project authorization boundary.
+        if (authMode.isEnabled() && !CurrentUser.username().equals(project.getOwner())) {
             throw new AccessDeniedException("Project " + projectId + " is not accessible for the current user");
         }
         return project;

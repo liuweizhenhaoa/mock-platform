@@ -71,11 +71,6 @@ public class ProjectService {
     }
 
     @Transactional
-    public Project create(ProjectRequest request) {
-        return create(request, "admin");
-    }
-
-    @Transactional
     public Project create(ProjectRequest request, String owner) {
         if (projectRepository.existsByCode(request.code())) {
             throw new IllegalArgumentException("Project code '" + request.code() + "' already exists");

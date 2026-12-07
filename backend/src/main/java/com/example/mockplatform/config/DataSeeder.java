@@ -11,9 +11,15 @@ import com.example.mockplatform.repository.MethodMockRuleRepository;
 import com.example.mockplatform.repository.MqRuleRepository;
 import com.example.mockplatform.repository.MqTopicRepository;
 import com.example.mockplatform.repository.ProjectRepository;
+import com.example.mockplatform.security.AuthMode;
 import com.example.mockplatform.service.*;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContext;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -23,8 +29,6 @@ import java.util.function.Consumer;
 
 @Component
 public class DataSeeder implements ApplicationRunner {
-
-    private static final String LEGACY_ACTOR = "admin";
 
     private final ProjectRepository projectRepository;
     private final ProjectService projectService;
@@ -37,6 +41,8 @@ public class DataSeeder implements ApplicationRunner {
     private final MqTopicRepository mqTopicRepository;
     private final MqRuleRepository mqRuleRepository;
     private final CacheEntryRepository cacheEntryRepository;
+    private final AuthMode authMode;
+    private final String adminUsername;
 
     public DataSeeder(ProjectRepository projectRepository,
                       ProjectService projectService,
@@ -48,7 +54,9 @@ public class DataSeeder implements ApplicationRunner {
                       MethodMockRuleRepository methodMockRuleRepository,
                       MqTopicRepository mqTopicRepository,
                       MqRuleRepository mqRuleRepository,
-                      CacheEntryRepository cacheEntryRepository) {
+                      CacheEntryRepository cacheEntryRepository,
+                      AuthMode authMode,
+                      @Value("${MOCK_ADMIN_USER:admin}") String adminUsername) {
         this.projectRepository = projectRepository;
         this.projectService = projectService;
         this.httpRuleService = httpRuleService;
@@ -60,22 +68,37 @@ public class DataSeeder implements ApplicationRunner {
         this.mqTopicRepository = mqTopicRepository;
         this.mqRuleRepository = mqRuleRepository;
         this.cacheEntryRepository = cacheEntryRepository;
+        this.authMode = authMode;
+        this.adminUsername = adminUsername;
     }
 
     @Override
     public void run(ApplicationArguments args) {
-        if (!projectRepository.existsByCode("DEMO")) {
-            seedDemoProject();
+        // Seeding happens outside a request. Pin the identity explicitly so audit fields and
+        // ownership never fall back to null: "local" in local mode, the admin when auth is on.
+        String actor = authMode.isLocalMode() ? AuthMode.LOCAL_USERNAME : adminUsername;
+        SecurityContext previous = SecurityContextHolder.getContext();
+        try {
+            SecurityContext context = SecurityContextHolder.createEmptyContext();
+            context.setAuthentication(new UsernamePasswordAuthenticationToken(actor, null,
+                    List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))));
+            SecurityContextHolder.setContext(context);
+
+            if (!projectRepository.existsByCode("DEMO")) {
+                seedDemoProject(actor);
+            }
+            backfillOwnership(actor);
+            backfillAudit(actor);
+        } finally {
+            SecurityContextHolder.setContext(previous);
         }
-        backfillOwnership();
-        backfillAudit();
     }
 
-    private void backfillOwnership() {
+    private void backfillOwnership(String actor) {
         for (Project project : projectRepository.findAll()) {
             boolean changed = false;
             if (project.getOwner() == null || project.getOwner().isBlank()) {
-                project.setOwner(LEGACY_ACTOR);
+                project.setOwner(actor);
                 changed = true;
             }
             if (project.getAgentToken() == null || project.getAgentToken().isBlank()) {
@@ -87,11 +110,11 @@ public class DataSeeder implements ApplicationRunner {
                 changed = true;
             }
             if (project.getCreatedBy() == null || project.getCreatedBy().isBlank()) {
-                project.setCreatedBy(LEGACY_ACTOR);
+                project.setCreatedBy(actor);
                 changed = true;
             }
             if (project.getUpdatedBy() == null || project.getUpdatedBy().isBlank()) {
-                project.setUpdatedBy(LEGACY_ACTOR);
+                project.setUpdatedBy(actor);
                 changed = true;
             }
             if (changed) {
@@ -100,24 +123,25 @@ public class DataSeeder implements ApplicationRunner {
         }
     }
 
-    private void backfillAudit() {
-        backfillAuditColumns(httpMockRuleRepository.findAll(), httpMockRuleRepository::saveAll);
-        backfillAuditColumns(methodMockRuleRepository.findAll(), methodMockRuleRepository::saveAll);
-        backfillAuditColumns(mqTopicRepository.findAll(), mqTopicRepository::saveAll);
-        backfillAuditColumns(mqRuleRepository.findAll(), mqRuleRepository::saveAll);
-        backfillAuditColumns(cacheEntryRepository.findAll(), cacheEntryRepository::saveAll);
+    private void backfillAudit(String actor) {
+        backfillAuditColumns(httpMockRuleRepository.findAll(), httpMockRuleRepository::saveAll, actor);
+        backfillAuditColumns(methodMockRuleRepository.findAll(), methodMockRuleRepository::saveAll, actor);
+        backfillAuditColumns(mqTopicRepository.findAll(), mqTopicRepository::saveAll, actor);
+        backfillAuditColumns(mqRuleRepository.findAll(), mqRuleRepository::saveAll, actor);
+        backfillAuditColumns(cacheEntryRepository.findAll(), cacheEntryRepository::saveAll, actor);
     }
 
-    private <T extends Auditable> void backfillAuditColumns(List<T> items, Consumer<List<T>> saver) {
+    private <T extends Auditable> void backfillAuditColumns(List<T> items, Consumer<List<T>> saver,
+                                                            String actor) {
         List<T> changed = new ArrayList<>();
         for (T item : items) {
             boolean dirty = false;
             if (item.getCreatedBy() == null || item.getCreatedBy().isBlank()) {
-                item.setCreatedBy(LEGACY_ACTOR);
+                item.setCreatedBy(actor);
                 dirty = true;
             }
             if (item.getUpdatedBy() == null || item.getUpdatedBy().isBlank()) {
-                item.setUpdatedBy(LEGACY_ACTOR);
+                item.setUpdatedBy(actor);
                 dirty = true;
             }
             if (dirty) {
@@ -129,9 +153,9 @@ public class DataSeeder implements ApplicationRunner {
         }
     }
 
-    private void seedDemoProject() {
+    private void seedDemoProject(String actor) {
         Project project = projectService.create(new ProjectRequest(
-                "DEMO", "Demo project", "Seeded project used by the verification scripts"), "admin");
+                "DEMO", "Demo project", "Seeded project used by the verification scripts"), actor);
         // Every project is created with a default environment; seeded rules live there so the
         // zero-header demo path keeps working.
         Environment env = projectService.ensureDefaultEnvironment(project.getId());

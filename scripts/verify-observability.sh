@@ -153,22 +153,29 @@ if [[ "$HAVE_JQ" != "1" && "$HAVE_PY" != "1" ]]; then
   exit 1
 fi
 
-echo "== Login =="
-login_code="$(command curl -sS -o "$WORK_DIR/login.json" -w '%{http_code}' -c "$COOKIE_JAR" \
-  -H 'Content-Type: application/json' \
-  -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASSWORD\"}" \
-  "$BASE/api/auth/login")"
-if [[ "$login_code" != "200" ]]; then
-  echo "Login as '$ADMIN_USER' failed with HTTP $login_code: $(cat "$WORK_DIR/login.json" 2>/dev/null)"
-  exit 1
+echo "== Mode =="
+me_json="$(command curl -sS "$BASE/api/auth/me")"
+mode="$(json_scalar "$me_json" '.mode // "authenticated"' 'd.get("mode", "authenticated")')"
+if [[ "$mode" == "local" ]]; then
+  echo "  local single-user mode (no login)"
+else
+  echo "== Login =="
+  login_code="$(command curl -sS -o "$WORK_DIR/login.json" -w '%{http_code}' -c "$COOKIE_JAR" \
+    -H 'Content-Type: application/json' \
+    -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASSWORD\"}" \
+    "$BASE/api/auth/login")"
+  if [[ "$login_code" != "200" ]]; then
+    echo "Login as '$ADMIN_USER' failed with HTTP $login_code: $(cat "$WORK_DIR/login.json" 2>/dev/null)"
+    exit 1
+  fi
+  must_change="$(json_scalar "$(cat "$WORK_DIR/login.json")" '.mustChangePassword // false' 'str(d.get("mustChangePassword", False)).lower()')"
+  if [[ "$must_change" == "true" ]]; then
+    echo "Account '$ADMIN_USER' must change its password first."
+    echo "Use a temporary instance with MOCK_SKIP_PASSWORD_CHANGE=true, or change the password via the UI."
+    exit 1
+  fi
+  echo "  logged in as $ADMIN_USER"
 fi
-must_change="$(json_scalar "$(cat "$WORK_DIR/login.json")" '.mustChangePassword // false' 'str(d.get("mustChangePassword", False)).lower()')"
-if [[ "$must_change" == "true" ]]; then
-  echo "Account '$ADMIN_USER' must change its password first."
-  echo "Use a temporary instance with MOCK_SKIP_PASSWORD_CHANGE=true, or change the password via the UI."
-  exit 1
-fi
-echo "  logged in as $ADMIN_USER"
 
 projects="$(curl "$BASE/api/projects")"
 project_id="$(json_scalar "$projects" ".[] | select(.code==\"$PROJECT_CODE\") | .id" \
