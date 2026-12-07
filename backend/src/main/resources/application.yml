@@ -10,6 +10,12 @@ server:
 spring:
   application:
     name: mock-platform
+  servlet:
+    multipart:
+      # The API enforces the published 20MB import limit itself and returns a structured 413.
+      # The container limit is slightly higher so that check can run.
+      max-file-size: 25MB
+      max-request-size: 26MB
   datasource:
     url: jdbc:h2:file:./data/mockdb
     driver-class-name: org.h2.Driver

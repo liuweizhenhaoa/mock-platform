@@ -833,7 +833,24 @@ cd /path/to/mock-platform
 cd frontend && npm run build
 ```
 
-### 11.9 已知限制（MVP 范围）
+### 11.9 导入导出验收（P0-7）
+
+```bash
+BASE_URL=http://127.0.0.1:8084 ./scripts/verify-import-export.sh
+```
+
+脚本要求在隔离实例运行（`MOCK_SKIP_PASSWORD_CHANGE=true`，并设置 `MOCK_USER_USER=user1 MOCK_USER_PASSWORD=user1pass` 以验证管理员限制），覆盖 96 项检查：
+
+- 导出仅包含 `schemaVersion` / `exportedAt` / `platformVersion` 以及项目、环境、HTTP/方法规则、MQ Topic 与回复规则；不含 Agent/Mock Token、owner/审计字段、缓存值、MQ 消息与日志；规则通过环境 code 引用；
+- 仅有管理员可导出与导入，普通用户全部 403；
+- 缺失或不支持的 `schemaVersion` 返回 400 `UNSUPPORTED_SCHEMA_VERSION`；任一字段非法时整包 400，返回文件/规则/字段明细且不落库；
+- dry-run 与 execute 的新增/覆盖/跳过数量完全一致；
+- 同名项目合并按「环境 code + 规则 name + method/path」匹配，二次导入全部跳过；新建副本自动生成 `-2` 后缀并标记 `(副本)`；
+- 合并/导入后重新生成 Agent Token 并提示重新接入；
+- 默认环境冲突时保留目标项目现有默认环境，并在预览冲突与结果说明中注明；
+- 超过 20MB 返回结构化 413 `IMPORT_FILE_TOO_LARGE`，非法 JSON 返回 400。
+
+### 11.10 已知限制（MVP 范围）
 
 - 账号持久化在 H2 的 `app_users` 表，首次启动按环境变量创建，之后不会被环境变量覆盖；改密通过 UI 或 `/api/auth/change-password`。多用户需显式设置 `MOCK_USER_USER` / `MOCK_USER_PASSWORD`，暂不支持任意多账号与用户管理。
 - 审计字段 `createdBy` / `updatedBy` 为只读展示，不支持编辑；历史数据统一回填 `admin`。
@@ -855,6 +872,8 @@ cd frontend && npm run build
 - MySQL profile 已提供但未在真实 MySQL 实例上验证；H2 文件库不支持多进程同时写。
 - 环境隔离只覆盖 HTTP 与方法 Mock；MQ 与缓存仍为项目级，不随 `X-Mock-Env` 切换（P0-6 范围）。
 - 环境编码创建后不可改；如需更换编码请新建环境并迁移规则（当前不提供一键迁移）。
+- 导入只支持 `schemaVersion: 1` 的 JSON；导出/导入不含 Agent/Mock Token、owner/审计字段、缓存值、MQ 消息与调用日志，导入后必须用新 Token 重新接入 Agent。
+- 同名项目合并按「环境 code + 规则 name + method/path（方法规则为类名+方法名+参数匹配）」匹配；副本模式自动追加 `-2` 等后缀，重复导入前请先确认目标项目。
 - 前端生产包约 1.20MB（gzip 395KB），Vite 仅提示 chunk 过大，未做代码分包；不影响 MVP 使用。
 - **P2 待办（P0-5 未做）**：HTTP 请求体在匹配前会预读最多 1MB；后续应按“当前项目是否存在 body 规则”短路，没有 body 规则时不读取请求体。
 
@@ -873,6 +892,7 @@ cd /path/to/mock-platform
 ./scripts/verify-hardening.sh   # 强制改密 + Token 脱敏验收（临时 8083）
 ./scripts/verify-http-completeness.sh # Body 匹配 + 多值响应头验收
 ./scripts/verify-agent-status.sh # 心跳/在线离线/规则校验验收（临时 8083）
+BASE_URL=http://127.0.0.1:8084 ./scripts/verify-import-export.sh # 导入导出验收（隔离实例）
 ./scripts/demo-method.sh        # 方法 Mock 演示（自动读取 agent token）
 
 curl http://localhost:8081/api/health

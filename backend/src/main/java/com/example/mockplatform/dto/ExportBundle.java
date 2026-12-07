@@ -1,0 +1,84 @@
+package com.example.mockplatform.dto;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Portable project configuration. Contains no credentials (agent/mock tokens), ownership or
+ * audit fields, and no runtime data (cache entries, messages, logs).
+ */
+public record ExportBundle(
+        int schemaVersion,
+        String exportedAt,
+        String platformVersion,
+        ProjectData project
+) {
+    public static final int CURRENT_SCHEMA_VERSION = 1;
+
+    public record ProjectData(
+            String code,
+            String name,
+            String description,
+            List<EnvironmentData> environments,
+            List<HttpRuleData> httpRules,
+            List<MethodRuleData> methodRules,
+            List<MqTopicData> mqTopics
+    ) {
+    }
+
+    public record EnvironmentData(
+            String code,
+            String name,
+            String description,
+            boolean isDefault
+    ) {
+    }
+
+    public record HttpRuleData(
+            String environment,
+            String name,
+            String path,
+            String method,
+            Map<String, String> matchHeaders,
+            Map<String, String> matchQuery,
+            String bodyMatchType,
+            String bodyMatchValue,
+            Map<String, List<String>> responseHeaders,
+            int statusCode,
+            String contentType,
+            String responseBody,
+            int delayMs,
+            int priority,
+            boolean enabled
+    ) {
+    }
+
+    public record MethodRuleData(
+            String environment,
+            String className,
+            String methodName,
+            String argMatchType,
+            String argMatchValue,
+            String returnJson,
+            int priority,
+            boolean enabled
+    ) {
+    }
+
+    public record MqTopicData(
+            String name,
+            String description,
+            List<MqRuleData> rules
+    ) {
+    }
+
+    public record MqRuleData(
+            String name,
+            String matchType,
+            String matchValue,
+            String replyBody,
+            int delayMs,
+            boolean enabled
+    ) {
+    }
+}

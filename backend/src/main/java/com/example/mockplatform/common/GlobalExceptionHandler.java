@@ -9,6 +9,7 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -24,6 +25,30 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(NotFoundException.class)
     public ResponseEntity<Map<String, Object>> handleNotFound(NotFoundException ex) {
         return body(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    @ExceptionHandler(ImportException.class)
+    public ResponseEntity<Map<String, Object>> handleImport(ImportException ex) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("timestamp", Instant.now().toString());
+        payload.put("status", ex.getStatus().value());
+        payload.put("error", ex.getStatus().getReasonPhrase());
+        payload.put("code", ex.getCode());
+        payload.put("message", ex.getMessage());
+        payload.put("errors", ex.getErrors());
+        return ResponseEntity.status(ex.getStatus()).body(payload);
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<Map<String, Object>> handleUploadTooLarge(MaxUploadSizeExceededException ex) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("timestamp", Instant.now().toString());
+        payload.put("status", HttpStatus.PAYLOAD_TOO_LARGE.value());
+        payload.put("error", HttpStatus.PAYLOAD_TOO_LARGE.getReasonPhrase());
+        payload.put("code", "IMPORT_FILE_TOO_LARGE");
+        payload.put("message", "Import file exceeds the 20MB limit");
+        payload.put("errors", java.util.List.of());
+        return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(payload);
     }
 
     @ExceptionHandler(AccessDeniedException.class)

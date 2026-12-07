@@ -164,7 +164,19 @@ check_eq "heartbeat pid matches JVM pid" "$(printf '%s' "$agents" | jq -r '.[0].
 check_nonempty "hostname reported" "$(printf '%s' "$agents" | jq -r '.[0].host // ""')"
 check_eq "agent version from manifest" "$(printf '%s' "$agents" | jq -r '.[0].version // ""')" "1.0.0"
 check_eq "TTL override visible in API" "$(printf '%s' "$agents" | jq -r '.[0].ttlSeconds')" "4"
-check_ge "loadedRules >= 2" "$(printf '%s' "$agents" | jq -r '.[0].loadedRules // 0')" "2"
+
+# The first heartbeat can arrive before the agent finishes reporting its loaded rules.
+# Poll instead of asserting on a single snapshot to avoid a timing flake.
+loaded_rules="0"
+for _ in $(seq 1 40); do
+  loaded_rules="$(printf '%s' "$agents" | jq -r '.[0].loadedRules // 0')"
+  if [[ "$loaded_rules" =~ ^[0-9]+$ ]] && (( loaded_rules >= 2 )); then
+    break
+  fi
+  sleep 0.5
+  agents="$(api "$BASE/api/projects/$project_id/agents")"
+done
+check_ge "loadedRules >= 2" "$loaded_rules" "2"
 
 sleep 2
 agents="$(api "$BASE/api/projects/$project_id/agents")"

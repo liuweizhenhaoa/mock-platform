@@ -2,7 +2,9 @@
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useAuthStore } from '../store/auth'
 import { useProjectStore } from '../store/project'
+import { dryRunImport, executeImport, exportProject as exportProjectConfig } from '../api/portability'
 import { agentCommand, backendBaseUrl, environmentHint, mockBaseUrl as buildMockBaseUrl } from '../utils/endpoint'
 import {
   createEnvironment,
@@ -23,7 +25,9 @@ import {
 import { listMethodRules } from '../api/methodRules'
 
 const store = useProjectStore()
+const auth = useAuthStore()
 const router = useRouter()
+const isAdmin = computed(() => (auth.user?.roles || []).includes('ROLE_ADMIN'))
 const stats = ref(null)
 const agents = ref([])
 const methodRules = ref([])
@@ -48,6 +52,30 @@ const tokenSecrets = ref(null)
 const tokenLoading = ref(false)
 const tokenRemaining = ref(0)
 let tokenTimer = null
+
+const importDialog = ref(false)
+const importStep = ref(0)
+const importFile = ref(null)
+const importPreview = ref(null)
+const importMode = ref('merge')
+const importResult = ref(null)
+const importErrors = ref([])
+const importLoading = ref(false)
+const importFileName = ref('')
+
+const IMPORT_CATEGORY_LABELS = {
+  environments: '环境',
+  httpRules: 'HTTP 规则',
+  methodRules: '方法规则',
+  mqTopics: 'MQ Topic',
+  mqRules: 'MQ 回复规则'
+}
+const importCategories = computed(() => {
+  const counts = importResult.value?.counts || importPreview.value?.counts || {}
+  return Object.entries(IMPORT_CATEGORY_LABELS)
+    .filter(([key]) => counts[key])
+    .map(([key, label]) => ({ key, label, ...counts[key] }))
+})
 
 const projects = computed(() => store.projects)
 
@@ -253,6 +281,105 @@ async function saveProject() {
   ElMessage.success('保存成功')
 }
 
+function resetImport() {
+  importStep.value = 0
+  importFile.value = null
+  importPreview.value = null
+  importResult.value = null
+  importErrors.value = []
+  importMode.value = 'merge'
+  importFileName.value = ''
+  importLoading.value = false
+}
+
+function openImport() {
+  resetImport()
+  importDialog.value = true
+}
+
+function pickImportFile() {
+  importInput.value?.click()
+}
+
+async function onImportFileChange(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file) return
+  if (file.size > 20 * 1024 * 1024) {
+    importErrors.value = [{ file: 'file', rule: null, field: 'size', message: '文件超过 20MB 限制' }]
+    importStep.value = 0
+    return
+  }
+  importFile.value = file
+  importFileName.value = `${file.name}（${(file.size / 1024).toFixed(1)} KB）`
+  importErrors.value = []
+  importLoading.value = true
+  try {
+    const { data } = await dryRunImport(file)
+    importPreview.value = data
+    importMode.value = data.projectExists ? 'merge' : 'copy'
+    importStep.value = 1
+  } catch (error) {
+    importPreview.value = null
+    importErrors.value = error.response?.data?.errors || []
+    importStep.value = 0
+  } finally {
+    importLoading.value = false
+  }
+}
+
+async function runImport() {
+  if (!importFile.value || !importPreview.value) return
+  importLoading.value = true
+  importErrors.value = []
+  try {
+    const mode = importPreview.value.projectExists ? importMode.value : 'copy'
+    const { data } = await executeImport(importFile.value, mode)
+    importResult.value = data
+    importStep.value = 2
+    await store.loadProjects()
+    store.selectProject(data.projectId)
+  } catch (error) {
+    importErrors.value = error.response?.data?.errors || []
+    importStep.value = importPreview.value ? 1 : 0
+  } finally {
+    importLoading.value = false
+  }
+}
+
+async function finishImport() {
+  importDialog.value = false
+  const projectId = importResult.value?.projectId
+  const row = store.projects.find((item) => item.id === projectId)
+  if (row) {
+    openToken(row)
+  }
+}
+
+async function downloadExport(project) {
+  if (!project) return
+  try {
+    const { data } = await exportProjectConfig(project.id)
+    const blob = data instanceof Blob ? data : new Blob([data], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `mock-config-${project.code}.json`
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    URL.revokeObjectURL(url)
+    ElMessage.success('配置已导出（不含 Token 与账号信息）')
+  } catch (error) {
+    // The shared axios interceptor already shows the server message.
+  }
+}
+
+const importInput = ref(null)
+const importProjectRow = computed(() =>
+  store.projects.find((item) => item.id === store.currentId) || null
+)
+
 async function removeProject(project) {
   await ElMessageBox.confirm(
     `确定删除项目 ${project.name} (${project.code}) 吗？其规则、消息、缓存和日志会一并删除。`,
@@ -449,6 +576,10 @@ async function handleTokenCommand(command, project) {
     <div class="page-head">
       <h2 class="page-title">项目 / 环境</h2>
       <div class="toolbar">
+        <el-button v-if="isAdmin && store.currentId" :disabled="!importProjectRow" @click="downloadExport(importProjectRow)">
+          导出当前项目
+        </el-button>
+        <el-button v-if="isAdmin" @click="openImport">导入配置</el-button>
         <el-button @click="store.loadProjects()">刷新</el-button>
         <el-button type="primary" @click="openCreate">新建项目</el-button>
       </div>
@@ -608,10 +739,11 @@ async function handleTokenCommand(command, project) {
       <el-table-column label="创建时间" width="180">
         <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="460" fixed="right">
+      <el-table-column label="操作" width="520" fixed="right">
         <template #default="{ row }">
           <el-button size="small" type="primary" plain @click="store.selectProject(row.id)">切换</el-button>
           <el-button size="small" @click="openEnvironments(row)">环境</el-button>
+          <el-button v-if="isAdmin" size="small" @click="downloadExport(row)">导出</el-button>
           <el-dropdown trigger="click" @command="(command) => handleTokenCommand(command, row)">
             <el-button size="small">Token</el-button>
             <template #dropdown>
@@ -804,6 +936,145 @@ async function handleTokenCommand(command, project) {
       </div>
       <template #footer>
         <el-button @click="tokenDialog = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="importDialog" title="导入配置" width="820px" @closed="resetImport">
+      <el-steps :active="importStep" finish-status="success" simple style="margin-bottom: 16px">
+        <el-step title="上传文件" />
+        <el-step title="预览与冲突处理" />
+        <el-step title="导入结果" />
+      </el-steps>
+
+      <template v-if="importStep === 0">
+        <el-alert
+          type="info"
+          :closable="false"
+          title="仅支持 schemaVersion 1 的 JSON，最大 20MB；只导入项目/环境/规则/Topic 配置，不含 Token、缓存、消息与日志。"
+        />
+        <div style="margin-top: 14px">
+          <input
+            ref="importInput"
+            type="file"
+            accept=".json,application/json"
+            style="display: none"
+            @change="onImportFileChange"
+          />
+          <el-button type="primary" :loading="importLoading" @click="pickImportFile">选择 JSON 文件</el-button>
+          <span v-if="importFileName" class="muted" style="margin-left: 10px">{{ importFileName }}</span>
+        </div>
+        <el-table
+          v-if="importErrors.length"
+          :data="importErrors"
+          border
+          size="small"
+          empty-text="无错误"
+          style="margin-top: 12px"
+        >
+          <el-table-column prop="file" label="文件" width="150" />
+          <el-table-column prop="rule" label="规则" min-width="150" />
+          <el-table-column prop="field" label="字段" width="150" />
+          <el-table-column prop="message" label="错误" min-width="240" />
+        </el-table>
+      </template>
+
+      <template v-else-if="importStep === 1 && importPreview">
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="项目编码">
+            <span class="mono">{{ importPreview.projectCode }}</span>
+            <el-tag v-if="importPreview.projectExists" type="warning" size="small" style="margin-left: 8px">已存在</el-tag>
+            <el-tag v-else type="success" size="small" style="margin-left: 8px">新建</el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item label="项目名称">{{ importPreview.projectName }}</el-descriptions-item>
+        </el-descriptions>
+
+        <el-table :data="importCategories" border size="small" style="margin-top: 12px" empty-text="没有可导入的配置">
+          <el-table-column prop="label" label="类别" min-width="160" />
+          <el-table-column prop="create" label="新增" width="110" />
+          <el-table-column prop="update" label="覆盖" width="110" />
+          <el-table-column prop="skip" label="跳过" width="110" />
+        </el-table>
+
+        <el-alert
+          v-if="importPreview.conflicts?.length"
+          type="warning"
+          :closable="false"
+          style="margin-top: 12px"
+          title="冲突明细"
+        >
+          <div v-for="(item, index) in importPreview.conflicts" :key="index">{{ item }}</div>
+        </el-alert>
+
+        <div v-if="importPreview.projectExists" style="margin-top: 14px">
+          <div style="margin-bottom: 6px"><b>同名项目处理方式</b></div>
+          <el-radio-group v-model="importMode">
+            <el-radio value="merge">合并到已有项目</el-radio>
+            <el-radio value="copy">新建副本（编码 {{ importPreview.suggestedCopyCode }}）</el-radio>
+          </el-radio-group>
+          <div class="muted" style="margin-top: 6px">
+            合并按「环境 code + 规则 name + method/path」匹配；同名环境按 code 合并；默认环境只保留一个，冲突时保留现有默认并在结果中注明。
+          </div>
+        </div>
+        <div v-else class="muted" style="margin-top: 12px">将新建项目 {{ importPreview.projectCode }}，并重新生成 Agent Token。</div>
+
+        <el-table
+          v-if="importErrors.length"
+          :data="importErrors"
+          border
+          size="small"
+          empty-text="无错误"
+          style="margin-top: 12px"
+        >
+          <el-table-column prop="file" label="文件" width="150" />
+          <el-table-column prop="rule" label="规则" min-width="150" />
+          <el-table-column prop="field" label="字段" width="150" />
+          <el-table-column prop="message" label="错误" min-width="240" />
+        </el-table>
+      </template>
+
+      <template v-else-if="importStep === 2 && importResult">
+        <el-result icon="success" :title="`导入完成：${importResult.projectName} (${importResult.projectCode})`">
+          <template #sub-title>
+            <span>方式：{{ importResult.mode === 'merge' ? '合并到已有项目' : '新建副本' }}</span>
+          </template>
+        </el-result>
+        <el-table :data="importCategories" border size="small" empty-text="无统计">
+          <el-table-column prop="label" label="类别" min-width="160" />
+          <el-table-column prop="create" label="新增" width="110" />
+          <el-table-column prop="update" label="覆盖" width="110" />
+          <el-table-column prop="skip" label="跳过" width="110" />
+        </el-table>
+        <el-alert
+          v-if="importResult.notes?.length"
+          type="info"
+          :closable="false"
+          style="margin-top: 12px"
+          title="说明"
+        >
+          <div v-for="(item, index) in importResult.notes" :key="index">{{ item }}</div>
+        </el-alert>
+        <el-alert
+          v-if="importResult.requiresAgentReattach"
+          type="warning"
+          :closable="false"
+          style="margin-top: 12px"
+          title="已重新生成 Agent Token，旧 Token 已失效；请使用新 Token 重新接入 Agent。"
+        />
+      </template>
+
+      <template #footer>
+        <template v-if="importStep === 0">
+          <el-button @click="importDialog = false">取消</el-button>
+        </template>
+        <template v-else-if="importStep === 1">
+          <el-button @click="resetImport">重新选择</el-button>
+          <el-button type="primary" :loading="importLoading" :disabled="!importPreview?.canImport" @click="runImport">
+            开始导入
+          </el-button>
+        </template>
+        <template v-else>
+          <el-button type="primary" @click="finishImport">完成并查看新 Token</el-button>
+        </template>
       </template>
     </el-dialog>
   </div>
