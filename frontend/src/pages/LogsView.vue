@@ -187,6 +187,19 @@ function editCandidate(candidate) {
   })
 }
 
+function saveAsRule() {
+  if (!detail.value) return
+  const section = detail.value.type === 'METHOD' ? 'method-rules' : 'http-rules'
+  if (!['HTTP', 'METHOD'].includes(detail.value.type)) {
+    ElMessage.warning('只有 HTTP / 方法调用可以存为 Mock 规则')
+    return
+  }
+  router.push({
+    path: sectionPath(section),
+    query: { fromLogId: detail.value.id }
+  })
+}
+
 function debugSame() {
   router.push({
     path: sectionPath('debug'),
@@ -374,6 +387,15 @@ async function applyDisable() {
           <div class="detail-actions">
             <el-button v-if="detail.type === 'HTTP'" size="small" @click="replay">重放请求</el-button>
             <el-button v-if="detail.type === 'HTTP'" size="small" @click="copyCurl">复制 curl</el-button>
+            <el-button
+              v-if="detail.type === 'HTTP' || detail.type === 'METHOD'"
+              size="small"
+              type="primary"
+              plain
+              @click="saveAsRule"
+            >
+              存为规则
+            </el-button>
             <el-button v-if="detail.ruleId" size="small" @click="editRule">查看规则</el-button>
             <el-button v-if="detail.ruleId" size="small" type="danger" plain :loading="actionLoading" @click="disableRule">
               停用这条规则

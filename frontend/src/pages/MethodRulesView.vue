@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import {
@@ -11,6 +11,7 @@ import {
 } from '../api/methodRules'
 import { restoreRecycleItem } from '../api/collaboration'
 import { listAgents, listEnvironments } from '../api/projects'
+import { getLog } from '../api/logs'
 import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry } from '../utils/expiry'
 import { agentCommand } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
@@ -18,6 +19,7 @@ import RuleHistoryDrawer from '../components/RuleHistoryDrawer.vue'
 
 const store = useProjectStore()
 const route = useRoute()
+const router = useRouter()
 const rules = ref([])
 const agents = ref([])
 const environments = ref([])
@@ -33,6 +35,7 @@ const pendingSave = ref(null)
 const historyVisible = ref(false)
 const historyRule = ref(null)
 let liveTimer = null
+let handledFromLogId = null
 
 const form = reactive({
   className: '',
@@ -237,11 +240,74 @@ watch(
   () => openDeepLink()
 )
 
+watch(
+  () => route.query.fromLogId,
+  (value) => {
+    const id = Number(value)
+    if (id) openFromLog(id)
+    else handledFromLogId = null
+  }
+)
+
 function openDeepLink() {
+  const fromLogId = Number(route.query.fromLogId)
+  if (fromLogId) {
+    openFromLog(fromLogId)
+    return
+  }
   const id = Number(route.query.editRuleId)
   if (!id) return
   const rule = rules.value.find((item) => item.id === id)
   if (rule) openEdit(rule)
+}
+
+async function openFromLog(logId) {
+  if (!logId || handledFromLogId === logId || !store.currentId) return
+  handledFromLogId = logId
+  const clearQuery = () => {
+    const query = { ...route.query }
+    delete query.fromLogId
+    router.replace({ query })
+  }
+  let log
+  try {
+    const { data } = await getLog(store.currentId, logId)
+    log = data
+  } catch (error) {
+    ElMessage.warning('日志加载失败，无法从该请求预填规则')
+    clearQuery()
+    return
+  }
+  if (!log || log.type !== 'METHOD') {
+    ElMessage.warning('只有方法调用可以存为方法 Mock 规则')
+    clearQuery()
+    return
+  }
+  let meta = null
+  try {
+    meta = log.diagnostics ? JSON.parse(log.diagnostics) : null
+  } catch (error) {
+    meta = null
+  }
+  const className = meta?.className || (log.target || '').split('#')[0]
+  const methodName = meta?.methodName || (log.target || '').split('#')[1]
+  if (!className || !methodName) {
+    ElMessage.warning('该日志缺少类名/方法名，无法预填方法规则')
+    clearQuery()
+    return
+  }
+  openCreate()
+  form.className = className
+  form.methodName = methodName
+  form.environmentId = environments.value.find((env) => env.code === log.environment)?.id
+    ?? form.environmentId
+  const args = log.requestBody || meta?.args || ''
+  if (args) {
+    form.argMatchType = 'EQUALS'
+    form.argMatchValue = args
+  }
+  ElMessage.info(`已按日志 #${log.id} 预填，确认后可保存`)
+  clearQuery()
 }
 
 async function loadAgents() {

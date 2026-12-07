@@ -5,6 +5,7 @@ import axios from 'axios'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import { listEnvironments } from '../api/projects'
+import { getLog } from '../api/logs'
 import { backendBaseUrl, concreteMockPath, exampleMockUrl, mockBaseUrl } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
 import {
@@ -39,6 +40,7 @@ const conflictVisible = ref(false)
 const pendingSave = ref(null)
 const historyVisible = ref(false)
 const historyRule = ref(null)
+let handledFromLogId = null
 
 const form = reactive({
   name: '',
@@ -89,6 +91,11 @@ watch(
       environments.value = data
     }
     await loadRules()
+    const fromLogId = Number(route.query.fromLogId)
+    if (fromLogId) {
+      await openFromLog(fromLogId)
+      return
+    }
     const editRuleId = Number(route.query.editRuleId)
     if (editRuleId) {
       const rule = rules.value.find((item) => item.id === editRuleId)
@@ -96,6 +103,15 @@ watch(
     }
   },
   { immediate: true }
+)
+
+watch(
+  () => route.query.fromLogId,
+  (value) => {
+    const id = Number(value)
+    if (id) openFromLog(id)
+    else handledFromLogId = null
+  }
 )
 
 watch(
@@ -263,6 +279,54 @@ function openCreate() {
   testResult.value = null
   drawerVisible.value = true
   markClean()
+}
+
+async function openFromLog(logId) {
+  if (!logId || handledFromLogId === logId || !store.currentId) return
+  handledFromLogId = logId
+  const clearQuery = () => {
+    const query = { ...route.query }
+    delete query.fromLogId
+    router.replace({ query })
+  }
+  let log
+  try {
+    const { data } = await getLog(store.currentId, logId)
+    log = data
+  } catch (error) {
+    ElMessage.warning('日志加载失败，无法从该请求预填规则')
+    clearQuery()
+    return
+  }
+  if (!log || log.type !== 'HTTP') {
+    ElMessage.warning('只有 HTTP 调用可以存为 HTTP Mock 规则')
+    clearQuery()
+    return
+  }
+  openCreate()
+  const method = (log.httpMethod || 'GET').toUpperCase()
+  form.method = method
+  form.path = log.requestPath || '/'
+  form.name = `${method} ${form.path}`.slice(0, 120)
+  form.environmentId = environments.value.find((env) => env.code === log.environment)?.id
+    ?? form.environmentId
+  const params = new URLSearchParams(log.requestQuery || '')
+  queryRows.value = [...params.entries()]
+    .filter(([name]) => name)
+    .map(([name, value]) => ({ name, value }))
+  if (method !== 'GET' && method !== 'HEAD' && log.requestBody) {
+    try {
+      JSON.parse(log.requestBody)
+      form.bodyMatchType = 'JSON'
+      form.bodyMatchValue = prettyJson(log.requestBody)
+    } catch (error) {
+      form.bodyMatchType = 'CONTAINS'
+      form.bodyMatchValue = log.requestBody
+    }
+  }
+  markClean()
+  ElMessage.info(`已按日志 #${log.id} 预填，确认后可保存`)
+  clearQuery()
 }
 
 function openEdit(rule) {
@@ -529,6 +593,37 @@ async function copyMockUrl(rule) {
   }
 }
 
+async function copyCurl(rule) {
+  if (!project.value) return
+  const method = rule.method === 'ANY' ? 'GET' : (rule.method || 'GET')
+  const path = concreteMockPath(rule.path)
+  const query = rowsFromJson(rule.matchQuery)
+    .filter((row) => row.name)
+    .map((row) => `${encodeURIComponent(row.name)}=${encodeURIComponent(row.value ?? '')}`)
+    .join('&')
+  const url = `${entryBase.value}${path === '/' ? '' : path}${query ? `?${query}` : ''}`
+  const lines = [`curl -X ${method} '${url}'`]
+  const envCodeValue = envCode(rule.environmentId)
+  if (envCodeValue) lines.push(`  -H 'X-Mock-Env: ${envCodeValue}'`)
+  if (rule.contentType && method !== 'GET' && method !== 'HEAD') {
+    lines.push(`  -H 'Content-Type: ${rule.contentType}'`)
+  }
+  for (const row of rowsFromJson(rule.matchHeaders)) {
+    if (row.name) lines.push(`  -H '${row.name}: ${String(row.value ?? '').replace(/'/g, "'\\''")}'`)
+  }
+  if (rule.bodyMatchType && rule.bodyMatchType !== 'NONE' && rule.bodyMatchValue
+      && method !== 'GET' && method !== 'HEAD') {
+    lines.push(`  --data-raw '${String(rule.bodyMatchValue).replace(/'/g, "'\\''")}'`)
+  }
+  const command = lines.join(' \\\n')
+  try {
+    await navigator.clipboard.writeText(command)
+    ElMessage.success('curl 已复制（含 X-Mock-Env 与匹配条件）')
+  } catch (error) {
+    ElMessage.info(command)
+  }
+}
+
 function openDebug(rule) {
   router.push({
     path: route.meta.scoped
@@ -701,9 +796,10 @@ function testStatusType(code) {
             <el-switch v-model="row.enabled" size="small" @change="toggleEnabled(row)" />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="360" fixed="right">
+        <el-table-column label="操作" width="430" fixed="right">
           <template #default="{ row }">
             <el-button size="small" @click="copyMockUrl(row)">复制地址</el-button>
+            <el-button size="small" @click="copyCurl(row)">复制 curl</el-button>
             <el-button size="small" plain type="primary" @click="openDebug(row)">调试</el-button>
             <el-button size="small" @click="openEdit(row)">编辑</el-button>
             <el-button size="small" plain @click="openHistory(row)">版本</el-button>
