@@ -5,6 +5,7 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
+import java.util.List;
 import java.util.Map;
 
 public record HttpRuleRequest(
@@ -13,9 +14,12 @@ public record HttpRuleRequest(
         @NotBlank @Size(max = 16) String method,
         Map<String, String> matchHeaders,
         Map<String, String> matchQuery,
+        @Size(max = 16) String bodyMatchType,
+        @Size(max = 1048576) String bodyMatchValue,
         @Min(100) @Max(599) Integer statusCode,
         @Size(max = 128) String contentType,
         String responseBody,
+        Map<String, List<String>> responseHeaders,
         @Min(0) @Max(60000) Integer delayMs,
         Integer priority,
         Boolean enabled,

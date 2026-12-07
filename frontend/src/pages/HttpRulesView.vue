@@ -24,6 +24,8 @@ const form = reactive({
   name: '',
   path: '',
   method: 'GET',
+  bodyMatchType: 'NONE',
+  bodyMatchValue: '',
   statusCode: 200,
   contentType: 'application/json',
   responseBody: '{\n  "ok": true\n}',
@@ -34,6 +36,7 @@ const form = reactive({
 })
 const headersText = ref('{}')
 const queryText = ref('{}')
+const responseHeaderRows = ref([])
 
 const project = computed(() => store.currentProject)
 
@@ -84,12 +87,54 @@ function parseJsonObject(text, label) {
   return parsed
 }
 
+function responseHeaderRowsOf(rule) {
+  const headers = rule.responseHeaders || {}
+  const rows = []
+  for (const [name, values] of Object.entries(headers)) {
+    const list = Array.isArray(values) ? values : [values]
+    for (const value of list) rows.push({ name, value: value ?? '' })
+  }
+  return rows
+}
+
+function addResponseHeaderRow() {
+  responseHeaderRows.value.push({ name: '', value: '' })
+}
+
+function removeResponseHeaderRow(index) {
+  responseHeaderRows.value.splice(index, 1)
+}
+
+function responseHeaderCount(rule) {
+  const headers = rule.responseHeaders || {}
+  return Object.values(headers).reduce(
+    (total, values) => total + (Array.isArray(values) ? values.length : 1),
+    0
+  )
+}
+
+function buildResponseHeaders() {
+  const headers = {}
+  for (const row of responseHeaderRows.value) {
+    const name = (row.name || '').trim()
+    if (!name) {
+      if ((row.value || '').trim()) throw new Error('响应头名称不能为空')
+      continue
+    }
+    if (!headers[name]) headers[name] = []
+    headers[name].push(row.value ?? '')
+  }
+  return headers
+}
+
 function openCreate() {
   editingId.value = null
   Object.assign(form, {
     name: '',
     path: '/api/example',
     method: 'GET',
+    bodyMatchType: 'NONE',
+    bodyMatchValue: '',
     statusCode: 200,
     contentType: 'application/json',
     responseBody: '{\n  "ok": true\n}',
@@ -100,6 +145,7 @@ function openCreate() {
   })
   headersText.value = '{}'
   queryText.value = '{}'
+  responseHeaderRows.value = []
   dialogVisible.value = true
 }
 
@@ -109,6 +155,8 @@ function openEdit(rule) {
     name: rule.name,
     path: rule.path,
     method: rule.method,
+    bodyMatchType: rule.bodyMatchType || 'NONE',
+    bodyMatchValue: rule.bodyMatchValue || '',
     statusCode: rule.statusCode,
     contentType: rule.contentType,
     responseBody: rule.responseBody || '',
@@ -119,6 +167,7 @@ function openEdit(rule) {
   })
   headersText.value = prettyJson(rule.matchHeaders)
   queryText.value = prettyJson(rule.matchQuery)
+  responseHeaderRows.value = responseHeaderRowsOf(rule)
   dialogVisible.value = true
 }
 
@@ -127,20 +176,45 @@ async function save() {
     ElMessage.warning('请填写规则名称和路径')
     return
   }
+  if (form.bodyMatchType !== 'NONE' && !(form.bodyMatchValue || '').trim()) {
+    ElMessage.warning('请填写 Body 匹配内容')
+    return
+  }
+  if (form.bodyMatchType === 'JSON') {
+    try {
+      JSON.parse(form.bodyMatchValue)
+    } catch (error) {
+      ElMessage.error('Body JSON 不是合法 JSON')
+      return
+    }
+  }
   let matchHeaders
   let matchQuery
+  let responseHeaders
   try {
     matchHeaders = parseJsonObject(headersText.value, 'Headers 匹配')
     matchQuery = parseJsonObject(queryText.value, 'Query 匹配')
+    responseHeaders = buildResponseHeaders()
   } catch (error) {
     ElMessage.error(error.message)
     return
   }
-  const payload = { ...form, matchHeaders, matchQuery }
-  if (editingId.value) {
-    await updateHttpRule(editingId.value, payload)
-  } else {
-    await createHttpRule(store.currentId, payload)
+  const payload = {
+    ...form,
+    bodyMatchValue: form.bodyMatchType === 'NONE' ? null : form.bodyMatchValue,
+    matchHeaders,
+    matchQuery,
+    responseHeaders
+  }
+  try {
+    if (editingId.value) {
+      await updateHttpRule(editingId.value, payload)
+    } else {
+      await createHttpRule(store.currentId, payload)
+    }
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '保存失败')
+    return
   }
   dialogVisible.value = false
   await loadRules()
@@ -208,11 +282,22 @@ function methodTag(method) {
       <el-table-column label="路径" min-width="200">
         <template #default="{ row }"><span class="mono">{{ row.path }}</span></template>
       </el-table-column>
-      <el-table-column label="匹配条件" min-width="180">
+      <el-table-column label="匹配条件" min-width="210">
         <template #default="{ row }">
           <div v-if="row.matchHeaders" class="muted mono">H: {{ row.matchHeaders }}</div>
           <div v-if="row.matchQuery" class="muted mono">Q: {{ row.matchQuery }}</div>
-          <span v-if="!row.matchHeaders && !row.matchQuery" class="muted">仅路径 / 方法</span>
+          <div v-if="row.bodyMatchType && row.bodyMatchType !== 'NONE'">
+            <el-tag size="small" type="warning">Body {{ row.bodyMatchType }}</el-tag>
+            <span class="muted mono body-preview"> {{ row.bodyMatchValue }}</span>
+          </div>
+          <span v-if="!row.matchHeaders && !row.matchQuery && (!row.bodyMatchType || row.bodyMatchType === 'NONE')" class="muted">
+            仅路径 / 方法
+          </span>
+        </template>
+      </el-table-column>
+      <el-table-column label="响应头" width="90">
+        <template #default="{ row }">
+          <span class="muted">{{ responseHeaderCount(row) }} 条</span>
         </template>
       </el-table-column>
       <el-table-column prop="statusCode" label="状态码" width="80" />
@@ -303,8 +388,49 @@ function methodTag(method) {
             </el-form-item>
           </el-col>
         </el-row>
+        <el-row :gutter="12">
+          <el-col :span="8">
+            <el-form-item label="Body 匹配">
+              <el-select v-model="form.bodyMatchType" style="width: 100%">
+                <el-option label="不匹配（NONE）" value="NONE" />
+                <el-option label="完全相等（EXACT）" value="EXACT" />
+                <el-option label="包含子串（CONTAINS）" value="CONTAINS" />
+                <el-option label="JSON 子集（JSON）" value="JSON" />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="16">
+            <el-form-item label="Body 值">
+              <el-input
+                v-model="form.bodyMatchValue"
+                type="textarea"
+                :rows="3"
+                class="mono"
+                :disabled="form.bodyMatchType === 'NONE'"
+                placeholder='EXACT / CONTAINS 填文本；JSON 填子集对象，如 {"user":{"name":"alice"}}'
+              />
+              <div class="muted">
+                EXACT 按 UTF-8 原始字符串比较；CONTAINS 为子串；JSON 为子集（对象逐键、数组同长度同下标）。
+              </div>
+            </el-form-item>
+          </el-col>
+        </el-row>
         <el-form-item label="响应体">
-          <el-input v-model="form.responseBody" type="textarea" :rows="6" class="mono" />
+          <el-input v-model="form.responseBody" type="textarea" :rows="5" class="mono" />
+        </el-form-item>
+        <el-form-item label="响应头">
+          <div style="width: 100%">
+            <div v-for="(row, index) in responseHeaderRows" :key="index" class="header-row">
+              <el-input v-model="row.name" placeholder="Header 名称，如 Set-Cookie" style="width: 230px" />
+              <el-input v-model="row.value" placeholder="Header 值" style="flex: 1" />
+              <el-button text type="danger" @click="removeResponseHeaderRow(index)">删除</el-button>
+            </div>
+            <el-button size="small" plain @click="addResponseHeaderRow">添加响应头</el-button>
+            <div class="muted" style="margin-top: 6px">
+              同名头可添加多行（如多条 Set-Cookie）。禁止 Content-Length / Transfer-Encoding / Connection 等；
+              Content-Type 以左侧字段为准；X-Mock-* 由平台管理并忽略。
+            </div>
+          </div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -314,3 +440,20 @@ function methodTag(method) {
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.body-preview {
+  display: inline-block;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+.header-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+</style>

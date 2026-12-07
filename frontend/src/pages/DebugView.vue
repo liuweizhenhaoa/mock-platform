@@ -66,6 +66,23 @@ function fillFromRule(ruleId) {
         .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
         .join('&')
     : ''
+  fillBodyFromRule(rule)
+}
+
+function fillBodyFromRule(rule) {
+  if (!rule.bodyMatchValue || !rule.bodyMatchType || rule.bodyMatchType === 'NONE') {
+    form.body = ''
+    return
+  }
+  if (rule.bodyMatchType === 'JSON') {
+    try {
+      form.body = JSON.stringify(JSON.parse(rule.bodyMatchValue), null, 2)
+      return
+    } catch (error) {
+      // fall through to the raw value
+    }
+  }
+  form.body = rule.bodyMatchValue
 }
 
 function parseHeaders() {
@@ -185,6 +202,7 @@ function statusType(code) {
             </el-form-item>
             <el-form-item label="Body">
               <el-input v-model="form.body" type="textarea" :rows="5" class="mono" placeholder='{"id":1}' />
+              <div class="muted">请求体参与 EXACT / CONTAINS / JSON 子集匹配；上限 1MB。</div>
             </el-form-item>
             <el-form-item>
               <el-button type="primary" :loading="loading" @click="send">发送请求</el-button>

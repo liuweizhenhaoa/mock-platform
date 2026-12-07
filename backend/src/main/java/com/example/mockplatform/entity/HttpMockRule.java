@@ -6,6 +6,9 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 @Entity
 @Table(name = "mock_http_rules", indexes = {
@@ -43,6 +46,19 @@ public class HttpMockRule extends Auditable {
     @Column(name = "match_query")
     private String matchQuery;
 
+    /** NONE / EXACT / CONTAINS / JSON. Nullable for rows created before P0-4. */
+    @Column(name = "body_match_type", length = 16)
+    private String bodyMatchType = "NONE";
+
+    @Lob
+    @Column(name = "body_match_value")
+    private String bodyMatchValue;
+
+    @Convert(converter = StringListMapConverter.class)
+    @Lob
+    @Column(name = "response_headers")
+    private Map<String, List<String>> responseHeaders = new LinkedHashMap<>();
+
     @Column(nullable = false)
     private int statusCode = 200;
 
@@ -67,6 +83,14 @@ public class HttpMockRule extends Auditable {
 
     @Column(nullable = false)
     private Instant updatedAt;
+
+    public String getBodyMatchType() {
+        return bodyMatchType == null || bodyMatchType.isBlank() ? "NONE" : bodyMatchType;
+    }
+
+    public Map<String, List<String>> getResponseHeaders() {
+        return responseHeaders == null ? Map.of() : responseHeaders;
+    }
 
     @PrePersist
     void onCreate() {

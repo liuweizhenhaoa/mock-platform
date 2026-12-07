@@ -56,6 +56,7 @@ mock-platform/
 │   ├── verify-all.sh           # 四类 Mock 端到端验收（先登录）
 │   ├── verify-security.sh      # 鉴权/隔离/CORS/监听地址/Agent Token 验收
 │   ├── verify-hardening.sh     # 强制改密 + Token 脱敏/显式获取验收（临时 8083）
+│   ├── verify-http-completeness.sh # Body 匹配 + 多值响应头 + 规则排序验收
 │   └── verify-observability.sh # 命中原因/规则 ID/耗时/脱敏 验收
 ├── backend/
 │   └── src/main/java/com/example/mockplatform/
@@ -295,14 +296,63 @@ curl -s -b "$COOKIE" -X POST "$BASE/api/projects/1/agent-token/enable"
 
 - 统一入口：`/mock/{projectCode}/**`，例如 `/mock/DEMO/api/users/1`。
 - 访问控制：监听 `127.0.0.1` 且未开启 `mock.require-token` 时公开；否则必须带项目级 `X-Mock-Token` 或 `?token=`，错误/缺失返回 401。**开放局域网必须开 token。**
-- 匹配顺序：`priority` 降序、`id` 升序，取第一条命中的启用规则。
 - 路径支持：精确匹配、`*` 匹配单段、`{var}` 匹配单段、`**` 匹配任意多段。
 - 请求头：值为 `*` 表示只要求存在；否则大小写不敏感地做“包含”匹配。
 - Query：值为 `*` 表示只要求存在；否则大小写不敏感地做等值匹配。
-- 命中响应会带 `X-Mock-Rule-Id`、`X-Mock-Delay-Ms` 响应头。
+- 匹配条件顺序：先 path / method，再 header、query，最后 body。只有全部条件都满足才会命中。
+- 命中响应会带 `X-Mock-Rule-Id`、`X-Mock-Delay-Ms` 响应头；调用日志同时记录 `ruleId` / `ruleName`。
 - 未命中返回 404，JSON 中包含 `"matched": false` 与 `No mock rule matched this request`。
 
-示例（种子数据）：
+### 6.1 规则排序（同优先级不会误抢）
+
+启用规则按以下顺序逐项比较，取第一条全部条件命中的规则：
+
+1. `priority` 降序；
+2. 有 body 匹配（`bodyMatchType != NONE`）优先于无 body；
+3. header + query 条件数量多者优先；
+4. path 字面段数量多者优先；
+5. path 通配段（`*` / `**` / `{var}`）数量少者优先；
+6. `id` 升序。
+
+因此同 path / method / priority 下，通用规则不会抢掉更具体的 body 规则。日志和 `X-Mock-Rule-Id` 可直接看到实际命中的规则。
+
+### 6.2 Body 匹配
+
+| 字段 | 说明 |
+| --- | --- |
+| `bodyMatchType` | `NONE`（默认）/ `EXACT` / `CONTAINS` / `JSON` |
+| `bodyMatchValue` | 文本或 JSON 字符串；`EXACT` / `CONTAINS` / `JSON` 时不能为空，最大 1MB 字符 |
+
+- 请求体只读取一次并复用；上限 **1MB**。超过上限时，带 body 匹配的规则不命中并记录 `BODY_TOO_LARGE`；只按 path/header/query 匹配的规则仍可命中。
+- `EXACT`：请求体按 UTF-8 解码后与规则值逐字符完全相等（不做 trim、不忽略空白）。
+- `CONTAINS`：请求体字符串包含规则值。
+- `JSON`：请求体必须是合法 JSON，且规则 JSON 是请求 JSON 的“子集”：
+  - 对象：规则中的每个字段都必须在请求中存在，并递归满足子集关系；请求可以有多余字段；
+  - 数组：长度必须相等，按下标逐个递归匹配；
+  - 标量：JSON 类型必须一致且值相等；数字按数值比较（`1` 与 `1.0` 视为相等）。
+- 请求体不是合法 JSON（尾随多余内容也算非法）时记录 `BODY_INVALID`；合法但与规则不满足子集关系时记录 `BODY_MISMATCH`。
+
+### 6.3 响应头
+
+`responseHeaders` 是 `Map<String, List<String>>`，同名头可配置多个值并按多行写出，例如多条 `Set-Cookie`：
+
+```json
+{
+  "Location": ["/login"],
+  "Set-Cookie": ["a=1; Path=/", "b=2; Path=/"],
+  "X-Custom": ["yes"]
+}
+```
+
+- `Location`、`Set-Cookie`（可多值）、`X-Custom` 以及 CORS 自定义头均会原样写入命中响应；404/未命中响应不会应用规则响应头。
+- 保存时校验名称与长度，值最多 4096 字符，禁止 CR/LF 注入。
+- **禁止** `Content-Length`、`Transfer-Encoding`、`Connection`、`Keep-Alive`、`Proxy-Authenticate`、`Proxy-Authorization`、`TE`、`Trailer`、`Upgrade`，提交这些头返回 400；响应阶段还会再次过滤。
+- `Content-Type` 以规则顶层 `contentType` 字段为准；写在 `responseHeaders` 中的 `Content-Type` 会被忽略。
+- 平台保留的 `X-Mock-*` 头（如 `X-Mock-Rule-Id` / `X-Mock-Delay-Ms`）不允许覆盖：提交后会被忽略，响应中始终是平台生成的值。
+
+### 6.4 示例
+
+种子数据：
 
 ```bash
 # 200 + 示例 JSON + 20ms 延迟（无需登录）
@@ -315,27 +365,59 @@ curl 'http://localhost:8081/mock/DEMO/api/search?keyword=mock'
 curl -i http://localhost:8081/mock/DEMO/not-exists
 ```
 
-管理 API（创建规则，需登录）：
+同 POST path、不同 body 的两条规则（同优先级，按 body 区分；响应头包含 Location、两条 Set-Cookie 和 X-Custom）：
 
 ```bash
 curl -b "$COOKIE" -X POST http://localhost:8081/api/projects/1/http-rules \
   -H 'Content-Type: application/json' \
   -d '{
-    "name": "hello",
-    "path": "/hello/{name}",
-    "method": "GET",
-    "matchQuery": {"lang": "zh"},
-    "matchHeaders": {"X-Token": "*"},
-    "statusCode": 200,
+    "name": "create order",
+    "path": "/orders",
+    "method": "POST",
+    "bodyMatchType": "EXACT",
+    "bodyMatchValue": "{\"type\":\"create\"}",
+    "statusCode": 201,
     "contentType": "application/json",
-    "responseBody": "{\"ok\":true}",
-    "delayMs": 100,
-    "priority": 0,
+    "responseBody": "{\"created\":true}",
+    "responseHeaders": {
+      "Location": ["/orders/100"],
+      "Set-Cookie": ["session=abc; Path=/", "trace=t1; Path=/"],
+      "X-Custom": ["create-order"]
+    },
+    "delayMs": 0,
+    "priority": 10,
     "enabled": true
   }'
+
+curl -b "$COOKIE" -X POST http://localhost:8081/api/projects/1/http-rules \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "name": "cancel order",
+    "path": "/orders",
+    "method": "POST",
+    "bodyMatchType": "JSON",
+    "bodyMatchValue": "{\"type\":\"cancel\"}",
+    "statusCode": 200,
+    "contentType": "application/json",
+    "responseBody": "{\"cancelled\":true}",
+    "responseHeaders": {"X-Custom": ["cancel-order"]},
+    "delayMs": 0,
+    "priority": 10,
+    "enabled": true
+  }'
+
+# 命中 create 规则，并看到 Location / 两条 Set-Cookie / X-Custom
+curl -i -X POST http://localhost:8081/mock/DEMO/orders \
+  -H 'Content-Type: application/json' \
+  --data-binary '{"type":"create"}'
+
+# 命中 cancel 规则；请求可带额外字段（JSON 子集）
+curl -i -X POST http://localhost:8081/mock/DEMO/orders \
+  -H 'Content-Type: application/json' \
+  --data-binary '{"type":"cancel","reason":"user"}'
 ```
 
-> 项目 id 以 `GET /api/projects` 返回为准；DEMO 首次初始化通常为 `1`。
+> 项目 id 以 `GET /api/projects` 返回为准；DEMO 首次初始化通常为 `1`。body 规则与通用规则同 priority 时，body 规则按“具体度”优先。
 
 ---
 
@@ -503,7 +585,8 @@ TTL 到期后读取会返回 `found=false`，并清理数据库记录；读写/�
 - 未登录访问任意页面会跳转 `/login`；首次登录（`mustChangePassword=true`）会强制进入 `/change-password`，改密成功后进入控制台。路由守卫以 `/api/auth/me` 的 `authenticated` 字段为准，而不是只看 HTTP 状态。
 - 顶部切换当前项目，状态存 localStorage；项目只能看到自己的。
 - 项目支持新增/编辑/删除，环境支持新增/删除；项目列表仅展示掩码 Token 与有效性。点击 `Token` → 「查看 / 复制」时才请求完整 Token，复制后 30 秒自动隐藏，关闭弹窗立即清空；不写入 localStorage 或状态仓库。
-- HTTP/方法/MQ Topic/MQ 规则/缓存均可直接在页面操作。
+- HTTP/方法/MQ Topic/MQ 规则/缓存均可直接在页面操作。HTTP 规则编辑支持 Body 匹配类型/值、可重复响应头条目；列表展示 Body 匹配方式与响应头数量。
+- “在线调试”支持从规则回填 method/path/query/body，手工填写任意请求体并查看真实响应头与响应体。
 - “调用日志”支持按类型（HTTP/METHOD/MQ/CACHE）与命中情况（命中/未命中）过滤、分页，列表展示规则 ID、未命中原因与耗时；“详情”抽屉可查看请求头、请求体、请求/响应摘要。
 - “在线调试”可直接向 `/mock/{projectCode}/...` 发请求并查看状态码、耗时、响应头、响应体。
 - 任意 API 返回 401 时会自动回登录页。
@@ -522,7 +605,7 @@ TTL 到期后读取会返回 `found=false`，并清理数据库记录；读写/�
 
 `matched` 统一语义：**只有真正返回 Mock 结果才为 `true`**。项目不存在、无规则、参数不匹配、转换失败、缓存未命中/过期等一律为 `false` 且带 `missReason`：
 
-- HTTP：`PROJECT_NOT_FOUND`、`MOCK_TOKEN_INVALID`、`NO_RULE`、`HEADERS_MISMATCH`、`QUERY_MISMATCH`、`DELAY_INTERRUPTED`
+- HTTP：`PROJECT_NOT_FOUND`、`MOCK_TOKEN_INVALID`、`NO_RULE`、`HEADERS_MISMATCH`、`QUERY_MISMATCH`、`BODY_MISMATCH`、`BODY_INVALID`、`BODY_TOO_LARGE`、`DELAY_INTERRUPTED`
 - METHOD：`NO_RULE`、`ARGS_MISMATCH`、`CONVERSION_FAILED`
 - MQ：`NO_RULE`、`NO_RULE_MATCH`、`NO_MESSAGE`
 - CACHE：`KEY_NOT_FOUND`、`EXPIRED`
@@ -533,7 +616,7 @@ TTL 到期后读取会返回 `found=false`，并清理数据库记录；读写/�
 - 请求体按 UTF-8 截断到 4KB；`multipart/*`、`application/octet-stream`、图片/音视频/压缩包等二进制内容只记录 `[binary omitted: ...]`。
 - 日志写入使用独立事务并吞掉异常：日志失败只打后端 `WARN`，不会把正常 Mock 响应变成 500。
 - METHOD 未命中上报做节流：同一 `类#方法 + 原因` 每 5 秒最多一条，避免高频透传调用刷爆日志。
-- HTTP 请求体只读取一次（最多 64KB）用于脱敏记录，不参与规则匹配；`token` 参数从 Query 或表单体中解析，不会二次读取输入流。
+- HTTP 请求体只读取一次（最多 1MB + 1 字节用于判断超限），同一份 buffer 同时用于 body 匹配、脱敏日志和表单 `token` 解析，不会二次读取输入流；超过 1MB 的 body 规则记录 `BODY_TOO_LARGE`。
 
 `GET /api/projects/{id}/logs` 兼容原有参数并新增：
 
@@ -616,7 +699,7 @@ cd /path/to/mock-platform
 ./scripts/verify-hardening.sh
 ```
 
-脚本在 `127.0.0.1:8083` 启动独立 H2 临时实例（不影响 8081），覆盖 45 项检查：
+脚本在 `127.0.0.1:8083` 启动独立 H2 临时实例（不影响 8081），覆盖 49 项检查：
 
 - 首次登录 `mustChangePassword=true`；改密前 `/api/projects` 返回 403 `PASSWORD_CHANGE_REQUIRED`，`/api/auth/me` 可用；
 - 弱密码、默认密码 `admin123`、错误的旧密码均返回 400；改密成功后旧密码 401、新密码 200 且不再要求改密；
@@ -627,7 +710,23 @@ cd /path/to/mock-platform
 
 最终常驻实例可用 `RESIDENT_URL=http://127.0.0.1:8081 ./scripts/verify-hardening.sh` 追加检查：`admin/admin123` 登录 200 且 `mustChangePassword=true`、列表 API 403、匿名 `/tokens` 401。该检查不会修改常驻实例的密码。
 
-### 11.5 构建验证
+### 11.5 HTTP 完整性验收
+
+```bash
+cd /path/to/mock-platform
+BASE_URL=http://127.0.0.1:8083 ./scripts/verify-http-completeness.sh
+```
+
+脚本需要一个已完成首次改密的账号；临时验收实例可用 `MOCK_SKIP_PASSWORD_CHANGE=true` 启动。脚本覆盖：
+
+- 同 POST path / 同 priority 下，EXACT 不同 body 分别命中；通用规则 + body 规则同优先级时 body 规则优先；
+- CONTAINS、JSON 子集（嵌套对象允许额外字段、数组长度/下标、类型一致）命中与不命中；
+- 非法 JSON 规则保存 400；请求非法 JSON 记录 `BODY_INVALID`；body 不匹配 `BODY_MISMATCH`；超过 1MB `BODY_TOO_LARGE`；
+- 命中响应真实返回 `Location`、两条 `Set-Cookie`、`X-Custom`；`Content-Length` 等 hop-by-hop 头保存返回 400；
+- `responseHeaders` 中的 `X-Mock-Rule-Id` 被忽略，平台值不被覆盖；`Content-Type` 以顶层字段为准；
+- 404 响应不带规则响应头；日志含命中 `ruleId` 与未命中 `missReason`。
+
+### 11.6 构建验证
 
 ```bash
 cd /path/to/mock-platform
@@ -635,7 +734,7 @@ cd /path/to/mock-platform
 cd frontend && npm run build
 ```
 
-### 11.6 已知限制（MVP 范围）
+### 11.7 已知限制（MVP 范围）
 
 - 账号持久化在 H2 的 `app_users` 表，首次启动按环境变量创建，之后不会被环境变量覆盖；改密通过 UI 或 `/api/auth/change-password`。多用户需显式设置 `MOCK_USER_USER` / `MOCK_USER_PASSWORD`，暂不支持任意多账号与用户管理。
 - 审计字段 `createdBy` / `updatedBy` 为只读展示，不支持编辑；历史数据统一回填 `admin`。
@@ -646,10 +745,11 @@ cd frontend && npm run build
 - Java Agent 仅织入启动时规则涉及的类；新增类需重启业务 JVM。已加载类在 attach 时通过 retransform 生效。
 - 方法返回值转换基于 Jackson 尽力而为：泛型擦除、复杂泛型、无法反序列化的类型会回退真实方法；`void` 返回 `null`。
 - 方法参数匹配基于参数文本（单参数 `String.valueOf`，多参数 JSON 数组），不区分参数类型。
-- HTTP 匹配不支持正则；请求头为包含匹配，Query 为等值匹配（均忽略大小写）。
+- HTTP 匹配不支持正则；请求头为包含匹配，Query 为等值匹配（均忽略大小写）；body 支持 EXACT / CONTAINS / JSON 子集，不支持 JSONPath、通配符或正则。
+- HTTP body 匹配只读取请求最多 1MB；超出后 body 规则不命中（`BODY_TOO_LARGE`），无 body 条件的规则仍可命中。
 - 每条 MQ 消息最多触发一条自动回复规则。
 - 未命中日志中的 METHOD 上报有 5 秒节流，短时间内的重复透传只保留一条，不代表实际调用次数。
-- 请求体日志上限 4KB；超过 64KB 的 HTTP 请求体只读取前 64KB 用于判断与截断，不参与业务逻辑。
+- 请求体日志上限 4KB；HTTP 请求体最多读取 1MB + 1 字节用于 body 匹配与超限判断，日志只保留脱敏后的前 4KB。
 - 不存在的项目代码会以 `project_id=null` 记录 `PROJECT_NOT_FOUND`，该记录不在任何项目的日志页展示（项目本身不存在），只用于本地排障。
 - MySQL profile 已提供但未在真实 MySQL 实例上验证；H2 文件库不支持多进程同时写。
 - 前端生产包约 1.17MB（gzip 386KB），Vite 仅提示 chunk 过大，未做代码分包；不影响 MVP 使用。
@@ -667,6 +767,7 @@ cd /path/to/mock-platform
 ./scripts/verify-security.sh    # 鉴权/隔离/CORS/监听地址验收
 ./scripts/verify-observability.sh # 日志排障验收
 ./scripts/verify-hardening.sh   # 强制改密 + Token 脱敏验收（临时 8083）
+./scripts/verify-http-completeness.sh # Body 匹配 + 多值响应头验收
 ./scripts/demo-method.sh        # 方法 Mock 演示（自动读取 agent token）
 
 curl http://localhost:8081/api/health

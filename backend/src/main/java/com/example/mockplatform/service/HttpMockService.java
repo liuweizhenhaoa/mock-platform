@@ -5,6 +5,7 @@ import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.repository.HttpMockRuleRepository;
 import com.example.mockplatform.repository.ProjectRepository;
 import com.example.mockplatform.security.MockTokenAuth;
+import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
@@ -18,8 +19,11 @@ import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -28,8 +32,11 @@ import java.util.regex.Pattern;
 @Service
 public class HttpMockService {
 
-    /** The mock does not consume request bodies, but logs the first 4KB; 64KB is enough to decide. */
-    private static final int MAX_BODY_BYTES = 64 * 1024;
+    /**
+     * Request bodies up to 1 MiB may participate in body matching. The reader keeps at most
+     * one extra byte so an oversized body can be classified without buffering it all.
+     */
+    private static final int MAX_BODY_BYTES = 1024 * 1024;
     private static final Pattern CHARSET = Pattern.compile("(?i)charset\\s*=\\s*\"?([A-Za-z0-9._-]+)");
 
     private final ProjectRepository projectRepository;
@@ -58,8 +65,9 @@ public class HttpMockService {
         String method = request.getMethod();
         String target = method + " " + path + (safeQuery == null || safeQuery.isBlank() ? "" : "?" + safeQuery);
 
-        // Read the body once. It is not used for rule matching, so no stream is re-opened later.
+        // Read the body exactly once. Matching, token extraction, and logging all reuse this buffer.
         byte[] rawBody = readBody(request);
+        BodyContext requestBody = new BodyContext(rawBody, jsonSupport);
         String headers = LogSanitizer.headers(request);
         String body = LogSanitizer.body(request.getContentType(), rawBody);
 
@@ -89,13 +97,14 @@ public class HttpMockService {
 
         List<HttpMockRule> rules =
                 ruleRepository.findByProjectIdAndEnabledTrueOrderByPriorityDescIdAsc(project.getId());
+        rules = orderBySpecificity(rules);
 
         String missReason = "NO_RULE";
         for (HttpMockRule rule : rules) {
-            if (matches(rule, request, path)) {
+            if (matches(rule, request, path, requestBody)) {
                 return respond(project, rule, request, method, path, queryString, headers, body, startedAt);
             }
-            String reason = missReasonFor(rule, request, path);
+            String reason = missReasonFor(rule, request, path, requestBody);
             if ("NO_RULE".equals(missReason) && reason != null) {
                 missReason = reason;
             }
@@ -133,6 +142,8 @@ public class HttpMockService {
 
         String responseBody = rule.getResponseBody() == null ? "" : rule.getResponseBody();
         HttpHeaders responseHeaders = new HttpHeaders();
+        // Custom headers first; Content-Type and platform headers below always win.
+        ResponseHeaderPolicy.apply(responseHeaders, rule.getResponseHeaders());
         try {
             responseHeaders.setContentType(MediaType.parseMediaType(rule.getContentType()));
         } catch (IllegalArgumentException e) {
@@ -151,12 +162,13 @@ public class HttpMockService {
                 .body(responseBody.getBytes(StandardCharsets.UTF_8));
     }
 
-    private boolean matches(HttpMockRule rule, HttpServletRequest request, String path) {
+    private boolean matches(HttpMockRule rule, HttpServletRequest request, String path, BodyContext body) {
         return methodMatches(rule, request) && pathMatches(rule.getPath(), path)
-                && headersMatch(rule, request) && queryMatch(rule, request);
+                && headersMatch(rule, request) && queryMatch(rule, request)
+                && bodyMatch(rule, body) == BodyMatch.MATCH;
     }
 
-    private String missReasonFor(HttpMockRule rule, HttpServletRequest request, String path) {
+    private String missReasonFor(HttpMockRule rule, HttpServletRequest request, String path, BodyContext body) {
         if (!methodMatches(rule, request) || !pathMatches(rule.getPath(), path)) {
             return null;
         }
@@ -166,7 +178,138 @@ public class HttpMockService {
         if (!queryMatch(rule, request)) {
             return "QUERY_MISMATCH";
         }
-        return null;
+        return switch (bodyMatch(rule, body)) {
+            case MISMATCH -> "BODY_MISMATCH";
+            case INVALID -> "BODY_INVALID";
+            case TOO_LARGE -> "BODY_TOO_LARGE";
+            case MATCH -> null;
+        };
+    }
+
+    /**
+     * Deterministic selection order for enabled rules:
+     * priority desc, body match present, more header/query conditions, more literal path
+     * segments, fewer wildcard segments, then id asc. This prevents a broad rule with the
+     * same priority from shadowing a more specific body rule.
+     */
+    private List<HttpMockRule> orderBySpecificity(List<HttpMockRule> source) {
+        List<HttpMockRule> ordered = new ArrayList<>(source);
+        ordered.sort(Comparator
+                .comparingInt(HttpMockRule::getPriority).reversed()
+                .thenComparing(Comparator.comparingInt(this::bodySpecificity).reversed())
+                .thenComparing(Comparator.comparingInt(this::conditionSpecificity).reversed())
+                .thenComparing(Comparator.comparingInt(this::literalPathSegments).reversed())
+                .thenComparingInt(this::wildcardSegments)
+                .thenComparing(HttpMockRule::getId, Comparator.nullsLast(Long::compareTo)));
+        return ordered;
+    }
+
+    private int bodySpecificity(HttpMockRule rule) {
+        return "NONE".equalsIgnoreCase(rule.getBodyMatchType()) ? 0 : 1;
+    }
+
+    private int conditionSpecificity(HttpMockRule rule) {
+        return jsonSupport.readStringMap(rule.getMatchHeaders()).size()
+                + jsonSupport.readStringMap(rule.getMatchQuery()).size();
+    }
+
+    private int literalPathSegments(HttpMockRule rule) {
+        int literal = 0;
+        for (String segment : rule.getPath().split("/", -1)) {
+            if (!segment.isEmpty() && !isWildcardSegment(segment)) {
+                literal++;
+            }
+        }
+        return literal;
+    }
+
+    private int wildcardSegments(HttpMockRule rule) {
+        int wildcard = 0;
+        for (String segment : rule.getPath().split("/", -1)) {
+            if (isWildcardSegment(segment)) {
+                wildcard++;
+            }
+        }
+        return wildcard;
+    }
+
+    private boolean isWildcardSegment(String segment) {
+        return "*".equals(segment) || "**".equals(segment)
+                || (segment.startsWith("{") && segment.endsWith("}"));
+    }
+
+    private BodyMatch bodyMatch(HttpMockRule rule, BodyContext body) {
+        String type = rule.getBodyMatchType() == null ? "NONE"
+                : rule.getBodyMatchType().trim().toUpperCase(Locale.ROOT);
+        if ("NONE".equals(type) || type.isEmpty()) {
+            return BodyMatch.MATCH;
+        }
+        if (body.tooLarge) {
+            return BodyMatch.TOO_LARGE;
+        }
+        String expectedText = rule.getBodyMatchValue();
+        if (expectedText == null) {
+            return BodyMatch.MISMATCH;
+        }
+        return switch (type) {
+            case "EXACT" -> expectedText.equals(body.text) ? BodyMatch.MATCH : BodyMatch.MISMATCH;
+            case "CONTAINS" -> !expectedText.isEmpty() && body.text.contains(expectedText)
+                    ? BodyMatch.MATCH : BodyMatch.MISMATCH;
+            case "JSON" -> jsonMatch(expectedText, body);
+            default -> BodyMatch.MATCH;
+        };
+    }
+
+    private BodyMatch jsonMatch(String expectedJson, BodyContext body) {
+        JsonNode actual = body.json();
+        if (actual == null) {
+            return BodyMatch.INVALID;
+        }
+        JsonNode expected = jsonSupport.readTreeStrictOrNull(expectedJson);
+        if (expected == null) {
+            return BodyMatch.MISMATCH;
+        }
+        return jsonSubset(expected, actual) ? BodyMatch.MATCH : BodyMatch.MISMATCH;
+    }
+
+    /**
+     * Subset rule for JSON body matching. Objects: every expected field must exist and
+     * match; extra fields are allowed. Arrays: same length and index-by-index match.
+     * Scalars: same JSON type and value (numbers compared numerically).
+     */
+    private boolean jsonSubset(JsonNode expected, JsonNode actual) {
+        if (expected == null || actual == null) {
+            return false;
+        }
+        if (expected.isObject()) {
+            if (!actual.isObject()) {
+                return false;
+            }
+            var fields = expected.fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> field = fields.next();
+                JsonNode actualField = actual.get(field.getKey());
+                if (actualField == null || !jsonSubset(field.getValue(), actualField)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (expected.isArray()) {
+            if (!actual.isArray() || expected.size() != actual.size()) {
+                return false;
+            }
+            for (int i = 0; i < expected.size(); i++) {
+                if (!jsonSubset(expected.get(i), actual.get(i))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (expected.isNumber() && actual.isNumber()) {
+            return expected.decimalValue().compareTo(actual.decimalValue()) == 0;
+        }
+        return expected.equals(actual);
     }
 
     private boolean methodMatches(HttpMockRule rule, HttpServletRequest request) {
@@ -262,10 +405,38 @@ public class HttpMockService {
             return new byte[0];
         }
         try {
-            return request.getInputStream().readNBytes(MAX_BODY_BYTES);
+            // One extra byte distinguishes "exactly at the limit" from "over the limit".
+            return request.getInputStream().readNBytes(MAX_BODY_BYTES + 1);
         } catch (IOException e) {
             log.debug("Unable to read mock request body: {}", e.getMessage());
             return new byte[0];
+        }
+    }
+
+    private enum BodyMatch {
+        MATCH, MISMATCH, INVALID, TOO_LARGE
+    }
+
+    private static final class BodyContext {
+        private final String text;
+        private final boolean tooLarge;
+        private final JsonSupport jsonSupport;
+        private JsonNode parsedJson;
+        private boolean jsonParsed;
+
+        private BodyContext(byte[] rawBody, JsonSupport jsonSupport) {
+            this.tooLarge = rawBody.length > MAX_BODY_BYTES;
+            this.text = tooLarge ? null : new String(rawBody, StandardCharsets.UTF_8);
+            this.jsonSupport = jsonSupport;
+        }
+
+        private JsonNode json() {
+            if (tooLarge || jsonParsed) {
+                return parsedJson;
+            }
+            jsonParsed = true;
+            parsedJson = jsonSupport.readTreeStrictOrNull(text);
+            return parsedJson;
         }
     }
 

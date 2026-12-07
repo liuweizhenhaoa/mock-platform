@@ -2,6 +2,8 @@ package com.example.mockplatform.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Component;
 
@@ -46,10 +48,25 @@ public class JsonSupport {
         if (json == null || json.isBlank()) {
             throw new IllegalArgumentException(fieldName + " must not be blank");
         }
+        if (readTreeStrictOrNull(json) == null) {
+            throw new IllegalArgumentException(fieldName + " must be valid JSON");
+        }
+    }
+
+    /**
+     * Strictly parses one JSON value. Returns null for malformed input or trailing tokens,
+     * which callers translate into BODY_INVALID / validation errors.
+     */
+    public JsonNode readTreeStrictOrNull(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
         try {
-            objectMapper.readTree(json);
-        } catch (JsonProcessingException e) {
-            throw new IllegalArgumentException(fieldName + " must be valid JSON: " + e.getOriginalMessage());
+            return objectMapper.reader()
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readTree(json);
+        } catch (Exception e) {
+            return null;
         }
     }
 }

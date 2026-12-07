@@ -17,6 +17,8 @@ public class HttpRuleService {
 
     private static final Set<String> ALLOWED_METHODS =
             Set.of("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "ANY");
+    private static final Set<String> BODY_MATCH_TYPES = Set.of("NONE", "EXACT", "CONTAINS", "JSON");
+    private static final int MAX_BODY_MATCH_VALUE = 1024 * 1024;
 
     private final HttpMockRuleRepository ruleRepository;
     private final ProjectService projectService;
@@ -74,13 +76,42 @@ public class HttpRuleService {
         rule.setMethod(method);
         rule.setMatchHeaders(toJson(request.matchHeaders()));
         rule.setMatchQuery(toJson(request.matchQuery()));
+        applyBodyMatch(rule, request);
         rule.setStatusCode(request.statusCode() == null ? 200 : request.statusCode());
         rule.setContentType(isBlank(request.contentType()) ? "application/json" : request.contentType());
         rule.setResponseBody(request.responseBody() == null ? "" : request.responseBody());
+        rule.setResponseHeaders(ResponseHeaderPolicy.validateAndSanitize(request.responseHeaders()));
         rule.setDelayMs(request.delayMs() == null ? 0 : request.delayMs());
         rule.setPriority(request.priority() == null ? 0 : request.priority());
         rule.setEnabled(request.enabled() == null || request.enabled());
         rule.setEnvironmentId(request.environmentId());
+    }
+
+    private void applyBodyMatch(HttpMockRule rule, HttpRuleRequest request) {
+        String type = request.bodyMatchType() == null || request.bodyMatchType().isBlank()
+                ? "NONE" : request.bodyMatchType().trim().toUpperCase(Locale.ROOT);
+        if (!BODY_MATCH_TYPES.contains(type)) {
+            throw new IllegalArgumentException(
+                    "bodyMatchType must be one of NONE, EXACT, CONTAINS, JSON");
+        }
+        if ("NONE".equals(type)) {
+            rule.setBodyMatchType("NONE");
+            rule.setBodyMatchValue(null);
+            return;
+        }
+        String value = request.bodyMatchValue();
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException("bodyMatchValue must not be blank when bodyMatchType is " + type);
+        }
+        if (value.length() > MAX_BODY_MATCH_VALUE) {
+            throw new IllegalArgumentException(
+                    "bodyMatchValue must be at most " + MAX_BODY_MATCH_VALUE + " characters");
+        }
+        if ("JSON".equals(type)) {
+            jsonSupport.requireValidJson(value, "bodyMatchValue");
+        }
+        rule.setBodyMatchType(type);
+        rule.setBodyMatchValue(value);
     }
 
     private String toJson(Map<String, String> map) {

@@ -31,5 +31,16 @@ public class SchemaMigrations implements ApplicationRunner {
         } catch (RuntimeException e) {
             log.debug("invocation_logs.project_id already nullable or unsupported syntax: {}", e.getMessage());
         }
+
+        // P0-4 adds these columns through ddl-auto=update. Normalize pre-existing rules.
+        try {
+            int updated = jdbcTemplate.update(
+                    "UPDATE mock_http_rules SET body_match_type = 'NONE' WHERE body_match_type IS NULL OR body_match_type = ''");
+            if (updated > 0) {
+                log.info("Normalized {} legacy HTTP rules to bodyMatchType=NONE", updated);
+            }
+        } catch (RuntimeException e) {
+            log.debug("mock_http_rules body_match_type backfill skipped: {}", e.getMessage());
+        }
     }
 }
