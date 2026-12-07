@@ -52,7 +52,10 @@ public class MethodMockRule extends Auditable {
      * UNVERIFIED / VALID / INVALID. Existence validation is performed by the Java agent,
      * because only the target JVM can see its classpath. Saving a rule never waits for an agent.
      */
-    @Column(name = "validation_status", nullable = false, length = 16)
+    // Nullable at the DB level so Hibernate can add this column to a non-empty existing table
+    // (H2 rejects ADD COLUMN ... NOT NULL without a default). SchemaMigrations backfills legacy
+    // rows to UNVERIFIED, and every new entity gets the default below.
+    @Column(name = "validation_status", length = 16)
     private String validationStatus = "UNVERIFIED";
 
     /**
