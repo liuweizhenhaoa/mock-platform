@@ -74,11 +74,11 @@ public final class RuleRegistry {
     public static List<MethodRule> fetchRules(AgentConfig agentConfig) throws Exception {
         String url = agentConfig.getServer() + "/api/agent/rules?projectCode="
                 + URLEncoder.encode(agentConfig.getProjectCode(), StandardCharsets.UTF_8);
-        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(3))
-                .GET()
-                .build();
-        HttpResponse<String> response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+                .GET();
+        applyToken(builder, agentConfig);
+        HttpResponse<String> response = CLIENT.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() != 200) {
             throw new IllegalStateException("platform returned HTTP " + response.statusCode());
         }
@@ -183,15 +183,24 @@ public final class RuleRegistry {
             payload.put("args", argsText(args));
             payload.put("ruleId", rule.getRuleId());
             payload.put("returned", rule.getReturnJson());
-            HttpRequest request = HttpRequest.newBuilder(
+            HttpRequest.Builder builder = HttpRequest.newBuilder(
                             URI.create(config.getServer() + "/api/agent/hits"))
                     .timeout(Duration.ofSeconds(2))
-                    .header("Content-Type", "application/json")
+                    .header("Content-Type", "application/json");
+            applyToken(builder, config);
+            HttpRequest request = builder
                     .POST(HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(payload)))
                     .build();
             CLIENT.send(request, HttpResponse.BodyHandlers.discarding());
         } catch (Exception e) {
             MockAgent.log("unable to report hit: " + e.getMessage());
+        }
+    }
+
+    private static void applyToken(HttpRequest.Builder builder, AgentConfig agentConfig) {
+        String token = agentConfig.getToken();
+        if (token != null && !token.isBlank()) {
+            builder.header("X-Agent-Token", token);
         }
     }
 

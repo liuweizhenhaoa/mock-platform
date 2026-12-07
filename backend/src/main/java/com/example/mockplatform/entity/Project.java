@@ -27,6 +27,18 @@ public class Project {
     @Column(length = 512)
     private String description;
 
+    /**
+     * Login name of the owning user; legacy rows are backfilled to "admin".
+     */
+    @Column(length = 128)
+    private String owner;
+
+    /**
+     * Per-project token used by the Java agent (X-Agent-Token header or ?token=).
+     */
+    @Column(name = "agent_token", length = 128, unique = true)
+    private String agentToken;
+
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 

@@ -4,6 +4,8 @@ import com.example.mockplatform.dto.EnvironmentRequest;
 import com.example.mockplatform.dto.ProjectRequest;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.Project;
+import com.example.mockplatform.security.CurrentUser;
+import com.example.mockplatform.security.ProjectGuard;
 import com.example.mockplatform.service.ProjectService;
 import com.example.mockplatform.service.StatsService;
 import jakarta.validation.Valid;
@@ -19,41 +21,48 @@ public class ProjectController {
 
     private final ProjectService projectService;
     private final StatsService statsService;
+    private final ProjectGuard projectGuard;
 
-    public ProjectController(ProjectService projectService, StatsService statsService) {
+    public ProjectController(ProjectService projectService, StatsService statsService,
+                             ProjectGuard projectGuard) {
         this.projectService = projectService;
         this.statsService = statsService;
+        this.projectGuard = projectGuard;
     }
 
     @GetMapping
     public List<Project> list() {
-        return projectService.list();
+        return projectService.listByOwner(CurrentUser.username());
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public Project create(@Valid @RequestBody ProjectRequest request) {
-        return projectService.create(request);
+        return projectService.create(request, CurrentUser.username());
     }
 
     @GetMapping("/{id}")
     public Project get(@PathVariable Long id) {
+        projectGuard.requireProject(id);
         return projectService.get(id);
     }
 
     @PutMapping("/{id}")
     public Project update(@PathVariable Long id, @Valid @RequestBody ProjectRequest request) {
+        projectGuard.requireProject(id);
         return projectService.update(id, request);
     }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable Long id) {
+        projectGuard.requireProject(id);
         projectService.delete(id);
     }
 
     @GetMapping("/{id}/environments")
     public List<Environment> environments(@PathVariable Long id) {
+        projectGuard.requireProject(id);
         return projectService.listEnvironments(id);
     }
 
@@ -61,11 +70,13 @@ public class ProjectController {
     @ResponseStatus(HttpStatus.CREATED)
     public Environment createEnvironment(@PathVariable Long id,
                                          @Valid @RequestBody EnvironmentRequest request) {
+        projectGuard.requireProject(id);
         return projectService.createEnvironment(id, request);
     }
 
     @GetMapping("/{id}/stats")
     public Map<String, Object> stats(@PathVariable Long id) {
+        projectGuard.requireProject(id);
         return statsService.stats(id);
     }
 }

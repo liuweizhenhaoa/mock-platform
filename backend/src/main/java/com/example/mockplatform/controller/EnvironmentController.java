@@ -1,5 +1,6 @@
 package com.example.mockplatform.controller;
 
+import com.example.mockplatform.security.ProjectGuard;
 import com.example.mockplatform.service.ProjectService;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -13,14 +14,17 @@ import org.springframework.web.bind.annotation.RestController;
 public class EnvironmentController {
 
     private final ProjectService projectService;
+    private final ProjectGuard projectGuard;
 
-    public EnvironmentController(ProjectService projectService) {
+    public EnvironmentController(ProjectService projectService, ProjectGuard projectGuard) {
         this.projectService = projectService;
+        this.projectGuard = projectGuard;
     }
 
     @DeleteMapping("/{environmentId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable Long environmentId) {
+        projectGuard.requireEnvironment(environmentId);
         projectService.deleteEnvironment(environmentId);
     }
 }

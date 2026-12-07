@@ -137,7 +137,7 @@ async function remove(rule) {
       v-else
       type="info"
       :closable="false"
-      title="Agent 启动参数示例：-javaagent:mock-agent.jar=server=http://localhost:8080,projectCode=PROJECT_CODE"
+      title="Agent 启动参数示例：-javaagent:mock-agent.jar=server=http://localhost:8081,projectCode=PROJECT_CODE,token=<项目 Agent Token>（Token 在「项目 / 环境」页查看）"
       style="margin-bottom: 16px"
     />
 

@@ -3,6 +3,7 @@ package com.example.mockplatform.controller;
 import com.example.mockplatform.dto.CacheGetResponse;
 import com.example.mockplatform.dto.CacheSetRequest;
 import com.example.mockplatform.entity.CacheEntry;
+import com.example.mockplatform.security.ProjectGuard;
 import com.example.mockplatform.service.CacheService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
@@ -15,18 +16,22 @@ import java.util.Map;
 public class CacheController {
 
     private final CacheService cacheService;
+    private final ProjectGuard projectGuard;
 
-    public CacheController(CacheService cacheService) {
+    public CacheController(CacheService cacheService, ProjectGuard projectGuard) {
         this.cacheService = cacheService;
+        this.projectGuard = projectGuard;
     }
 
     @GetMapping
     public List<CacheEntry> list(@PathVariable Long projectId) {
+        projectGuard.requireProject(projectId);
         return cacheService.list(projectId);
     }
 
     @GetMapping("/item")
     public CacheGetResponse get(@PathVariable Long projectId, @RequestParam String key) {
+        projectGuard.requireProject(projectId);
         if (key.isBlank()) {
             throw new IllegalArgumentException("key must not be blank");
         }
@@ -35,11 +40,13 @@ public class CacheController {
 
     @PutMapping
     public CacheEntry set(@PathVariable Long projectId, @Valid @RequestBody CacheSetRequest request) {
+        projectGuard.requireProject(projectId);
         return cacheService.set(projectId, request);
     }
 
     @DeleteMapping("/item")
     public Map<String, Object> delete(@PathVariable Long projectId, @RequestParam String key) {
+        projectGuard.requireProject(projectId);
         if (key.isBlank()) {
             throw new IllegalArgumentException("key must not be blank");
         }
@@ -48,6 +55,7 @@ public class CacheController {
 
     @DeleteMapping
     public Map<String, Object> flush(@PathVariable Long projectId) {
+        projectGuard.requireProject(projectId);
         return Map.of("deleted", cacheService.flush(projectId));
     }
 }

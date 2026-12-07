@@ -7,25 +7,34 @@
 3. **消息 Mock**：内置 Topic 模拟，支持消息投递、消费、规则自动回复、消息记录查询（不依赖 Kafka/RabbitMQ）。
 4. **缓存 Mock**：内置 Redis 风格的 key/value 读写、TTL、删除与清空（不依赖 Redis）。
 
-并提供 Web 管理台：项目/环境管理、四类规则 CRUD、调用日志、在线调试。
+并提供 Web 管理台：登录、项目/环境管理、四类规则 CRUD、调用日志、在线调试。
 
 ---
 
-## 1. 技术栈与端口
+## 1. 技术栈、端口与鉴权
 
 | 层 | 技术 |
 | --- | --- |
-| 后端 | Java 17（目标字节码）、Spring Boot 3.3.5、Spring Data JPA、H2 文件库、Jakarta Validation、springdoc-openapi、Lombok |
+| 后端 | Java 17（目标字节码）、Spring Boot 3.3.5、Spring Security 6、Spring Data JPA、H2 文件库、Jakarta Validation、springdoc-openapi、Lombok |
 | Java Agent | ByteBuddy 1.15.11、Jackson 2.17.2，`maven-shade-plugin` 打可执行 agent jar |
 | 前端 | Vue 3、Vite 5、Element Plus、Pinia、Vue Router、Axios |
 | 构建 | Maven 3.9、Node 22 / npm 10 |
 
-默认端口（均可通过环境变量覆盖）：
+默认端口与地址（均可通过环境变量覆盖）：
 
-- 后端：`8080`（`BACKEND_PORT`）
-- 前端：`5173`（`FRONTEND_PORT`）
-- H2 控制台：`http://localhost:8080/h2-console`
-- Swagger UI：`http://localhost:8080/swagger-ui.html`
+- 后端：`127.0.0.1:8081`（`BACKEND_PORT`、`SERVER_ADDRESS`）
+- 前端：`127.0.0.1:5173`（`FRONTEND_PORT`）
+- Swagger UI：`http://localhost:8081/swagger-ui.html`（需登录）
+- H2 控制台：已关闭（`spring.h2.console.enabled=false`）
+
+鉴权与隔离（P0）：
+
+- 除 `/api/health`、`/api/auth/login`、`/mock/**` 外，所有 `/api/**`、`/v3/api-docs/**`、`/swagger-ui/**` 都要求登录会话。
+- 账号来自环境变量：`MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD`（默认 `admin` / `admin123`，启动日志会告警，务必在共享机器上前修改）。
+- 可选第二账号（用于隔离验证/多人）：同时设置 `MOCK_USER_USER` 与 `MOCK_USER_PASSWORD` 才会创建，角色 `USER`。
+- 会话 cookie：`HttpOnly`、`SameSite=Lax`；CORS 只允许 `MOCK_CORS_ALLOWED_ORIGINS`（默认 `http://localhost:5173,http://127.0.0.1:5173`），不允许 `*`，允许 credentials。
+- 项目归属：项目有 `owner`；按 `projectId` 访问的接口都会校验 owner，越权返回 403/404；规则、MQ Topic、缓存等子资源会反查所属项目。
+- Java Agent：每个项目有独立 `agentToken`，Agent 请求 `/api/agent/**` 必须带 `X-Agent-Token` 或 `token` 参数，否则 401。
 
 > 本机实际运行时 JDK 为 21，`pom.xml` 以 `release=17` 编译，因此产物可在 Java 17+ 运行。
 
@@ -36,11 +45,12 @@
 ```
 mock-platform/
 ├── pom.xml                 # Maven 聚合父工程（backend / mock-agent / demo-app）
-├── start.sh                # 一键启动后端 + 前端
+├── start.sh                # 一键启动后端 + 前端（默认 8081/5173）
 ├── stop.sh                 # 停止由 start.sh 启动的进程
 ├── scripts/
-│   ├── demo-method.sh      # Java Agent 方法 Mock 演示
-│   └── verify-all.sh       # 四类 Mock 端到端验收脚本
+│   ├── demo-method.sh      # Java Agent 方法 Mock 演示（自动获取 agent token）
+│   ├── verify-all.sh       # 四类 Mock 端到端验收（先登录）
+│   └── verify-security.sh  # 鉴权/隔离/CORS/监听地址/Agent Token 验收
 ├── backend/
 │   └── src/main/java/com/example/mockplatform/
 │       ├── controller/     # REST 接口 + /mock 统一入口
@@ -48,11 +58,12 @@ mock-platform/
 │       ├── repository/     # Spring Data JPA Repository
 │       ├── entity/         # JPA 实体
 │       ├── dto/            # 请求/响应记录类型
-│       ├── config/         # CORS、OpenAPI、演示数据初始化
+│       ├── security/       # SecurityConfig、CurrentUser、ProjectGuard、AgentTokenAuth
+│       ├── config/         # OpenAPI、演示数据初始化
 │       └── common/         # 全局异常处理
 ├── mock-agent/             # -javaagent：拉取规则、字节码织入、返回值转换、命中上报
 ├── demo-app/               # 方法 Mock 演示程序（静态/实例方法）
-├── frontend/               # Vue 3 管理台
+├── frontend/               # Vue 3 管理台（含登录页、路由守卫）
 │   └── src/{pages,api,store,router}
 ├── data/                   # H2 文件库（运行时生成）
 └── logs/                   # 启动日志与 PID（运行时生成）
@@ -61,41 +72,57 @@ mock-platform/
 ### 请求链路
 
 ```
-浏览器 (Vue @5173)
-   │  /api/**、/mock/**（Vite dev proxy）
+浏览器 (Vue @5173, 会话 cookie)
+   │  /api/**、/mock/**（Vite dev proxy -> 127.0.0.1:8081）
    ▼
-Spring Boot (8080)
-   ├── /api/**  -> Controller -> Service -> Repository -> H2 文件库
-   ├── /mock/{projectCode}/** -> HttpMockService 匹配规则 -> 返回响应/记录日志
-   └── /api/agent/** -> 给 Agent 下发方法规则、接收命中上报
+Spring Boot (127.0.0.1:8081)
+   ├── /api/auth/**  -> 登录/登出/当前用户（session）
+   ├── /api/**       -> Spring Security 鉴权 -> Controller -> ProjectGuard 归属校验
+   ├── /mock/{projectCode}/** -> 公开，HttpMockService 匹配规则 -> 响应/日志
+   └── /api/agent/** -> Agent Token 校验 -> 下发方法规则、接收命中上报
 
-业务 JVM (demo-app) -- -javaagent:mock-agent.jar --> /api/agent/rules
-                                              └────> /api/agent/hits
+业务 JVM (demo-app) -- -javaagent:mock-agent.jar=token=... --> /api/agent/rules
+                                                          └────> /api/agent/hits
 ```
 
 ---
 
 ## 3. 启动
 
-### 3.1 一键启动（推荐）
+### 3.1 前置：Maven 与 npm 源
+
+本机中央仓库不可达时，使用项目外的本地 Maven 与镜像配置：
 
 ```bash
-cd /data/shared/mock-platform
+~/tools/apache-maven-3.9.11/bin/mvn -v
+~/tools/apache-maven-3.9.11/bin/mvn -B -s ~/tools/maven-settings-aliyun.xml package -DskipTests
+```
+
+`start.sh` 会优先使用 `~/tools/apache-maven-3.9.11/bin/mvn` 和 `~/tools/maven-settings-aliyun.xml`（可用 `MVN` / `MVN_SETTINGS` 覆盖），找不到时退回 PATH 上的 `mvn`。npm 依赖建议使用国内镜像：
+
+```bash
+cd frontend && npm install --registry=https://registry.npmmirror.com
+```
+
+### 3.2 一键启动（推荐）
+
+```bash
+cd /path/to/mock-platform
 ./start.sh
 ```
 
 脚本行为：
 
-- 三个 jar 任一缺失时执行 `mvn -B -q package -DskipTests`；
+- 三个 jar 任一缺失时执行 `mvn -B -q package -DskipTests`（优先本地 Maven + aliyun 镜像）；
 - `frontend/node_modules` 缺失时执行 `npm install`；
-- 启动后端并等待 `/api/health` 就绪；
-- 启动 Vite 开发服务器；
+- 启动后端（`127.0.0.1:8081`）并等待 `/api/health` 就绪；
+- 启动 Vite 开发服务器（`127.0.0.1:5173`）；
 - PID 写入 `logs/backend.pid`、`logs/frontend.pid`。
 
 访问：
 
-- Web 管理台：<http://localhost:5173>
-- 后端健康检查：<http://localhost:8080/api/health>
+- Web 管理台：<http://localhost:5173>（会跳转登录页）
+- 后端健康检查：<http://localhost:8081/api/health>
 
 停止：
 
@@ -103,29 +130,33 @@ cd /data/shared/mock-platform
 ./stop.sh
 ```
 
-自定义端口：
+自定义端口与账号：
 
 ```bash
-BACKEND_PORT=8081 FRONTEND_PORT=5174 ./start.sh
+BACKEND_PORT=8082 FRONTEND_PORT=5174 \
+MOCK_ADMIN_USER=admin MOCK_ADMIN_PASSWORD='change-me' \
+./start.sh
 ```
 
-### 3.2 手动启动
+### 3.3 手动启动
 
 后端：
 
 ```bash
-cd /data/shared/mock-platform
-mvn -B package -DskipTests
-java -jar backend/target/mock-platform-backend.jar --server.port=8080
+cd /path/to/mock-platform
+~/tools/apache-maven-3.9.11/bin/mvn -B -s ~/tools/maven-settings-aliyun.xml package -DskipTests
+MOCK_ADMIN_USER=admin MOCK_ADMIN_PASSWORD=admin123 \
+  java -jar backend/target/mock-platform-backend.jar
+# 需要隔离验证时再加：MOCK_USER_USER=user1 MOCK_USER_PASSWORD=user1pass
 ```
 
 前端（另开终端）：
 
 ```bash
-cd /data/shared/mock-platform/frontend
-npm install
-npm run dev            # 默认代理到 http://localhost:8080
-# 后端换端口时：BACKEND_PORT=8081 npm run dev
+cd /path/to/mock-platform/frontend
+npm install --registry=https://registry.npmmirror.com
+npm run dev            # 默认代理到 http://127.0.0.1:8081
+# 后端换端口时：BACKEND_PORT=8082 npm run dev
 ```
 
 前端生产构建：
@@ -135,14 +166,16 @@ cd frontend
 npm run build          # 输出 frontend/dist
 ```
 
-### 3.3 数据持久化
+### 3.4 数据持久化与备份
 
 - 默认使用 H2 文件库：`jdbc:h2:file:./data/mockdb`（相对启动目录，即项目根目录 `data/mockdb.mv.db`）。
 - 首次启动自动初始化 `DEMO` 项目及示例规则；已存在 `DEMO` 时不会重复插入。
-- H2 控制台：JDBC URL 填 `jdbc:h2:file:./data/mockdb`，用户名 `sa`，密码为空。
+- 历史数据会在启动时补齐 `owner=admin` 与 `agentToken`。
+- H2 控制台已关闭；需要排查数据时请先停服务并复制 `data/` 目录，再用 H2 工具离线打开。
 - 清空数据：停止后端后删除 `data/` 下数据库文件，重启即可重新初始化。
+- P0 改造前的备份位于 `backups/mockdb-20261207-150625.mv.db`（与原始 `data/mockdb.mv.db` 一致）。
 
-### 3.4 切换 MySQL（可选）
+### 3.5 切换 MySQL（可选）
 
 已提供 `application-mysql.yml`，但未在真实 MySQL 上验证：
 
@@ -156,9 +189,77 @@ java -jar backend/target/mock-platform-backend.jar --spring.profiles.active=mysq
 
 ---
 
-## 4. HTTP Mock
+## 4. 登录与访问 API
 
-- 统一入口：`/mock/{projectCode}/**`，例如 `/mock/DEMO/api/users/1`。
+```bash
+BASE=http://localhost:8081
+COOKIE=/tmp/mock-platform.cookie
+
+# 登录（保存会话 cookie）
+curl -s -c "$COOKIE" -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"admin123"}' \
+  "$BASE/api/auth/login"
+
+# 当前用户
+curl -s -b "$COOKIE" "$BASE/api/auth/me"
+
+# 未登录访问受保护接口 -> 401
+curl -i "$BASE/api/projects"
+
+# 登出
+curl -s -b "$COOKIE" -X POST "$BASE/api/auth/logout"
+
+# 项目列表（含 owner、agentToken）
+curl -s -b "$COOKIE" "$BASE/api/projects"
+```
+
+后续章节的 `/api/**` curl 都默认已执行上面的登录并带上 `-b "$COOKIE"`；`/mock/**` 与健康检查无需登录。
+
+---
+
+## 5. 新项目从 0 到 1 接入
+
+以项目编码 `PAY` 为例：
+
+1. **登录管理台**：打开 <http://localhost:5173>，用 `MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD` 登录。
+2. **创建项目**：进入「项目 / 环境」→「新建项目」，编码填 `PAY`（仅字母数字下划线短横线）。保存后项目列表会出现该项目，并自动生成 `agentToken`。
+3. **拿到项目编码与 id**：
+
+   ```bash
+   curl -s -b "$COOKIE" "$BASE/api/projects" | jq '.[] | {id,code,name,owner,agentToken}'
+   ```
+
+4. **让 HTTP Mock 生效**：在「HTTP Mock」页新建规则，或在命令行创建：
+
+   ```bash
+   curl -s -b "$COOKIE" -X POST "$BASE/api/projects/<projectId>/http-rules" \
+     -H 'Content-Type: application/json' \
+     -d '{"name":"pay query","path":"/pay/orders/{id}","method":"GET","statusCode":200,
+          "contentType":"application/json","responseBody":"{\"paid\":true}","delayMs":50,
+          "priority":0,"enabled":true}'
+   curl -s "$BASE/mock/PAY/pay/orders/123"
+   ```
+
+   业务侧只需把目标服务地址从真实服务切到 `http://<mock-host>:8081/mock/PAY`（路径保持不变），无需登录。
+
+5. **方法 Mock（可选）**：在「方法 Mock」页按“类名 + 方法名 + 参数匹配”配置规则，业务 JVM 增加启动参数：
+
+   ```bash
+   java -javaagent:/path/to/mock-agent.jar=server=http://localhost:8081,projectCode=PAY,token=<PAY 的 agentToken>,refreshSeconds=3 \
+     -cp ... com.example.YourMain
+   ```
+
+   `refreshSeconds=0` 表示仅启动时拉取一次。Token 在「项目 / 环境」页点 `Token` 查看/复制。
+
+6. **MQ / 缓存 Mock**：在「消息 Mock」「缓存 Mock」页创建 Topic/规则、读写缓存。当前仅提供 REST 模拟（无 Kafka/Redis SDK 适配），业务代码可通过一层轻量 Adapter 把本地发送/读取切换到平台 REST 接口。
+
+7. **看日志**：业务调用后进入「调用日志」，可按 HTTP/METHOD/MQ/CACHE 过滤，核对命中规则与请求/响应摘要。
+
+---
+
+## 6. HTTP Mock
+
+- 统一入口：`/mock/{projectCode}/**`，公开访问，例如 `/mock/DEMO/api/users/1`。
 - 匹配顺序：`priority` 降序、`id` 升序，取第一条命中的启用规则。
 - 路径支持：精确匹配、`*` 匹配单段、`{var}` 匹配单段、`**` 匹配任意多段。
 - 请求头：值为 `*` 表示只要求存在；否则大小写不敏感地做“包含”匹配。
@@ -169,20 +270,20 @@ java -jar backend/target/mock-platform-backend.jar --spring.profiles.active=mysq
 示例（种子数据）：
 
 ```bash
-# 200 + 示例 JSON + 20ms 延迟
-curl -i http://localhost:8080/mock/DEMO/api/users/1
+# 200 + 示例 JSON + 20ms 延迟（无需登录）
+curl -i http://localhost:8081/mock/DEMO/api/users/1
 
 # Query 命中 keyword=mock
-curl 'http://localhost:8080/mock/DEMO/api/search?keyword=mock'
+curl 'http://localhost:8081/mock/DEMO/api/search?keyword=mock'
 
 # 未命中 -> 404 明确提示
-curl -i http://localhost:8080/mock/DEMO/not-exists
+curl -i http://localhost:8081/mock/DEMO/not-exists
 ```
 
-管理 API（创建规则）：
+管理 API（创建规则，需登录）：
 
 ```bash
-curl -X POST http://localhost:8080/api/projects/1/http-rules \
+curl -b "$COOKIE" -X POST http://localhost:8081/api/projects/1/http-rules \
   -H 'Content-Type: application/json' \
   -d '{
     "name": "hello",
@@ -203,14 +304,14 @@ curl -X POST http://localhost:8080/api/projects/1/http-rules \
 
 ---
 
-## 5. Java 方法 Mock（Agent）
+## 7. Java 方法 Mock（Agent）
 
-### 5.1 配置规则
+### 7.1 配置规则
 
-在管理台“方法 Mock”页或 REST 接口创建规则：
+在管理台“方法 Mock”页或 REST 接口创建规则（需登录）：
 
 ```bash
-curl -X POST http://localhost:8080/api/projects/1/method-rules \
+curl -b "$COOKIE" -X POST http://localhost:8081/api/projects/1/method-rules \
   -H 'Content-Type: application/json' \
   -d '{
     "className": "com.example.demo.UserService",
@@ -228,17 +329,19 @@ curl -X POST http://localhost:8080/api/projects/1/method-rules \
 - `returnJson` 必须是合法 JSON；Agent 用 Jackson 转换为方法真实返回类型。
 - 同一类/方法配置多条时按 `priority` 降序生效。
 
-### 5.2 使用 Agent
+### 7.2 使用 Agent
 
 ```bash
-cd /data/shared/mock-platform
+cd /path/to/mock-platform
 ./scripts/demo-method.sh
 ```
+
+脚本会优先使用 `MOCK_AGENT_TOKEN`；未设置时用 `MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD` 登录并自动读取该项目的 `agentToken`。
 
 等价命令：
 
 ```bash
-java -javaagent:mock-agent/target/mock-agent.jar=server=http://localhost:8080,projectCode=DEMO,refreshSeconds=3 \
+java -javaagent:mock-agent/target/mock-agent.jar=server=http://localhost:8081,projectCode=DEMO,token=<agentToken>,refreshSeconds=3 \
   -cp demo-app/target/classes com.example.demo.DemoMain
 ```
 
@@ -246,14 +349,15 @@ Agent 参数：
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `server` | `http://localhost:8080` | 平台地址，规则拉取与命中上报都走它 |
+| `server` | `http://localhost:8081` | 平台地址，规则拉取与命中上报都走它 |
 | `projectCode` | `DEMO` | 拉取哪个项目的规则 |
+| `token` / `agentToken` | 无 | 项目的 Agent Token，必填；请求头 `X-Agent-Token` |
 | `refreshSeconds` | `3` | 规则刷新周期；`0` 表示只在启动时拉取一次 |
 
 Demo 预期输出（节选）：
 
 ```
-[mock-agent] loaded 2 method rule(s) from http://localhost:8080
+[mock-agent] loaded 2 method rule(s) from http://localhost:8081
 [mock-agent] installed on classes [com.example.demo.UserService, com.example.demo.DemoUtils]
 [demo] UserService#getUser("1") -> User{id='1', name='Mocked Alice', age=18}  => MOCKED
 [demo] DemoUtils#greeting("agent") -> "Hello from mock platform"  => MOCKED
@@ -268,43 +372,47 @@ Demo 预期输出（节选）：
 - Agent 启动时按规则中的类名/方法名织入；修改已有方法的匹配条件或返回值可按 `refreshSeconds` 热更新；新增类或给已织入类新增方法需要重启业务 JVM。
 - 命中会上报 `METHOD` 类型调用日志，可在“调用日志”页查看。
 
-Agent 相关 API：
+Agent 相关 API（Token 必填）：
 
 ```bash
-curl 'http://localhost:8080/api/agent/rules?projectCode=DEMO'
-curl -X POST http://localhost:8080/api/agent/hits \
-  -H 'Content-Type: application/json' \
+curl -H "X-Agent-Token: $AGENT_TOKEN" \
+  'http://localhost:8081/api/agent/rules?projectCode=DEMO'
+
+curl -X POST http://localhost:8081/api/agent/hits \
+  -H "X-Agent-Token: $AGENT_TOKEN" -H 'Content-Type: application/json' \
   -d '{"projectCode":"DEMO","className":"com.example.demo.UserService","methodName":"getUser","args":"1","ruleId":1,"returned":"{...}"}'
 ```
 
+也支持 `?token=<agentToken>` 查询参数；缺失或错误返回 401。
+
 ---
 
-## 6. 消息 Mock（MQ）
+## 8. 消息 Mock（MQ）
 
-内置模拟，不依赖真实 MQ。种子 Topic：`demo-topic`（任意消息自动回复 `{"ack":true,"source":"mock-mq"}`）。
+内置模拟，不依赖真实 MQ。种子 Topic：`demo-topic`（任意消息自动回复 `{"ack":true,"source":"mock-mq"}`）。以下接口均需登录。
 
 ```bash
 # 1) 查看/创建 Topic
-curl http://localhost:8080/api/projects/1/mq/topics
-TOPIC_ID=$(curl -s -X POST http://localhost:8080/api/projects/1/mq/topics \
+curl -b "$COOKIE" http://localhost:8081/api/projects/1/mq/topics
+TOPIC_ID=$(curl -s -b "$COOKIE" -X POST http://localhost:8081/api/projects/1/mq/topics \
   -H 'Content-Type: application/json' \
   -d '{"name":"order-topic","description":"demo"}' | jq -r '.id')
 
 # 2) 创建自动回复规则（CONTAINS ping）
-curl -X POST http://localhost:8080/api/mq/topics/$TOPIC_ID/rules \
+curl -b "$COOKIE" -X POST http://localhost:8081/api/mq/topics/$TOPIC_ID/rules \
   -H 'Content-Type: application/json' \
   -d '{"name":"ping reply","matchType":"CONTAINS","matchValue":"ping","replyBody":"{\"pong\":true}","delayMs":0,"enabled":true}'
 
 # 3) 投递消息：返回 produced + replies
-curl -X POST http://localhost:8080/api/mq/topics/$TOPIC_ID/publish \
+curl -b "$COOKIE" -X POST http://localhost:8081/api/mq/topics/$TOPIC_ID/publish \
   -H 'Content-Type: application/json' \
   -d '{"content":"ping","headers":{"traceId":"t-1"}}'
 
 # 4) 消费尚未消费的生产消息
-curl -X POST http://localhost:8080/api/mq/topics/$TOPIC_ID/consume
+curl -b "$COOKIE" -X POST http://localhost:8081/api/mq/topics/$TOPIC_ID/consume
 
 # 5) 消息记录（最近 200 条，含自动回复）
-curl http://localhost:8080/api/mq/topics/$TOPIC_ID/messages
+curl -b "$COOKIE" http://localhost:8081/api/mq/topics/$TOPIC_ID/messages
 ```
 
 语义：
@@ -315,37 +423,38 @@ curl http://localhost:8080/api/mq/topics/$TOPIC_ID/messages
 
 ---
 
-## 7. 缓存 Mock
+## 9. 缓存 Mock
 
 ```bash
 # SET（ttlSeconds=0 表示不过期）
-curl -X PUT http://localhost:8080/api/projects/1/cache \
+curl -b "$COOKIE" -X PUT http://localhost:8081/api/projects/1/cache \
   -H 'Content-Type: application/json' \
   -d '{"key":"demo:key","value":"hello-cache","ttlSeconds":0}'
 
 # GET（不存在或已过期返回 found=false）
-curl 'http://localhost:8080/api/projects/1/cache/item?key=demo:key'
+curl -b "$COOKIE" 'http://localhost:8081/api/projects/1/cache/item?key=demo:key'
 
 # 列出当前项目的缓存条目（过期项会自动清理）
-curl http://localhost:8080/api/projects/1/cache
+curl -b "$COOKIE" http://localhost:8081/api/projects/1/cache
 
 # DELETE 单个 key
-curl -X DELETE 'http://localhost:8080/api/projects/1/cache/item?key=demo:key'
+curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache/item?key=demo:key'
 
 # 清空项目缓存
-curl -X DELETE http://localhost:8080/api/projects/1/cache
+curl -b "$COOKIE" -X DELETE http://localhost:8081/api/projects/1/cache
 ```
 
 TTL 到期后读取会返回 `found=false`，并清理数据库记录；读写/删除均记录 `CACHE` 日志。
 
 ---
 
-## 8. 管理台
+## 10. 管理台
 
 路径（Vite 开发服务器）：
 
 | 页面 | 路径 |
 | --- | --- |
+| 登录 | `/login` |
 | 项目与环境 | `/` |
 | HTTP 规则 | `/http-rules` |
 | 方法规则 | `/method-rules` |
@@ -356,47 +465,72 @@ TTL 到期后读取会返回 `found=false`，并清理数据库记录；读写/�
 
 功能要点：
 
-- 顶部切换当前项目，状态存 localStorage。
-- 项目支持新增/编辑/删除，环境支持新增/删除。
+- 未登录访问任意页面会跳转 `/login`；登录后顶部显示当前用户，可退出。
+- 顶部切换当前项目，状态存 localStorage；项目只能看到自己的。
+- 项目支持新增/编辑/删除，环境支持新增/删除；项目列表可查看/复制 `Agent Token`。
 - HTTP/方法/MQ Topic/MQ 规则/缓存均可直接在页面操作。
 - “调用日志”支持按类型（HTTP/METHOD/MQ/CACHE）过滤、分页、展开请求/响应摘要。
 - “在线调试”可直接向 `/mock/{projectCode}/...` 发请求并查看状态码、耗时、响应头、响应体。
+- 任意 API 返回 401 时会自动回登录页。
 
 ---
 
-## 9. 验收与自测
+## 11. 验收与自测
 
-### 9.1 一键验收脚本
+### 11.1 四类 Mock 验收
 
 先启动后端，然后：
 
 ```bash
-cd /data/shared/mock-platform
+cd /path/to/mock-platform
 ./scripts/verify-all.sh
 ```
 
-覆盖项（当前实测 `PASS=26 FAIL=0`）：
+脚本先以 `MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD`（默认 `admin/admin123`）登录拿会话，再覆盖 26 项检查：
 
 - 健康检查、DEMO 项目存在；
 - HTTP：创建规则、状态码、响应体、延迟、`X-Mock-Rule-Id`、请求头+Query 匹配、缺失请求头 404、未命中提示；
 - 缓存：SET/GET、TTL 到期、删除、删除后未命中；
 - MQ：Topic/规则创建、自动回复、消费、未命中不回复、消息记录持久化；
-- Java Agent：实例方法 Mock、静态方法 Mock、未命中回退、基础类型回退、`RESULT: PASS`；
+- Java Agent：实例方法 Mock、静态方法 Mock、`RESULT: PASS`；
 - 调用日志包含 HTTP/METHOD/MQ/CACHE 四类。
 
 脚本会自动删除本次创建的 HTTP 规则、MQ Topic，不影响已有数据。
 
-### 9.2 构建验证
+### 11.2 安全验收
+
+后端需启用第二账号以便真实验证跨用户隔离：
 
 ```bash
-cd /data/shared/mock-platform
-mvn -B package -DskipTests
+MOCK_ADMIN_USER=admin MOCK_ADMIN_PASSWORD=admin123 \
+MOCK_USER_USER=user1 MOCK_USER_PASSWORD=user1pass \
+./start.sh
+
+./scripts/verify-security.sh
+```
+
+检查项：
+
+- 未登录访问 `/api/projects` → 401；
+- 匿名访问 `/swagger-ui/index.html` 被拒，H2 控制台不可用；
+- 错误密码 → 401，正确登录 → 200，会话 `/api/auth/me` 可用；
+- 第二账号无法读取/修改他人项目的规则、统计（403/404）；
+- Agent 无 Token / 错误 Token → 401，正确 Token → 200；
+- 非法 Origin 的 CORS 预检被拒，`http://localhost:5173` 被允许；
+- 后端只监听 `127.0.0.1`，不监听 `*`。
+
+### 11.3 构建验证
+
+```bash
+cd /path/to/mock-platform
+~/tools/apache-maven-3.9.11/bin/mvn -B -s ~/tools/maven-settings-aliyun.xml package -DskipTests
 cd frontend && npm run build
 ```
 
-### 9.3 已知限制（MVP 范围）
+### 11.4 已知限制（MVP 范围）
 
-- 无登录/鉴权（按需求仅预留）；请勿直接暴露到公网。
+- 账号为内存账号（环境变量配置），不支持注册/改密/用户管理；默认密码必须在共享环境修改。多用户需显式设置 `MOCK_USER_USER` / `MOCK_USER_PASSWORD`，暂不支持任意多账号。
+- 会话保存在单实例内存，重启后需重新登录；多实例部署需引入共享会话或改为 Token 鉴权。
 - MQ 与缓存均为单进程内存 + H2 模拟，仅适用于本地/团队内开发联调；不支持多实例共享。
 - Java Agent 仅织入启动时规则涉及的类；新增类需重启业务 JVM。已加载类在 attach 时通过 retransform 生效。
 - 方法返回值转换基于 Jackson 尽力而为：泛型擦除、复杂泛型、无法反序列化的类型会回退真实方法；`void` 返回 `null`。
@@ -405,21 +539,21 @@ cd frontend && npm run build
 - 每条 MQ 消息最多触发一条自动回复规则。
 - MySQL profile 已提供但未在真实 MySQL 实例上验证；H2 文件库不支持多进程同时写。
 - 前端生产包约 1.17MB（gzip 386KB），Vite 仅提示 chunk 过大，未做代码分包；不影响 MVP 使用。
-- UI 已通过无头 Chromium 做路由加载、缓存查询、调试请求、MQ 投递冒烟测试，未做跨浏览器/全量人工回归。
 
 ---
 
-## 10. 常用命令速查
+## 12. 常用命令速查
 
 ```bash
-cd /data/shared/mock-platform
+cd /path/to/mock-platform
 
-./start.sh                      # 一键启动
+./start.sh                      # 一键启动（8081/5173，仅 127.0.0.1）
 ./stop.sh                       # 停止
-./scripts/verify-all.sh         # 四类 Mock 验收
-./scripts/demo-method.sh        # 方法 Mock 演示
+./scripts/verify-all.sh         # 四类 Mock 验收（先登录）
+./scripts/verify-security.sh    # 鉴权/隔离/CORS/监听地址验收
+./scripts/demo-method.sh        # 方法 Mock 演示（自动读取 agent token）
 
-curl http://localhost:8080/api/health
-curl http://localhost:8080/mock/DEMO/api/users/1
-curl http://localhost:8080/v3/api-docs
+curl http://localhost:8081/api/health
+curl http://localhost:8081/mock/DEMO/api/users/1
+curl -b /tmp/mock-platform.cookie http://localhost:8081/api/projects
 ```

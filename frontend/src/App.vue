@@ -1,22 +1,39 @@
 <script setup>
-import { onMounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useProjectStore } from './store/project'
+import { useAuthStore } from './store/auth'
 
 const store = useProjectStore()
+const auth = useAuthStore()
 const route = useRoute()
+const router = useRouter()
 
-onMounted(() => {
-  store.loadProjects()
-})
+const isLogin = computed(() => route.path === '/login')
+
+function loadProjectsIfNeeded() {
+  if (auth.user) {
+    store.loadProjects()
+  }
+}
+
+onMounted(loadProjectsIfNeeded)
+watch(() => auth.user, loadProjectsIfNeeded)
 
 function onProjectChange(id) {
   store.selectProject(id)
 }
+
+async function logout() {
+  await auth.logout()
+  router.push('/login')
+}
 </script>
 
 <template>
-  <el-container class="app-shell">
+  <router-view v-if="isLogin" />
+
+  <el-container v-else class="app-shell">
     <el-header class="app-header">
       <div class="brand">Mock Platform <span>团队内部 Mock 平台</span></div>
       <div class="header-actions">
@@ -38,6 +55,8 @@ function onProjectChange(id) {
         <el-link href="/swagger-ui.html" target="_blank" :underline="false" style="color: #7ec8ff">
           API 文档
         </el-link>
+        <span class="user-badge">{{ auth.user?.username }}</span>
+        <el-button size="small" text style="color: #7ec8ff" @click="logout">退出</el-button>
       </div>
     </el-header>
 

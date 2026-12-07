@@ -24,6 +24,9 @@ const envProject = ref(null)
 const environments = ref([])
 const envForm = reactive({ code: '', name: '' })
 
+const tokenDialog = ref(false)
+const tokenProject = ref(null)
+
 const projects = computed(() => store.projects)
 
 watch(
@@ -118,6 +121,27 @@ async function removeEnvironment(environment) {
   await deleteEnvironment(environment.id)
   await loadEnvironments()
 }
+
+function openToken(project) {
+  tokenProject.value = project
+  tokenDialog.value = true
+}
+
+async function copyToken() {
+  const token = tokenProject.value?.agentToken
+  if (!token) return
+  try {
+    await navigator.clipboard.writeText(token)
+    ElMessage.success('Agent Token 已复制')
+  } catch (error) {
+    ElMessage.warning('浏览器阻止了剪贴板，请手动选中复制')
+  }
+}
+
+function formatToken(token) {
+  if (!token) return '未生成'
+  return token.length > 20 ? `${token.slice(0, 8)}...${token.slice(-8)}` : token
+}
 </script>
 
 <template>
@@ -150,13 +174,19 @@ async function removeEnvironment(environment) {
         </template>
       </el-table-column>
       <el-table-column prop="description" label="描述" min-width="220" show-overflow-tooltip />
+      <el-table-column label="Agent Token" width="200">
+        <template #default="{ row }">
+          <span class="mono muted">{{ formatToken(row.agentToken) }}</span>
+        </template>
+      </el-table-column>
       <el-table-column label="创建时间" width="180">
         <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="330" fixed="right">
+      <el-table-column label="操作" width="420" fixed="right">
         <template #default="{ row }">
           <el-button size="small" type="primary" plain @click="store.selectProject(row.id)">切换</el-button>
           <el-button size="small" @click="openEnvironments(row)">环境</el-button>
+          <el-button size="small" @click="openToken(row)">Token</el-button>
           <el-button size="small" @click="openEdit(row)">编辑</el-button>
           <el-button size="small" type="danger" plain @click="removeProject(row)">删除</el-button>
         </template>
@@ -203,6 +233,21 @@ async function removeEnvironment(environment) {
           </template>
         </el-table-column>
       </el-table>
+    </el-dialog>
+
+    <el-dialog v-model="tokenDialog" :title="`Agent Token - ${tokenProject?.name || ''}`" width="640px">
+      <p class="muted">
+        启动 Java Agent 时通过参数 <span class="mono">token=...</span> 传入；Agent 拉取规则和上报命中都会带上
+        <span class="mono">X-Agent-Token</span> 请求头。 Token 等同于该项目的代理身份，请勿写入公开仓库。
+      </p>
+      <el-input :model-value="tokenProject?.agentToken || ''" readonly class="mono" />
+      <div class="muted" style="margin-top: 8px">
+        示例：<span class="mono">-javaagent:mock-agent.jar=server=http://localhost:8081,projectCode={{ tokenProject?.code }},token=&lt;上方 Token&gt;</span>
+      </div>
+      <template #footer>
+        <el-button @click="tokenDialog = false">关闭</el-button>
+        <el-button type="primary" @click="copyToken">复制 Token</el-button>
+      </template>
     </el-dialog>
   </div>
 </template>

@@ -5,17 +5,20 @@ public final class AgentConfig {
     private final String server;
     private final String projectCode;
     private final int refreshSeconds;
+    private final String token;
 
-    private AgentConfig(String server, String projectCode, int refreshSeconds) {
+    private AgentConfig(String server, String projectCode, int refreshSeconds, String token) {
         this.server = server;
         this.projectCode = projectCode;
         this.refreshSeconds = refreshSeconds;
+        this.token = token;
     }
 
     public static AgentConfig parse(String args) {
-        String server = "http://localhost:8080";
+        String server = "http://localhost:8081";
         String projectCode = "DEMO";
         int refreshSeconds = 3;
+        String token = "";
         if (args != null && !args.isBlank()) {
             for (String part : args.split("[,;]")) {
                 String[] pair = part.split("=", 2);
@@ -27,12 +30,13 @@ public final class AgentConfig {
                 switch (key) {
                     case "server" -> server = stripTrailingSlash(value);
                     case "projectCode", "project" -> projectCode = value;
+                    case "token", "agentToken" -> token = value;
                     case "refreshSeconds" -> refreshSeconds = Math.max(0, parseInt(value, 3));
                     default -> MockAgent.log("unknown agent option: " + key);
                 }
             }
         }
-        return new AgentConfig(server, projectCode, refreshSeconds);
+        return new AgentConfig(server, projectCode, refreshSeconds, token);
     }
 
     private static String stripTrailingSlash(String value) {
@@ -59,8 +63,13 @@ public final class AgentConfig {
         return refreshSeconds;
     }
 
+    public String getToken() {
+        return token;
+    }
+
     @Override
     public String toString() {
-        return "server=" + server + ", projectCode=" + projectCode + ", refreshSeconds=" + refreshSeconds;
+        return "server=" + server + ", projectCode=" + projectCode + ", refreshSeconds=" + refreshSeconds
+                + ", token=" + (token == null || token.isBlank() ? "<unset>" : "<set>");
     }
 }

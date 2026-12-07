@@ -38,11 +38,32 @@ public class DataSeeder implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
-        if (projectRepository.existsByCode("DEMO")) {
-            return;
+        if (!projectRepository.existsByCode("DEMO")) {
+            seedDemoProject();
         }
+        backfillOwnership();
+    }
+
+    private void backfillOwnership() {
+        for (Project project : projectRepository.findAll()) {
+            boolean changed = false;
+            if (project.getOwner() == null || project.getOwner().isBlank()) {
+                project.setOwner("admin");
+                changed = true;
+            }
+            if (project.getAgentToken() == null || project.getAgentToken().isBlank()) {
+                project.setAgentToken(ProjectService.newAgentToken());
+                changed = true;
+            }
+            if (changed) {
+                projectRepository.save(project);
+            }
+        }
+    }
+
+    private void seedDemoProject() {
         Project project = projectService.create(new ProjectRequest(
-                "DEMO", "Demo project", "Seeded project used by the verification scripts"));
+                "DEMO", "Demo project", "Seeded project used by the verification scripts"), "admin");
         Environment env = projectService.createEnvironment(project.getId(),
                 new EnvironmentRequest("dev", "Development"));
 

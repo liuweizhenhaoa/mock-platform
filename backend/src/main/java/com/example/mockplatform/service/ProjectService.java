@@ -9,10 +9,14 @@ import com.example.mockplatform.repository.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.security.SecureRandom;
+import java.util.HexFormat;
 import java.util.List;
 
 @Service
 public class ProjectService {
+
+    private static final SecureRandom TOKEN_RANDOM = new SecureRandom();
 
     private final ProjectRepository projectRepository;
     private final EnvironmentRepository environmentRepository;
@@ -50,6 +54,11 @@ public class ProjectService {
     }
 
     @Transactional(readOnly = true)
+    public List<Project> listByOwner(String owner) {
+        return projectRepository.findByOwnerOrderByIdAsc(owner);
+    }
+
+    @Transactional(readOnly = true)
     public Project get(Long id) {
         return projectRepository.findById(id)
                 .orElseThrow(() -> new NotFoundException("Project " + id + " not found"));
@@ -57,6 +66,11 @@ public class ProjectService {
 
     @Transactional
     public Project create(ProjectRequest request) {
+        return create(request, "admin");
+    }
+
+    @Transactional
+    public Project create(ProjectRequest request, String owner) {
         if (projectRepository.existsByCode(request.code())) {
             throw new IllegalArgumentException("Project code '" + request.code() + "' already exists");
         }
@@ -64,7 +78,15 @@ public class ProjectService {
         project.setCode(request.code());
         project.setName(request.name());
         project.setDescription(request.description());
+        project.setOwner(owner);
+        project.setAgentToken(newAgentToken());
         return projectRepository.save(project);
+    }
+
+    public static String newAgentToken() {
+        byte[] bytes = new byte[32];
+        TOKEN_RANDOM.nextBytes(bytes);
+        return HexFormat.of().formatHex(bytes);
     }
 
     @Transactional

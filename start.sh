@@ -4,9 +4,24 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
-BACKEND_PORT="${BACKEND_PORT:-8080}"
+BACKEND_PORT="${BACKEND_PORT:-8081}"
 FRONTEND_PORT="${FRONTEND_PORT:-5173}"
 export BACKEND_PORT
+
+MVN="${MVN:-$HOME/tools/apache-maven-3.9.11/bin/mvn}"
+MVN_SETTINGS="${MVN_SETTINGS:-$HOME/tools/maven-settings-aliyun.xml}"
+
+build_backend() {
+  if [ -x "$MVN" ]; then
+    if [ -f "$MVN_SETTINGS" ]; then
+      "$MVN" -B -s "$MVN_SETTINGS" -q package -DskipTests
+    else
+      "$MVN" -B -q package -DskipTests
+    fi
+  else
+    mvn -B -q package -DskipTests
+  fi
+}
 
 mkdir -p logs data
 
@@ -20,25 +35,25 @@ for artifact in backend/target/mock-platform-backend.jar \
 done
 if [ "$need_build" = "1" ]; then
   echo "[start] building Maven modules..."
-  mvn -B -q package -DskipTests
+  build_backend
 fi
 
 if [ ! -d frontend/node_modules ]; then
   echo "[start] installing frontend dependencies..."
-  (cd frontend && npm install --no-audit --no-fund)
+  (cd frontend && npm install --no-audit --no-fund --registry=https://registry.npmmirror.com)
 fi
 
-if curl -sf "http://localhost:${BACKEND_PORT}/api/health" | grep -q mock-platform; then
+if curl -sf "http://127.0.0.1:${BACKEND_PORT}/api/health" | grep -q mock-platform; then
   echo "[start] backend already running on port ${BACKEND_PORT}"
 else
-  echo "[start] starting backend on port ${BACKEND_PORT}..."
+  echo "[start] starting backend on port ${BACKEND_PORT} (127.0.0.1)..."
   nohup java -jar backend/target/mock-platform-backend.jar \
-    --server.port="${BACKEND_PORT}" > logs/backend.log 2>&1 &
+    --server.port="${BACKEND_PORT}" --server.address=127.0.0.1 > logs/backend.log 2>&1 &
   echo $! > logs/backend.pid
   backend_ok=0
   for _ in $(seq 1 60); do
     sleep 1
-    if curl -sf "http://localhost:${BACKEND_PORT}/api/health" | grep -q mock-platform; then
+    if curl -sf "http://127.0.0.1:${BACKEND_PORT}/api/health" | grep -q mock-platform; then
       backend_ok=1
       break
     fi
@@ -50,20 +65,20 @@ else
   fi
 fi
 
-if curl -sf "http://localhost:${FRONTEND_PORT}/" >/dev/null; then
+if curl -sf "http://127.0.0.1:${FRONTEND_PORT}/" >/dev/null; then
   echo "[start] frontend already running on port ${FRONTEND_PORT}"
 else
   echo "[start] starting frontend on port ${FRONTEND_PORT}..."
   (
     cd frontend
-    nohup node node_modules/vite/bin/vite.js --host 0.0.0.0 --port "${FRONTEND_PORT}" \
+    nohup node node_modules/vite/bin/vite.js --host 127.0.0.1 --port "${FRONTEND_PORT}" \
       > ../logs/frontend.log 2>&1 &
     echo $! > ../logs/frontend.pid
   )
   frontend_ok=0
   for _ in $(seq 1 40); do
     sleep 1
-    if curl -sf "http://localhost:${FRONTEND_PORT}/" >/dev/null; then
+    if curl -sf "http://127.0.0.1:${FRONTEND_PORT}/" >/dev/null; then
       frontend_ok=1
       break
     fi
@@ -77,14 +92,16 @@ fi
 
 cat <<EOF
 
-Mock Platform is running:
+Mock Platform is running (listening on 127.0.0.1 only):
   Web UI      http://localhost:${FRONTEND_PORT}
   Backend     http://localhost:${BACKEND_PORT}
-  Swagger UI  http://localhost:${BACKEND_PORT}/swagger-ui.html
-  H2 console  http://localhost:${BACKEND_PORT}/h2-console
+  Swagger UI  http://localhost:${BACKEND_PORT}/swagger-ui.html   (login required)
+  Login       username/password from MOCK_ADMIN_USER / MOCK_ADMIN_PASSWORD
+              (defaults admin / admin123, change them before sharing the machine)
   Logs        ${ROOT}/logs
 
-Verify all four mock types:  ./scripts/verify-all.sh
-Run the Java agent demo:      ./scripts/demo-method.sh
-Stop:                         ./stop.sh
+Verify all mock types:  ./scripts/verify-all.sh
+Verify security:        ./scripts/verify-security.sh
+Java agent demo:        ./scripts/demo-method.sh
+Stop:                   ./stop.sh
 EOF
