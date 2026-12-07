@@ -83,6 +83,18 @@ function formatTime(value) {
           <el-tag size="small">{{ row.type }}</el-tag>
         </template>
       </el-table-column>
+      <el-table-column label="来源" width="90">
+        <template #default="{ row }">
+          <el-tooltip
+            v-if="row.source === 'ANNOTATION'"
+            :content="`注解 ${row.annotationKey || '-'} · Agent ${row.agentId || '-'}`"
+            placement="top"
+          >
+            <el-tag size="small" type="warning">注解</el-tag>
+          </el-tooltip>
+          <el-tag v-else size="small" type="info">手工</el-tag>
+        </template>
+      </el-table-column>
       <el-table-column label="环境" width="140">
         <template #default="{ row }">{{ row.environmentCode || '项目级' }}</template>
       </el-table-column>

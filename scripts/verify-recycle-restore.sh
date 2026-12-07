@@ -92,6 +92,9 @@ HTTP_ID="$(json_field "$WORK_DIR/http.json" '.id')"
 code="$(api -o "$WORK_DIR/delete.json" -w '%{http_code}' -X DELETE "$BASE/api/http-rules/$HTTP_ID")"
 check_code "delete HTTP rule" "$code" 200
 RECYCLE_ID="$(json_field "$WORK_DIR/delete.json" '.recycleItemId')"
+api "$BASE/api/projects/$PROJECT_ID/recycle" > "$WORK_DIR/recycle-http.json"
+check_eq "recycle list marks HTTP rule source MANUAL" \
+  "$(jq -r --argjson id "$RECYCLE_ID" '.[] | select(.id==$id) | .source' "$WORK_DIR/recycle-http.json")" "MANUAL"
 
 code="$(api -o "$WORK_DIR/restore.json" -w '%{http_code}' -X POST \
   "$BASE/api/projects/$PROJECT_ID/recycle/$RECYCLE_ID/restore")"
@@ -137,6 +140,13 @@ check_code "confirm annotation rule" "$code" 200
 code="$(api -o "$WORK_DIR/delete-method.json" -w '%{http_code}' -X DELETE "$BASE/api/method-rules/$DRAFT_ID")"
 check_code "delete annotation rule" "$code" 200
 METHOD_RECYCLE_ID="$(json_field "$WORK_DIR/delete-method.json" '.recycleItemId')"
+api "$BASE/api/projects/$PROJECT_ID/recycle" > "$WORK_DIR/recycle-method.json"
+check_eq "recycle list keeps annotation source" \
+  "$(jq -r --argjson id "$METHOD_RECYCLE_ID" '.[] | select(.id==$id) | .source' "$WORK_DIR/recycle-method.json")" "ANNOTATION"
+check_eq "recycle list keeps annotationKey" \
+  "$(jq -r --argjson id "$METHOD_RECYCLE_ID" '.[] | select(.id==$id) | .annotationKey' "$WORK_DIR/recycle-method.json")" "$ORIGINAL_KEY"
+check_eq "recycle list keeps agentId" \
+  "$(jq -r --argjson id "$METHOD_RECYCLE_ID" '.[] | select(.id==$id) | .agentId' "$WORK_DIR/recycle-method.json")" "recycle-annotation-agent"
 code="$(api -o "$WORK_DIR/restore-method.json" -w '%{http_code}' -X POST \
   "$BASE/api/projects/$PROJECT_ID/recycle/$METHOD_RECYCLE_ID/restore")"
 check_code "restore annotation rule" "$code" 200

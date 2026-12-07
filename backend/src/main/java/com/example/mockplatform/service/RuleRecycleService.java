@@ -65,6 +65,13 @@ public class RuleRecycleService {
             entry.put("deletedBy", item.getDeletedBy());
             entry.put("deletedAt", item.getDeletedAt());
             entry.put("expiresAt", item.getExpiresAt());
+            String source = item.getRuleSource();
+            if (source == null || source.isBlank()) {
+                source = AnnotationRuleService.SOURCE_MANUAL;
+            }
+            entry.put("source", source);
+            entry.put("annotationKey", item.getAnnotationKey());
+            entry.put("agentId", item.getAgentId());
             entry.put("remainingDays", Math.max(0,
                     Duration.between(now, item.getExpiresAt()).toDays()));
             entry.put("snapshot", item.getSnapshot());
