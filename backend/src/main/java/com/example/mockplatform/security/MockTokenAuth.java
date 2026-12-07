@@ -21,7 +21,7 @@ public class MockTokenAuth {
 
     public MockTokenAuth(@Value("${mock.require-token:false}") boolean requireToken,
                          @Value("${server.address:127.0.0.1}") String serverAddress) {
-        this.required = requireToken || !isLoopback(serverAddress);
+        this.required = requireToken || !LoopbackAddress.isBindAddress(serverAddress);
     }
 
     public boolean isRequired() {
@@ -37,16 +37,5 @@ public class MockTokenAuth {
         return token != null && !token.isBlank() && expected != null && !expected.isBlank()
                 && MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),
                 token.getBytes(StandardCharsets.UTF_8));
-    }
-
-    static boolean isLoopback(String address) {
-        if (address == null || address.isBlank()) {
-            return true;
-        }
-        String normalized = address.trim().toLowerCase();
-        return "127.0.0.1".equals(normalized)
-                || "localhost".equals(normalized)
-                || "::1".equals(normalized)
-                || "[::1]".equals(normalized);
     }
 }

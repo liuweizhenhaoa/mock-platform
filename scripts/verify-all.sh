@@ -55,22 +55,31 @@ now_ms() {
   fi
 }
 
-echo "== Login =="
-login_code="$(command curl -sS -o /tmp/mock-platform-login.json -w '%{http_code}' -c "$COOKIE_JAR" \
-  -H 'Content-Type: application/json' \
-  -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASSWORD\"}" \
-  "$BASE/api/auth/login")"
-if [[ "$login_code" != "200" ]]; then
-  echo "Login as '$ADMIN_USER' failed with HTTP $login_code: $(cat /tmp/mock-platform-login.json 2>/dev/null)"
-  echo "Set MOCK_ADMIN_USER / MOCK_ADMIN_PASSWORD to match the backend configuration."
-  exit 1
+echo "== Mode =="
+mode_json="$(command curl -sS "$BASE/api/auth/me")"
+mode="$(echo "$mode_json" | jq -r '.mode // (if .authenticated then "authenticated" else "authenticated" end)')"
+if [[ "$mode" == "local" ]]; then
+  ACTOR="$(echo "$mode_json" | jq -r '.username // "local"')"
+  echo "  local single-user mode (no login, actor=$ACTOR)"
+else
+  ACTOR="$ADMIN_USER"
+  echo "== Login =="
+  login_code="$(command curl -sS -o /tmp/mock-platform-login.json -w '%{http_code}' -c "$COOKIE_JAR" \
+    -H 'Content-Type: application/json' \
+    -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASSWORD\"}" \
+    "$BASE/api/auth/login")"
+  if [[ "$login_code" != "200" ]]; then
+    echo "Login as '$ADMIN_USER' failed with HTTP $login_code: $(cat /tmp/mock-platform-login.json 2>/dev/null)"
+    echo "Set MOCK_ADMIN_USER / MOCK_ADMIN_PASSWORD to match the backend configuration."
+    exit 1
+  fi
+  if [[ "$(jq -r '.mustChangePassword // false' /tmp/mock-platform-login.json)" == "true" ]]; then
+    echo "Account '$ADMIN_USER' must change its password first."
+    echo "Use a temporary instance with MOCK_SKIP_PASSWORD_CHANGE=true, or change the password via the UI."
+    exit 1
+  fi
+  echo "  logged in as $ADMIN_USER"
 fi
-if [[ "$(jq -r '.mustChangePassword // false' /tmp/mock-platform-login.json)" == "true" ]]; then
-  echo "Account '$ADMIN_USER' must change its password first."
-  echo "Use a temporary instance with MOCK_SKIP_PASSWORD_CHANGE=true, or change the password via the UI."
-  exit 1
-fi
-echo "  logged in as $ADMIN_USER"
 
 echo "== Health =="
 health="$(curl "$BASE/api/health")"
@@ -101,7 +110,7 @@ rule_json="$(curl -X POST "$BASE/api/projects/$project_id/http-rules" \
   -H 'Content-Type: application/json' -d "$rule_payload")"
 rule_id="$(echo "$rule_json" | jq -r '.id')"
 cleanup_urls+=("$BASE/api/http-rules/$rule_id")
-check_eq "HTTP rule createdBy recorded" "$(echo "$rule_json" | jq -r '.createdBy')" "$ADMIN_USER"
+check_eq "HTTP rule createdBy recorded" "$(echo "$rule_json" | jq -r '.createdBy')" "$ACTOR"
 
 start_ms="$(now_ms)"
 response="$(curl -w $'\n%{http_code}' "$BASE/mock/$PROJECT_CODE/verify/http-$suffix")"
@@ -126,7 +135,7 @@ update_payload="$(jq -n \
     responseBody:"{\"verify\":true}", delayMs:150, priority:0, enabled:true}')"
 update_json="$(curl -X PUT "$BASE/api/http-rules/$rule_id" \
   -H 'Content-Type: application/json' -d "$update_payload")"
-check_eq "HTTP rule updatedBy recorded" "$(echo "$update_json" | jq -r '.updatedBy')" "$ADMIN_USER"
+check_eq "HTTP rule updatedBy recorded" "$(echo "$update_json" | jq -r '.updatedBy')" "$ACTOR"
 
 match_payload="$(jq -n \
   --arg name "verify-match-$suffix" \

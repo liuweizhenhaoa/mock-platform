@@ -8,15 +8,21 @@ import org.springframework.security.core.context.SecurityContextHolder;
  * Single source of truth for the actor stored in owner / createdBy / updatedBy / activity
  * fields.
  *
- * <p>With authentication enabled the authenticated login name is used. In no-login mode the
- * fixed local identity {@value #LOCAL_ACTOR} is used instead; it is never null or "admin" so
- * both modes share exactly the same field structure and UI rendering.</p>
+ * <p>HTTP requests in local no-login mode carry the fixed {@code local} identity. Startup
+ * seeding sets an explicit identity too; the fallback is only a last-resort default and is
+ * configured by AuthMode ({@code local} in local mode, {@code system} when authentication is on).</p>
  */
 public final class AuditSupport {
 
     public static final String LOCAL_ACTOR = "local";
 
+    private static volatile String fallbackActor = "system";
+
     private AuditSupport() {
+    }
+
+    public static void setFallbackActor(String actor) {
+        fallbackActor = actor == null || actor.isBlank() ? "system" : actor;
     }
 
     public static String currentActor() {
@@ -26,7 +32,7 @@ public final class AuditSupport {
                 || authentication instanceof AnonymousAuthenticationToken
                 || authentication.getName() == null
                 || authentication.getName().isBlank()) {
-            return LOCAL_ACTOR;
+            return fallbackActor;
         }
         return authentication.getName();
     }

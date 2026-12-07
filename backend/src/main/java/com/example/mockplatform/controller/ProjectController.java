@@ -5,6 +5,7 @@ import com.example.mockplatform.dto.ProjectRequest;
 import com.example.mockplatform.dto.ProjectTokens;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.Project;
+import com.example.mockplatform.security.AuthMode;
 import com.example.mockplatform.security.CurrentUser;
 import com.example.mockplatform.security.ProjectGuard;
 import com.example.mockplatform.service.ProjectService;
@@ -23,16 +24,22 @@ public class ProjectController {
     private final ProjectService projectService;
     private final StatsService statsService;
     private final ProjectGuard projectGuard;
+    private final AuthMode authMode;
 
     public ProjectController(ProjectService projectService, StatsService statsService,
-                             ProjectGuard projectGuard) {
+                             ProjectGuard projectGuard, AuthMode authMode) {
         this.projectService = projectService;
         this.statsService = statsService;
         this.projectGuard = projectGuard;
+        this.authMode = authMode;
     }
 
     @GetMapping
     public List<Project> list() {
+        // Local mode is single-user: there is no owner filter to apply.
+        if (authMode.isLocalMode()) {
+            return projectService.list();
+        }
         return projectService.listByOwner(CurrentUser.username());
     }
 

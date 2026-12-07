@@ -7,6 +7,8 @@ cd "$ROOT"
 BACKEND_PORT="${BACKEND_PORT:-8081}"
 FRONTEND_PORT="${FRONTEND_PORT:-5173}"
 export BACKEND_PORT
+# Vite proxies /api and forwards the browser Origin, so the dev UI port must be allowed.
+export MOCK_CORS_ALLOWED_ORIGINS="${MOCK_CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173},http://localhost:${FRONTEND_PORT},http://127.0.0.1:${FRONTEND_PORT}"
 
 MVN="${MVN:-$HOME/tools/apache-maven-3.9.11/bin/mvn}"
 MVN_SETTINGS="${MVN_SETTINGS:-$HOME/tools/maven-settings-aliyun.xml}"
@@ -90,18 +92,27 @@ else
   fi
 fi
 
+AUTH_LABEL="本机单用户免登录（固定身份 local / 本机用户）"
+AUTH_HINT="打开 Web UI 直接进入控制台；数据没有跨用户/跨项目授权边界。"
+if [[ -n "${MOCK_ADMIN_PASSWORD:-}" || -n "${MOCK_USER_PASSWORD:-}" || "${MOCK_AUTH_ENABLED:-}" == "true" ]]; then
+  AUTH_LABEL="已启用登录认证"
+  AUTH_HINT="使用 MOCK_ADMIN_USER / MOCK_ADMIN_PASSWORD 登录；未设置密码时临时口令见 logs/backend.log。"
+fi
+
 cat <<EOF
 
 Mock Platform is running (listening on 127.0.0.1 only):
+  Mode        ${AUTH_LABEL}
   Web UI      http://localhost:${FRONTEND_PORT}
   Backend     http://localhost:${BACKEND_PORT}
-  Swagger UI  http://localhost:${BACKEND_PORT}/swagger-ui.html   (login required)
-  Login       username/password from MOCK_ADMIN_USER / MOCK_ADMIN_PASSWORD
-              (defaults admin / admin123, change them before sharing the machine)
+  Swagger UI  http://localhost:${BACKEND_PORT}/swagger-ui.html
+  Access      ${AUTH_HINT}
   Logs        ${ROOT}/logs
 
+仅本机单用户使用；多人或对外访问必须配置账号并开启认证。
 Verify all mock types:  ./scripts/verify-all.sh
 Verify security:        ./scripts/verify-security.sh
+Verify local mode:      ./scripts/verify-local-noauth.sh
 Java agent demo:        ./scripts/demo-method.sh
 Stop:                   ./stop.sh
 EOF

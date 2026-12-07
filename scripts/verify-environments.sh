@@ -68,20 +68,26 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "== Login =="
-login_code="$(command curl -sS -o "$WORK_DIR/login.json" -w '%{http_code}' -c "$COOKIE_JAR" \
-  -H 'Content-Type: application/json' \
-  -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASSWORD\"}" \
-  "$BASE/api/auth/login")"
-if [[ "$login_code" != "200" ]]; then
-  echo "Login as '$ADMIN_USER' failed with HTTP $login_code: $(cat "$WORK_DIR/login.json" 2>/dev/null)" >&2
-  exit 1
+echo "== Mode =="
+mode="$(command curl -sS "$BASE/api/auth/me" | jq -r '.mode // "authenticated"')"
+if [[ "$mode" == "local" ]]; then
+  echo "  local single-user mode (no login)"
+else
+  echo "== Login =="
+  login_code="$(command curl -sS -o "$WORK_DIR/login.json" -w '%{http_code}' -c "$COOKIE_JAR" \
+    -H 'Content-Type: application/json' \
+    -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASSWORD\"}" \
+    "$BASE/api/auth/login")"
+  if [[ "$login_code" != "200" ]]; then
+    echo "Login as '$ADMIN_USER' failed with HTTP $login_code: $(cat "$WORK_DIR/login.json" 2>/dev/null)" >&2
+    exit 1
+  fi
+  if [[ "$(json_field "$WORK_DIR/login.json" '.mustChangePassword // false')" == "true" ]]; then
+    echo "Account '$ADMIN_USER' must change its password first; use an isolated verification instance." >&2
+    exit 1
+  fi
+  ok "admin login"
 fi
-if [[ "$(json_field "$WORK_DIR/login.json" '.mustChangePassword // false')" == "true" ]]; then
-  echo "Account '$ADMIN_USER' must change its password first; use an isolated verification instance." >&2
-  exit 1
-fi
-ok "admin login"
 
 echo "== Project and default environment =="
 create_project_code="$(api -o "$WORK_DIR/project.json" -w '%{http_code}' -X POST \

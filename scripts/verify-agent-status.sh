@@ -15,6 +15,8 @@ AGENT_LOG="$WORK_DIR/agent.log"
 AGENT_JAR="$ROOT/mock-agent/target/mock-agent.jar"
 BACKEND_JAR="$ROOT/backend/target/mock-platform-backend.jar"
 DEMO_CLASSES="$ROOT/demo-app/target/classes"
+ADMIN_USER="${MOCK_ADMIN_USER:-admin}"
+ADMIN_PASSWORD="${MOCK_ADMIN_PASSWORD:-admin123}"
 PASS=0
 FAIL=0
 BACKEND_PID=""
@@ -88,6 +90,7 @@ if command curl -sf "$BASE/api/health" >/dev/null 2>&1; then
 fi
 
 echo "== Start isolated backend on $PORT =="
+MOCK_ADMIN_USER="$ADMIN_USER" MOCK_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
 java -jar "$BACKEND_JAR" \
   --server.port="$PORT" \
   --server.address=127.0.0.1 \
@@ -114,7 +117,7 @@ ok "isolated backend started (pid $BACKEND_PID)"
 echo "== Login and project/token =="
 login_code="$(command curl -sS -o "$WORK_DIR/login.json" -w '%{http_code}' -c "$COOKIE_JAR" \
   -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"admin123"}' "$BASE/api/auth/login")"
+  -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASSWORD\"}" "$BASE/api/auth/login")"
 check_eq "login on isolated instance" "$login_code" "200"
 must_change="$(jq -r '.mustChangePassword // false' "$WORK_DIR/login.json")"
 check_eq "skip-password-change instance is usable" "$must_change" "false"

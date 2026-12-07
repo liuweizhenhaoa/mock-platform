@@ -7,7 +7,9 @@ export const useAuthStore = defineStore('auth', {
     checked: false
   }),
   getters: {
-    isAuthenticated: (state) => Boolean(state.user)
+    isAuthenticated: (state) => Boolean(state.user),
+    isLocal: (state) => state.user?.mode === 'local',
+    displayName: (state) => state.user?.displayName || state.user?.username || ''
   },
   actions: {
     async login(username, password) {

@@ -64,8 +64,8 @@ async function submit() {
         </el-button>
       </el-form>
       <p class="login-hint">
-        默认账号由后端环境变量 MOCK_ADMIN_USER / MOCK_ADMIN_PASSWORD 配置（默认 admin / admin123），
-        部署共享环境前请务必修改。
+        默认本机单用户模式免登录，打开即进入控制台。只有配置了账号（MOCK_ADMIN_PASSWORD）
+        或绑定非 127.0.0.1/::1 时才需要登录。多人或对外访问必须开启认证。
       </p>
     </el-card>
   </div>

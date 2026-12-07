@@ -112,6 +112,14 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 
+echo "== Mode =="
+mode="$(command curl -sS "$BASE/api/auth/me" | jq -r '.mode // "authenticated"')"
+if [[ "$mode" == "local" ]]; then
+  echo "verify-import-export.sh needs an authenticated instance with an admin and a secondary user." >&2
+  echo "Start one with MOCK_ADMIN_PASSWORD and MOCK_USER_USER/MOCK_USER_PASSWORD, then set BASE_URL." >&2
+  exit 1
+fi
+
 echo "== Login (admin + secondary user) =="
 login "$COOKIE" "$ADMIN_USER" "$ADMIN_PASSWORD" admin
 ok "admin login"

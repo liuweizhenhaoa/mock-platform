@@ -9,6 +9,14 @@
 
 并提供 Web 管理台：登录、项目/环境管理、四类规则 CRUD、调用日志、在线调试。
 
+> **运行模式（默认本机免登录）**
+>
+> 默认以**本机单用户模式**运行：打开 Web 管理台直接进入控制台，不出现登录页；所有请求使用固定身份 `local`，界面显示“本机用户”，`owner` / `createdBy` / `updatedBy` 也记录为 `local`。
+>
+> 只有**配置了账号**（`MOCK_ADMIN_PASSWORD`，或库中已有 `app_users`）或**绑定非 `127.0.0.1` / `::1`** 时才启用登录。默认仍只绑 `127.0.0.1`。
+>
+> **本机单用户模式仅适合本机单用户使用；多人共用或对外访问必须开启认证。** 免登录模式没有跨用户 / 跨项目的授权边界，任何能访问该端口的人都能读写全部项目。非 loopback 绑定但未配置账号时，进程会明确拒绝启动。
+
 ---
 
 ## 1. 技术栈、端口与鉴权
@@ -24,20 +32,23 @@
 
 - 后端：`127.0.0.1:8081`（`BACKEND_PORT`、`SERVER_ADDRESS`）
 - 前端：`127.0.0.1:5173`（`FRONTEND_PORT`）
-- Swagger UI：`http://localhost:8081/swagger-ui.html`（需登录）
+- Swagger UI：`http://localhost:8081/swagger-ui.html`（认证模式下需登录；本机免登录模式可直接访问）
 - H2 控制台：已关闭（`spring.h2.console.enabled=false`）
 
 鉴权与隔离（P0）：
 
-- 除 `/api/health`、`/api/auth/login`、`/mock/**` 外，所有 `/api/**`、`/v3/api-docs/**`、`/swagger-ui/**` 都要求登录会话。
-- 账号持久化在 H2 的 `app_users` 表：首次启动从 `MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD`（默认 `admin` / `admin123`）创建管理员，`mustChangePassword=true`。首次登录后除 `/api/auth/me`、`/api/auth/change-password`、`/api/auth/logout` 外的 API 一律返回 403 `PASSWORD_CHANGE_REQUIRED`，改密成功后进入控制台。已存在的账号不会被环境变量静默重置。
+- **模式判定**：默认 `local`（本机单用户、免登录）。满足任一条件即启用 `authenticated`：显式 `MOCK_AUTH_ENABLED=true`；配置了 `MOCK_ADMIN_PASSWORD`（或第二账号）；`app_users` 已有账号；监听地址不是 `127.0.0.1` / `::1`。`MOCK_AUTH_ENABLED=false` 不能覆盖已有账号或非 loopback 绑定。
+- **免登录模式安全边界**：固定身份 `local`（显示名“本机用户”，角色 `ADMIN`）；`owner` / `createdBy` / `updatedBy` 记 `local`；不做项目归属校验（没有跨用户 / 跨项目授权边界）。为避免反向代理绕过，Host 不是 `localhost` / `127.0.0.1` / `[::1]`，或请求带 `X-Forwarded-For` 时直接返回 403 `LOCAL_MODE_EXTERNAL_ACCESS_BLOCKED`，提示“请开启认证后从外部访问”。
+- **认证模式**：除 `/api/health`、`/api/auth/login`、`/api/auth/me`、`/mock/**`、`/api/agent/**`（Agent Token 在 Controller 内校验）外，所有 `/api/**`、`/v3/api-docs/**`、`/swagger-ui/**` 都要求登录会话。
+- **账号初始化**：默认 `local` 模式不再创建 `admin/admin123`。启用认证时优先使用 `MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD`（配置的密码不强制修改；仍禁止把新密码设为 `admin123`）。仅显式 `MOCK_AUTH_ENABLED=true` 且未设置密码时，启动日志会打印一次随机临时口令，并要求首次登录强制改密。已存在的账号不会被环境变量静默重置。
+- **非 loopback 启动保护**：绑定 `0.0.0.0` / 具体网卡但未配置账号时，启动直接失败并提示配置 `MOCK_ADMIN_PASSWORD` 或 `MOCK_AUTH_ENABLED=true`，不会静默裸奔。
 - 可选第二账号（用于隔离验证/多人）：同时设置 `MOCK_USER_USER` 与 `MOCK_USER_PASSWORD` 才会创建，角色 `USER`，首次登录不要求改密。
-- 修改密码：`POST /api/auth/change-password`，提交 `oldPassword` / `newPassword`；新密码至少 8 位且不能是 `admin123`，使用 BCrypt 保存，旧密码立即失效。
-- 会话 cookie：`HttpOnly`、`SameSite=Lax`；CORS 只允许 `MOCK_CORS_ALLOWED_ORIGINS`（默认 `http://localhost:5173,http://127.0.0.1:5173`），不允许 `*`，允许 credentials。
-- 项目归属：项目有 `owner`；按 `projectId` 访问的接口都会校验 owner，越权返回 403/404；规则、MQ Topic、缓存等子资源会反查所属项目。
-- 审计字段：Project、HTTP/方法规则、MQ Topic/MQ Rule、缓存条目均带只读的 `createdBy` / `updatedBy`，创建/更新时自动记录当前登录用户；历史数据回填为 `admin`。
+- 修改密码：`POST /api/auth/change-password`，提交 `oldPassword` / `newPassword`；新密码至少 8 位且不能是 `admin123`，使用 BCrypt 保存，旧密码立即失效。本机免登录模式下该接口返回 400。
+- 会话 cookie：`HttpOnly`、`SameSite=Lax`；CORS 只允许 `MOCK_CORS_ALLOWED_ORIGINS`（默认 `http://localhost:5173,http://127.0.0.1:5173`），不允许 `*`，允许 credentials。所有改变状态的 `/api/**`、`/mock/**` 请求还会校验 `Origin` / `Referer`（跨站来源返回 403 `CSRF_ORIGIN_REJECTED`），两种模式都生效。
+- **项目归属**：认证模式下项目有 `owner`，按 `projectId` 访问的接口都会校验 owner，越权返回 403/404；本机免登录模式下不校验归属，所有项目均可见可改。
+- **审计字段**：Project、HTTP/方法规则、MQ Topic/MQ Rule、缓存条目均带只读的 `createdBy` / `updatedBy`，创建/更新时自动记录当前身份（`local` 或真实登录用户）；字段结构在两种模式下保持一致。
 - Java Agent：每个项目有独立 `agentToken`，Agent 请求 `/api/agent/**` 必须带 `X-Agent-Token` 或 `token` 参数，否则 401。可轮换或吊销，旧 Token 立即失效。
-- Token 脱敏：项目列表与所有普通响应只返回 `agentTokenMasked` / `mockTokenMasked`（`****` + 后四位）和 `agentTokenEnabled`。完整 Token 只能通过项目 owner 的 `GET /api/projects/{id}/tokens` 显式获取；日志、错误信息和列表响应都不包含完整 Token。
+- Token 脱敏：项目列表与所有普通响应只返回 `agentTokenMasked` / `mockTokenMasked`（`****` + 后四位）和 `agentTokenEnabled`。完整 Token 只能通过 `GET /api/projects/{id}/tokens` 显式获取（认证模式还要求 owner）；日志、错误信息和列表响应都不包含完整 Token。免登录模式不放松该策略。
 - `/mock/**`：默认仅在 `127.0.0.1` 监听时公开；一旦监听非 loopback 地址（或设置 `mock.require-token=true`），必须携带项目级 `mockToken`（`X-Mock-Token` 或 `?token=`），否则 401。
 
 > 本机实际运行时 JDK 为 21，`pom.xml` 以 `release=17` 编译，因此产物可在 Java 17+ 运行。
@@ -53,11 +64,14 @@ mock-platform/
 ├── stop.sh                 # 停止由 start.sh 启动的进程
 ├── scripts/
 │   ├── demo-method.sh      # Java Agent 方法 Mock 演示（自动获取 agent token）
-│   ├── verify-all.sh           # 四类 Mock 端到端验收（先登录）
-│   ├── verify-security.sh      # 鉴权/隔离/CORS/监听地址/Agent Token 验收
+│   ├── verify-all.sh           # 四类 Mock 端到端验收（自动识别模式）
+│   ├── verify-security.sh      # 鉴权/隔离/CORS/监听地址/Agent Token 验收（认证模式）
+│   ├── verify-local-noauth.sh  # 本机免登录模式 + 认证门禁验收（临时多端口实例）
 │   ├── verify-hardening.sh     # 强制改密 + Token 脱敏/显式获取验收（临时 8083）
-│   ├── verify-http-completeness.sh # Body 匹配 + 多值响应头 + 规则排序验收
-│   ├── verify-observability.sh # 命中原因/规则 ID/耗时/脱敏 验收
+│   ├── verify-http-completeness.sh # Body 匹配 + 多值响应头 + 规则排序验收（自动识别模式）
+│   ├── verify-observability.sh # 命中原因/规则 ID/耗时/脱敏 验收（自动识别模式）
+│   ├── verify-environments.sh  # 环境隔离验收（自动识别模式）
+│   ├── verify-import-export.sh # 导入导出验收（需认证实例 + 普通用户）
 │   ├── verify-agent-status.sh  # 心跳/在线离线/规则校验验收（临时 8083）
 │   ├── verify-annotation-mock.sh # @Mock 注解自动发现验收（临时 8086 + 可选 UI 冒烟）
 │   └── verify-annotation-ui.mjs  # @Mock 草稿确认的 1280x800 UI 冒烟（CDP）
@@ -132,7 +146,7 @@ cd /path/to/mock-platform
 
 访问：
 
-- Web 管理台：<http://localhost:5173>（会跳转登录页）
+- Web 管理台：<http://localhost:5173>（默认本机免登录，直接进入控制台；配置账号后才会出现登录页）
 - 后端健康检查：<http://localhost:8081/api/health>
 
 停止：
@@ -141,15 +155,19 @@ cd /path/to/mock-platform
 ./stop.sh
 ```
 
-自定义端口与账号：
+自定义端口与账号 / 开启认证：
 
 ```bash
+# 默认：本机免登录（固定身份 local）
+BACKEND_PORT=8082 FRONTEND_PORT=5174 ./start.sh
+
+# 开启认证：配置密码后，打开管理台会要求登录
 BACKEND_PORT=8082 FRONTEND_PORT=5174 \
 MOCK_ADMIN_USER=admin MOCK_ADMIN_PASSWORD='change-me' \
 ./start.sh
 ```
 
-首次登录会进入改密页，改密成功后才能使用控制台。临时验收实例如需跳过首次改密，可显式设置 `MOCK_SKIP_PASSWORD_CHANGE=true`；不要在日常/共享实例上使用该开关。
+默认不再自动创建 `admin/admin123`。配置的密码不会强制修改；若只设置 `MOCK_AUTH_ENABLED=true` 而未设置 `MOCK_ADMIN_PASSWORD`，启动日志会打印随机临时口令，首次登录必须改密。临时验收实例如需跳过首次改密，可显式设置 `MOCK_SKIP_PASSWORD_CHANGE=true`；不要在日常/共享实例上使用该开关。
 
 ### 3.3 手动启动
 
@@ -158,10 +176,18 @@ MOCK_ADMIN_USER=admin MOCK_ADMIN_PASSWORD='change-me' \
 ```bash
 cd /path/to/mock-platform
 ~/tools/apache-maven-3.9.11/bin/mvn -B -s ~/tools/maven-settings-aliyun.xml package -DskipTests
-MOCK_ADMIN_USER=admin MOCK_ADMIN_PASSWORD=admin123 \
+
+# 默认：本机免登录，直接启动即可
+java -jar backend/target/mock-platform-backend.jar
+
+# 开启认证：配置密码（不会强制改密）
+MOCK_ADMIN_USER=admin MOCK_ADMIN_PASSWORD='change-me' \
   java -jar backend/target/mock-platform-backend.jar
+# 只设置 MOCK_AUTH_ENABLED=true 而不设密码：使用启动日志中的临时口令并强制改密
 # 需要隔离验证时再加：MOCK_USER_USER=user1 MOCK_USER_PASSWORD=user1pass
 # 临时测试跳过首次改密：MOCK_SKIP_PASSWORD_CHANGE=true
+# 非 loopback 绑定必须配置账号，否则启动失败：
+#   java -jar ... --server.address=0.0.0.0   # 会拒绝启动
 ```
 
 前端（另开终端）：
@@ -205,18 +231,20 @@ java -jar backend/target/mock-platform-backend.jar --spring.profiles.active=mysq
 
 ## 4. 登录与访问 API
 
+> 默认本机免登录模式下不需要 cookie，直接访问 `/api/**` 即可；`/api/auth/me` 返回 `mode=local`、`username=local`、`displayName=本机用户`。`/api/auth/login` 返回 400 `AUTH_DISABLED`。下面的登录/改密流程适用于启用了认证的实例。
+
 ```bash
 BASE=http://localhost:8081
 COOKIE=/tmp/mock-platform.cookie
 
-# 登录（首次登录返回 mustChangePassword=true）
+# 认证模式下登录（配置的密码不强制改密；临时口令会返回 mustChangePassword=true）
 curl -s -c "$COOKIE" -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"admin123"}' \
+  -d '{"username":"admin","password":"change-me"}' \
   "$BASE/api/auth/login"
 
-# 强制改密：完成后才能访问其他 API
+# 临时口令首次登录后：强制改密，完成后才能访问其他 API
 curl -s -b "$COOKIE" -H 'Content-Type: application/json' \
-  -d '{"oldPassword":"admin123","newPassword":"StrongPass#2026"}' \
+  -d '{"oldPassword":"change-me","newPassword":"StrongPass#2026"}' \
   "$BASE/api/auth/change-password"
 
 # 当前用户
@@ -235,7 +263,7 @@ curl -s -b "$COOKIE" "$BASE/api/projects"
 curl -s -b "$COOKIE" "$BASE/api/projects/1/tokens"
 ```
 
-Token 管理（登录且为项目 owner）：
+Token 管理（认证模式需登录且为项目 owner；本机免登录模式直接可操作）：
 
 ```bash
 # 轮换 Agent Token：旧 Token 立即 401；响应仍只含掩码，新 Token 从 /tokens 获取
@@ -249,7 +277,7 @@ curl -s -b "$COOKIE" -X POST "$BASE/api/projects/1/agent-token/enable"
 
 管理台「项目 / 环境」页的 `Token` 菜单在点击「查看 / 复制」时才请求 `/tokens`；完整 Token 只保存在当前弹窗内，复制后 30 秒自动隐藏，关闭弹窗立即清空，不写入 `localStorage` 或 Pinia。轮换与吊销仍有二次确认。
 
-后续章节的 `/api/**` curl 都默认已执行上面的登录并带上 `-b "$COOKIE"`；`/mock/**` 与健康检查无需登录。
+后续章节的 `/api/**` curl 在认证模式下默认已执行上面的登录并带上 `-b "$COOKIE"`；本机免登录模式无需 cookie。`/mock/**` 与健康检查两种模式都无需登录。
 
 ---
 
@@ -257,7 +285,7 @@ curl -s -b "$COOKIE" -X POST "$BASE/api/projects/1/agent-token/enable"
 
 以项目编码 `PAY` 为例：
 
-1. **登录管理台**：打开 <http://localhost:5173>，用 `MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD` 登录，并按提示修改初始密码。
+1. **打开管理台**：打开 <http://localhost:5173>。默认本机免登录直接进入控制台；若已启用认证，用 `MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD` 登录，临时口令按提示修改。
 2. **创建项目**：进入「项目 / 环境」→「新建项目」，编码填 `PAY`（仅字母数字下划线短横线）。保存后项目列表会出现该项目，并自动生成 `agentToken`。
 3. **拿到项目编码与 id**：
 
@@ -736,7 +764,8 @@ TTL 到期后读取会返回 `found=false`，并清理数据库记录；读写/�
 
 功能要点：
 
-- 未登录访问任意页面会跳转 `/login`；首次登录（`mustChangePassword=true`）会强制进入 `/change-password`，改密成功后进入控制台。路由守卫以 `/api/auth/me` 的 `authenticated` 字段为准，而不是只看 HTTP 状态。
+- 本机免登录模式下 `/api/auth/me` 直接返回已认证的 `local` 身份，路由守卫不会跳到 `/login`，首屏即控制台；顶部显示“本机用户 / 本机免登录”，不提供退出按钮。认证模式下未登录访问任意页面会跳转 `/login`；临时口令（`mustChangePassword=true`）会强制进入 `/change-password`，改密成功后进入控制台。路由守卫以 `/api/auth/me` 的 `authenticated` 与 `mode` 字段为准，而不是只看 HTTP 状态。
+- 免登录模式不改变危险操作二次确认：删除规则/项目/Topic/缓存、轮换或吊销 Token 仍然弹窗确认。
 - 顶部切换当前项目与环境，状态存 localStorage；项目只能看到自己的。环境下拉展示名称、编码与默认标记。
 - 项目支持新增/编辑/删除；项目行的「环境」按钮打开环境管理：编码不可改、显示名/描述可编辑、可切换默认、默认环境禁删、被规则引用的环境删除返回 409。项目列表仅展示掩码 Token 与有效性。点击 `Token` → 「查看 / 复制」时才请求完整 Token，复制后 30 秒自动隐藏，关闭弹窗立即清空；不写入 localStorage 或状态仓库。
 - HTTP/方法/MQ Topic/MQ 规则/缓存均可直接在页面操作。HTTP/方法规则列表展示并可筛选环境，新建规则默认当前环境；HTTP 规则编辑支持 Body 匹配类型/值、可重复响应头条目；列表展示 Body 匹配方式与响应头数量。
@@ -827,9 +856,9 @@ cd /path/to/mock-platform
 ./scripts/verify-all.sh
 ```
 
-脚本先以 `MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD`（默认 `admin/admin123`）登录拿会话，再覆盖 28 项检查：
+脚本会先读取 `/api/auth/me`：本机免登录模式（`mode=local`）直接以 `local` 身份运行，认证模式则用 `MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD` 登录。两种模式覆盖同样的 28 项检查：
 - 健康检查、DEMO 项目存在；
-- HTTP：创建规则、`createdBy`、更新后 `updatedBy`、状态码、响应体、延迟、`X-Mock-Rule-Id`、请求头+Query 匹配、缺失请求头 404、未命中提示；
+- HTTP：创建规则、`createdBy`（`local` 或登录用户）、更新后 `updatedBy`、状态码、响应体、延迟、`X-Mock-Rule-Id`、请求头+Query 匹配、缺失请求头 404、未命中提示；
 - 缓存：SET/GET、TTL 到期、删除、删除后未命中；
 - MQ：Topic/规则创建、自动回复、消费、未命中不回复、消息记录持久化；
 - Java Agent：实例方法 Mock、静态方法 Mock、`RESULT: PASS`；
@@ -837,14 +866,14 @@ cd /path/to/mock-platform
 
 脚本会自动删除本次创建的 HTTP 规则、MQ Topic，不影响已有数据。
 
-> 首次启动的 admin 必须先改密。若脚本提示 `mustChangePassword=true`，请先在 UI 完成改密，或使用独立临时实例并设置 `MOCK_SKIP_PASSWORD_CHANGE=true`。所有脚本都支持 `BASE_URL` 与 `MOCK_ADMIN_*` / `MOCK_USER_*` 覆盖。
+> 认证模式下若使用临时口令，必须先改密。若脚本提示 `mustChangePassword=true`，请先在 UI 完成改密，或使用独立临时实例并设置 `MOCK_SKIP_PASSWORD_CHANGE=true`。所有脚本都支持 `BASE_URL` 与 `MOCK_ADMIN_*` / `MOCK_USER_*` 覆盖。
 
 ### 11.2 安全验收
 
-后端需启用第二账号以便真实验证跨用户隔离：
+认证模式需要配置管理员并启用第二账号以便真实验证跨用户隔离（临时实例可跳过首次改密）：
 
 ```bash
-MOCK_ADMIN_USER=admin MOCK_ADMIN_PASSWORD=admin123 \
+MOCK_ADMIN_USER=admin MOCK_ADMIN_PASSWORD='change-me' \
 MOCK_USER_USER=user1 MOCK_USER_PASSWORD=user1pass \
 MOCK_SKIP_PASSWORD_CHANGE=true \
 ./start.sh
@@ -858,13 +887,33 @@ MOCK_SKIP_PASSWORD_CHANGE=true \
 
 - 未登录访问 `/api/projects` → 401；
 - 匿名访问 `/swagger-ui/index.html` 被拒，H2 控制台不可用；
-- 错误密码 → 401，正确登录 → 200，会话 `/api/auth/me` 可用；
+- 错误密码 → 401，正确登录 → 200，会话 `/api/auth/me` 可用且 `mode=authenticated`；
 - 第二账号无法读取/修改他人项目的规则、统计（403/404）；
 - `createdBy` / `updatedBy` 记录真实操作人（项目、规则）；
 - Agent Token：无/错误 → 401；轮换后旧 Token 401、新 Token 200；吊销后 401；重新启用后 200；轮换会刷新 `updatedAt`；
 - 临时实例（8082 + 0.0.0.0 + `mock.require-token=true`）验证 `/mock` 无 Token 401、正确 Token 200、错误 Token 401，测完立即停止；
 - 非法 Origin 的 CORS 预检被拒，`http://localhost:5173` 被允许；
 - 后端只监听 `127.0.0.1`，不监听 `*`。
+
+### 11.2.1 本机免登录与认证门禁验收
+
+```bash
+cd /path/to/mock-platform
+./scripts/verify-local-noauth.sh
+```
+
+脚本使用 8095-8098 独立端口和临时 H2，不触碰 8081。覆盖：
+
+- 免登录：`/api/auth/me` 返回 `mode=local` / `username=local` / `displayName=本机用户`；不登录即可访问 `/api/projects`；
+- 身份语义：新建项目/规则的 `owner`、`createdBy`、`updatedBy` 均为 `local`；关闭认证后启动种子数据也是 `local`；
+- 免登录模式没有跨项目授权边界：任意项目及其 Token 均可读取；
+- 反代绕过：伪造 `Host: evil.example` 或携带 `X-Forwarded-For` → 403 `LOCAL_MODE_EXTERNAL_ACCESS_BLOCKED`；`localhost` / `127.0.0.1` / `[::1]` Host 正常；
+- CSRF：跨站 `Origin` 的 POST → 403 `CSRF_ORIGIN_REJECTED`，loopback Origin 正常；
+- Token 脱敏/显式获取在免登录模式不放松；`/api/auth/login` 与改密接口返回 400 `AUTH_DISABLED`；
+- 非 loopback 绑定且无账号 → 启动明确失败；`MOCK_AUTH_ENABLED=true` 且无密码 → 临时口令 + 强制改密；配置密码 → 必须登录且不强制改密；
+- 本机身份是请求级的无状态身份：`/api/**` 与 `/mock/**` 响应不会附带 `JSESSIONID`，Mock 响应的多值 `Set-Cookie` 不会被额外 Cookie 污染。
+
+`verify-all.sh`、`verify-environments.sh`、`verify-http-completeness.sh`、`verify-observability.sh` 会读取 `/api/auth/me` 自动选择身份，两种模式均可直接运行；`verify-security.sh` 与 `verify-import-export.sh` 依赖多用户边界，只适用于认证实例。
 
 ### 11.3 日志与排障验收
 
@@ -963,7 +1012,7 @@ cd frontend && npm run build
 BASE_URL=http://127.0.0.1:8084 ./scripts/verify-import-export.sh
 ```
 
-脚本要求在隔离实例运行（`MOCK_SKIP_PASSWORD_CHANGE=true`，并设置 `MOCK_USER_USER=user1 MOCK_USER_PASSWORD=user1pass` 以验证管理员限制），覆盖 96 项检查：
+脚本要求在隔离的**认证模式**实例运行（`MOCK_ADMIN_PASSWORD` + `MOCK_SKIP_PASSWORD_CHANGE=true`，并设置 `MOCK_USER_USER=user1 MOCK_USER_PASSWORD=user1pass` 以验证管理员限制）。本机免登录模式缺少第二用户与权限边界，脚本会直接退出并提示。覆盖 96 项检查：
 
 - 导出仅包含 `schemaVersion` / `exportedAt` / `platformVersion` 以及项目、环境、HTTP/方法规则、MQ Topic 与回复规则；不含 Agent/Mock Token、owner/审计字段、缓存值、MQ 消息与日志；规则通过环境 code 引用；
 - 仅有管理员可导出与导入，普通用户全部 403；
@@ -1003,7 +1052,9 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 ### 11.11 已知限制（MVP 范围）
 
 - 账号持久化在 H2 的 `app_users` 表，首次启动按环境变量创建，之后不会被环境变量覆盖；改密通过 UI 或 `/api/auth/change-password`。多用户需显式设置 `MOCK_USER_USER` / `MOCK_USER_PASSWORD`，暂不支持任意多账号与用户管理。
-- 审计字段 `createdBy` / `updatedBy` 为只读展示，不支持编辑；历史数据统一回填 `admin`。
+- 审计字段 `createdBy` / `updatedBy` 为只读展示，不支持编辑；本机免登录模式记录 `local`，认证模式记录真实用户，启动回填按当前模式使用 `local` 或管理员账号。
+- **本机免登录模式没有跨用户 / 跨项目授权边界**：任何能访问该端口的人都能读写全部项目；仅适合本机单用户。多人或对外访问必须先配置账号并开启认证。
+- 免登录模式的 Host / `X-Forwarded-For` 拦截用于阻止常见反代绕过，但无法覆盖所有代理改写方式；需要对外访问时仍应直接启用认证，而不是依赖该拦截。
 - Agent Token 轮换/吊销只影响 `/api/agent/**`；吊销期间 Agent 无法拉取规则或上报命中，恢复需启用或轮换。
 - `/mock/**` 的 mockToken 仅在非 loopback 或显式开启时生效；反向代理/容器场景请确认实际 `server.address` 与 `mock.require-token` 配置。
 - 会话保存在单实例内存，重启后需重新登录；多实例部署需引入共享会话或改为 Token 鉴权。
