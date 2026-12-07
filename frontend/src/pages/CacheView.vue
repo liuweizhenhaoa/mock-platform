@@ -68,7 +68,12 @@ async function removeKey(key) {
 }
 
 async function flushAll() {
-  await ElMessageBox.confirm('确定清空当前项目的全部缓存吗？', '清空缓存', { type: 'warning' })
+  const name = project.value ? `${project.value.name} (${project.value.code})` : '当前项目'
+  await ElMessageBox.confirm(
+    `将清空项目「${name}」的全部缓存，当前列表共 ${entries.value.length} 个 Key；此操作不可恢复。`,
+    '清空缓存',
+    { type: 'warning', confirmButtonText: '清空全部缓存', cancelButtonText: '取消' }
+  )
   const { data } = await flushCache(store.currentId)
   await loadEntries()
   ElMessage.success(`已清空 ${data.deleted} 个 Key`)
@@ -82,7 +87,13 @@ function formatTime(value) {
 <template>
   <div class="page">
     <div class="page-head">
-      <h2 class="page-title">缓存 Mock <small>模拟 Redis key/value 与 TTL</small></h2>
+      <h2 class="page-title">
+        缓存 Mock
+        <small v-if="project">
+          {{ project.name }} ({{ project.code }}) · 项目级 · 模拟 Redis key/value 与 TTL
+        </small>
+        <small v-else>模拟 Redis key/value 与 TTL</small>
+      </h2>
       <div class="toolbar">
         <el-button @click="loadEntries">刷新</el-button>
         <el-button type="danger" plain :disabled="!project" @click="flushAll">清空缓存</el-button>

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import {
@@ -12,12 +13,15 @@ import { listAgents, listEnvironments } from '../api/projects'
 import { agentCommand } from '../utils/endpoint'
 
 const store = useProjectStore()
+const route = useRoute()
 const rules = ref([])
 const agents = ref([])
 const environments = ref([])
 const loading = ref(false)
 const dialogVisible = ref(false)
 const editingId = ref(null)
+const searchKeyword = ref('')
+const selectedRules = ref([])
 let liveTimer = null
 
 const form = reactive({
@@ -42,12 +46,22 @@ const agentExample = computed(() =>
 // The top switcher is the single environment scope: the list always follows it.
 const filteredRules = computed(() => {
   const environmentId = store.currentEnvironmentId
-  return environmentId
-    ? rules.value.filter((rule) => rule.environmentId === environmentId)
-    : rules.value
+  const keyword = searchKeyword.value.trim().toLowerCase()
+  return rules.value.filter((rule) => {
+    if (environmentId && rule.environmentId !== environmentId) return false
+    if (!keyword) return true
+    return `${rule.className || ''} ${rule.methodName || ''} ${rule.argMatchValue || ''}`
+      .toLowerCase()
+      .includes(keyword)
+  })
 })
-const onlineAgents = computed(() => agents.value.filter((agent) => agent.online))
-const hasAgents = computed(() => agents.value.length > 0)
+// Agent applicability is per environment, not per project. A project may have an agent for
+// prod while staging has none; staging rules must say "未接入", never "待验证" forever.
+const environmentAgents = computed(() =>
+  agents.value.filter((agent) => !store.currentEnvironmentCode || agent.environment === store.currentEnvironmentCode)
+)
+const onlineAgents = computed(() => environmentAgents.value.filter((agent) => agent.online))
+const hasAgents = computed(() => environmentAgents.value.length > 0)
 const editingRule = computed(() => rules.value.find((rule) => rule.id === editingId.value) || null)
 const editingValidation = computed(() =>
   editingRule.value ? validationDescriptor(editingRule.value) : null
@@ -129,18 +143,18 @@ function validationDescriptor(rule) {
   }
   if (!hasAgents.value) {
     return {
-      label: '未接入，无法校验',
+      label: '未接入 Agent',
       type: 'info',
       code: 'NO_AGENT',
-      detail: '尚未收到该项目 Agent 的心跳；保存只做格式校验，不显示为已加载。'
+      detail: '当前环境没有 Agent 心跳，规则不会被标记为待验证；启动对应环境的 javaagent 后自动校验。'
     }
   }
   if (!onlineAgents.value.length) {
     return {
-      label: '离线，无法校验',
+      label: 'Agent 离线',
       type: 'info',
       code: 'AGENT_OFFLINE',
-      detail: 'Agent 心跳超时，当前不是实时校验结果；不会显示为通过。'
+      detail: '当前环境的 Agent 心跳超时，规则保留上次结果；可在 Agent 页重新校验。'
     }
   }
   if (rule.validationStatus === 'VALID') {
@@ -191,12 +205,34 @@ watch(
     const envResponse = await listEnvironments(id)
     environments.value = envResponse.data || []
     await Promise.all([loadRules(), loadAgents()])
+    openDeepLink()
     if (store.currentId === id) {
       liveTimer = setInterval(() => refreshLive(id), 5000)
     }
   },
   { immediate: true }
 )
+
+watch(
+  () => store.currentEnvironmentId,
+  async () => {
+    if (!store.currentId) return
+    await Promise.all([loadRules(), loadAgents()])
+    openDeepLink()
+  }
+)
+
+watch(
+  () => route.query.editRuleId,
+  () => openDeepLink()
+)
+
+function openDeepLink() {
+  const id = Number(route.query.editRuleId)
+  if (!id) return
+  const rule = rules.value.find((item) => item.id === id)
+  if (rule) openEdit(rule)
+}
 
 async function loadAgents() {
   if (!store.currentId) return
@@ -347,17 +383,91 @@ async function remove(rule) {
   await Promise.all([loadRules(), loadAgents()])
   ElMessage.success('已删除')
 }
+
+async function toggleEnabled(rule) {
+  if (isDraft(rule)) {
+    rule.enabled = false
+    ElMessage.warning('未确认草稿不能直接启用，请打开“确认/编辑”填写返回值')
+    return
+  }
+  if (rule.annotationState === 'ORPHANED' && rule.enabled) {
+    rule.enabled = false
+    ElMessage.warning('注解已从代码移除，孤立规则不能启用')
+    return
+  }
+  const next = rule.enabled
+  try {
+    await updateMethodRule(rule.id, payloadFromRule(rule, {
+      enabled: next,
+      confirmAnnotation: Boolean(isAnnotation(rule) && rule.annotationConfirmed)
+    }))
+    ElMessage.success(next ? '规则已启用' : '规则已停用')
+    await loadRules()
+  } catch (error) {
+    rule.enabled = !next
+    ElMessage.error(error.response?.data?.message || '切换启用状态失败')
+  }
+}
+
+function onSelectionChange(rows) {
+  selectedRules.value = rows
+}
+
+async function batchSetEnabled(enabled) {
+  if (!selectedRules.value.length) return
+  await ElMessageBox.confirm(
+    `确定${enabled ? '启用' : '停用'}选中的 ${selectedRules.value.length} 条规则吗？未确认草稿会被跳过。`,
+    '批量操作',
+    { type: 'warning' }
+  )
+  let skipped = 0
+  for (const rule of selectedRules.value) {
+    if (isDraft(rule) || rule.annotationState === 'ORPHANED') {
+      skipped += 1
+      continue
+    }
+    if (rule.enabled === enabled) continue
+    try {
+      await updateMethodRule(rule.id, payloadFromRule(rule, {
+        enabled,
+        confirmAnnotation: Boolean(isAnnotation(rule) && rule.annotationConfirmed)
+      }))
+    } catch (error) {
+      skipped += 1
+    }
+  }
+  await Promise.all([loadRules(), loadAgents()])
+  ElMessage.success(skipped ? `批量操作完成，跳过 ${skipped} 条不可操作规则` : '批量操作完成')
+}
+
+async function batchDelete() {
+  if (!selectedRules.value.length) return
+  await ElMessageBox.confirm(
+    `确定删除选中的 ${selectedRules.value.length} 条方法规则吗？删除后需 Agent 重新扫描注解才能恢复。`,
+    '批量删除',
+    { type: 'warning' }
+  )
+  for (const rule of selectedRules.value) {
+    await deleteMethodRule(rule.id)
+  }
+  await Promise.all([loadRules(), loadAgents()])
+  ElMessage.success('已批量删除')
+}
 </script>
 
 <template>
   <div class="page">
     <div class="page-head">
-      <h2 class="page-title">方法 Mock <small>Java Agent 按类名 + 方法名 + 参数匹配</small></h2>
+      <h2 class="page-title">
+        方法 Mock
+        <small v-if="project">
+          {{ project.name }} ({{ project.code }})
+          <template v-if="currentEnvironment">/ {{ currentEnvironment.name }} ({{ currentEnvironment.code }})</template>
+          · Java Agent 按类名 + 方法名 + 参数匹配
+        </small>
+      </h2>
       <div class="toolbar">
-        <el-tag v-if="currentEnvironment" type="info">
-          列表环境：{{ currentEnvironment.name }} ({{ currentEnvironment.code }})
-        </el-tag>
-        <span v-else class="muted">未选择环境</span>
+        <el-input v-model="searchKeyword" placeholder="搜索类 / 方法 / 匹配值" clearable style="width: 210px" />
         <el-button @click="Promise.all([loadRules(), loadAgents()])">刷新</el-button>
         <el-button type="primary" :disabled="!project" @click="openCreate">新建规则</el-button>
       </div>
@@ -392,7 +502,16 @@ async function remove(rule) {
       style="margin-bottom: 16px"
     />
 
-    <el-table v-if="project" :data="filteredRules" v-loading="loading" border>
+    <div v-if="project" class="batch-bar">
+      <span class="muted">已选 {{ selectedRules.length }} 条</span>
+      <el-button size="small" :disabled="!selectedRules.length" @click="batchSetEnabled(true)">批量启用</el-button>
+      <el-button size="small" :disabled="!selectedRules.length" @click="batchSetEnabled(false)">批量停用</el-button>
+      <el-button size="small" type="danger" plain :disabled="!selectedRules.length" @click="batchDelete">批量删除</el-button>
+      <span class="muted">未确认草稿与孤立规则不会被批量启用。</span>
+    </div>
+
+    <el-table v-if="project" :data="filteredRules" v-loading="loading" border @selection-change="onSelectionChange">
+      <el-table-column type="selection" width="44" fixed="left" />
       <el-table-column label="规则 ID" width="90" fixed="left">
         <template #default="{ row }"><span class="mono">#{{ row.id }}</span></template>
       </el-table-column>
@@ -446,7 +565,12 @@ async function remove(rule) {
       <el-table-column prop="priority" label="优先级" width="80" />
       <el-table-column label="启用" width="80">
         <template #default="{ row }">
-          <el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '是' : '否' }}</el-tag>
+          <el-switch
+            v-model="row.enabled"
+            size="small"
+            :disabled="isDraft(row) || row.annotationState === 'ORPHANED'"
+            @change="toggleEnabled(row)"
+          />
         </template>
       </el-table-column>
       <el-table-column label="操作" width="250" fixed="right">
@@ -460,8 +584,13 @@ async function remove(rule) {
       </el-table-column>
     </el-table>
 
-    <el-dialog v-model="dialogVisible" :title="editingId ? '编辑方法规则' : '新建方法规则'" width="680px"
-               top="5vh" class="rule-dialog">
+    <el-dialog
+      v-model="dialogVisible"
+      :title="`${editingId ? '编辑' : '新建'}方法规则 · ${project?.name || ''} / ${currentEnvironment?.name || ''} (${currentEnvironment?.code || '-'})`"
+      width="760px"
+      top="5vh"
+      class="rule-dialog"
+    >
       <el-alert
         v-if="editingValidation"
         :type="editingValidation.type"
@@ -578,6 +707,14 @@ async function remove(rule) {
 </template>
 
 <style scoped>
+.batch-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
 :global(.rule-dialog .el-dialog__body) {
   max-height: calc(85vh - 140px);
   overflow-y: auto;

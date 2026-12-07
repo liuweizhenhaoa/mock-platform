@@ -381,14 +381,35 @@ const importProjectRow = computed(() =>
 )
 
 async function removeProject(project) {
-  await ElMessageBox.confirm(
-    `确定删除项目 ${project.name} (${project.code}) 吗？其规则、消息、缓存和日志会一并删除。`,
+  let impact = null
+  try {
+    const { data } = await getStats(project.id)
+    impact = data
+  } catch (error) {
+    impact = null
+  }
+  const counts = impact
+    ? `HTTP 规则 ${impact.httpRules} 条 · 方法规则 ${impact.methodRules} 条 · 消息 Topic ${impact.mqTopics} 个 · 缓存 Key ${impact.cacheEntries} 个 · 调用日志 ${impact.logs} 条`
+    : '影响范围统计暂不可用'
+  const { value } = await ElMessageBox.prompt(
+    `将永久删除项目「${project.name} (${project.code})」，并级联删除：\n${counts}\n\n此操作不可恢复。请输入项目编码 ${project.code} 确认。`,
     '删除项目',
-    { type: 'warning' }
-  )
+    {
+      type: 'warning',
+      confirmButtonText: '永久删除',
+      cancelButtonText: '取消',
+      inputPlaceholder: project.code,
+      inputValidator: (input) => input === project.code || `请输入完整项目编码 ${project.code}`
+    }
+  ).catch(() => ({ value: null }))
+  if (value !== project.code) return
+  const deletingCurrent = store.currentId === project.id
   await deleteProject(project.id)
   await store.loadProjects()
-  ElMessage.success('已删除')
+  if (deletingCurrent && !store.currentId) {
+    router.push('/')
+  }
+  ElMessage.success('已删除项目')
 }
 
 async function openEnvironments(project) {
@@ -952,6 +973,12 @@ async function handleTokenCommand(command, project) {
           :closable="false"
           title="仅支持 schemaVersion 1 的 JSON，最大 20MB；只导入项目/环境/规则/Topic 配置，不含 Token、缓存、消息与日志。"
         />
+        <el-alert
+          type="warning"
+          :closable="false"
+          style="margin-top: 10px"
+          title="导入只会新增或覆盖文件里出现的配置，绝不会删除项目里不在文件中的规则或 Topic；不存在双向同步。"
+        />
         <div style="margin-top: 14px">
           <input
             ref="importInput"
@@ -1013,6 +1040,7 @@ async function handleTokenCommand(command, project) {
           </el-radio-group>
           <div class="muted" style="margin-top: 6px">
             合并按「环境 code + 规则 name + method/path」匹配；同名环境按 code 合并；默认环境只保留一个，冲突时保留现有默认并在结果中注明。
+            合并只新增/覆盖文件内配置，不会删除项目中文件外的规则；如需清理请手动删除。
           </div>
         </div>
         <div v-else class="muted" style="margin-top: 12px">将新建项目 {{ importPreview.projectCode }}，并重新生成 Agent Token。</div>
