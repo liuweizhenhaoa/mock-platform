@@ -1,0 +1,212 @@
+package com.example.mockplatform.service;
+
+import com.example.mockplatform.dto.AgentAnnotation;
+import com.example.mockplatform.dto.AgentAnnotationReport;
+import com.example.mockplatform.dto.HttpRuleRequest;
+import com.example.mockplatform.dto.MethodRuleRequest;
+import com.example.mockplatform.dto.ProjectRequest;
+import com.example.mockplatform.entity.ActivityEvent;
+import com.example.mockplatform.entity.HttpMockRule;
+import com.example.mockplatform.entity.MethodMockRule;
+import com.example.mockplatform.entity.Project;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.domain.Page;
+import org.springframework.test.web.servlet.MockMvc;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * Minimal P0-9 regression coverage: HTTP matching/priority, expiry filtering, emergency
+ * stop/restore membership and recycle-bin restore semantics.
+ */
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:h2:mem:mocktest;DB_CLOSE_DELAY=-1",
+        "spring.jpa.hibernate.ddl-auto=create-drop",
+        "mock.auth.enabled=false"
+})
+@AutoConfigureMockMvc
+class CollaborationRegressionTest {
+
+    @Autowired
+    private ProjectService projectService;
+    @Autowired
+    private HttpRuleService httpRuleService;
+    @Autowired
+    private MethodRuleService methodRuleService;
+    @Autowired
+    private AnnotationRuleService annotationRuleService;
+    @Autowired
+    private CollaborationService collaborationService;
+    @Autowired
+    private RuleRecycleService recycleService;
+    @Autowired
+    private ActivityService activityService;
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Test
+    void pathMatchingSupportsWildcardsAndTrailingSlash() {
+        assertThat(HttpMockService.pathMatches("/users/7", "/users/7")).isTrue();
+        assertThat(HttpMockService.pathMatches("/users/{id}", "/users/7")).isTrue();
+        assertThat(HttpMockService.pathMatches("/users/{id}/", "/users/7")).isTrue();
+        assertThat(HttpMockService.pathMatches("/users/*", "/users/7")).isTrue();
+        assertThat(HttpMockService.pathMatches("/files/**", "/files/a/b/c")).isTrue();
+        assertThat(HttpMockService.pathMatches("/files/**", "/files")).isTrue();
+        assertThat(HttpMockService.pathMatches("/users/*", "/users/7/orders")).isFalse();
+        assertThat(HttpMockService.pathMatches("/users/7", "/users/8")).isFalse();
+    }
+
+    @Test
+    void higherPriorityRuleWinsForTheSamePath() throws Exception {
+        Project project = project("PRIO");
+        httpRuleService.create(project.getId(), httpRequest("low", "/prio/1", 0,
+                "{\"winner\":\"low\"}", null));
+        httpRuleService.create(project.getId(), httpRequest("high", "/prio/1", 10,
+                "{\"winner\":\"high\"}", null));
+
+        mockMvc.perform(get("/mock/" + project.getCode() + "/prio/1").header("Host", "127.0.0.1"))
+                .andExpect(status().isOk())
+                .andExpect(content().string("{\"winner\":\"high\"}"));
+    }
+
+    @Test
+    void expiredRulesStopMatchingAndLeaveTheActivePanel() throws Exception {
+        Project project = project("EXPIRE");
+        httpRuleService.create(project.getId(), httpRequest("live", "/live", 0,
+                "{\"ok\":true}", null));
+        httpRuleService.create(project.getId(), httpRequest("gone", "/gone", 0,
+                "{\"ok\":false}", Instant.now().minusSeconds(60)));
+
+        mockMvc.perform(get("/mock/" + project.getCode() + "/live").header("Host", "127.0.0.1"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/mock/" + project.getCode() + "/gone").header("Host", "127.0.0.1"))
+                .andExpect(status().isNotFound());
+
+        Map<String, Object> active = collaborationService.activeRules(project.getId(), null);
+        assertThat(active.get("activeCount")).isEqualTo(1);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rules = (List<Map<String, Object>>) active.get("rules");
+        assertThat(rules).hasSize(1);
+        assertThat(rules.get(0).get("name")).isEqualTo("live");
+    }
+
+    @Test
+    void emergencyRestoreOnlyReenablesTheStoppedBatch() {
+        Project project = project("STOP");
+        HttpMockRule a = httpRuleService.create(project.getId(), httpRequest("A", "/a", 0,
+                "{}", null));
+        HttpMockRule b = httpRuleService.create(project.getId(), httpRequest("B", "/b", 0,
+                "{}", null));
+        HttpMockRule preDisabled = httpRuleService.create(project.getId(), httpRequest("D", "/d", 0,
+                "{}", null));
+        httpRuleService.setState(preDisabled.getId(), false, null, "manual disable");
+
+        Map<String, Object> stop = collaborationService.emergencyStop(project.getId(), null);
+        assertThat(stop.get("totalDisabled")).isEqualTo(2);
+
+        HttpMockRule postStop = httpRuleService.create(project.getId(), httpRequest("F", "/f", 0,
+                "{}", null));
+
+        Map<String, Object> restore = collaborationService.emergencyRestore(project.getId(), null);
+        assertThat(restore.get("totalRestored")).isEqualTo(2);
+        assertThat(restore.get("skipped")).isEqualTo(0);
+
+        Map<Long, Boolean> state = httpRuleService.list(project.getId(), null).stream()
+                .collect(java.util.stream.Collectors.toMap(HttpMockRule::getId, HttpMockRule::isEnabled));
+        assertThat(state.get(a.getId())).isTrue();
+        assertThat(state.get(b.getId())).isTrue();
+        assertThat(state.get(preDisabled.getId())).isFalse();
+        assertThat(state.get(postStop.getId())).isTrue();
+
+        Map<String, Object> second = collaborationService.emergencyRestore(project.getId(), null);
+        assertThat(second.get("totalRestored")).isEqualTo(0);
+        assertThat(activityEvents(project.getId(), ActivityService.ACTION_EMERGENCY_RESTORED))
+                .hasSize(1);
+    }
+
+    @Test
+    void recycleRestoreRecordsRestoredAndKeepsAnnotationProvenance() {
+        Project project = project("RECYCLE");
+        HttpMockRule original = httpRuleService.create(project.getId(), httpRequest("restore me",
+                "/recycle", 0, "{}", null));
+        Long itemId = httpRuleService.delete(original.getId());
+        Map<String, Object> restored = recycleService.restore(project.getId(), itemId);
+        Long restoredId = (Long) restored.get("restoredRuleId");
+        assertThat(restoredId).isNotEqualTo(original.getId());
+        assertThat(restored.get("restoredAsDisabled")).isEqualTo(false);
+        assertThat(httpRuleService.list(project.getId(), null))
+                .filteredOn(rule -> rule.getId().equals(restoredId))
+                .singleElement()
+                .matches(HttpMockRule::isEnabled);
+
+        List<ActivityEvent> restoredEvents = activityEvents(project.getId(), ActivityService.ACTION_RESTORED);
+        assertThat(restoredEvents).anyMatch(event -> restoredId.equals(event.getResourceId()));
+        assertThat(activityEvents(project.getId(), ActivityService.ACTION_CREATED))
+                .noneMatch(event -> restoredId.equals(event.getResourceId()));
+
+        MethodMockRule draft = reportAnnotation(project);
+        Long methodItemId = methodRuleService.delete(draft.getId());
+        Map<String, Object> methodRestored = recycleService.restore(project.getId(), methodItemId);
+        Long methodRestoredId = (Long) methodRestored.get("restoredRuleId");
+        MethodMockRule after = methodRuleService.list(project.getId(), "default").stream()
+                .filter(rule -> rule.getId().equals(methodRestoredId))
+                .findFirst().orElseThrow();
+        assertThat(after.getSource()).isEqualTo("ANNOTATION");
+        assertThat(after.getAnnotationKey()).isEqualTo(draft.getAnnotationKey());
+        assertThat(after.getAgentId()).isEqualTo("test-agent");
+    }
+
+    @Test
+    void expiredRecycleSnapshotRestoresAsDisabled() {
+        Project project = project("RECYCLEEXP");
+        HttpMockRule expired = httpRuleService.create(project.getId(), httpRequest("expired",
+                "/expired-recycle", 0, "{}", Instant.now().minusSeconds(60)));
+        Long itemId = httpRuleService.delete(expired.getId());
+        Map<String, Object> restored = recycleService.restore(project.getId(), itemId);
+        Long restoredId = (Long) restored.get("restoredRuleId");
+        assertThat(restored.get("restoredAsDisabled")).isEqualTo(true);
+        assertThat(restored.get("message")).asString().contains("已过期");
+        assertThat(httpRuleService.list(project.getId(), null))
+                .filteredOn(rule -> rule.getId().equals(restoredId))
+                .singleElement()
+                .matches(rule -> !rule.isEnabled());
+    }
+
+    private Project project(String codePrefix) {
+        String code = codePrefix + System.nanoTime();
+        return projectService.create(new ProjectRequest(code, codePrefix + " test", null));
+    }
+
+    private HttpRuleRequest httpRequest(String name, String path, int priority,
+                                        String responseBody, Instant expiresAt) {
+        return new HttpRuleRequest(name, path, "GET", null, null, "NONE", null, 200,
+                "application/json", responseBody, null, 0, priority, true, null,
+                expiresAt, expiresAt == null);
+    }
+
+    private MethodMockRule reportAnnotation(Project project) {
+        annotationRuleService.report(project, new AgentAnnotationReport(project.getCode(),
+                "test-agent", "default", List.of(new AgentAnnotation(
+                "com.example.RegressionProbe", "annotated",
+                "com.example.RegressionProbe#annotated()", List.of(),
+                "java.lang.String", "\"probe\""))));
+        return methodRuleService.list(project.getId(), "default").stream()
+                .filter(rule -> "ANNOTATION".equals(rule.getSource()))
+                .findFirst().orElseThrow();
+    }
+
+    private List<ActivityEvent> activityEvents(Long projectId, String action) {
+        Page<ActivityEvent> page = activityService.list(projectId, null, null, action, null, 0, 50);
+        return page.getContent();
+    }
+}
