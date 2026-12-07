@@ -60,13 +60,40 @@ export const useProjectStore = defineStore('project', {
       this.currentEnvironmentId = chosen ? chosen.id : null
       return this.environments
     },
-    selectProject(id) {
-      if (this.currentId === id) return
+    async selectProject(id) {
+      if (this.currentId === id && this.environments.length) {
+        return this.environments
+      }
       this.currentId = id
       this.environments = []
       this.currentEnvironmentId = null
       this.persist()
-      this.loadEnvironments(id)
+      return this.loadEnvironments(id)
+    },
+    /**
+     * Resolves a shareable URL scope (/p/:projectCode/e/:envCode) into store state.
+     * Returns null when the link points at a project/environment that no longer exists,
+     * so the router can fall back instead of silently showing another scope's data.
+     */
+    async applyRoute(projectCode, environmentCode) {
+      if (!this.projects.length) {
+        await this.loadProjects()
+      }
+      const project = this.projects.find((item) => item.code === projectCode)
+      if (!project) return null
+      if (this.currentId !== project.id || !this.environments.length) {
+        this.currentId = project.id
+        this.environments = []
+        this.currentEnvironmentId = null
+        this.persist()
+        await this.loadEnvironments(project.id)
+      }
+      const environment = environmentCode
+        ? this.environments.find((item) => item.code === environmentCode)
+        : this.environments.find((item) => item.isDefault) || this.environments[0]
+      if (!environment) return null
+      this.selectEnvironment(environment.id)
+      return { project, environment }
     },
     selectEnvironment(id) {
       this.currentEnvironmentId = id

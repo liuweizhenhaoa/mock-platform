@@ -7,6 +7,9 @@ export const deleteProject = (id) => api.delete(`/projects/${id}`)
 export const getStats = (id, params) => api.get(`/projects/${id}/stats`, { params })
 export const getProjectTokens = (id) => api.get(`/projects/${id}/tokens`)
 export const listAgents = (id) => api.get(`/projects/${id}/agents`)
+export const revalidateAgents = (id, environment) =>
+  api.post(`/projects/${id}/agents/revalidate`, null, { params: { environment } })
+export const agentJarUrl = (id) => `/api/projects/${id}/agent/download`
 
 export const rotateAgentToken = (id) => api.post(`/projects/${id}/agent-token/rotate`)
 export const disableAgentToken = (id) => api.post(`/projects/${id}/agent-token/disable`)

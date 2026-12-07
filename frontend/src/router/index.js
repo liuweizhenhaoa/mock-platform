@@ -8,7 +8,10 @@ import LogsView from '../pages/LogsView.vue'
 import DebugView from '../pages/DebugView.vue'
 import LoginView from '../pages/LoginView.vue'
 import ChangePasswordView from '../pages/ChangePasswordView.vue'
+import OverviewView from '../pages/OverviewView.vue'
+import AgentView from '../pages/AgentView.vue'
 import { useAuthStore } from '../store/auth'
+import { useProjectStore } from '../store/project'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -21,7 +24,19 @@ const router = createRouter({
     { path: '/mq', name: 'mq', component: MqView },
     { path: '/cache', name: 'cache', component: CacheView },
     { path: '/logs', name: 'logs', component: LogsView },
-    { path: '/debug', name: 'debug', component: DebugView }
+    { path: '/debug', name: 'debug', component: DebugView },
+    { path: '/agent', name: 'agent-legacy', component: AgentView },
+    // Shareable scoped URLs: /p/PAY/e/prod/http-rules. Legacy flat routes above stay
+    // available for old bookmarks and existing automation.
+    { path: '/p/:projectCode/e/:envCode/overview', name: 'overview', component: OverviewView, meta: { scoped: true, section: 'overview' } },
+    { path: '/p/:projectCode/e/:envCode/http-rules', name: 'scoped-http-rules', component: HttpRulesView, meta: { scoped: true, section: 'http-rules' } },
+    { path: '/p/:projectCode/e/:envCode/method-rules', name: 'scoped-method-rules', component: MethodRulesView, meta: { scoped: true, section: 'method-rules' } },
+    { path: '/p/:projectCode/e/:envCode/mq', name: 'scoped-mq', component: MqView, meta: { scoped: true, section: 'mq' } },
+    { path: '/p/:projectCode/e/:envCode/cache', name: 'scoped-cache', component: CacheView, meta: { scoped: true, section: 'cache' } },
+    { path: '/p/:projectCode/e/:envCode/logs', name: 'scoped-logs', component: LogsView, meta: { scoped: true, section: 'logs' } },
+    { path: '/p/:projectCode/e/:envCode/debug', name: 'scoped-debug', component: DebugView, meta: { scoped: true, section: 'debug' } },
+    { path: '/p/:projectCode/e/:envCode/agent', name: 'scoped-agent', component: AgentView, meta: { scoped: true, section: 'agent' } },
+    { path: '/p/:projectCode/e/:envCode/settings', name: 'scoped-settings', component: ProjectsView, meta: { scoped: true, section: 'settings' } }
   ]
 })
 
@@ -51,6 +66,14 @@ router.beforeEach(async (to) => {
   }
   if (!auth.user.mustChangePassword && to.path === '/change-password') {
     return { path: '/' }
+  }
+
+  if (to.meta.scoped) {
+    const store = useProjectStore()
+    const scope = await store.applyRoute(to.params.projectCode, to.params.envCode)
+    if (!scope) {
+      return { path: '/', query: { scopeError: to.fullPath } }
+    }
   }
   return true
 })
