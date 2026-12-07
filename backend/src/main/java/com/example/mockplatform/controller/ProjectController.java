@@ -2,6 +2,7 @@ package com.example.mockplatform.controller;
 
 import com.example.mockplatform.dto.EnvironmentRequest;
 import com.example.mockplatform.dto.ProjectRequest;
+import com.example.mockplatform.dto.ProjectTokens;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.security.CurrentUser;
@@ -45,6 +46,18 @@ public class ProjectController {
     public Project get(@PathVariable Long id) {
         projectGuard.requireProject(id);
         return projectService.get(id);
+    }
+
+    /**
+     * Explicit reveal endpoint for full token values. Ownership is enforced by
+     * ProjectGuard; lists and every other response only contain masked values.
+     */
+    @GetMapping("/{id}/tokens")
+    public ProjectTokens tokens(@PathVariable Long id) {
+        Project project = projectGuard.requireProject(id);
+        return new ProjectTokens(project.getId(), project.getCode(),
+                project.getAgentToken(), project.getMockToken(),
+                !project.isAgentTokenDisabled());
     }
 
     @PutMapping("/{id}")

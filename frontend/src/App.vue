@@ -9,10 +9,10 @@ const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 
-const isLogin = computed(() => route.path === '/login')
+const isStandalone = computed(() => ['/login', '/change-password'].includes(route.path))
 
 function loadProjectsIfNeeded() {
-  if (auth.user) {
+  if (auth.user && !auth.user.mustChangePassword) {
     store.loadProjects()
   }
 }
@@ -31,7 +31,7 @@ async function logout() {
 </script>
 
 <template>
-  <router-view v-if="isLogin" />
+  <router-view v-if="isStandalone" />
 
   <el-container v-else class="app-shell">
     <el-header class="app-header">

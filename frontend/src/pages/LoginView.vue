@@ -18,7 +18,12 @@ async function submit() {
   }
   loading.value = true
   try {
-    await auth.login(form.username, form.password)
+    const data = await auth.login(form.username, form.password)
+    if (data.mustChangePassword) {
+      ElMessage.warning('请先修改初始密码')
+      router.replace('/change-password')
+      return
+    }
     ElMessage.success('登录成功')
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
     router.replace(redirect)

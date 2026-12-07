@@ -1,5 +1,7 @@
 package com.example.mockplatform.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -56,6 +58,44 @@ public class Project extends Auditable {
     private Instant createdAt;
 
     private Instant updatedAt;
+
+    /**
+     * Full token values are never serialized. Use GET /api/projects/{id}/tokens.
+     */
+    @JsonIgnore
+    public String getAgentToken() {
+        return agentToken;
+    }
+
+    @JsonIgnore
+    public String getMockToken() {
+        return mockToken;
+    }
+
+    @JsonProperty("agentTokenMasked")
+    public String getAgentTokenMasked() {
+        return maskToken(agentToken);
+    }
+
+    @JsonProperty("mockTokenMasked")
+    public String getMockTokenMasked() {
+        return maskToken(mockToken);
+    }
+
+    @JsonProperty("agentTokenEnabled")
+    public boolean isAgentTokenEnabled() {
+        return !agentTokenDisabled;
+    }
+
+    private static String maskToken(String token) {
+        if (token == null || token.isBlank()) {
+            return null;
+        }
+        if (token.length() <= 4) {
+            return "****";
+        }
+        return "****" + token.substring(token.length() - 4);
+    }
 
     @PrePersist
     void onCreate() {

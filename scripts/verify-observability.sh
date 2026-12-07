@@ -162,6 +162,12 @@ if [[ "$login_code" != "200" ]]; then
   echo "Login as '$ADMIN_USER' failed with HTTP $login_code: $(cat "$WORK_DIR/login.json" 2>/dev/null)"
   exit 1
 fi
+must_change="$(json_scalar "$(cat "$WORK_DIR/login.json")" '.mustChangePassword // false' 'str(d.get("mustChangePassword", False)).lower()')"
+if [[ "$must_change" == "true" ]]; then
+  echo "Account '$ADMIN_USER' must change its password first."
+  echo "Use a temporary instance with MOCK_SKIP_PASSWORD_CHANGE=true, or change the password via the UI."
+  exit 1
+fi
 echo "  logged in as $ADMIN_USER"
 
 projects="$(curl "$BASE/api/projects")"
@@ -171,8 +177,7 @@ if [[ -z "$project_id" || "$project_id" == "null" ]]; then
   echo "Project '$PROJECT_CODE' not found."
   exit 1
 fi
-agent_token="$(json_scalar "$projects" ".[] | select(.code==\"$PROJECT_CODE\") | .agentToken // empty" \
-  'next((p.get("agentToken") or "" for p in d if p.get("code") == "'"$PROJECT_CODE"'"), "")')"
+agent_token="$(json_scalar "$(curl "$BASE/api/projects/$project_id/tokens")" '.agentToken // empty' 'd.get("agentToken") or ""')"
 suffix="$RANDOM$RANDOM$RANDOM"
 echo "  project $PROJECT_CODE id=$project_id"
 

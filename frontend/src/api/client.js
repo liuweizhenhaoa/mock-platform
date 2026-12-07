@@ -27,6 +27,19 @@ api.interceptors.response.use(
       return Promise.reject(error)
     }
 
+    if (status === 403 && error.response?.data?.code === 'PASSWORD_CHANGE_REQUIRED') {
+      import('../store/auth').then(({ useAuthStore }) => {
+        const auth = useAuthStore()
+        if (auth.user) auth.user.mustChangePassword = true
+      })
+      import('../router').then(({ default: router }) => {
+        if (router.currentRoute.value.path !== '/change-password') {
+          router.push('/change-password')
+        }
+      })
+      return Promise.reject(error)
+    }
+
     const message =
       error.response?.data?.message || error.message || '请求失败'
     ElMessage.error(message)

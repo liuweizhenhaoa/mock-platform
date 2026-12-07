@@ -5,6 +5,7 @@ export const createProject = (payload) => api.post('/projects', payload)
 export const updateProject = (id, payload) => api.put(`/projects/${id}`, payload)
 export const deleteProject = (id) => api.delete(`/projects/${id}`)
 export const getStats = (id) => api.get(`/projects/${id}/stats`)
+export const getProjectTokens = (id) => api.get(`/projects/${id}/tokens`)
 
 export const rotateAgentToken = (id) => api.post(`/projects/${id}/agent-token/rotate`)
 export const disableAgentToken = (id) => api.post(`/projects/${id}/agent-token/disable`)

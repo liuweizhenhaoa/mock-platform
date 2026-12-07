@@ -65,6 +65,11 @@ if [[ "$login_code" != "200" ]]; then
   echo "Set MOCK_ADMIN_USER / MOCK_ADMIN_PASSWORD to match the backend configuration."
   exit 1
 fi
+if [[ "$(jq -r '.mustChangePassword // false' /tmp/mock-platform-login.json)" == "true" ]]; then
+  echo "Account '$ADMIN_USER' must change its password first."
+  echo "Use a temporary instance with MOCK_SKIP_PASSWORD_CHANGE=true, or change the password via the UI."
+  exit 1
+fi
 echo "  logged in as $ADMIN_USER"
 
 echo "== Health =="
@@ -78,7 +83,7 @@ if [[ -z "$project_id" || "$project_id" == "null" ]]; then
 fi
 echo "  project $PROJECT_CODE id=$project_id"
 
-agent_token="$(curl "$BASE/api/projects" | jq -r --arg code "$PROJECT_CODE" '.[] | select(.code==$code) | .agentToken // empty' | head -1)"
+agent_token="$(curl "$BASE/api/projects/$project_id/tokens" | jq -r '.agentToken // empty' | head -1)"
 if [[ -z "$agent_token" ]]; then
   echo "Project '$PROJECT_CODE' has no agent token; the method-mock demo cannot authenticate."
   exit 1

@@ -16,6 +16,13 @@ export const useAuthStore = defineStore('auth', {
       this.checked = true
       return data
     },
+    async changePassword(oldPassword, newPassword) {
+      const { data } = await authApi.changePassword(oldPassword, newPassword)
+      if (this.user) {
+        this.user.mustChangePassword = Boolean(data?.mustChangePassword)
+      }
+      return data
+    },
     async fetchMe() {
       try {
         const { data } = await authApi.me()

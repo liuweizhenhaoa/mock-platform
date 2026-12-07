@@ -31,8 +31,18 @@ if [ -z "$TOKEN" ]; then
     -d "{\"username\":\"$USER_NAME\",\"password\":\"$PASSWORD\"}" \
     "$SERVER/api/auth/login" || true)"
   if [ "$LOGIN_CODE" = "200" ]; then
-    TOKEN="$(curl -s -b "$COOKIE" "$SERVER/api/projects" \
-      | jq -r --arg code "$PROJECT" '.[] | select(.code==$code) | .agentToken // empty' | head -1)"
+    MUST_CHANGE="$(curl -s -b "$COOKIE" "$SERVER/api/auth/me" | jq -r '.mustChangePassword // false')"
+    if [ "$MUST_CHANGE" = "true" ]; then
+      echo "[demo] admin must change the initial password before the token can be fetched." >&2
+      echo "       Change it in the Web UI, or run a temporary instance with MOCK_SKIP_PASSWORD_CHANGE=true." >&2
+    else
+      PROJECT_ID="$(curl -s -b "$COOKIE" "$SERVER/api/projects" \
+        | jq -r --arg code "$PROJECT" '.[] | select(.code==$code) | .id // empty' | head -1)"
+      if [ -n "$PROJECT_ID" ]; then
+        TOKEN="$(curl -s -b "$COOKIE" "$SERVER/api/projects/$PROJECT_ID/tokens" \
+          | jq -r '.agentToken // empty')"
+      fi
+    fi
   fi
   rm -f "$COOKIE"
 fi

@@ -1,6 +1,8 @@
 package com.example.mockplatform.controller;
 
+import com.example.mockplatform.dto.ChangePasswordRequest;
 import com.example.mockplatform.dto.LoginRequest;
+import com.example.mockplatform.service.AccountService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
@@ -8,7 +10,6 @@ import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.AuthenticationManager;
-import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -33,11 +34,14 @@ public class AuthController {
 
     private final AuthenticationManager authenticationManager;
     private final SecurityContextRepository securityContextRepository;
+    private final AccountService accountService;
 
     public AuthController(AuthenticationManager authenticationManager,
-                          SecurityContextRepository securityContextRepository) {
+                          SecurityContextRepository securityContextRepository,
+                          AccountService accountService) {
         this.authenticationManager = authenticationManager;
         this.securityContextRepository = securityContextRepository;
+        this.accountService = accountService;
     }
 
     @PostMapping("/login")
@@ -85,6 +89,21 @@ public class AuthController {
         return Map.of("loggedOut", true);
     }
 
+    @PostMapping("/change-password")
+    public Map<String, Object> changePassword(@Valid @RequestBody ChangePasswordRequest request,
+                                              Authentication authentication) {
+        if (authentication == null || !authentication.isAuthenticated()
+                || authentication instanceof AnonymousAuthenticationToken) {
+            throw new IllegalStateException("Authentication required");
+        }
+        accountService.changePassword(authentication.getName(),
+                request.oldPassword(), request.newPassword());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("changed", true);
+        body.put("mustChangePassword", false);
+        return body;
+    }
+
     private Map<String, Object> userInfo(Authentication authentication) {
         List<String> roles = authentication.getAuthorities().stream()
                 .map(GrantedAuthority::getAuthority)
@@ -93,6 +112,7 @@ public class AuthController {
         body.put("username", authentication.getName());
         body.put("roles", roles);
         body.put("authenticated", true);
+        body.put("mustChangePassword", accountService.mustChangePassword(authentication.getName()));
         return body;
     }
 }

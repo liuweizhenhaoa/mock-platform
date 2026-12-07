@@ -54,8 +54,9 @@ public class HttpMockService {
         long startedAt = System.nanoTime();
         String path = extractPath(request, projectCode);
         String queryString = request.getQueryString();
+        String safeQuery = sanitizeQuery(queryString);
         String method = request.getMethod();
-        String target = method + " " + path + (queryString == null || queryString.isBlank() ? "" : "?" + queryString);
+        String target = method + " " + path + (safeQuery == null || safeQuery.isBlank() ? "" : "?" + safeQuery);
 
         // Read the body once. It is not used for rule matching, so no stream is re-opened later.
         byte[] rawBody = readBody(request);
@@ -271,10 +272,55 @@ public class HttpMockService {
     private String requestSummary(String method, String path, String queryString) {
         StringBuilder sb = new StringBuilder();
         sb.append(method).append(' ').append(path);
-        if (queryString != null && !queryString.isBlank()) {
-            sb.append('?').append(queryString);
+        String safeQuery = sanitizeQuery(queryString);
+        if (safeQuery != null && !safeQuery.isBlank()) {
+            sb.append('?').append(safeQuery);
         }
         return sb.toString();
+    }
+
+    /**
+     * Tokens may be passed as ?token=... for /mock/**. Diagnostics must never store
+     * usable credentials, so sensitive query values are replaced before logging.
+     */
+    private String sanitizeQuery(String queryString) {
+        if (queryString == null || queryString.isBlank()) {
+            return queryString;
+        }
+        StringBuilder out = new StringBuilder(queryString.length());
+        String[] pairs = queryString.split("&");
+        for (int i = 0; i < pairs.length; i++) {
+            String pair = pairs[i];
+            if (i > 0) {
+                out.append('&');
+            }
+            int eq = pair.indexOf('=');
+            String rawKey = eq < 0 ? pair : pair.substring(0, eq);
+            String key = decode(rawKey);
+            if (isSensitiveQueryKey(key)) {
+                out.append(rawKey).append("=***");
+            } else {
+                out.append(pair);
+            }
+        }
+        return out.toString();
+    }
+
+    private boolean isSensitiveQueryKey(String key) {
+        if (key == null) {
+            return false;
+        }
+        String normalized = key.toLowerCase(java.util.Locale.ROOT).replace("-", "").replace("_", "");
+        return normalized.equals("token")
+                || normalized.equals("accesstoken")
+                || normalized.equals("refreshtoken")
+                || normalized.equals("agenttoken")
+                || normalized.equals("mocktoken")
+                || normalized.equals("password")
+                || normalized.equals("passwd")
+                || normalized.equals("secret")
+                || normalized.equals("clientsecret")
+                || normalized.equals("apikey");
     }
 
     private String queryParameter(String queryString, String name) {

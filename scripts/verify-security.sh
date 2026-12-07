@@ -7,7 +7,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 BASE="${BASE_URL:-http://localhost:8081}"
-PORT="${BACKEND_PORT:-8081}"
+PORT="${BACKEND_PORT:-}"
+if [[ -z "$PORT" ]]; then
+  PORT="$(printf '%s' "$BASE" | sed -E 's#^[a-zA-Z]+://[^/:]+:([0-9]+).*#\1#')"
+  if [[ ! "$PORT" =~ ^[0-9]+$ ]]; then
+    PORT=8081
+  fi
+fi
 ADMIN_USER="${MOCK_ADMIN_USER:-admin}"
 ADMIN_PASSWORD="${MOCK_ADMIN_PASSWORD:-admin123}"
 USER2_USER="${MOCK_USER_USER:-user1}"
@@ -72,6 +78,12 @@ check_code "wrong password is rejected" "$code" 401
 
 code="$(login "$ADMIN_JAR" "$ADMIN_USER" "$ADMIN_PASSWORD")"
 check_code "admin login succeeds" "$code" 200
+if [[ "$code" == "200" && "$(jq -r '.mustChangePassword // false' /tmp/mock-sec-login.json)" == "true" ]]; then
+  echo "  [FAIL] admin must change the initial password before this suite can run."
+  echo "         Use MOCK_SKIP_PASSWORD_CHANGE=true on a temporary instance, or change the password first."
+  FAIL=$((FAIL + 1))
+  echo; echo "RESULT: PASS=$PASS FAIL=$FAIL"; exit 1
+fi
 
 code="$(command curl -sS -o /dev/null -w '%{http_code}' -b "$ADMIN_JAR" "$BASE/api/auth/me")"
 check_code "session works (/api/auth/me)" "$code" 200
@@ -144,7 +156,7 @@ else
 fi
 
 echo "== Agent token lifecycle =="
-admin_token="$(command curl -sS -b "$ADMIN_JAR" "$BASE/api/projects" | jq -r '.[0].agentToken // empty')"
+admin_token="$(command curl -sS -b "$ADMIN_JAR" "$BASE/api/projects/$admin_project/tokens" | jq -r '.agentToken // empty')"
 project_code="$(command curl -sS -b "$ADMIN_JAR" "$BASE/api/projects" | jq -r '.[0].code')"
 if [[ -z "$admin_token" ]]; then
   bad "admin project has no agent token"
@@ -157,7 +169,7 @@ else
   check_code "agent rules with correct token succeed" "$code" 200
 
   rotate_json="$(command curl -sS -b "$ADMIN_JAR" -X POST "$BASE/api/projects/$admin_project/agent-token/rotate")"
-  new_token="$(echo "$rotate_json" | jq -r '.agentToken // empty')"
+  new_token="$(command curl -sS -b "$ADMIN_JAR" "$BASE/api/projects/$admin_project/tokens" | jq -r '.agentToken // empty')"
   if [[ -n "$new_token" && "$new_token" != "$admin_token" ]]; then
     ok "rotate issues a new agent token"
   else
@@ -194,6 +206,9 @@ if [[ ! -f "$JAR" ]]; then
 elif lsof -nP -iTCP:8082 -sTCP:LISTEN >/dev/null 2>&1; then
   bad "port 8082 is already in use"
 else
+  MOCK_ADMIN_USER="$ADMIN_USER" MOCK_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
+  MOCK_USER_USER="$USER2_USER" MOCK_USER_PASSWORD="$USER2_PASSWORD" \
+  MOCK_SKIP_PASSWORD_CHANGE=true \
   java -jar "$JAR" \
     --server.port=8082 --server.address=0.0.0.0 --mock.require-token=true \
     --spring.datasource.url="jdbc:h2:file:$TEMP_DIR/mockdb" \
@@ -212,8 +227,10 @@ else
     command curl -sS -o /dev/null -c "$TEMP_COOKIE" -H 'Content-Type: application/json' \
       -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASSWORD\"}" \
       "http://127.0.0.1:8082/api/auth/login"
-    temp_mock_token="$(command curl -sS -b "$TEMP_COOKIE" "http://127.0.0.1:8082/api/projects" \
-      | jq -r '.[0].mockToken // empty')"
+    temp_project_id="$(command curl -sS -b "$TEMP_COOKIE" "http://127.0.0.1:8082/api/projects" \
+      | jq -r '.[0].id // empty')"
+    temp_mock_token="$(command curl -sS -b "$TEMP_COOKIE" "http://127.0.0.1:8082/api/projects/$temp_project_id/tokens" \
+      | jq -r '.mockToken // empty')"
     if [[ -z "$temp_mock_token" ]]; then
       bad "transient instance has no mockToken"
     else

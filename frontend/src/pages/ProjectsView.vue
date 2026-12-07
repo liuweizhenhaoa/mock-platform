@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import {
@@ -9,6 +9,7 @@ import {
   deleteProject,
   disableAgentToken,
   enableAgentToken,
+  getProjectTokens,
   getStats,
   listEnvironments,
   rotateAgentToken,
@@ -29,8 +30,59 @@ const envForm = reactive({ code: '', name: '' })
 
 const tokenDialog = ref(false)
 const tokenProject = ref(null)
+const tokenSecrets = ref(null)
+const tokenLoading = ref(false)
+const tokenRemaining = ref(0)
+let tokenTimer = null
 
 const projects = computed(() => store.projects)
+
+function clearTokenTimer() {
+  if (tokenTimer) {
+    clearInterval(tokenTimer)
+    tokenTimer = null
+  }
+}
+
+function hideTokenSecrets() {
+  clearTokenTimer()
+  tokenSecrets.value = null
+  tokenRemaining.value = 0
+}
+
+function scheduleTokenHide() {
+  clearTokenTimer()
+  tokenRemaining.value = 30
+  tokenTimer = setInterval(() => {
+    tokenRemaining.value -= 1
+    if (tokenRemaining.value <= 0) {
+      hideTokenSecrets()
+    }
+  }, 1000)
+}
+
+async function loadTokenSecrets(project) {
+  if (!project) return
+  tokenLoading.value = true
+  try {
+    const { data } = await getProjectTokens(project.id)
+    tokenSecrets.value = data
+    scheduleTokenHide()
+  } catch (error) {
+    hideTokenSecrets()
+    ElMessage.error(error.response?.data?.message || '获取 Token 失败')
+  } finally {
+    tokenLoading.value = false
+  }
+}
+
+watch(tokenDialog, (open) => {
+  if (!open) {
+    hideTokenSecrets()
+  }
+})
+
+onUnmounted(hideTokenSecrets)
 
 watch(
   () => store.currentId,
@@ -128,24 +180,30 @@ async function removeEnvironment(environment) {
 function openToken(project) {
   tokenProject.value = project
   tokenDialog.value = true
+  hideTokenSecrets()
+  loadTokenSecrets(project)
 }
 
 async function copyText(text, label) {
-  if (!text) return
+  if (!text) return false
   try {
     await navigator.clipboard.writeText(text)
     ElMessage.success(`${label}已复制`)
+    return true
   } catch (error) {
     ElMessage.warning('浏览器阻止了剪贴板，请手动选中复制')
+    return false
   }
 }
 
-function copyToken() {
-  copyText(tokenProject.value?.agentToken, 'Agent Token ')
+async function copyToken() {
+  const ok = await copyText(tokenSecrets.value?.agentToken, 'Agent Token ')
+  if (ok) scheduleTokenHide()
 }
 
-function copyMockToken() {
-  copyText(tokenProject.value?.mockToken, 'Mock Token ')
+async function copyMockToken() {
+  const ok = await copyText(tokenSecrets.value?.mockToken, 'Mock Token ')
+  if (ok) scheduleTokenHide()
 }
 
 function copyMockBaseUrl() {
@@ -154,10 +212,24 @@ function copyMockBaseUrl() {
 
 const mockBaseUrl = computed(() => {
   const code = tokenProject.value?.code
-  return code ? `http://localhost:8081/mock/${code}` : ''
+  if (!code) return ''
+  return `${window.location.origin}/mock/${code}`
 })
 
+const serverBase = computed(() => window.location.origin)
+
+async function refreshTokenProject(projectId) {
+  const row = store.projects.find((item) => item.id === projectId) || null
+  if (tokenProject.value?.id === projectId) {
+    tokenProject.value = row
+  }
+  if (tokenDialog.value && row) {
+    await loadTokenSecrets(row)
+  }
+}
+
 async function handleTokenCommand(command, project) {
+  if (!project) return
   if (command === 'view') {
     openToken(project)
     return
@@ -196,15 +268,8 @@ async function handleTokenCommand(command, project) {
     await enableAgentToken(project.id)
   }
   await store.loadProjects()
-  if (tokenProject.value?.id === project.id) {
-    tokenProject.value = store.projects.find((item) => item.id === project.id) || null
-  }
+  await refreshTokenProject(project.id)
   ElMessage.success('Token 状态已更新')
-}
-
-function formatToken(token) {
-  if (!token) return '未生成'
-  return token.length > 20 ? `${token.slice(0, 8)}...${token.slice(-8)}` : token
 }
 </script>
 
@@ -240,7 +305,8 @@ function formatToken(token) {
       <el-table-column prop="description" label="描述" min-width="220" show-overflow-tooltip />
       <el-table-column label="Agent Token" width="200">
         <template #default="{ row }">
-          <span class="mono muted">{{ formatToken(row.agentToken) }}</span>
+          <span class="mono muted">{{ row.agentTokenMasked || '未生成' }}</span>
+          <el-tag v-if="!row.agentTokenEnabled" size="small" type="danger" style="margin-left: 6px">已吊销</el-tag>
         </template>
       </el-table-column>
       <el-table-column label="创建时间" width="180">
@@ -313,21 +379,30 @@ function formatToken(token) {
       <div class="token-block">
         <div class="token-title">
           <span>Agent Token</span>
-          <el-tag v-if="tokenProject" :type="tokenProject.agentTokenDisabled ? 'danger' : 'success'" size="small">
-            {{ tokenProject.agentTokenDisabled ? '已吊销' : '有效' }}
+          <el-tag v-if="tokenProject" :type="tokenProject.agentTokenEnabled ? 'success' : 'danger'" size="small">
+            {{ tokenProject.agentTokenEnabled ? '有效' : '已吊销' }}
           </el-tag>
+          <span v-if="tokenSecrets && tokenRemaining > 0" class="muted">
+            完整 Token {{ tokenRemaining }} 秒后隐藏
+          </span>
         </div>
         <p class="muted">
           Java Agent 通过参数 <span class="mono">token=...</span> 传入，请求头 <span class="mono">X-Agent-Token</span>。
         </p>
         <div class="token-row">
-          <el-input :model-value="tokenProject?.agentToken || ''" readonly class="mono" />
-          <el-button @click="copyToken">复制</el-button>
+          <el-input
+            :model-value="tokenSecrets?.agentToken || ''"
+            :placeholder="tokenLoading ? '正在获取...' : '已隐藏，点击下方重新获取'"
+            readonly
+            class="mono"
+          />
+          <el-button :disabled="!tokenSecrets" @click="copyToken">复制</el-button>
+          <el-button :loading="tokenLoading" @click="loadTokenSecrets(tokenProject)">重新获取</el-button>
         </div>
         <div class="token-actions">
           <el-button size="small" type="warning" plain @click="handleTokenCommand('rotate', tokenProject)">轮换</el-button>
           <el-button
-            v-if="tokenProject?.agentTokenDisabled"
+            v-if="tokenProject && !tokenProject.agentTokenEnabled"
             size="small"
             type="success"
             plain
@@ -352,8 +427,13 @@ function formatToken(token) {
           请求需带 <span class="mono">X-Mock-Token</span> 或 <span class="mono">?token=</span>。
         </p>
         <div class="token-row">
-          <el-input :model-value="tokenProject?.mockToken || ''" readonly class="mono" />
-          <el-button @click="copyMockToken">复制</el-button>
+          <el-input
+            :model-value="tokenSecrets?.mockToken || ''"
+            :placeholder="tokenLoading ? '正在获取...' : '已隐藏，点击下方重新获取'"
+            readonly
+            class="mono"
+          />
+          <el-button :disabled="!tokenSecrets" @click="copyMockToken">复制</el-button>
         </div>
         <div class="token-row" style="margin-top: 8px">
           <el-input :model-value="mockBaseUrl" readonly class="mono" />
@@ -362,7 +442,7 @@ function formatToken(token) {
       </div>
 
       <div class="muted" style="margin-top: 12px">
-        Agent 示例：<span class="mono">-javaagent:mock-agent.jar=server=http://localhost:8081,projectCode={{ tokenProject?.code }},token=&lt;Agent Token&gt;</span>
+        Agent 示例：<span class="mono">-javaagent:mock-agent.jar=server={{ serverBase }},projectCode={{ tokenProject?.code }},token=&lt;Agent Token&gt;</span>
       </div>
       <template #footer>
         <el-button @click="tokenDialog = false">关闭</el-button>

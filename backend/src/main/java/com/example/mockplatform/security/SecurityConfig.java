@@ -1,5 +1,6 @@
 package com.example.mockplatform.security;
 
+import com.example.mockplatform.service.AccountService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
@@ -15,12 +16,10 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
-import org.springframework.security.core.userdetails.User;
-import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.web.cors.CorsConfiguration;
@@ -37,45 +36,16 @@ import java.util.Map;
 @EnableWebSecurity
 public class SecurityConfig {
 
-    private static final String DEFAULT_ADMIN_PASSWORD = "admin123";
-
     @Bean
     public PasswordEncoder passwordEncoder() {
         return new BCryptPasswordEncoder();
     }
 
     @Bean
-    public UserDetailsService userDetailsService(
-            PasswordEncoder passwordEncoder,
-            @Value("${MOCK_ADMIN_USER:admin}") String adminUser,
-            @Value("${MOCK_ADMIN_PASSWORD:admin123}") String adminPassword,
-            @Value("${MOCK_USER_USER:}") String userUser,
-            @Value("${MOCK_USER_PASSWORD:}") String userPassword) {
-        InMemoryUserDetailsManager manager = new InMemoryUserDetailsManager(
-                User.withUsername(adminUser)
-                        .password(passwordEncoder.encode(adminPassword))
-                        .roles("ADMIN")
-                        .build());
-        if (!userUser.isBlank() && !userPassword.isBlank()) {
-            manager.createUser(User.withUsername(userUser)
-                    .password(passwordEncoder.encode(userPassword))
-                    .roles("USER")
-                    .build());
-            log.info("Secondary local account '{}' enabled (role USER)", userUser);
-        }
-        if (DEFAULT_ADMIN_PASSWORD.equals(adminPassword)) {
-            log.warn("MOCK_ADMIN_PASSWORD is using the default value 'admin123'. "
-                    + "Set MOCK_ADMIN_PASSWORD before exposing this service.");
-        }
-        log.info("Local admin account '{}' configured (password from environment or default)", adminUser);
-        return manager;
-    }
-
-    @Bean
-    public AuthenticationManager authenticationManager(UserDetailsService userDetailsService,
+    public AuthenticationManager authenticationManager(AccountService accountService,
                                                        PasswordEncoder passwordEncoder) {
         DaoAuthenticationProvider provider = new DaoAuthenticationProvider();
-        provider.setUserDetailsService(userDetailsService);
+        provider.setUserDetailsService(accountService);
         provider.setPasswordEncoder(passwordEncoder);
         return new ProviderManager(provider);
     }
@@ -109,8 +79,11 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http,
                                                    SecurityContextRepository securityContextRepository,
+                                                   AccountService accountService,
                                                    ObjectMapper objectMapper) throws Exception {
         http
+                .addFilterBefore(new PasswordChangeRequiredFilter(accountService, objectMapper),
+                        AuthorizationFilter.class)
                 .csrf(AbstractHttpConfigurer::disable)
                 .cors(cors -> {
                 })

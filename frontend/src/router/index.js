@@ -7,12 +7,14 @@ import CacheView from '../pages/CacheView.vue'
 import LogsView from '../pages/LogsView.vue'
 import DebugView from '../pages/DebugView.vue'
 import LoginView from '../pages/LoginView.vue'
+import ChangePasswordView from '../pages/ChangePasswordView.vue'
 import { useAuthStore } from '../store/auth'
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/login', name: 'login', component: LoginView, meta: { public: true } },
+    { path: '/change-password', name: 'change-password', component: ChangePasswordView },
     { path: '/', name: 'projects', component: ProjectsView },
     { path: '/http-rules', name: 'http-rules', component: HttpRulesView },
     { path: '/method-rules', name: 'method-rules', component: MethodRulesView },
@@ -26,18 +28,29 @@ const router = createRouter({
 router.beforeEach(async (to) => {
   const auth = useAuthStore()
 
-  if (to.meta.public) {
-    if (auth.user) {
-      return to.path === '/login' ? '/' : true
-    }
-    return true
-  }
-
+  // The guard trusts /api/auth/me's `authenticated` field, not just a 200 status.
   if (!auth.checked) {
     await auth.fetchMe()
   }
+
+  if (to.meta.public) {
+    if (!auth.user) {
+      return true
+    }
+    if (auth.user.mustChangePassword) {
+      return { path: '/change-password' }
+    }
+    return to.path === '/login' ? '/' : true
+  }
+
   if (!auth.user) {
     return { path: '/login', query: { redirect: to.fullPath } }
+  }
+  if (auth.user.mustChangePassword && to.path !== '/change-password') {
+    return { path: '/change-password' }
+  }
+  if (!auth.user.mustChangePassword && to.path === '/change-password') {
+    return { path: '/' }
   }
   return true
 })
