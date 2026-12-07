@@ -89,11 +89,13 @@ public class CollaborationService {
         httpRules.forEach(rule -> rules.add(activeEntry("HTTP", rule.getId(), rule.getName(),
                 ownerOf(rule.getCreatedBy()), rule.getCreatedAt(), rule.getUpdatedAt(),
                 rule.getExpiresAt(), httpHits.get(rule.getId()),
-                rule.getMethod() + " " + rule.getPath(), rule.isEnabled(), actor, now)));
+                rule.getMethod() + " " + rule.getPath(), rule.isEnabled(),
+                AnnotationRuleService.SOURCE_MANUAL, null, null, actor, now)));
         methodRules.forEach(rule -> rules.add(activeEntry("METHOD", rule.getId(), methodLabel(rule),
                 ownerOf(rule.getCreatedBy()), rule.getCreatedAt(), rule.getUpdatedAt(),
                 rule.getExpiresAt(), methodHits.get(rule.getId()),
-                rule.getClassName() + "#" + rule.getMethodName(), rule.isEnabled(), actor, now)));
+                rule.getClassName() + "#" + rule.getMethodName(), rule.isEnabled(),
+                sourceOf(rule), rule.getAnnotationKey(), rule.getAgentId(), actor, now)));
 
         long notMine = rules.stream().filter(entry -> Boolean.TRUE.equals(entry.get("notMine"))).count();
         long expiring = rules.stream().filter(entry -> Boolean.TRUE.equals(entry.get("expiringSoon"))).count();
@@ -231,6 +233,7 @@ public class CollaborationService {
     private Map<String, Object> activeEntry(String type, Long id, String name, String owner,
                                             Instant createdAt, Instant updatedAt, Instant expiresAt,
                                             Instant lastHitAt, String target, boolean enabled,
+                                            String source, String annotationKey, String agentId,
                                             String actor, Instant now) {
         Map<String, Object> entry = new LinkedHashMap<>();
         entry.put("type", type);
@@ -239,6 +242,10 @@ public class CollaborationService {
         entry.put("owner", owner);
         entry.put("target", target);
         entry.put("enabled", enabled);
+        entry.put("hasSource", source != null && !source.isBlank());
+        entry.put("source", source);
+        entry.put("annotationKey", annotationKey);
+        entry.put("agentId", agentId);
         entry.put("createdAt", createdAt);
         entry.put("updatedAt", updatedAt);
         entry.put("expiresAt", expiresAt);
@@ -263,6 +270,11 @@ public class CollaborationService {
         String value = rule.getArgMatchValue();
         return rule.getMethodName() + " [" + rule.getArgMatchType()
                 + (value == null || value.isBlank() ? "" : "=" + value) + "]";
+    }
+
+    private String sourceOf(MethodMockRule rule) {
+        return rule.getSource() == null || rule.getSource().isBlank()
+                ? AnnotationRuleService.SOURCE_MANUAL : rule.getSource();
     }
 
     private Map<String, Object> statePayload(String type, Long id, boolean enabled, Instant expiresAt) {

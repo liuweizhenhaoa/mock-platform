@@ -145,6 +145,18 @@ function typeTag(type) {
         </template>
       </el-table-column>
       <el-table-column prop="name" label="规则" min-width="170" show-overflow-tooltip />
+      <el-table-column label="来源" width="110">
+        <template #default="{ row }">
+          <el-tooltip
+            v-if="row.source === 'ANNOTATION'"
+            :content="`注解 ${row.annotationKey || '-'} · Agent ${row.agentId || '-'}`"
+            placement="top"
+          >
+            <el-tag size="small" type="info">注解</el-tag>
+          </el-tooltip>
+          <el-tag v-else size="small" type="info" effect="plain">手工</el-tag>
+        </template>
+      </el-table-column>
       <el-table-column label="目标" min-width="220" show-overflow-tooltip>
         <template #default="{ row }"><span class="mono">{{ row.target }}</span></template>
       </el-table-column>
