@@ -15,6 +15,7 @@ import {
   updateHttpRule
 } from '../api/httpRules'
 import { restoreRecycleItem } from '../api/collaboration'
+import { createRuleTemplate, deleteRuleTemplate, listRuleTemplates } from '../api/templates'
 import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry } from '../utils/expiry'
 import RuleHistoryDrawer from '../components/RuleHistoryDrawer.vue'
 
@@ -41,6 +42,10 @@ const pendingSave = ref(null)
 const historyVisible = ref(false)
 const historyRule = ref(null)
 let handledFromLogId = null
+const templates = ref([])
+const templateId = ref(null)
+const templateSaving = ref(false)
+const templateManagerVisible = ref(false)
 
 const form = reactive({
   name: '',
@@ -63,6 +68,7 @@ const responseHeaderRows = ref([])
 const project = computed(() => store.currentProject)
 const currentEnvironment = computed(() => store.currentEnvironment)
 const entryBase = computed(() => mockBaseUrl(project.value?.code))
+const httpTemplates = computed(() => templates.value.filter((item) => item.resourceType === 'HTTP'))
 const filteredRules = computed(() => {
   const environmentId = store.currentEnvironmentId
   const keyword = searchKeyword.value.trim().toLowerCase()
@@ -142,6 +148,10 @@ function markClean() {
 
 function envName(id) {
   return environments.value.find((environment) => environment.id === id)?.name || '-'
+}
+
+function formatTime(value) {
+  return value ? new Date(value).toLocaleString() : '-'
 }
 
 function envCode(id) {
@@ -277,6 +287,7 @@ function openCreate() {
   expiryMode.value = '24h'
   testBody.value = ''
   testResult.value = null
+  templateId.value = null
   drawerVisible.value = true
   markClean()
 }
@@ -327,6 +338,117 @@ async function openFromLog(logId) {
   markClean()
   ElMessage.info(`已按日志 #${log.id} 预填，确认后可保存`)
   clearQuery()
+}
+
+async function loadTemplates() {
+  if (!store.currentId) return
+  try {
+    const { data } = await listRuleTemplates(store.currentId)
+    templates.value = data || []
+  } catch (error) {
+    templates.value = []
+  }
+}
+
+watch(
+  () => store.currentId,
+  async (id) => {
+    templates.value = []
+    templateId.value = null
+    if (id) await loadTemplates()
+  },
+  { immediate: true }
+)
+
+function applyTemplate(id) {
+  if (!id) return
+  const template = httpTemplates.value.find((item) => item.id === id)
+  if (!template) return
+  let payload
+  try {
+    payload = JSON.parse(template.payload)
+  } catch (error) {
+    ElMessage.error('模板内容解析失败')
+    return
+  }
+  Object.assign(form, {
+    name: payload.name || template.name,
+    path: payload.path || '/',
+    method: payload.method || 'GET',
+    bodyMatchType: payload.bodyMatchType || 'NONE',
+    bodyMatchValue: payload.bodyMatchValue || '',
+    statusCode: payload.statusCode ?? 200,
+    contentType: payload.contentType || 'application/json',
+    responseBody: payload.responseBody || '{\n  "ok": true\n}',
+    delayMs: payload.delayMs ?? 0,
+    priority: payload.priority ?? 0,
+    enabled: true,
+    environmentId: form.environmentId
+  })
+  headerRows.value = rowsFromJson(payload.matchHeaders)
+  queryRows.value = rowsFromJson(payload.matchQuery)
+  responseHeaderRows.value = rowsFromJson(payload.responseHeaders)
+  expiryMode.value = '24h'
+  markClean()
+  ElMessage.success(`已应用模板「${template.name}」`)
+}
+
+async function saveAsTemplate() {
+  let payload
+  try {
+    payload = buildPayload()
+  } catch (error) {
+    ElMessage.error(error.message)
+    return
+  }
+  const { value } = await ElMessageBox.prompt('保存当前规则为项目模板，环境与有效期不会写入模板。', '存为模板', {
+    inputValue: form.name || '常用规则',
+    inputPattern: /\S+/,
+    inputErrorMessage: '请填写模板名称',
+    confirmButtonText: '保存模板'
+  })
+  templateSaving.value = true
+  try {
+    const templatePayload = {
+      name: payload.name,
+      path: payload.path,
+      method: payload.method,
+      bodyMatchType: payload.bodyMatchType,
+      bodyMatchValue: payload.bodyMatchValue,
+      statusCode: payload.statusCode,
+      contentType: payload.contentType,
+      responseBody: payload.responseBody,
+      delayMs: payload.delayMs,
+      priority: payload.priority,
+      matchHeaders: payload.matchHeaders,
+      matchQuery: payload.matchQuery,
+      responseHeaders: payload.responseHeaders
+    }
+    const { data } = await createRuleTemplate(store.currentId, {
+      name: value.trim(),
+      resourceType: 'HTTP',
+      payload: JSON.stringify(templatePayload)
+    })
+    await loadTemplates()
+    templateId.value = data?.id ?? null
+    ElMessage.success('模板已保存，可在新建规则时复用')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '保存模板失败')
+  } finally {
+    templateSaving.value = false
+  }
+}
+
+async function removeTemplate(template) {
+  await ElMessageBox.confirm(`删除模板「${template.name}」？规则不会受影响。`, '删除模板', { type: 'warning' })
+  try {
+    await deleteRuleTemplate(store.currentId, template.id)
+    await loadTemplates()
+    if (templateId.value === template.id) templateId.value = null
+    ElMessage.success('模板已删除')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '删除模板失败')
+  }
 }
 
 function openEdit(rule) {
@@ -817,6 +939,28 @@ function testStatusType(code) {
     >
       <div class="editor-grid">
         <div class="editor-form">
+          <div v-if="!editingId" class="template-bar">
+            <el-select
+              v-model="templateId"
+              placeholder="从模板填充"
+              clearable
+              size="small"
+              style="width: 220px"
+              @change="applyTemplate"
+            >
+              <el-option
+                v-for="template in httpTemplates"
+                :key="template.id"
+                :label="template.name"
+                :value="template.id"
+              />
+            </el-select>
+            <el-button size="small" :loading="templateSaving" @click="saveAsTemplate">存为模板</el-button>
+            <el-button size="small" link type="primary" @click="templateManagerVisible = true">
+              管理模板（{{ httpTemplates.length }}）
+            </el-button>
+            <span class="muted">模板为项目共享，保存规则字段与环境无关</span>
+          </div>
           <el-form label-width="92px" label-position="top">
             <el-row :gutter="10">
               <el-col :span="14">
@@ -989,6 +1133,31 @@ function testStatusType(code) {
       </template>
     </el-drawer>
 
+    <el-dialog v-model="templateManagerVisible" title="规则模板" width="640px">
+      <el-alert
+        type="info"
+        :closable="false"
+        title="模板保存规则的路径、方法、匹配条件、响应与优先级；应用后仍需选择环境并保存，有效期按新建默认 24 小时。"
+        style="margin-bottom: 12px"
+      />
+      <el-table :data="httpTemplates" border size="small" max-height="360">
+        <el-table-column prop="name" label="模板名称" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="createdBy" label="创建人" width="110">
+          <template #default="{ row }">{{ actorLabel(row.createdBy) }}</template>
+        </el-table-column>
+        <el-table-column label="创建时间" width="170">
+          <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="120">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="templateId = row.id; applyTemplate(row.id)">应用</el-button>
+            <el-button link type="danger" size="small" @click="removeTemplate(row)">删除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-if="!httpTemplates.length" description="还没有模板，可在新建规则时点“存为模板”" :image-size="60" />
+    </el-dialog>
+
     <el-dialog v-model="conflictVisible" title="与已有规则冲突" width="640px">
       <el-alert
         type="warning"
@@ -1112,5 +1281,17 @@ function testStatusType(code) {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.template-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  border: 1px dashed #c6e2ff;
+  border-radius: 6px;
+  background: #f4f9ff;
 }
 </style>

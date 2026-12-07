@@ -35,6 +35,7 @@ public class ProjectService {
     private final ActivityEventRepository activityEventRepository;
     private final RuleVersionRepository ruleVersionRepository;
     private final RecycleBinItemRepository recycleBinItemRepository;
+    private final RuleTemplateRepository ruleTemplateRepository;
 
     public ProjectService(ProjectRepository projectRepository,
                           EnvironmentRepository environmentRepository,
@@ -48,7 +49,8 @@ public class ProjectService {
                           AgentStatusRepository agentStatusRepository,
                           ActivityEventRepository activityEventRepository,
                           RuleVersionRepository ruleVersionRepository,
-                          RecycleBinItemRepository recycleBinItemRepository) {
+                          RecycleBinItemRepository recycleBinItemRepository,
+                          RuleTemplateRepository ruleTemplateRepository) {
         this.projectRepository = projectRepository;
         this.environmentRepository = environmentRepository;
         this.httpMockRuleRepository = httpMockRuleRepository;
@@ -62,6 +64,7 @@ public class ProjectService {
         this.activityEventRepository = activityEventRepository;
         this.ruleVersionRepository = ruleVersionRepository;
         this.recycleBinItemRepository = recycleBinItemRepository;
+        this.ruleTemplateRepository = ruleTemplateRepository;
     }
 
     @Transactional(readOnly = true)
@@ -167,6 +170,7 @@ public class ProjectService {
         activityEventRepository.deleteByProjectId(id);
         ruleVersionRepository.deleteByProjectId(id);
         recycleBinItemRepository.deleteByProjectId(id);
+        ruleTemplateRepository.deleteByProjectId(id);
         projectRepository.delete(project);
     }
 

@@ -231,6 +231,78 @@ result.curlButton = await evaluate(`(() => {
 if (!result.curlButton) throw new Error('rule-level curl button missing')
 await shot('03-saved-rule')
 
+console.error('step: save and reuse a rule template')
+const templateName = `Tpl ${runTag}`
+const setInput = (scopeSelector, label, value) => evaluate(`(() => {
+  const scope = document.querySelector(${JSON.stringify(scopeSelector)})
+  if (!scope) return false
+  const item = [...scope.querySelectorAll('.el-form-item')]
+    .find((node) => (node.querySelector('label')?.innerText || '').includes(${JSON.stringify(label)}))
+  const input = item?.querySelector('input, textarea')
+  if (!input) return false
+  const setter = Object.getOwnPropertyDescriptor(input instanceof HTMLTextAreaElement
+    ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set
+  setter.call(input, ${JSON.stringify(value)})
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  input.dispatchEvent(new Event('change', { bubbles: true }))
+  return true
+})()`)
+if (!(await evaluate(`(() => {
+  const button = [...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '新建规则')
+  if (!button) return false
+  button.click()
+  return true
+})()`))) throw new Error('create button missing')
+await waitFor(`Boolean([...document.querySelectorAll('.el-drawer')].find((d) => d.offsetParent))`, 10000, 'create drawer')
+await setInput('.el-drawer', '规则名称', `Tpl rule ${runTag}`)
+await setInput('.el-drawer', '路径', `/tpl/${runTag}`)
+if (!(await evaluate(`(() => {
+  const drawer = [...document.querySelectorAll('.el-drawer')].find((d) => d.offsetParent)
+  const button = [...drawer.querySelectorAll('button')].find((b) => b.innerText.trim() === '存为模板')
+  if (!button) return false
+  button.click()
+  return true
+})()`))) throw new Error('save-as-template button missing')
+await waitFor(`Boolean([...document.querySelectorAll('.el-message-box')].find((d) => d.offsetParent))`, 10000, 'template name prompt')
+await evaluate(`(() => {
+  const box = [...document.querySelectorAll('.el-message-box')].find((d) => d.offsetParent)
+  const input = box.querySelector('input')
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+  setter.call(input, ${JSON.stringify(templateName)})
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  const button = [...box.querySelectorAll('button')].find((b) => b.innerText.trim() === '保存模板')
+  if (button) button.click()
+  return true
+})()`)
+await waitFor(`document.body.innerText.includes('模板已保存')`, 15000, 'template saved notice')
+const templateList = await api(`/api/projects/${projectId}/rule-templates`)
+if (!(templateList.data || []).some((item) => item.name === templateName)) {
+  throw new Error(`template missing in API: ${JSON.stringify(templateList.data)}`)
+}
+await setInput('.el-drawer', '路径', '/tpl/changed')
+await evaluate(`(() => {
+  const drawer = [...document.querySelectorAll('.el-drawer')].find((d) => d.offsetParent)
+  const button = [...drawer.querySelectorAll('button')].find((b) => b.innerText.includes('管理模板'))
+  if (button) button.click()
+  return true
+})()`)
+await waitFor(`Boolean([...document.querySelectorAll('.el-dialog')].find((d) => d.offsetParent)?.innerText.includes(${JSON.stringify(templateName)}))`, 10000, 'template manager row')
+if (!(await evaluate(`(() => {
+  const dialog = [...document.querySelectorAll('.el-dialog')].find((d) => d.offsetParent)
+  const row = [...dialog.querySelectorAll('tbody tr')].find((tr) => tr.innerText.includes(${JSON.stringify(templateName)}))
+  const button = row && [...row.querySelectorAll('button')].find((b) => b.innerText.trim() === '应用')
+  if (!button) return false
+  button.click()
+  return true
+})()`))) throw new Error('template apply button missing')
+await new Promise((resolve) => setTimeout(resolve, 500))
+const applied = await drawerInputValues(['路径'])
+if (applied['路径'] !== `/tpl/${runTag}`) {
+  throw new Error(`template not applied: ${JSON.stringify(applied)}`)
+}
+result.template = { name: templateName, appliedPath: applied['路径'] }
+await shot('03b-template-applied')
+
 console.error('step: METHOD log -> rule')
 await goto(`${scoped}/logs`)
 await waitFor(`document.body.innerText.includes(${JSON.stringify(methodClass)})`, 20000, 'method log row')
