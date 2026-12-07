@@ -182,6 +182,42 @@ class CollaborationRegressionTest {
                 .matches(rule -> !rule.isEnabled());
     }
 
+    @Test
+    void historicalEmergencyStopWithoutRuleIdsIsNotRestorable() {
+        Project project = project("LEGACYSTOP");
+        Long environmentId = projectService.ensureDefaultEnvironment(project.getId()).getId();
+        activityService.record(project.getId(), environmentId,
+                ActivityService.ACTION_EMERGENCY_STOP, "ENVIRONMENT", environmentId, "default",
+                "历史应急全停：停用 3 条 Mock", Map.of("totalDisabled", 3));
+
+        Map<String, Object> active = collaborationService.activeRules(project.getId(), null);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> last = (Map<String, Object>) active.get("lastEmergencyStop");
+        assertThat(last).isNotNull();
+        assertThat(last.get("tracked")).isEqualTo(false);
+        assertThat(last.get("restoreableCount")).isEqualTo(0);
+        assertThat(last.get("stoppedTotal")).isEqualTo(3);
+
+        Map<String, Object> restore = collaborationService.emergencyRestore(project.getId(), null);
+        assertThat(restore.get("totalRestored")).isEqualTo(0);
+        assertThat(restore.get("stoppedTotal")).isEqualTo(3);
+    }
+
+    @Test
+    void newEmergencyStopIsTrackedForBatchRestore() {
+        Project project = project("TRACKEDSTOP");
+        httpRuleService.create(project.getId(), httpRequest("tracked", "/tracked", 0, "{}", null));
+
+        collaborationService.emergencyStop(project.getId(), null);
+
+        Map<String, Object> active = collaborationService.activeRules(project.getId(), null);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> last = (Map<String, Object>) active.get("lastEmergencyStop");
+        assertThat(last).isNotNull();
+        assertThat(last.get("tracked")).isEqualTo(true);
+        assertThat(last.get("restoreableCount")).isEqualTo(1);
+    }
+
     private Project project(String codePrefix) {
         String code = codePrefix + System.nanoTime();
         return projectService.create(new ProjectRequest(code, codePrefix + " test", null));

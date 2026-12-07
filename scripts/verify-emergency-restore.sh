@@ -120,6 +120,8 @@ check_eq "pre-disabled rule is not in the stop batch" \
 api "$BASE/api/projects/$PROJECT_ID/active-rules?environment=dev" > "$WORK_DIR/active-after-stop.json"
 check_eq "restoreable count exposed to the UI" \
   "$(json_field "$WORK_DIR/active-after-stop.json" '.lastEmergencyStop.restoreableCount')" "3"
+check_eq "new stop is tracked for batch restore" \
+  "$(json_field "$WORK_DIR/active-after-stop.json" '.lastEmergencyStop.tracked')" "true"
 
 echo "== Restore only the stopped batch =="
 code="$(api -o "$WORK_DIR/rule-f.json" -w '%{http_code}' -H 'Content-Type: application/json' \

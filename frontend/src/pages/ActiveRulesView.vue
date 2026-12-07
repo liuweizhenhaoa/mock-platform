@@ -22,6 +22,18 @@ const renewMode = ref('1h')
 
 const rules = computed(() => payload.value.rules || [])
 
+const restoreHint = computed(() => {
+  const last = payload.value.lastEmergencyStop
+  if (!last) return ''
+  if (last.restoreableCount) {
+    return '只恢复最近一次应急全停停用的规则；已过期、已删除或手动启用的规则不会恢复'
+  }
+  if (last.tracked === false) {
+    return '这次全停是升级前的历史记录，未保存规则明细，无法批量解除；请在列表中手动启用。之后发起的全停可正常解除。'
+  }
+  return '本次全停停用的规则已恢复、被删除或已过期，暂无可解除项'
+})
+
 watch(
   () => [store.currentId, store.currentEnvironmentId],
   async ([id]) => {
@@ -142,16 +154,27 @@ function typeTag(type) {
       </h2>
       <div class="toolbar">
         <el-button @click="load">刷新</el-button>
-        <el-button
+        <el-tooltip
           v-if="payload.lastEmergencyStop"
-          type="warning"
-          plain
-          :loading="restoring"
-          :disabled="!payload.lastEmergencyStop.restoreableCount"
-          @click="restoreAll"
+          :content="restoreHint"
+          placement="bottom"
+          :disabled="!restoreHint"
         >
-          解除全停（{{ payload.lastEmergencyStop.restoreableCount }}）
-        </el-button>
+          <span class="restore-wrap">
+            <el-button
+              type="warning"
+              plain
+              :loading="restoring"
+              :disabled="!payload.lastEmergencyStop.restoreableCount"
+              @click="restoreAll"
+            >
+              解除全停（{{ payload.lastEmergencyStop.restoreableCount }}）
+            </el-button>
+            <span v-if="!payload.lastEmergencyStop.restoreableCount" class="restore-hint">
+              {{ payload.lastEmergencyStop.tracked === false ? '历史全停无法批量解除' : '暂无可解除项' }}
+            </span>
+          </span>
+        </el-tooltip>
         <el-button type="danger" plain :loading="stopping" :disabled="!payload.activeCount" @click="stopAll">
           环境应急全停（{{ payload.activeCount }}）
         </el-button>
@@ -238,3 +261,16 @@ function typeTag(type) {
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.restore-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.restore-hint {
+  font-size: 12px;
+  color: var(--el-color-warning);
+  white-space: nowrap;
+}
+</style>

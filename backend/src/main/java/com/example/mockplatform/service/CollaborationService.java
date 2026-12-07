@@ -304,6 +304,9 @@ public class CollaborationService {
                     int declared = detail != null && detail.hasNonNull("totalDisabled")
                             ? detail.get("totalDisabled").asInt() : 0;
                     int stoppedTotal = Math.max(declared, httpIds.size() + methodIds.size());
+                    // Older stops were recorded before exact rule ids were stored, so their batch
+                    // cannot be restored automatically even though the count is known.
+                    boolean tracked = detail != null && (detail.has("httpRuleIds") || detail.has("methodRuleIds"));
                     Instant now = Instant.now();
 
                     List<HttpMockRule> restorableHttp = new ArrayList<>();
@@ -329,7 +332,7 @@ public class CollaborationService {
                                         || Boolean.TRUE.equals(rule.getAnnotationConfirmed()))
                                 .ifPresent(restorableMethod::add);
                     }
-                    return new RestorePlan(event, restorableHttp, restorableMethod, stoppedTotal);
+                    return new RestorePlan(event, restorableHttp, restorableMethod, stoppedTotal, tracked);
                 })
                 .orElse(null);
     }
@@ -353,11 +356,12 @@ public class CollaborationService {
         summary.put("stoppedAt", plan.event.getCreatedAt());
         summary.put("stoppedTotal", plan.stoppedTotal);
         summary.put("restoreableCount", plan.httpRules.size() + plan.methodRules.size());
+        summary.put("tracked", plan.tracked);
         return summary;
     }
 
     private record RestorePlan(ActivityEvent event, List<HttpMockRule> httpRules,
-                               List<MethodMockRule> methodRules, int stoppedTotal) {
+                               List<MethodMockRule> methodRules, int stoppedTotal, boolean tracked) {
     }
 
     private Map<String, Object> activeEntry(String type, Long id, String name, String owner,                                            Instant createdAt, Instant updatedAt, Instant expiresAt,
