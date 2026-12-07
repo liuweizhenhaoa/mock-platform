@@ -223,12 +223,14 @@ result.logDetail = await evaluate(`(() => {
     candidates: drawer.querySelectorAll('.candidate').length,
     hasPathCondition: drawer.innerText.includes('PATH'),
     hasReplay: [...drawer.querySelectorAll('button')].some((b) => b.innerText.includes('重放请求')),
-    hasCurl: [...drawer.querySelectorAll('button')].some((b) => b.innerText.includes('复制 curl'))
+    hasCurl: [...drawer.querySelectorAll('button')].some((b) => b.innerText.includes('复制 curl')),
+    hasCandidateEdit: [...drawer.querySelectorAll('button')].some((b) => b.innerText.includes('编辑规则'))
   }
 })()`)
 if (!result.logDetail.candidates) throw new Error('candidate rules missing in log detail')
 if (!result.logDetail.hasPathCondition) throw new Error('concrete failed condition missing')
 if (!result.logDetail.hasReplay || !result.logDetail.hasCurl) throw new Error('log actions missing')
+if (!result.logDetail.hasCandidateEdit) throw new Error('candidate rule is not editable')
 await shot('04-log-detail')
 
 await evaluate(`(() => {

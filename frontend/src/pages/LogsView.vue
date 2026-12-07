@@ -177,6 +177,15 @@ function editRule() {
   })
 }
 
+function editCandidate(candidate) {
+  if (!detail.value || !candidate?.ruleId) return
+  const section = detail.value.type === 'METHOD' ? 'method-rules' : 'http-rules'
+  router.push({
+    path: sectionPath(section),
+    query: { editRuleId: candidate.ruleId }
+  })
+}
+
 function debugSame() {
   router.push({
     path: sectionPath('debug'),
@@ -365,9 +374,14 @@ async function disableRule() {
                   <b>#{{ candidate.ruleId }}</b>
                   <span style="margin-left: 6px">{{ candidate.ruleName }}</span>
                 </span>
-                <el-tag size="small" :type="candidate.matched ? 'success' : 'danger'">
-                  {{ candidate.matched ? '命中' : '未命中' }}
-                </el-tag>
+                <span class="candidate-actions">
+                  <el-tag size="small" :type="candidate.matched ? 'success' : 'danger'">
+                    {{ candidate.matched ? '命中' : '未命中' }}
+                  </el-tag>
+                  <el-button v-if="candidate.ruleId" link type="primary" size="small" @click="editCandidate(candidate)">
+                    编辑规则
+                  </el-button>
+                </span>
               </div>
               <div v-if="candidate.failedConditions?.length" class="condition-list">
                 <div v-for="(condition, index) in candidate.failedConditions" :key="index" class="condition">
@@ -439,6 +453,12 @@ async function disableRule() {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.candidate-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .condition-list {
