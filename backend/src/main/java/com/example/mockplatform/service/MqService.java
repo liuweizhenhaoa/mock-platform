@@ -113,8 +113,10 @@ public class MqService {
                 ? null : jsonSupport.write(request.headers()));
         produced = messageRepository.save(produced);
 
+        List<MqRule> enabledRules = ruleRepository.findByTopicIdAndEnabledTrueOrderByIdAsc(topicId);
         List<MqMessage> replies = new ArrayList<>();
-        for (MqRule rule : ruleRepository.findByTopicIdAndEnabledTrueOrderByIdAsc(topicId)) {
+        MqRule matchedRule = null;
+        for (MqRule rule : enabledRules) {
             if (ruleMatches(rule, request.content())) {
                 sleep(rule.getDelayMs());
                 MqMessage reply = new MqMessage();
@@ -124,24 +126,38 @@ public class MqService {
                 reply.setMatchedRuleId(rule.getId());
                 reply.setConsumed(true);
                 replies.add(messageRepository.save(reply));
+                matchedRule = rule;
                 break;
             }
         }
 
-        long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000;
-        logService.record(topic.getProjectId(), "MQ", "publish " + topic.getName(), !replies.isEmpty(),
-                request.content(), replies.isEmpty() ? "no auto reply" : replies.get(0).getContent(), elapsedMs);
+        String missReason = matchedRule != null ? null
+                : enabledRules.isEmpty() ? "NO_RULE" : "NO_RULE_MATCH";
+        String safeContent = LogSanitizer.text(request.content());
+        String headers = request.headers() == null || request.headers().isEmpty()
+                ? null : LogSanitizer.text(jsonSupport.write(request.headers()));
+        long elapsedMs = elapsedMsCeil(startedAt);
+        logService.record(topic.getProjectId(), "MQ", "publish " + topic.getName(), matchedRule != null,
+                matchedRule == null ? null : matchedRule.getId(),
+                matchedRule == null ? null : matchedRule.getName(),
+                missReason,
+                "content=" + safeContent, headers, safeContent,
+                replies.isEmpty() ? "no auto reply" : replies.get(0).getContent(), elapsedMs);
         return new PublishResponse(produced, replies);
     }
 
     @Transactional
     public List<MqMessage> consume(Long topicId) {
+        long startedAt = System.nanoTime();
         MqTopic topic = getTopic(topicId);
         List<MqMessage> pending = messageRepository.findByTopicIdAndConsumedFalseOrderByIdAsc(topicId);
         pending.forEach(m -> m.setConsumed(true));
         messageRepository.saveAll(pending);
-        logService.record(topic.getProjectId(), "MQ", "consume " + topic.getName(), !pending.isEmpty(),
-                "pending=" + pending.size(), "consumed=" + pending.size(), 0);
+        boolean matched = !pending.isEmpty();
+        logService.record(topic.getProjectId(), "MQ", "consume " + topic.getName(), matched,
+                null, null, matched ? null : "NO_MESSAGE",
+                "pending=" + pending.size(), null, null,
+                "consumed=" + pending.size(), elapsedMsCeil(startedAt));
         return pending;
     }
 
@@ -190,6 +206,10 @@ public class MqService {
             case "REGEX" -> Pattern.compile(rule.getMatchValue()).matcher(content).find();
             default -> false;
         };
+    }
+
+    private long elapsedMsCeil(long startedAt) {
+        return Math.max(1, (System.nanoTime() - startedAt + 999_999) / 1_000_000);
     }
 
     private void sleep(int delayMs) {

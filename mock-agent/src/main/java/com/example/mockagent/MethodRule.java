@@ -6,6 +6,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 public class MethodRule {
 
     private Long ruleId;
+    private String name;
     private String className;
     private String methodName;
     private String argMatchType;
@@ -18,6 +19,14 @@ public class MethodRule {
 
     public void setRuleId(Long ruleId) {
         this.ruleId = ruleId;
+    }
+
+    public String getName() {
+        return name;
+    }
+
+    public void setName(String name) {
+        this.name = name;
     }
 
     public String getClassName() {

@@ -51,8 +51,9 @@ mock-platform/
 ├── stop.sh                 # 停止由 start.sh 启动的进程
 ├── scripts/
 │   ├── demo-method.sh      # Java Agent 方法 Mock 演示（自动获取 agent token）
-│   ├── verify-all.sh       # 四类 Mock 端到端验收（先登录）
-│   └── verify-security.sh  # 鉴权/隔离/CORS/监听地址/Agent Token 验收
+│   ├── verify-all.sh           # 四类 Mock 端到端验收（先登录）
+│   ├── verify-security.sh      # 鉴权/隔离/CORS/监听地址/Agent Token 验收
+│   └── verify-observability.sh # 命中原因/规则 ID/耗时/脱敏 验收
 ├── backend/
 │   └── src/main/java/com/example/mockplatform/
 │       ├── controller/     # REST 接口 + /mock 统一入口
@@ -487,9 +488,43 @@ TTL 到期后读取会返回 `found=false`，并清理数据库记录；读写/�
 - 顶部切换当前项目，状态存 localStorage；项目只能看到自己的。
 - 项目支持新增/编辑/删除，环境支持新增/删除；项目列表可查看/复制 `Agent Token`。
 - HTTP/方法/MQ Topic/MQ 规则/缓存均可直接在页面操作。
-- “调用日志”支持按类型（HTTP/METHOD/MQ/CACHE）过滤、分页、展开请求/响应摘要。
+- “调用日志”支持按类型（HTTP/METHOD/MQ/CACHE）与命中情况（命中/未命中）过滤、分页，列表展示规则 ID、未命中原因与耗时；“详情”抽屉可查看请求头、请求体、请求/响应摘要。
 - “在线调试”可直接向 `/mock/{projectCode}/...` 发请求并查看状态码、耗时、响应头、响应体。
 - 任意 API 返回 401 时会自动回登录页。
+
+### 10.1 日志模型与排障
+
+四类 Mock 共用一张 `invocation_logs` 表，新增字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `ruleId` / `ruleName` | 实际命中的规则；未命中或无规则的场景为空 |
+| `missReason` | 未命中原因，`matched=false` 时必填 |
+| `requestHeaders` | HTTP 请求头（按行）；METHOD/MQ/CACHE 可为空 |
+| `requestBody` | 请求体 / 方法参数 / 消息内容 / 缓存写入值，最多 4KB |
+| `durationMs` | 该次 Mock 的实际处理耗时（HTTP 含延迟；最小 1ms） |
+
+`matched` 统一语义：**只有真正返回 Mock 结果才为 `true`**。项目不存在、无规则、参数不匹配、转换失败、缓存未命中/过期等一律为 `false` 且带 `missReason`：
+
+- HTTP：`PROJECT_NOT_FOUND`、`MOCK_TOKEN_INVALID`、`NO_RULE`、`HEADERS_MISMATCH`、`QUERY_MISMATCH`、`DELAY_INTERRUPTED`
+- METHOD：`NO_RULE`、`ARGS_MISMATCH`、`CONVERSION_FAILED`
+- MQ：`NO_RULE`、`NO_RULE_MATCH`、`NO_MESSAGE`
+- CACHE：`KEY_NOT_FOUND`、`EXPIRED`
+
+安全约定：
+
+- `Authorization`、`Cookie`、`X-Agent-Token`、`X-Mock-Token` 等请求头，以及 JSON/表单中 `password`、`token`、`secret`、`apiKey` 等字段统一写成 `***`；登录密码不会进入调用日志。
+- 请求体按 UTF-8 截断到 4KB；`multipart/*`、`application/octet-stream`、图片/音视频/压缩包等二进制内容只记录 `[binary omitted: ...]`。
+- 日志写入使用独立事务并吞掉异常：日志失败只打后端 `WARN`，不会把正常 Mock 响应变成 500。
+- METHOD 未命中上报做节流：同一 `类#方法 + 原因` 每 5 秒最多一条，避免高频透传调用刷爆日志。
+- HTTP 请求体只读取一次（最多 64KB）用于脱敏记录，不参与规则匹配；`token` 参数从 Query 或表单体中解析，不会二次读取输入流。
+
+`GET /api/projects/{id}/logs` 兼容原有参数并新增：
+
+```bash
+# 只看未命中
+curl -b cookie.txt "http://127.0.0.1:8081/api/projects/1/logs?type=HTTP&matched=false&page=0&size=20"
+```
 
 ---
 
@@ -539,7 +574,22 @@ MOCK_USER_USER=user1 MOCK_USER_PASSWORD=user1pass \
 - 非法 Origin 的 CORS 预检被拒，`http://localhost:5173` 被允许；
 - 后端只监听 `127.0.0.1`，不监听 `*`。
 
-### 11.3 构建验证
+### 11.3 日志与排障验收
+
+```bash
+cd /path/to/mock-platform
+./scripts/verify-observability.sh
+```
+
+脚本只依赖 `bash` + `curl`，JSON 断言优先用 `jq`，没有 `jq` 时自动改用 `python3`；不使用 GNU `date`，可直接在 macOS 运行。覆盖：
+
+- HTTP：命中时 `ruleId`/`ruleName`/耗时（含 delay）、请求头与请求体脱敏；未命中 `NO_RULE`；请求头不匹配 `HEADERS_MISMATCH`；
+- METHOD：Agent 命中上报 `ruleId`/`ruleName`/耗时；`getUser("999")` 产生 `ARGS_MISMATCH`；临时规则返回不可反序列化的 JSON 时记录 `CONVERSION_FAILED` 且仍回退真实方法；
+- MQ：有规则自动回复时记录 `ruleId`/耗时；无规则命中记录 `NO_RULE_MATCH`；消费记录耗时；
+- CACHE：SET/GET 耗时非 0；缺失 `KEY_NOT_FOUND`、过期 `EXPIRED`；
+- Logs API 的 `type`、`matched` 过滤与新字段返回；日志中不出现 `Authorization`、`password` 明文。
+
+### 11.4 构建验证
 
 ```bash
 cd /path/to/mock-platform
@@ -547,7 +597,7 @@ cd /path/to/mock-platform
 cd frontend && npm run build
 ```
 
-### 11.4 已知限制（MVP 范围）
+### 11.5 已知限制（MVP 范围）
 
 - 账号为内存账号（环境变量配置），不支持注册/改密/用户管理；默认密码必须在共享环境修改。多用户需显式设置 `MOCK_USER_USER` / `MOCK_USER_PASSWORD`，暂不支持任意多账号。
 - 审计字段 `createdBy` / `updatedBy` 为只读展示，不支持编辑；历史数据统一回填 `admin`。
@@ -560,6 +610,9 @@ cd frontend && npm run build
 - 方法参数匹配基于参数文本（单参数 `String.valueOf`，多参数 JSON 数组），不区分参数类型。
 - HTTP 匹配不支持正则；请求头为包含匹配，Query 为等值匹配（均忽略大小写）。
 - 每条 MQ 消息最多触发一条自动回复规则。
+- 未命中日志中的 METHOD 上报有 5 秒节流，短时间内的重复透传只保留一条，不代表实际调用次数。
+- 请求体日志上限 4KB；超过 64KB 的 HTTP 请求体只读取前 64KB 用于判断与截断，不参与业务逻辑。
+- 不存在的项目代码会以 `project_id=null` 记录 `PROJECT_NOT_FOUND`，该记录不在任何项目的日志页展示（项目本身不存在），只用于本地排障。
 - MySQL profile 已提供但未在真实 MySQL 实例上验证；H2 文件库不支持多进程同时写。
 - 前端生产包约 1.17MB（gzip 386KB），Vite 仅提示 chunk 过大，未做代码分包；不影响 MVP 使用。
 

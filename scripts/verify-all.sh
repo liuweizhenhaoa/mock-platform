@@ -46,6 +46,15 @@ check_eq() {
   if [[ "$actual" == "$expected" ]]; then ok "$desc"; else bad "$desc (expected '$expected', got '$actual')"; fi
 }
 
+# Portable millisecond clock: macOS date has no %3N.
+now_ms() {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import time; print(int(time.time() * 1000))'
+  else
+    perl -MTime::HiRes=time -e 'printf("%d\n", time * 1000)'
+  fi
+}
+
 echo "== Login =="
 login_code="$(command curl -sS -o /tmp/mock-platform-login.json -w '%{http_code}' -c "$COOKIE_JAR" \
   -H 'Content-Type: application/json' \
@@ -89,9 +98,9 @@ rule_id="$(echo "$rule_json" | jq -r '.id')"
 cleanup_urls+=("$BASE/api/http-rules/$rule_id")
 check_eq "HTTP rule createdBy recorded" "$(echo "$rule_json" | jq -r '.createdBy')" "$ADMIN_USER"
 
-start_ms="$(date +%s%3N)"
+start_ms="$(now_ms)"
 response="$(curl -w $'\n%{http_code}' "$BASE/mock/$PROJECT_CODE/verify/http-$suffix")"
-elapsed_ms="$(( $(date +%s%3N) - start_ms ))"
+elapsed_ms="$(( $(now_ms) - start_ms ))"
 code="${response##*$'\n'}"
 body="${response%$'\n'*}"
 check_eq "HTTP mock status" "$code" "200"

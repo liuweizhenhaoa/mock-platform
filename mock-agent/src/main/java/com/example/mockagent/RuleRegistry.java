@@ -32,6 +32,8 @@ public final class RuleRegistry {
             .connectTimeout(Duration.ofSeconds(2))
             .build();
     private static final Map<String, Pattern> PATTERN_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, Long> LAST_MISS_REPORT = new ConcurrentHashMap<>();
+    private static final long MISS_REPORT_INTERVAL_MS = 5000L;
 
     private static volatile List<MethodRule> rules = List.of();
     private static volatile AgentConfig config = AgentConfig.parse(null);
@@ -125,14 +127,31 @@ public final class RuleRegistry {
         thread.start();
     }
 
+    /** Result of matching one intercepted call, including why nothing matched. */
+    public record MatchOutcome(MethodRule rule, String missReason) {
+        static MatchOutcome hit(MethodRule rule) {
+            return new MatchOutcome(rule, null);
+        }
+
+        static MatchOutcome miss(String reason) {
+            return new MatchOutcome(null, reason);
+        }
+    }
+
     public static MethodRule match(Method method, Object[] args) {
+        return matchOutcome(method, args).rule();
+    }
+
+    public static MatchOutcome matchOutcome(Method method, Object[] args) {
         String className = method.getDeclaringClass().getName();
         String methodName = method.getName();
         String argsText = argsText(args);
+        boolean candidate = false;
         for (MethodRule rule : rules) {
             if (!className.equals(rule.getClassName()) || !methodName.equals(rule.getMethodName())) {
                 continue;
             }
+            candidate = true;
             String matchType = rule.getArgMatchType() == null ? "NONE" : rule.getArgMatchType().toUpperCase();
             String expected = rule.getArgMatchValue();
             boolean matched = switch (matchType) {
@@ -143,10 +162,10 @@ public final class RuleRegistry {
                 default -> false;
             };
             if (matched) {
-                return rule;
+                return MatchOutcome.hit(rule);
             }
         }
-        return null;
+        return MatchOutcome.miss(candidate ? "ARGS_MISMATCH" : "NO_RULE");
     }
 
     public static String argsText(Object[] args) {
@@ -174,15 +193,48 @@ public final class RuleRegistry {
         return MAPPER.readValue(json, returnType);
     }
 
-    public static void reportHit(MethodRule rule, Method method, Object[] args, Object result) {
+    public static void reportHit(MethodRule rule, Method method, Object[] args, Object result, long durationMs) {
+        Map<String, Object> payload = basePayload(method, args);
+        payload.put("ruleId", rule.getRuleId());
+        payload.put("ruleName", rule.getName());
+        payload.put("returned", rule.getReturnJson());
+        payload.put("matched", true);
+        payload.put("missReason", null);
+        payload.put("durationMs", durationMs);
+        post(payload, "hit");
+    }
+
+    /**
+     * Reports a call that was passed through to the real method. Throttled to one report per
+     * method+reason every 5 seconds so a hot pass-through path cannot flood the platform log.
+     */
+    public static void reportMiss(Method method, Object[] args, MethodRule rule,
+                                  String missReason, long durationMs) {
+        String key = method.getDeclaringClass().getName() + "#" + method.getName() + "|" + missReason;
+        if (!shouldReportMiss(key)) {
+            return;
+        }
+        Map<String, Object> payload = basePayload(method, args);
+        payload.put("ruleId", rule == null ? null : rule.getRuleId());
+        payload.put("ruleName", rule == null ? null : rule.getName());
+        payload.put("returned", null);
+        payload.put("matched", false);
+        payload.put("missReason", missReason);
+        payload.put("durationMs", durationMs);
+        post(payload, "miss(" + missReason + ")");
+    }
+
+    private static Map<String, Object> basePayload(Method method, Object[] args) {
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("projectCode", config.getProjectCode());
+        payload.put("className", method.getDeclaringClass().getName());
+        payload.put("methodName", method.getName());
+        payload.put("args", argsText(args));
+        return payload;
+    }
+
+    private static void post(Map<String, Object> payload, String description) {
         try {
-            Map<String, Object> payload = new HashMap<>();
-            payload.put("projectCode", config.getProjectCode());
-            payload.put("className", method.getDeclaringClass().getName());
-            payload.put("methodName", method.getName());
-            payload.put("args", argsText(args));
-            payload.put("ruleId", rule.getRuleId());
-            payload.put("returned", rule.getReturnJson());
             HttpRequest.Builder builder = HttpRequest.newBuilder(
                             URI.create(config.getServer() + "/api/agent/hits"))
                     .timeout(Duration.ofSeconds(2))
@@ -193,8 +245,21 @@ public final class RuleRegistry {
                     .build();
             CLIENT.send(request, HttpResponse.BodyHandlers.discarding());
         } catch (Exception e) {
-            MockAgent.log("unable to report hit: " + e.getMessage());
+            MockAgent.log("unable to report " + description + ": " + e.getMessage());
         }
+    }
+
+    private static boolean shouldReportMiss(String key) {
+        long now = System.currentTimeMillis();
+        Long previous = LAST_MISS_REPORT.get(key);
+        if (previous != null && now - previous < MISS_REPORT_INTERVAL_MS) {
+            return false;
+        }
+        LAST_MISS_REPORT.put(key, now);
+        if (LAST_MISS_REPORT.size() > 512) {
+            LAST_MISS_REPORT.clear();
+        }
+        return true;
     }
 
     private static void applyToken(HttpRequest.Builder builder, AgentConfig agentConfig) {

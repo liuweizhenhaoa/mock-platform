@@ -5,6 +5,7 @@ import com.example.mockplatform.dto.AgentRule;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.repository.ProjectRepository;
 import com.example.mockplatform.security.AgentTokenAuth;
+import com.example.mockplatform.service.LogSanitizer;
 import com.example.mockplatform.service.LogService;
 import com.example.mockplatform.service.MethodRuleService;
 import org.springframework.http.HttpStatus;
@@ -50,10 +51,19 @@ public class AgentController {
         }
         Project project = agentTokenAuth.requireProject(request.projectCode());
         agentTokenAuth.verify(project, token(headerToken, paramToken));
+
+        boolean matched = request.matched() != null ? request.matched() : request.ruleId() != null;
+        String safeArgs = LogSanitizer.text(request.args());
+        String summary = matched
+                ? request.returned()
+                : "miss: " + (request.missReason() == null ? "UNKNOWN" : request.missReason());
+        long durationMs = request.durationMs() == null ? 0 : Math.max(0, request.durationMs());
+
         logService.record(project.getId(), "METHOD",
                 request.className() + "#" + request.methodName(),
-                request.ruleId() != null,
-                request.args(), request.returned(), 0);
+                matched,
+                request.ruleId(), request.ruleName(), request.missReason(),
+                safeArgs, null, safeArgs, summary, durationMs);
     }
 
     private static String token(String headerToken, String paramToken) {

@@ -10,6 +10,11 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
 
     Page<InvocationLog> findByProjectIdAndType(Long projectId, String type, Pageable pageable);
 
+    Page<InvocationLog> findByProjectIdAndMatched(Long projectId, boolean matched, Pageable pageable);
+
+    Page<InvocationLog> findByProjectIdAndTypeAndMatched(Long projectId, String type, boolean matched,
+                                                         Pageable pageable);
+
     void deleteByProjectId(Long projectId);
 
     long countByProjectId(Long projectId);

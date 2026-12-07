@@ -67,9 +67,21 @@ public class MethodRuleService {
         Project project = projectRepository.findByCode(projectCode)
                 .orElseThrow(() -> new NotFoundException("Project code '" + projectCode + "' not found"));
         return ruleRepository.findByProjectIdAndEnabledTrueOrderByPriorityDescIdAsc(project.getId()).stream()
-                .map(r -> new AgentRule(r.getId(), r.getClassName(), r.getMethodName(),
+                .map(r -> new AgentRule(r.getId(), displayName(r), r.getClassName(), r.getMethodName(),
                         r.getArgMatchType(), r.getArgMatchValue(), r.getReturnJson()))
                 .toList();
+    }
+
+    /**
+     * Method rules have no dedicated name column, so the agent receives a stable display label
+     * built from the signature and the argument match condition. It ends up in invocation logs.
+     */
+    private String displayName(MethodMockRule rule) {
+        String match = rule.getArgMatchType();
+        if (rule.getArgMatchValue() == null || rule.getArgMatchValue().isBlank()) {
+            return rule.getMethodName() + " [" + match + "]";
+        }
+        return rule.getMethodName() + " [" + match + "=" + rule.getArgMatchValue() + "]";
     }
 
     private void apply(MethodMockRule rule, MethodRuleRequest request) {

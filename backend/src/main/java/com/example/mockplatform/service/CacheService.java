@@ -41,6 +41,7 @@ public class CacheService {
 
     @Transactional
     public CacheEntry set(Long projectId, CacheSetRequest request) {
+        long startedAt = System.nanoTime();
         projectService.get(projectId);
         String key = request.key().trim();
         CacheEntry entry = cacheRepository.findByProjectIdAndCacheKey(projectId, key).orElseGet(() -> {
@@ -53,49 +54,77 @@ public class CacheService {
         entry.setExpireAt(request.ttlSeconds() == null || request.ttlSeconds() <= 0
                 ? null : Instant.now().plusSeconds(request.ttlSeconds()));
         CacheEntry saved = cacheRepository.save(entry);
+        String safeValue = LogSanitizer.isSensitiveName(key) ? "***" : LogSanitizer.text(request.value());
         logService.record(projectId, "CACHE", "set " + key, true,
-                "value=" + request.value() + ", ttl=" + request.ttlSeconds(), "ok", 0);
+                null, null, null,
+                "set key=" + key, null, "value=" + safeValue + ", ttl=" + request.ttlSeconds(),
+                "ok", elapsedMsCeil(startedAt));
         return saved;
     }
 
     @Transactional
     public CacheGetResponse get(Long projectId, String key) {
+        long startedAt = System.nanoTime();
         projectService.get(projectId);
         String normalizedKey = key.trim();
         CacheEntry entry = cacheRepository.findByProjectIdAndCacheKey(projectId, normalizedKey).orElse(null);
         if (entry == null) {
-            logService.record(projectId, "CACHE", "get " + normalizedKey, false, "key not found", "MISS", 0);
+            logService.record(projectId, "CACHE", "get " + normalizedKey, false,
+                    null, null, "KEY_NOT_FOUND",
+                    "get key=" + normalizedKey, null, null,
+                    "MISS", elapsedMsCeil(startedAt));
             return new CacheGetResponse(false, normalizedKey, null, null);
         }
         if (entry.getExpireAt() != null && !entry.getExpireAt().isAfter(Instant.now())) {
             cacheRepository.delete(entry);
-            logService.record(projectId, "CACHE", "get " + normalizedKey, false, "key expired", "MISS(expired)", 0);
+            logService.record(projectId, "CACHE", "get " + normalizedKey, false,
+                    null, null, "EXPIRED",
+                    "get key=" + normalizedKey, null, null,
+                    "MISS(expired)", elapsedMsCeil(startedAt));
             return new CacheGetResponse(false, normalizedKey, null, entry.getExpireAt());
         }
-        logService.record(projectId, "CACHE", "get " + normalizedKey, true, "key found", "HIT", 0);
+        logService.record(projectId, "CACHE", "get " + normalizedKey, true,
+                null, null, null,
+                "get key=" + normalizedKey, null, null,
+                "HIT", elapsedMsCeil(startedAt));
         return new CacheGetResponse(true, normalizedKey, entry.getValue(), entry.getExpireAt());
     }
 
     @Transactional
     public boolean delete(Long projectId, String key) {
+        long startedAt = System.nanoTime();
         projectService.get(projectId);
         String normalizedKey = key.trim();
         CacheEntry entry = cacheRepository.findByProjectIdAndCacheKey(projectId, normalizedKey).orElse(null);
         if (entry == null) {
-            logService.record(projectId, "CACHE", "delete " + normalizedKey, false, "key not found", "0", 0);
+            logService.record(projectId, "CACHE", "delete " + normalizedKey, false,
+                    null, null, "KEY_NOT_FOUND",
+                    "delete key=" + normalizedKey, null, null,
+                    "0", elapsedMsCeil(startedAt));
             return false;
         }
         cacheRepository.delete(entry);
-        logService.record(projectId, "CACHE", "delete " + normalizedKey, true, "key deleted", "1", 0);
+        logService.record(projectId, "CACHE", "delete " + normalizedKey, true,
+                null, null, null,
+                "delete key=" + normalizedKey, null, null,
+                "1", elapsedMsCeil(startedAt));
         return true;
     }
 
     @Transactional
     public long flush(Long projectId) {
+        long startedAt = System.nanoTime();
         projectService.get(projectId);
         long count = cacheRepository.countByProjectId(projectId);
         cacheRepository.deleteByProjectId(projectId);
-        logService.record(projectId, "CACHE", "flush", true, "flush project cache", "deleted=" + count, 0);
+        logService.record(projectId, "CACHE", "flush", true,
+                null, null, null,
+                "flush project cache", null, null,
+                "deleted=" + count, elapsedMsCeil(startedAt));
         return count;
+    }
+
+    private long elapsedMsCeil(long startedAt) {
+        return Math.max(1, (System.nanoTime() - startedAt + 999_999) / 1_000_000);
     }
 }

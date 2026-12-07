@@ -14,14 +14,23 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.web.util.UriUtils;
 
+import java.io.IOException;
+import java.net.URLDecoder;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Slf4j
 @Service
 public class HttpMockService {
+
+    /** The mock does not consume request bodies, but logs the first 4KB; 64KB is enough to decide. */
+    private static final int MAX_BODY_BYTES = 64 * 1024;
+    private static final Pattern CHARSET = Pattern.compile("(?i)charset\\s*=\\s*\"?([A-Za-z0-9._-]+)");
 
     private final ProjectRepository projectRepository;
     private final HttpMockRuleRepository ruleRepository;
@@ -43,21 +52,35 @@ public class HttpMockService {
 
     public ResponseEntity<byte[]> handle(String projectCode, HttpServletRequest request) {
         long startedAt = System.nanoTime();
+        String path = extractPath(request, projectCode);
+        String queryString = request.getQueryString();
+        String method = request.getMethod();
+        String target = method + " " + path + (queryString == null || queryString.isBlank() ? "" : "?" + queryString);
+
+        // Read the body once. It is not used for rule matching, so no stream is re-opened later.
+        byte[] rawBody = readBody(request);
+        String headers = LogSanitizer.headers(request);
+        String body = LogSanitizer.body(request.getContentType(), rawBody);
+
         Project project = projectRepository.findByCode(projectCode).orElse(null);
         if (project == null) {
+            logService.record(null, "HTTP", target, false, null, null, "PROJECT_NOT_FOUND",
+                    requestSummary(method, path, queryString), headers, body,
+                    "404 project code '" + projectCode + "' not found", elapsedMsCeil(startedAt));
             return error(HttpStatus.NOT_FOUND, Map.of(
                     "matched", false,
                     "message", "Project code '" + projectCode + "' not found"));
         }
 
-        String path = extractPath(request, projectCode);
-        String queryString = request.getQueryString();
-
+        String paramToken = queryParameter(queryString, "token");
+        if (paramToken == null) {
+            paramToken = formParameter(rawBody, request.getContentType(), "token");
+        }
         if (mockTokenAuth.isRequired()
-                && !mockTokenAuth.verify(project, request.getHeader("X-Mock-Token"), request.getParameter("token"))) {
-            long elapsedMs = elapsedMs(startedAt);
-            logService.record(project.getId(), "HTTP", request.getMethod() + " " + path, false,
-                    requestSummary(request, path, queryString), "invalid or missing mock token", elapsedMs);
+                && !mockTokenAuth.verify(project, request.getHeader("X-Mock-Token"), paramToken)) {
+            logService.record(project.getId(), "HTTP", target, false, null, null, "MOCK_TOKEN_INVALID",
+                    requestSummary(method, path, queryString), headers, body,
+                    "401 invalid or missing X-Mock-Token", elapsedMsCeil(startedAt));
             return error(HttpStatus.UNAUTHORIZED, Map.of(
                     "matched", false,
                     "message", "Invalid or missing X-Mock-Token"));
@@ -66,67 +89,88 @@ public class HttpMockService {
         List<HttpMockRule> rules =
                 ruleRepository.findByProjectIdAndEnabledTrueOrderByPriorityDescIdAsc(project.getId());
 
+        String missReason = "NO_RULE";
         for (HttpMockRule rule : rules) {
             if (matches(rule, request, path)) {
-                return respond(project, rule, request, path, queryString, startedAt);
+                return respond(project, rule, request, method, path, queryString, headers, body, startedAt);
+            }
+            String reason = missReasonFor(rule, request, path);
+            if ("NO_RULE".equals(missReason) && reason != null) {
+                missReason = reason;
             }
         }
 
-        long elapsedMs = elapsedMs(startedAt);
-        logService.record(project.getId(), "HTTP", request.getMethod() + " " + path, false,
-                requestSummary(request, path, queryString),
-                "no rule matched", elapsedMs);
+        logService.record(project.getId(), "HTTP", target, false, null, null, missReason,
+                requestSummary(method, path, queryString), headers, body,
+                "404 No mock rule matched", elapsedMsCeil(startedAt));
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("matched", false);
         payload.put("message", "No mock rule matched this request");
         payload.put("project", projectCode);
-        payload.put("method", request.getMethod());
+        payload.put("method", method);
         payload.put("path", path);
         return error(HttpStatus.NOT_FOUND, payload);
     }
 
     private ResponseEntity<byte[]> respond(Project project, HttpMockRule rule, HttpServletRequest request,
-                                           String path, String queryString, long startedAt) {
+                                           String method, String path, String queryString,
+                                           String headers, String body, long startedAt) {
         try {
             if (rule.getDelayMs() > 0) {
                 Thread.sleep(rule.getDelayMs());
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            logService.record(project.getId(), "HTTP", method + " " + path, false,
+                    rule.getId(), rule.getName(), "DELAY_INTERRUPTED",
+                    requestSummary(method, path, queryString), headers, body,
+                    "500 mock delay interrupted", elapsedMsCeil(startedAt));
             return error(HttpStatus.INTERNAL_SERVER_ERROR,
                     Map.of("matched", false, "message", "Mock delay interrupted"));
         }
 
-        String body = rule.getResponseBody() == null ? "" : rule.getResponseBody();
-        HttpHeaders headers = new HttpHeaders();
+        String responseBody = rule.getResponseBody() == null ? "" : rule.getResponseBody();
+        HttpHeaders responseHeaders = new HttpHeaders();
         try {
-            headers.setContentType(MediaType.parseMediaType(rule.getContentType()));
+            responseHeaders.setContentType(MediaType.parseMediaType(rule.getContentType()));
         } catch (IllegalArgumentException e) {
-            headers.setContentType(MediaType.APPLICATION_JSON);
+            responseHeaders.setContentType(MediaType.APPLICATION_JSON);
         }
-        headers.set("X-Mock-Rule-Id", String.valueOf(rule.getId()));
-        headers.set("X-Mock-Delay-Ms", String.valueOf(rule.getDelayMs()));
+        responseHeaders.set("X-Mock-Rule-Id", String.valueOf(rule.getId()));
+        responseHeaders.set("X-Mock-Delay-Ms", String.valueOf(rule.getDelayMs()));
 
-        long elapsedMs = elapsedMs(startedAt);
-        logService.record(project.getId(), "HTTP", request.getMethod() + " " + path, true,
-                requestSummary(request, path, queryString),
-                rule.getStatusCode() + " " + snippet(body), elapsedMs);
+        logService.record(project.getId(), "HTTP", method + " " + path, true,
+                rule.getId(), rule.getName(), null,
+                requestSummary(method, path, queryString), headers, body,
+                rule.getStatusCode() + " " + snippet(responseBody), elapsedMsCeil(startedAt));
 
         return ResponseEntity.status(rule.getStatusCode())
-                .headers(headers)
-                .body(body.getBytes(StandardCharsets.UTF_8));
+                .headers(responseHeaders)
+                .body(responseBody.getBytes(StandardCharsets.UTF_8));
     }
 
     private boolean matches(HttpMockRule rule, HttpServletRequest request, String path) {
+        return methodMatches(rule, request) && pathMatches(rule.getPath(), path)
+                && headersMatch(rule, request) && queryMatch(rule, request);
+    }
+
+    private String missReasonFor(HttpMockRule rule, HttpServletRequest request, String path) {
+        if (!methodMatches(rule, request) || !pathMatches(rule.getPath(), path)) {
+            return null;
+        }
+        if (!headersMatch(rule, request)) {
+            return "HEADERS_MISMATCH";
+        }
+        if (!queryMatch(rule, request)) {
+            return "QUERY_MISMATCH";
+        }
+        return null;
+    }
+
+    private boolean methodMatches(HttpMockRule rule, HttpServletRequest request) {
         String method = rule.getMethod();
-        if (!"ANY".equalsIgnoreCase(method) && !method.equalsIgnoreCase(request.getMethod())) {
-            return false;
-        }
-        if (!pathMatches(rule.getPath(), path)) {
-            return false;
-        }
-        return headersMatch(rule, request) && queryMatch(rule, request);
+        return "ANY".equalsIgnoreCase(method) || method.equalsIgnoreCase(request.getMethod());
     }
 
     private boolean headersMatch(HttpMockRule rule, HttpServletRequest request) {
@@ -212,29 +256,83 @@ public class HttpMockService {
         return UriUtils.decode(raw, StandardCharsets.UTF_8);
     }
 
-    private String requestSummary(HttpServletRequest request, String path, String queryString) {
+    private byte[] readBody(HttpServletRequest request) {
+        if (request.getContentLengthLong() == 0) {
+            return new byte[0];
+        }
+        try {
+            return request.getInputStream().readNBytes(MAX_BODY_BYTES);
+        } catch (IOException e) {
+            log.debug("Unable to read mock request body: {}", e.getMessage());
+            return new byte[0];
+        }
+    }
+
+    private String requestSummary(String method, String path, String queryString) {
         StringBuilder sb = new StringBuilder();
-        sb.append(request.getMethod()).append(' ').append(path);
+        sb.append(method).append(' ').append(path);
         if (queryString != null && !queryString.isBlank()) {
             sb.append('?').append(queryString);
         }
-        appendHeader(sb, request, "X-Debug");
         return sb.toString();
     }
 
-    private void appendHeader(StringBuilder sb, HttpServletRequest request, String name) {
-        String value = request.getHeader(name);
-        if (value != null) {
-            sb.append(" [").append(name).append(": ").append(value).append(']');
+    private String queryParameter(String queryString, String name) {
+        if (queryString == null || queryString.isBlank()) {
+            return null;
         }
+        for (String pair : queryString.split("&")) {
+            int eq = pair.indexOf('=');
+            String key = eq < 0 ? pair : pair.substring(0, eq);
+            if (name.equals(decode(key))) {
+                return eq < 0 ? "" : decode(pair.substring(eq + 1));
+            }
+        }
+        return null;
+    }
+
+    private String formParameter(byte[] body, String contentType, String name) {
+        if (body.length == 0 || contentType == null
+                || !contentType.toLowerCase().startsWith("application/x-www-form-urlencoded")) {
+            return null;
+        }
+        String text = new String(body, charsetOf(contentType));
+        for (String pair : text.split("&")) {
+            int eq = pair.indexOf('=');
+            String key = eq < 0 ? pair : pair.substring(0, eq);
+            if (name.equals(decode(key))) {
+                return eq < 0 ? "" : decode(pair.substring(eq + 1));
+            }
+        }
+        return null;
+    }
+
+    private String decode(String value) {
+        try {
+            return URLDecoder.decode(value, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return value;
+        }
+    }
+
+    private Charset charsetOf(String contentType) {
+        Matcher matcher = CHARSET.matcher(contentType);
+        if (matcher.find()) {
+            try {
+                return Charset.forName(matcher.group(1));
+            } catch (Exception ignored) {
+                // fall through
+            }
+        }
+        return StandardCharsets.UTF_8;
     }
 
     private String snippet(String body) {
         return body.length() <= 1000 ? body : body.substring(0, 1000) + "...[truncated]";
     }
 
-    private long elapsedMs(long startedAt) {
-        return (System.nanoTime() - startedAt) / 1_000_000;
+    private long elapsedMsCeil(long startedAt) {
+        return Math.max(1, (System.nanoTime() - startedAt + 999_999) / 1_000_000);
     }
 
     private ResponseEntity<byte[]> error(HttpStatus status, Map<String, Object> payload) {
