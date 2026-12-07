@@ -9,6 +9,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api")
@@ -31,21 +32,22 @@ public class HttpRuleController {
 
     @PostMapping("/projects/{projectId}/http-rules")
     @ResponseStatus(HttpStatus.CREATED)
-    public HttpMockRule create(@PathVariable Long projectId, @Valid @RequestBody HttpRuleRequest request) {
+    public HttpMockRule create(@PathVariable Long projectId, @Valid @RequestBody HttpRuleRequest request,
+                               @RequestParam(defaultValue = "false") boolean force) {
         projectGuard.requireProject(projectId);
-        return ruleService.create(projectId, request);
+        return ruleService.create(projectId, request, force, null);
     }
 
     @PutMapping("/http-rules/{ruleId}")
-    public HttpMockRule update(@PathVariable Long ruleId, @Valid @RequestBody HttpRuleRequest request) {
+    public HttpMockRule update(@PathVariable Long ruleId, @Valid @RequestBody HttpRuleRequest request,
+                               @RequestParam(defaultValue = "false") boolean force) {
         projectGuard.requireHttpRule(ruleId);
-        return ruleService.update(ruleId, request);
+        return ruleService.update(ruleId, request, force, null);
     }
 
     @DeleteMapping("/http-rules/{ruleId}")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void delete(@PathVariable Long ruleId) {
+    public Map<String, Object> delete(@PathVariable Long ruleId) {
         projectGuard.requireHttpRule(ruleId);
-        ruleService.delete(ruleId);
+        return Map.of("recycleItemId", ruleService.delete(ruleId));
     }
 }

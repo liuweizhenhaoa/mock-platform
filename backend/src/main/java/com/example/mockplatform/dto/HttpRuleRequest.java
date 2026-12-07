@@ -5,6 +5,7 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -23,6 +24,9 @@ public record HttpRuleRequest(
         @Min(0) @Max(60000) Integer delayMs,
         Integer priority,
         Boolean enabled,
-        Long environmentId
+        Long environmentId,
+        Instant expiresAt,
+        /** Explicit "permanent" request; when false/absent a new rule defaults to 24h. */
+        Boolean permanent
 ) {
 }

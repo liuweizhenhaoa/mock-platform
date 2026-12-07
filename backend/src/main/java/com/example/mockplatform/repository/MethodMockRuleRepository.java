@@ -3,6 +3,7 @@ package com.example.mockplatform.repository;
 import com.example.mockplatform.entity.MethodMockRule;
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -27,6 +28,8 @@ public interface MethodMockRuleRepository extends JpaRepository<MethodMockRule, 
             Long projectId, Long environmentId, String annotationState, String agentId);
 
     void deleteByProjectId(Long projectId);
+
+    List<MethodMockRule> findByEnabledTrueAndExpiresAtBefore(Instant cutoff);
 
     long countByProjectId(Long projectId);
 

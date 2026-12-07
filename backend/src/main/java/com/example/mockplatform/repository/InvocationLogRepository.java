@@ -7,6 +7,9 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.time.Instant;
+import java.util.List;
+
 public interface InvocationLogRepository extends JpaRepository<InvocationLog, Long> {
 
     @Query("select l from InvocationLog l where l.projectId = :projectId "
@@ -38,4 +41,11 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
     long countByProjectIdAndEnvironment(Long projectId, String environment);
 
     long countByProjectIdAndEnvironmentAndMatchedTrue(Long projectId, String environment);
+
+    @Query("select l.ruleId, max(l.createdAt) from InvocationLog l "
+            + "where l.projectId = :projectId and l.type = :type and l.environment = :environment "
+            + "and l.ruleId is not null group by l.ruleId")
+    List<Object[]> lastHitByRule(@Param("projectId") Long projectId,
+                                 @Param("type") String type,
+                                 @Param("environment") String environment);
 }

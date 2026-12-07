@@ -1,35 +1,55 @@
 package com.example.mockplatform.service;
 
+import com.example.mockplatform.common.ConflictException;
 import com.example.mockplatform.common.NotFoundException;
 import com.example.mockplatform.dto.AgentRule;
 import com.example.mockplatform.dto.MethodRuleRequest;
 import com.example.mockplatform.entity.MethodMockRule;
 import com.example.mockplatform.entity.Project;
+import com.example.mockplatform.entity.RecycleBinItem;
 import com.example.mockplatform.repository.MethodMockRuleRepository;
 import com.example.mockplatform.repository.ProjectRepository;
+import com.example.mockplatform.repository.RecycleBinItemRepository;
+import com.example.mockplatform.security.AuditSupport;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
 @Service
 public class MethodRuleService {
 
+    public static final String RESOURCE_TYPE = "METHOD_RULE";
+    private static final long DEFAULT_TTL_SECONDS = 24L * 3600;
+
     private final MethodMockRuleRepository ruleRepository;
     private final ProjectRepository projectRepository;
     private final ProjectService projectService;
     private final JsonSupport jsonSupport;
+    private final ActivityService activityService;
+    private final RuleVersionService versionService;
+    private final RecycleBinItemRepository recycleRepository;
 
     public MethodRuleService(MethodMockRuleRepository ruleRepository,
                              ProjectRepository projectRepository,
                              ProjectService projectService,
-                             JsonSupport jsonSupport) {
+                             JsonSupport jsonSupport,
+                             ActivityService activityService,
+                             RuleVersionService versionService,
+                             RecycleBinItemRepository recycleRepository) {
         this.ruleRepository = ruleRepository;
         this.projectRepository = projectRepository;
         this.projectService = projectService;
         this.jsonSupport = jsonSupport;
+        this.activityService = activityService;
+        this.versionService = versionService;
+        this.recycleRepository = recycleRepository;
     }
 
     @Transactional(readOnly = true)
@@ -44,43 +64,120 @@ public class MethodRuleService {
 
     @Transactional
     public MethodMockRule create(Long projectId, MethodRuleRequest request) {
+        return create(projectId, request, false, null);
+    }
+
+    @Transactional
+    public MethodMockRule create(Long projectId, MethodRuleRequest request, boolean skipConflict, String summary) {
         projectService.get(projectId);
         MethodMockRule rule = new MethodMockRule();
         rule.setProjectId(projectId);
         rule.setSource(AnnotationRuleService.SOURCE_MANUAL);
         rule.setAnnotationConfirmed(true);
         apply(rule, projectId, request, null);
-        return ruleRepository.save(rule);
+        if (!skipConflict) {
+            requireNoConflict(rule, null);
+        }
+        ruleRepository.save(rule);
+        recordChange(rule, ActivityService.ACTION_CREATED, summary, null);
+        return rule;
     }
 
     @Transactional
     public MethodMockRule update(Long ruleId, MethodRuleRequest request) {
-        MethodMockRule rule = ruleRepository.findById(ruleId)
-                .orElseThrow(() -> new NotFoundException("Method rule " + ruleId + " not found"));
-        apply(rule, rule.getProjectId(), request, rule.getEnvironmentId());
-        return ruleRepository.save(rule);
+        return update(ruleId, request, false, null);
     }
 
     @Transactional
-    public void delete(Long ruleId) {
+    public MethodMockRule update(Long ruleId, MethodRuleRequest request, boolean skipConflict, String summary) {
         MethodMockRule rule = ruleRepository.findById(ruleId)
                 .orElseThrow(() -> new NotFoundException("Method rule " + ruleId + " not found"));
+        apply(rule, rule.getProjectId(), request, rule.getEnvironmentId());
+        if (!skipConflict) {
+            requireNoConflict(rule, ruleId);
+        }
+        ruleRepository.save(rule);
+        recordChange(rule, ActivityService.ACTION_UPDATED, summary, null);
+        return rule;
+    }
+
+    /**
+     * Quick enable/disable from logs or the active panel. Annotation drafts keep their existing
+     * safety guards; configuration is otherwise untouched.
+     */
+    @Transactional
+    public MethodMockRule setState(Long ruleId, boolean enabled, Instant expiresAt, String summary) {
+        return setStateInternal(ruleId, enabled, expiresAt,
+                enabled ? ActivityService.ACTION_ENABLED : ActivityService.ACTION_DISABLED, summary);
+    }
+
+    @Transactional
+    public MethodMockRule expire(Long ruleId) {
+        return setStateInternal(ruleId, false, null, ActivityService.ACTION_EXPIRED, "到期自动停用");
+    }
+
+    private MethodMockRule setStateInternal(Long ruleId, boolean enabled, Instant expiresAt,
+                                            String action, String summary) {
+        MethodMockRule rule = ruleRepository.findById(ruleId)
+                .orElseThrow(() -> new NotFoundException("Method rule " + ruleId + " not found"));
+        requireAnnotationEnableAllowed(rule, enabled);
+        boolean wasEnabled = rule.isEnabled();
+        Instant previousExpiry = rule.getExpiresAt();
+        rule.setEnabled(enabled);
+        if (!ActivityService.ACTION_EXPIRED.equals(action)) {
+            rule.setExpiresAt(expiresAt);
+        }
+        ruleRepository.save(rule);
+        Map<String, Object> extra = new LinkedHashMap<>();
+        extra.put("previousEnabled", wasEnabled);
+        extra.put("previousExpiresAt", previousExpiry == null ? null : previousExpiry.toString());
+        recordChange(rule, action, summary, extra);
+        return rule;
+    }
+
+    @Transactional
+    public Long delete(Long ruleId) {
+        MethodMockRule rule = ruleRepository.findById(ruleId)
+                .orElseThrow(() -> new NotFoundException("Method rule " + ruleId + " not found"));
+        RecycleBinItem item = new RecycleBinItem();
+        item.setProjectId(rule.getProjectId());
+        item.setEnvironmentId(rule.getEnvironmentId());
+        item.setResourceType(RESOURCE_TYPE);
+        item.setResourceId(rule.getId());
+        item.setResourceName(displayName(rule));
+        item.setSnapshot(versionService.snapshotJson(toRequest(rule)));
+        item.setDeletedBy(AuditSupport.currentActor());
+        recycleRepository.save(item);
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("className", rule.getClassName());
+        detail.put("methodName", rule.getMethodName());
+        detail.put("recycleItemId", item.getId());
+        activityService.record(rule.getProjectId(), rule.getEnvironmentId(), ActivityService.ACTION_DELETED,
+                RESOURCE_TYPE, rule.getId(), displayName(rule),
+                "删除方法规则「" + displayName(rule) + "」", detail);
         ruleRepository.delete(rule);
+        return item.getId();
+    }
+
+    public MethodRuleRequest snapshotOf(MethodMockRule rule) {
+        return toRequest(rule);
     }
 
     /**
      * Loads only the rules of the Agent's environment. A missing environment selects the project
      * default; an unknown environment is a hard error so the Agent never silently loads rules
-     * from another environment.
+     * from another environment. Expired rules are excluded before the scheduler catches up.
      */
     @Transactional
     public List<AgentRule> rulesForAgent(String projectCode, String environmentCode) {
         Project project = projectRepository.findByCode(projectCode)
                 .orElseThrow(() -> new NotFoundException("Project code '" + projectCode + "' not found"));
         Long environmentId = projectService.resolveEnvironment(project.getId(), environmentCode).getId();
+        Instant now = Instant.now();
         return ruleRepository
                 .findByProjectIdAndEnabledTrueAndEnvironmentIdOrderByPriorityDescIdAsc(project.getId(), environmentId)
                 .stream()
+                .filter(r -> r.getExpiresAt() == null || r.getExpiresAt().isAfter(now))
                 .map(r -> new AgentRule(r.getId(), displayName(r), r.getClassName(), r.getMethodName(),
                         r.getParamTypes(), r.getArgMatchType(), r.getArgMatchValue(), r.getReturnJson()))
                 .toList();
@@ -157,23 +254,14 @@ public class MethodRuleService {
             environmentId = projectService.ensureDefaultEnvironment(projectId).getId();
         }
         rule.setEnvironmentId(environmentId);
+        applyExpiry(rule, request);
         boolean environmentChanged = oldEnvironmentId != null && !oldEnvironmentId.equals(environmentId);
 
         if (annotationRule) {
             if (confirm) {
                 rule.setAnnotationConfirmed(true);
             }
-            if (enabled && AnnotationRuleService.STATE_ORPHANED.equals(rule.getAnnotationState())) {
-                throw new IllegalArgumentException("注解已从代码移除（孤立规则），请先删除或重新扫描，不能直接启用");
-            }
-            if (enabled && !Boolean.TRUE.equals(rule.getAnnotationConfirmed())) {
-                throw new IllegalArgumentException("注解草稿需人工确认返回值后才能启用");
-            }
-            if (enabled && rule.getReturnType() != null
-                    && !Boolean.TRUE.equals(rule.getAnnotationValueProvided())
-                    && PlaceholderReturnGenerator.isPlaceholder(request.returnJson(), rule.getReturnType())) {
-                throw new IllegalArgumentException("占位返回值未确认，请填写业务返回值并确认后再启用");
-            }
+            requireAnnotationEnableAllowed(rule, enabled);
         }
         rule.setEnabled(enabled);
 
@@ -197,5 +285,101 @@ public class MethodRuleService {
         rule.setValidationCode(null);
         rule.setValidationMessage("等待 Agent 校验");
         rule.setValidatedAt(null);
+    }
+
+    private void applyExpiry(MethodMockRule rule, MethodRuleRequest request) {
+        if (Boolean.TRUE.equals(request.permanent())) {
+            rule.setExpiresAt(null);
+        } else if (request.expiresAt() != null) {
+            rule.setExpiresAt(request.expiresAt());
+        } else if (rule.getId() == null) {
+            rule.setExpiresAt(Instant.now().plusSeconds(DEFAULT_TTL_SECONDS));
+        }
+    }
+
+    private void requireAnnotationEnableAllowed(MethodMockRule rule, boolean enabled) {
+        if (!enabled || !AnnotationRuleService.SOURCE_ANNOTATION.equals(rule.getSource())) {
+            return;
+        }
+        if (AnnotationRuleService.STATE_ORPHANED.equals(rule.getAnnotationState())) {
+            throw new IllegalArgumentException("注解已从代码移除（孤立规则），请先删除或重新扫描，不能直接启用");
+        }
+        if (!Boolean.TRUE.equals(rule.getAnnotationConfirmed())) {
+            throw new IllegalArgumentException("注解草稿需人工确认返回值后才能启用");
+        }
+        if (rule.getReturnType() != null
+                && !Boolean.TRUE.equals(rule.getAnnotationValueProvided())
+                && PlaceholderReturnGenerator.isPlaceholder(rule.getReturnJson(), rule.getReturnType())) {
+            throw new IllegalArgumentException("占位返回值未确认，请填写业务返回值并确认后再启用");
+        }
+    }
+
+    private void requireNoConflict(MethodMockRule candidate, Long ignoreId) {
+        String actor = AuditSupport.currentActor();
+        List<Map<String, Object>> conflicts = ruleRepository
+                .findByProjectIdAndEnvironmentIdOrderByPriorityDescIdAsc(
+                        candidate.getProjectId(), candidate.getEnvironmentId())
+                .stream()
+                .filter(other -> !Objects.equals(other.getId(), ignoreId))
+                .filter(other -> candidate.getClassName().equals(other.getClassName()))
+                .filter(other -> candidate.getMethodName().equals(other.getMethodName()))
+                .filter(other -> !actor.equals(ownerOf(other)))
+                .map(other -> {
+                    Map<String, Object> conflict = new LinkedHashMap<>();
+                    conflict.put("ruleId", other.getId());
+                    conflict.put("ruleName", displayName(other));
+                    conflict.put("owner", ownerOf(other));
+                    conflict.put("className", other.getClassName());
+                    conflict.put("methodName", other.getMethodName());
+                    conflict.put("enabled", other.isEnabled());
+                    conflict.put("expiresAt", other.getExpiresAt());
+                    return conflict;
+                })
+                .toList();
+        if (!conflicts.isEmpty()) {
+            throw new ConflictException(
+                    "同一环境下已存在他人创建的同一方法 Mock，请确认是否仍然创建", conflicts);
+        }
+    }
+
+    private void recordChange(MethodMockRule rule, String action, String versionSummary,
+                              Map<String, Object> extra) {
+        var version = versionService.record(rule.getProjectId(), rule.getEnvironmentId(), RESOURCE_TYPE,
+                rule.getId(), toRequest(rule), versionSummary, null);
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("className", rule.getClassName());
+        detail.put("methodName", rule.getMethodName());
+        detail.put("environmentId", rule.getEnvironmentId());
+        detail.put("enabled", rule.isEnabled());
+        detail.put("expiresAt", rule.getExpiresAt());
+        detail.put("version", version.getVersionNumber());
+        detail.put("versionSummary", version.getSummary());
+        if (extra != null) {
+            detail.putAll(extra);
+        }
+        String verb = switch (action) {
+            case ActivityService.ACTION_CREATED -> "创建";
+            case ActivityService.ACTION_UPDATED -> "更新";
+            case ActivityService.ACTION_ENABLED -> "启用";
+            case ActivityService.ACTION_DISABLED -> "停用";
+            case ActivityService.ACTION_EXPIRED -> "到期自动停用";
+            default -> "变更";
+        };
+        activityService.record(rule.getProjectId(), rule.getEnvironmentId(), action, RESOURCE_TYPE,
+                rule.getId(), displayName(rule),
+                verb + "方法规则「" + displayName(rule) + "」", detail);
+    }
+
+    private String ownerOf(MethodMockRule rule) {
+        return rule.getCreatedBy() == null || rule.getCreatedBy().isBlank()
+                ? AuditSupport.LOCAL_ACTOR : rule.getCreatedBy();
+    }
+
+    private MethodRuleRequest toRequest(MethodMockRule rule) {
+        return new MethodRuleRequest(
+                rule.getClassName(), rule.getMethodName(), rule.getArgMatchType(), rule.getArgMatchValue(),
+                rule.getReturnJson(), rule.getPriority(), rule.isEnabled(), rule.getEnvironmentId(),
+                Boolean.TRUE.equals(rule.getAnnotationConfirmed()), rule.getExpiresAt(),
+                rule.getExpiresAt() == null);
     }
 }

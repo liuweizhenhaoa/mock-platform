@@ -6,6 +6,7 @@ import { useProjectStore } from './store/project'
 import { useAuthStore } from './store/auth'
 import { listAgents } from './api/projects'
 import { listMethodRules } from './api/methodRules'
+import { actorLabel } from './utils/actor'
 
 const store = useProjectStore()
 const auth = useAuthStore()
@@ -27,7 +28,10 @@ const LEGACY_PATHS = {
   cache: '/cache',
   logs: '/logs',
   debug: '/debug',
-  agent: '/agent'
+  agent: '/agent',
+  'active-rules': '/active-rules',
+  activity: '/activity',
+  recycle: '/recycle'
 }
 
 const SECTION_LABELS = {
@@ -39,6 +43,9 @@ const SECTION_LABELS = {
   logs: '调用日志',
   debug: '调试面板',
   agent: 'Agent 接入',
+  'active-rules': '生效中的 Mock',
+  activity: '活动流',
+  recycle: '回收站',
   settings: '项目与环境'
 }
 
@@ -74,6 +81,8 @@ const menuGroups = computed(() => [
   {
     title: '观测与接入',
     items: [
+      { section: 'active-rules', label: '生效中的 Mock' },
+      { section: 'activity', label: '活动流' },
       { section: 'logs', label: '调用日志' },
       { section: 'debug', label: '调试面板' },
       { section: 'agent', label: 'Agent 接入', badgeText: agentOffline.value ? '离线' : '' }
@@ -82,6 +91,7 @@ const menuGroups = computed(() => [
   {
     title: '设置',
     items: [
+      { section: 'recycle', label: '回收站' },
       { section: 'settings', label: '项目 / 环境 / Token' }
     ]
   }
@@ -219,7 +229,7 @@ async function logout() {
         <el-link href="/swagger-ui.html" target="_blank" :underline="false" style="color: #7ec8ff">
           API 文档
         </el-link>
-        <span class="user-badge">{{ auth.user?.username }}</span>
+        <span class="user-badge">{{ actorLabel(auth.user?.username) }}</span>
         <el-button size="small" text style="color: #7ec8ff" @click="logout">退出</el-button>
       </div>
     </el-header>

@@ -59,6 +59,13 @@ public class InvocationLog {
     @Column(length = 255)
     private String ruleName;
 
+    /**
+     * Filled at read time from the rule's creator so the log detail can show who owns the rule.
+     * Not persisted: a deleted rule simply loses this enrichment.
+     */
+    @jakarta.persistence.Transient
+    private String ruleOwner;
+
     /** Stable machine readable reason such as NO_RULE / ARGS_MISMATCH / CONVERSION_FAILED. */
     @Column(length = 64)
     private String missReason;

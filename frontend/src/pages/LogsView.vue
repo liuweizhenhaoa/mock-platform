@@ -1,11 +1,12 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import { getLog, listLogs } from '../api/logs'
-import { listHttpRules, updateHttpRule } from '../api/httpRules'
+import { disableRule as apiDisableRule, enableRule, requestDisable } from '../api/collaboration'
 import { backendBaseUrl } from '../utils/endpoint'
+import { actorLabel } from '../utils/actor'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -199,22 +200,57 @@ function debugSame() {
 }
 
 async function disableRule() {
-  if (!detail.value?.ruleId || detail.value.type !== 'HTTP') return
+  if (!detail.value?.ruleId) return
+  const log = detail.value
+  await ElMessageBox.confirm(
+    log.type === 'HTTP'
+      ? `停用「${log.ruleName || '#' + log.ruleId}」？HTTP 规则停用后该请求返回 404 NO_RULE，不会回落真实接口。`
+      : log.type === 'METHOD'
+        ? `停用「${log.ruleName || '#' + log.ruleId}」？方法规则停用后将调用真实方法。`
+        : `停用「${log.ruleName || '#' + log.ruleId}」？停用后消息消费不再应用该规则。`,
+    '停用规则',
+    { type: 'warning' }
+  )
   actionLoading.value = true
   try {
-    const { data } = await listHttpRules(store.currentId)
-    const rule = (data || []).find((item) => item.id === detail.value.ruleId)
-    if (!rule) {
-      ElMessage.warning('规则已不存在，可能已被删除')
-      return
+    await apiDisableRule(store.currentId, log.type, log.ruleId, '从调用日志停用')
+    ElMessage.success(`已停用规则「${log.ruleName || '#' + log.ruleId}」`)
+    if (detail.value?.id === log.id) {
+      detail.value = { ...detail.value, ruleOwner: detail.value.ruleOwner }
     }
-    await updateHttpRule(rule.id, { ...rule, enabled: false })
-    ElMessage.success(`已停用规则「${rule.name}」，可在 HTTP Mock 列表重新启用`)
+    await load()
   } catch (error) {
     ElMessage.error(error.response?.data?.message || '停用规则失败')
   } finally {
     actionLoading.value = false
   }
+}
+
+async function enableOneHour() {
+  if (!detail.value?.ruleId) return
+  const log = detail.value
+  actionLoading.value = true
+  try {
+    await enableRule(store.currentId, log.type, log.ruleId, { minutes: 60 })
+    ElMessage.success(`已开启 1 小时：「${log.ruleName || '#' + log.ruleId}」`)
+    await load()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '开启规则失败')
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+async function applyDisable() {
+  if (!detail.value?.ruleId) return
+  const log = detail.value
+  const { value } = await ElMessageBox.prompt(
+    `向规则 owner「${actorLabel(log.ruleOwner)}」申请停用「${log.ruleName || '#' + log.ruleId}」，请填写原因：`,
+    '申请停用',
+    { inputPattern: /\S+/, inputErrorMessage: '请填写申请原因', confirmButtonText: '提交申请' }
+  )
+  await requestDisable(store.currentId, log.type, log.ruleId, value)
+  ElMessage.success('停用申请已记录到活动流')
 }
 </script>
 
@@ -293,6 +329,12 @@ async function disableRule() {
             <span v-else class="muted">-</span>
           </template>
         </el-table-column>
+        <el-table-column label="规则 owner" width="110">
+          <template #default="{ row }">
+            <el-tag v-if="row.ruleOwner" size="small" type="info">{{ actorLabel(row.ruleOwner) }}</el-tag>
+            <span v-else class="muted">-</span>
+          </template>
+        </el-table-column>
         <el-table-column label="命中" width="74">
           <template #default="{ row }">
             <el-tag size="small" :type="row.matched ? 'success' : 'danger'">{{ row.matched ? '是' : '否' }}</el-tag>
@@ -332,10 +374,14 @@ async function disableRule() {
           <div class="detail-actions">
             <el-button v-if="detail.type === 'HTTP'" size="small" @click="replay">重放请求</el-button>
             <el-button v-if="detail.type === 'HTTP'" size="small" @click="copyCurl">复制 curl</el-button>
-            <el-button v-if="detail.ruleId" size="small" @click="editRule">编辑规则</el-button>
-            <el-button v-if="detail.type === 'HTTP' && detail.ruleId" size="small" type="danger" plain :loading="actionLoading" @click="disableRule">
-              停用规则
+            <el-button v-if="detail.ruleId" size="small" @click="editRule">查看规则</el-button>
+            <el-button v-if="detail.ruleId" size="small" type="danger" plain :loading="actionLoading" @click="disableRule">
+              停用这条规则
             </el-button>
+            <el-button v-if="detail.ruleId" size="small" plain :loading="actionLoading" @click="enableOneHour">
+              临时开启 1 小时
+            </el-button>
+            <el-button v-if="detail.ruleId" size="small" plain @click="applyDisable">申请停用</el-button>
             <el-button v-if="detail.type === 'HTTP'" size="small" plain @click="debugSame">去调试面板</el-button>
           </div>
 
@@ -356,6 +402,10 @@ async function disableRule() {
             <el-descriptions-item label="耗时">{{ detail.durationMs }} ms</el-descriptions-item>
             <el-descriptions-item label="规则 ID">{{ detail.ruleId ?? '-' }}</el-descriptions-item>
             <el-descriptions-item label="规则名称">{{ detail.ruleName || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="规则 owner">
+              <span v-if="detail.ruleOwner">{{ actorLabel(detail.ruleOwner) }}</span>
+              <span v-else class="muted">-</span>
+            </el-descriptions-item>
             <el-descriptions-item label="未命中原因">{{ detail.missReason || '-' }}</el-descriptions-item>
             <el-descriptions-item label="时间">{{ formatTime(detail.createdAt) }}</el-descriptions-item>
           </el-descriptions>

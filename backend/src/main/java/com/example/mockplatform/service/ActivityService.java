@@ -1,0 +1,156 @@
+package com.example.mockplatform.service;
+
+import com.example.mockplatform.entity.ActivityEvent;
+import com.example.mockplatform.entity.Environment;
+import com.example.mockplatform.entity.Project;
+import com.example.mockplatform.repository.ActivityEventRepository;
+import com.example.mockplatform.repository.EnvironmentRepository;
+import com.example.mockplatform.repository.ProjectRepository;
+import com.example.mockplatform.security.AuditSupport;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * Collaboration feed and webhook fan-out. Writes are always scoped to one project so the feed
+ * can never leak rules across projects.
+ */
+@Service
+public class ActivityService {
+
+    public static final String ACTION_CREATED = "CREATED";
+    public static final String ACTION_UPDATED = "UPDATED";
+    public static final String ACTION_ENABLED = "ENABLED";
+    public static final String ACTION_DISABLED = "DISABLED";
+    public static final String ACTION_EXPIRED = "EXPIRED";
+    public static final String ACTION_DELETED = "DELETED";
+    public static final String ACTION_RESTORED = "RESTORED";
+    public static final String ACTION_ROLLED_BACK = "ROLLED_BACK";
+    public static final String ACTION_REQUESTED_DISABLE = "REQUESTED_DISABLE";
+    public static final String ACTION_EMERGENCY_STOP = "EMERGENCY_STOP";
+
+    private final ActivityEventRepository eventRepository;
+    private final EnvironmentRepository environmentRepository;
+    private final ProjectRepository projectRepository;
+    private final JsonSupport jsonSupport;
+    private final ApplicationEventPublisher events;
+
+    public ActivityService(ActivityEventRepository eventRepository,
+                           EnvironmentRepository environmentRepository,
+                           ProjectRepository projectRepository,
+                           JsonSupport jsonSupport,
+                           ApplicationEventPublisher events) {
+        this.eventRepository = eventRepository;
+        this.environmentRepository = environmentRepository;
+        this.projectRepository = projectRepository;
+        this.jsonSupport = jsonSupport;
+        this.events = events;
+    }
+
+    @Transactional(readOnly = true)
+    public Page<ActivityEvent> list(Long projectId, String environment, String actor,
+                                    String action, String resourceType, int page, int size) {
+        Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)));
+        return eventRepository.search(projectId, blankToNull(environment), normalizeActor(actor),
+                blankToNull(action), normalizeResourceType(resourceType), pageable);
+    }
+
+    /**
+     * Accepts the UI label as an alias so filtering by 本机用户 and by the stored local value
+     * return the same events.
+     */
+    private String normalizeActor(String actor) {
+        String value = blankToNull(actor);
+        if (value != null && "本机用户".equals(value)) {
+            return AuditSupport.LOCAL_ACTOR;
+        }
+        return value;
+    }
+
+    private String normalizeResourceType(String resourceType) {
+        if (resourceType == null || resourceType.isBlank()) {
+            return null;
+        }
+        String type = resourceType.trim().toUpperCase();
+        if ("HTTP".equals(type)) return "HTTP_RULE";
+        if ("METHOD".equals(type)) return "METHOD_RULE";
+        if ("MQ".equals(type)) return "MQ_RULE";
+        return type;
+    }
+
+    @Transactional
+    public ActivityEvent record(Long projectId, Long environmentId, String action, String resourceType,
+                                Long resourceId, String resourceName, String summary, Object detail) {
+        return record(projectId, environmentId, AuditSupport.currentActor(), action, resourceType,
+                resourceId, resourceName, summary, detail);
+    }
+
+    @Transactional
+    public ActivityEvent record(Long projectId, Long environmentId, String actor, String action,
+                                String resourceType, Long resourceId, String resourceName,
+                                String summary, Object detail) {
+        ActivityEvent event = new ActivityEvent();
+        event.setProjectId(projectId);
+        event.setEnvironmentId(environmentId);
+        event.setEnvironmentCode(environmentCode(environmentId));
+        event.setActor(actor == null || actor.isBlank() ? AuditSupport.LOCAL_ACTOR : actor);
+        event.setAction(action);
+        event.setResourceType(resourceType);
+        event.setResourceId(resourceId);
+        event.setResourceName(truncate(resourceName, 256));
+        event.setSummary(truncate(summary, 1024));
+        event.setDetail(detail == null ? null : jsonSupport.write(detail));
+        ActivityEvent saved = eventRepository.save(event);
+        publishWebhook(projectId, saved);
+        return saved;
+    }
+
+    private void publishWebhook(Long projectId, ActivityEvent event) {
+        Project project = projectRepository.findById(projectId).orElse(null);
+        if (project == null || project.getWebhookUrl() == null || project.getWebhookUrl().isBlank()) {
+            return;
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("event", "rule-change");
+        payload.put("eventId", event.getId());
+        payload.put("projectId", projectId);
+        payload.put("projectCode", project.getCode());
+        payload.put("environment", event.getEnvironmentCode());
+        payload.put("actor", event.getActor());
+        payload.put("action", event.getAction());
+        payload.put("resourceType", event.getResourceType());
+        payload.put("resourceId", event.getResourceId());
+        payload.put("resourceName", event.getResourceName());
+        payload.put("summary", event.getSummary());
+        payload.put("occurredAt", event.getCreatedAt() == null ? Instant.now().toString()
+                : event.getCreatedAt().toString());
+        events.publishEvent(new WebhookEvent(project.getWebhookUrl(), jsonSupport.write(payload)));
+    }
+
+    private String environmentCode(Long environmentId) {
+        if (environmentId == null) {
+            return null;
+        }
+        return environmentRepository.findById(environmentId)
+                .map(Environment::getCode)
+                .orElse(null);
+    }
+
+    private String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    private String truncate(String value, int max) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= max ? value : value.substring(0, max);
+    }
+}

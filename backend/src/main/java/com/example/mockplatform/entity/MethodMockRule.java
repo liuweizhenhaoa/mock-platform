@@ -56,6 +56,10 @@ public class MethodMockRule extends Auditable {
     @Column(nullable = false)
     private boolean enabled = true;
 
+    /** Optional validity end; null is permanent. Expiry disables the rule, it is never deleted. */
+    @Column(name = "expires_at")
+    private Instant expiresAt;
+
     /**
      * UNVERIFIED / VALID / INVALID. Existence validation is performed by the Java agent,
      * because only the target JVM can see its classpath. Saving a rule never waits for an agent.

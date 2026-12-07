@@ -5,6 +5,7 @@ import { ElMessage } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import { getStats } from '../api/projects'
 import { listHttpRules, createHttpRule } from '../api/httpRules'
+import { getActiveRules } from '../api/collaboration'
 import { exampleMockUrl } from '../utils/endpoint'
 
 const store = useProjectStore()
@@ -13,6 +14,7 @@ const router = useRouter()
 
 const stats = ref({})
 const httpRules = ref([])
+const activeSummary = ref({ activeCount: 0, notMineCount: 0 })
 const loading = ref(false)
 const creating = ref('')
 
@@ -76,7 +78,7 @@ const steps = computed(() => [
 function sectionPath(section) {
   return route.meta.scoped
     ? `/p/${route.params.projectCode}/e/${route.params.envCode}/${section}`
-    : { overview: '/', settings: '/', 'http-rules': '/http-rules', logs: '/logs' }[section] || '/'
+    : { overview: '/', settings: '/', 'active-rules': '/active-rules', 'http-rules': '/http-rules', logs: '/logs' }[section] || '/'
 }
 
 function deepLinkFor(rule) {
@@ -94,12 +96,14 @@ async function load() {
   if (!store.currentId) return
   loading.value = true
   try {
-    const [statsResponse, rulesResponse] = await Promise.all([
+    const [statsResponse, rulesResponse, activeResponse] = await Promise.all([
       getStats(store.currentId, { environment: store.currentEnvironmentCode || undefined }),
-      listHttpRules(store.currentId)
+      listHttpRules(store.currentId),
+      getActiveRules(store.currentId, store.currentEnvironmentCode || undefined)
     ])
     stats.value = statsResponse.data || {}
     httpRules.value = rulesResponse.data || []
+    activeSummary.value = activeResponse.data || { activeCount: 0, notMineCount: 0 }
   } finally {
     loading.value = false
   }
@@ -217,6 +221,22 @@ function openStep(step) {
         <el-button size="small" :loading="loading" @click="load">刷新</el-button>
       </div>
     </div>
+
+    <el-alert
+      v-if="activeSummary.activeCount"
+      :type="activeSummary.notMineCount ? 'warning' : 'info'"
+      :closable="false"
+      style="margin-bottom: 12px"
+    >
+      <template #title>
+        当前环境有 {{ activeSummary.activeCount }} 条生效 Mock<template
+          v-if="activeSummary.notMineCount"
+        >，其中 {{ activeSummary.notMineCount }} 条不是你创建的</template>
+        <el-link type="primary" :underline="false" style="margin-left: 8px" @click="router.push({ path: sectionPath('active-rules') })">
+          查看生效规则
+        </el-link>
+      </template>
+    </el-alert>
 
     <el-row :gutter="16">
       <el-col v-for="card in statsCards" :key="card.label" :span="6">

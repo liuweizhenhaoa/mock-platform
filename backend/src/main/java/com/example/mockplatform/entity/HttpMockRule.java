@@ -78,6 +78,10 @@ public class HttpMockRule extends Auditable {
     @Column(nullable = false)
     private boolean enabled = true;
 
+    /** Optional validity end; null is permanent. Expiry disables the rule, it is never deleted. */
+    @Column(name = "expires_at")
+    private Instant expiresAt;
+
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 

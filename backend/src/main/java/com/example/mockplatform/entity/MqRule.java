@@ -43,6 +43,10 @@ public class MqRule extends Auditable {
     @Column(nullable = false)
     private boolean enabled = true;
 
+    /** Optional validity end; null is permanent. */
+    @Column(name = "expires_at")
+    private Instant expiresAt;
+
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 

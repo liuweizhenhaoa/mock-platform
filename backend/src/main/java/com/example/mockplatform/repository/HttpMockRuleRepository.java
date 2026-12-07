@@ -3,6 +3,7 @@ package com.example.mockplatform.repository;
 import com.example.mockplatform.entity.HttpMockRule;
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import java.time.Instant;
 import java.util.List;
 
 public interface HttpMockRuleRepository extends JpaRepository<HttpMockRule, Long> {
@@ -16,6 +17,8 @@ public interface HttpMockRuleRepository extends JpaRepository<HttpMockRule, Long
             Long projectId, Long environmentId);
 
     void deleteByProjectId(Long projectId);
+
+    List<HttpMockRule> findByEnabledTrueAndExpiresAtBefore(Instant cutoff);
 
     long countByProjectId(Long projectId);
 

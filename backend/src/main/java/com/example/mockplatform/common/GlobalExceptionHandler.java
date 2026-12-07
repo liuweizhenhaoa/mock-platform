@@ -27,6 +27,17 @@ public class GlobalExceptionHandler {
         return body(HttpStatus.NOT_FOUND, ex.getMessage());
     }
 
+    @ExceptionHandler(ConflictException.class)
+    public ResponseEntity<Map<String, Object>> handleConflict(ConflictException ex) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("timestamp", Instant.now().toString());
+        payload.put("status", HttpStatus.CONFLICT.value());
+        payload.put("error", HttpStatus.CONFLICT.getReasonPhrase());
+        payload.put("message", ex.getMessage());
+        payload.put("conflicts", ex.getConflicts());
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(payload);
+    }
+
     @ExceptionHandler(ImportException.class)
     public ResponseEntity<Map<String, Object>> handleImport(ImportException ex) {
         Map<String, Object> payload = new LinkedHashMap<>();

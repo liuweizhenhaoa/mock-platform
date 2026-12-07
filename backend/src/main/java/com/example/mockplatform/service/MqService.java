@@ -8,19 +8,27 @@ import com.example.mockplatform.dto.PublishResponse;
 import com.example.mockplatform.entity.MqMessage;
 import com.example.mockplatform.entity.MqRule;
 import com.example.mockplatform.entity.MqTopic;
+import com.example.mockplatform.entity.RecycleBinItem;
 import com.example.mockplatform.repository.MqMessageRepository;
 import com.example.mockplatform.repository.MqRuleRepository;
 import com.example.mockplatform.repository.MqTopicRepository;
+import com.example.mockplatform.repository.RecycleBinItemRepository;
+import com.example.mockplatform.security.AuditSupport;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
 @Service
 public class MqService {
+
+    public static final String RESOURCE_TYPE = "MQ_RULE";
 
     private final MqTopicRepository topicRepository;
     private final MqRuleRepository ruleRepository;
@@ -28,19 +36,28 @@ public class MqService {
     private final ProjectService projectService;
     private final LogService logService;
     private final JsonSupport jsonSupport;
+    private final ActivityService activityService;
+    private final RuleVersionService versionService;
+    private final RecycleBinItemRepository recycleRepository;
 
     public MqService(MqTopicRepository topicRepository,
                      MqRuleRepository ruleRepository,
                      MqMessageRepository messageRepository,
                      ProjectService projectService,
                      LogService logService,
-                     JsonSupport jsonSupport) {
+                     JsonSupport jsonSupport,
+                     ActivityService activityService,
+                     RuleVersionService versionService,
+                     RecycleBinItemRepository recycleRepository) {
         this.topicRepository = topicRepository;
         this.ruleRepository = ruleRepository;
         this.messageRepository = messageRepository;
         this.projectService = projectService;
         this.logService = logService;
         this.jsonSupport = jsonSupport;
+        this.activityService = activityService;
+        this.versionService = versionService;
+        this.recycleRepository = recycleRepository;
     }
 
     @Transactional(readOnly = true)
@@ -78,26 +95,85 @@ public class MqService {
 
     @Transactional
     public MqRule createRule(Long topicId, MqRuleRequest request) {
+        return createRule(topicId, request, null);
+    }
+
+    @Transactional
+    public MqRule createRule(Long topicId, MqRuleRequest request, String versionSummary) {
         getTopic(topicId);
         MqRule rule = new MqRule();
         rule.setTopicId(topicId);
         apply(rule, request);
-        return ruleRepository.save(rule);
+        ruleRepository.save(rule);
+        recordChange(rule, ActivityService.ACTION_CREATED, versionSummary, null);
+        return rule;
     }
 
     @Transactional
     public MqRule updateRule(Long ruleId, MqRuleRequest request) {
-        MqRule rule = ruleRepository.findById(ruleId)
-                .orElseThrow(() -> new NotFoundException("MQ rule " + ruleId + " not found"));
-        apply(rule, request);
-        return ruleRepository.save(rule);
+        return updateRule(ruleId, request, null);
     }
 
     @Transactional
-    public void deleteRule(Long ruleId) {
+    public MqRule updateRule(Long ruleId, MqRuleRequest request, String versionSummary) {
         MqRule rule = ruleRepository.findById(ruleId)
                 .orElseThrow(() -> new NotFoundException("MQ rule " + ruleId + " not found"));
+        apply(rule, request);
+        ruleRepository.save(rule);
+        recordChange(rule, ActivityService.ACTION_UPDATED, versionSummary, null);
+        return rule;
+    }
+
+    @Transactional
+    public MqRule setState(Long ruleId, boolean enabled, Instant expiresAt, String summary) {
+        MqRule rule = ruleRepository.findById(ruleId)
+                .orElseThrow(() -> new NotFoundException("MQ rule " + ruleId + " not found"));
+        boolean wasEnabled = rule.isEnabled();
+        Instant previousExpiry = rule.getExpiresAt();
+        rule.setEnabled(enabled);
+        rule.setExpiresAt(expiresAt);
+        ruleRepository.save(rule);
+        Map<String, Object> extra = new LinkedHashMap<>();
+        extra.put("previousEnabled", wasEnabled);
+        extra.put("previousExpiresAt", previousExpiry == null ? null : previousExpiry.toString());
+        recordChange(rule, enabled ? ActivityService.ACTION_ENABLED : ActivityService.ACTION_DISABLED,
+                summary, extra);
+        return rule;
+    }
+
+    @Transactional
+    public MqRule expireRule(Long ruleId) {
+        MqRule rule = ruleRepository.findById(ruleId)
+                .orElseThrow(() -> new NotFoundException("MQ rule " + ruleId + " not found"));
+        rule.setEnabled(false);
+        ruleRepository.save(rule);
+        recordChange(rule, ActivityService.ACTION_EXPIRED, "到期自动停用", null);
+        return rule;
+    }
+
+    @Transactional
+    public Long deleteRule(Long ruleId) {
+        MqRule rule = ruleRepository.findById(ruleId)
+                .orElseThrow(() -> new NotFoundException("MQ rule " + ruleId + " not found"));
+        MqTopic topic = getTopic(rule.getTopicId());
+        RecycleBinItem item = new RecycleBinItem();
+        item.setProjectId(topic.getProjectId());
+        item.setResourceType(RESOURCE_TYPE);
+        item.setResourceId(rule.getId());
+        item.setContainerId(topic.getId());
+        item.setResourceName(rule.getName());
+        item.setSnapshot(versionService.snapshotJson(toRequest(rule)));
+        item.setDeletedBy(AuditSupport.currentActor());
+        recycleRepository.save(item);
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("topicId", topic.getId());
+        detail.put("topicName", topic.getName());
+        detail.put("recycleItemId", item.getId());
+        activityService.record(topic.getProjectId(), null, ActivityService.ACTION_DELETED,
+                RESOURCE_TYPE, rule.getId(), rule.getName(),
+                "删除 MQ 规则「" + rule.getName() + "」（Topic " + topic.getName() + "）", detail);
         ruleRepository.delete(rule);
+        return item.getId();
     }
 
     @Transactional
@@ -114,9 +190,13 @@ public class MqService {
         produced = messageRepository.save(produced);
 
         List<MqRule> enabledRules = ruleRepository.findByTopicIdAndEnabledTrueOrderByIdAsc(topicId);
+        Instant now = Instant.now();
         List<MqMessage> replies = new ArrayList<>();
         MqRule matchedRule = null;
         for (MqRule rule : enabledRules) {
+            if (rule.getExpiresAt() != null && !rule.getExpiresAt().isAfter(now)) {
+                continue;
+            }
             if (ruleMatches(rule, request.content())) {
                 sleep(rule.getDelayMs());
                 MqMessage reply = new MqMessage();
@@ -197,6 +277,46 @@ public class MqService {
         rule.setReplyBody(request.replyBody());
         rule.setDelayMs(request.delayMs() == null ? 0 : request.delayMs());
         rule.setEnabled(request.enabled() == null || request.enabled());
+        if (Boolean.TRUE.equals(request.permanent())) {
+            rule.setExpiresAt(null);
+        } else if (request.expiresAt() != null) {
+            rule.setExpiresAt(request.expiresAt());
+        }
+        // MQ rules are project-level (not environment-scoped): an omitted expiry stays permanent.
+    }
+
+    private void recordChange(MqRule rule, String action, String versionSummary,
+                              Map<String, Object> extra) {
+        MqTopic topic = getTopic(rule.getTopicId());
+        var version = versionService.record(topic.getProjectId(), null, RESOURCE_TYPE, rule.getId(),
+                toRequest(rule), versionSummary, null);
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("topicId", topic.getId());
+        detail.put("topicName", topic.getName());
+        detail.put("enabled", rule.isEnabled());
+        detail.put("expiresAt", rule.getExpiresAt());
+        detail.put("version", version.getVersionNumber());
+        detail.put("versionSummary", version.getSummary());
+        if (extra != null) {
+            detail.putAll(extra);
+        }
+        String verb = switch (action) {
+            case ActivityService.ACTION_CREATED -> "创建";
+            case ActivityService.ACTION_UPDATED -> "更新";
+            case ActivityService.ACTION_ENABLED -> "启用";
+            case ActivityService.ACTION_DISABLED -> "停用";
+            case ActivityService.ACTION_EXPIRED -> "到期自动停用";
+            default -> "变更";
+        };
+        activityService.record(topic.getProjectId(), null, action, RESOURCE_TYPE, rule.getId(),
+                rule.getName(), verb + " MQ 规则「" + rule.getName() + "」（Topic " + topic.getName() + "）",
+                detail);
+    }
+
+    private MqRuleRequest toRequest(MqRule rule) {
+        return new MqRuleRequest(rule.getName(), rule.getMatchType(), rule.getMatchValue(),
+                rule.getReplyBody(), rule.getDelayMs(), rule.isEnabled(), rule.getExpiresAt(),
+                rule.getExpiresAt() == null);
     }
 
     private boolean ruleMatches(MqRule rule, String content) {

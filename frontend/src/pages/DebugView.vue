@@ -2,10 +2,12 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import { listHttpRules } from '../api/httpRules'
+import { disableRule, enableRule } from '../api/collaboration'
 import { backendBaseUrl } from '../utils/endpoint'
+import { actorLabel } from '../utils/actor'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -24,14 +26,22 @@ const rules = ref([])
 const loading = ref(false)
 const response = ref(null)
 const traceId = ref('')
+const matchedRule = ref(null)
+
+async function loadRules() {
+  if (!store.currentId) {
+    rules.value = []
+    return
+  }
+  const { data } = await listHttpRules(store.currentId)
+  rules.value = data
+}
 
 watch(
   () => store.currentId,
-  async (id) => {
-    rules.value = []
-    if (!id) return
-    const { data } = await listHttpRules(id)
-    rules.value = data
+  async () => {
+    matchedRule.value = null
+    await loadRules()
   },
   { immediate: true }
 )
@@ -188,6 +198,7 @@ async function send() {
   loading.value = true
   response.value = null
   traceId.value = ''
+  matchedRule.value = null
   const startedAt = performance.now()
   try {
     const result = await axios.request({
@@ -199,6 +210,8 @@ async function send() {
       transformResponse: [(data) => data]
     })
     traceId.value = result.headers['x-mock-trace-id'] || ''
+    const matchedId = Number(result.headers['x-mock-rule-id'])
+    matchedRule.value = matchedId ? rules.value.find((rule) => rule.id === matchedId) || null : null
     response.value = {
       status: result.status,
       statusText: result.statusText,
@@ -227,6 +240,26 @@ function sectionPath(section) {
 
 function openLogs() {
   router.push({ path: sectionPath('logs'), query: traceId.value ? { traceId: traceId.value } : {} })
+}
+
+async function stopMatchedRule() {
+  if (!matchedRule.value) return
+  const rule = matchedRule.value
+  await ElMessageBox.confirm(
+    `停用「${rule.name}」？停用后该请求返回 404 NO_RULE，不会回落真实接口。`,
+    '停用规则',
+    { type: 'warning' }
+  )
+  await disableRule(store.currentId, 'HTTP', rule.id, '从调试面板停用')
+  ElMessage.success('已停用规则')
+  await loadRules()
+}
+
+async function enableMatchedOneHour() {
+  if (!matchedRule.value) return
+  await enableRule(store.currentId, 'HTTP', matchedRule.value.id, { minutes: 60 })
+  ElMessage.success('已开启 1 小时')
+  await loadRules()
 }
 
 function statusType(code) {
@@ -338,6 +371,13 @@ function statusType(code) {
               <el-tag :type="statusType(response.status)">{{ response.status }} {{ response.statusText }}</el-tag>
               <span class="muted">耗时 {{ response.durationMs }} ms</span>
             </div>
+            <el-alert v-if="matchedRule" type="success" :closable="false" style="margin-bottom: 10px">
+              <template #title>
+                命中规则 #{{ matchedRule.id }}「{{ matchedRule.name }}」· owner {{ actorLabel(matchedRule.createdBy) }}
+                <el-button link type="danger" size="small" @click="stopMatchedRule">停用这条规则</el-button>
+                <el-button link type="primary" size="small" @click="enableMatchedOneHour">临时开启 1 小时</el-button>
+              </template>
+            </el-alert>
             <div class="muted">响应头</div>
             <div class="json-box" style="max-height: 150px">{{ JSON.stringify(response.headers, null, 2) }}</div>
             <div class="muted" style="margin-top: 10px">响应体</div>

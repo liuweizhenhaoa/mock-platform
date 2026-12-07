@@ -30,7 +30,7 @@ public class Project extends Auditable {
     private String description;
 
     /**
-     * Login name of the owning user; legacy rows are backfilled to "admin".
+     * Login name of the owning user; no-login mode uses the fixed local identity.
      */
     @Column(length = 128)
     private String owner;
@@ -53,6 +53,10 @@ public class Project extends Auditable {
      */
     @Column(name = "mock_token", length = 128, unique = true)
     private String mockToken;
+
+    /** Optional collaboration webhook. Receives rule-change and expiry events as JSON. */
+    @Column(name = "webhook_url", length = 1024)
+    private String webhookUrl;
 
     @Column(nullable = false, updatable = false)
     private Instant createdAt;

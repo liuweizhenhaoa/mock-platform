@@ -9,6 +9,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api")
@@ -31,21 +32,22 @@ public class MethodRuleController {
 
     @PostMapping("/projects/{projectId}/method-rules")
     @ResponseStatus(HttpStatus.CREATED)
-    public MethodMockRule create(@PathVariable Long projectId, @Valid @RequestBody MethodRuleRequest request) {
+    public MethodMockRule create(@PathVariable Long projectId, @Valid @RequestBody MethodRuleRequest request,
+                                 @RequestParam(defaultValue = "false") boolean force) {
         projectGuard.requireProject(projectId);
-        return ruleService.create(projectId, request);
+        return ruleService.create(projectId, request, force, null);
     }
 
     @PutMapping("/method-rules/{ruleId}")
-    public MethodMockRule update(@PathVariable Long ruleId, @Valid @RequestBody MethodRuleRequest request) {
+    public MethodMockRule update(@PathVariable Long ruleId, @Valid @RequestBody MethodRuleRequest request,
+                                 @RequestParam(defaultValue = "false") boolean force) {
         projectGuard.requireMethodRule(ruleId);
-        return ruleService.update(ruleId, request);
+        return ruleService.update(ruleId, request, force, null);
     }
 
     @DeleteMapping("/method-rules/{ruleId}")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void delete(@PathVariable Long ruleId) {
+    public Map<String, Object> delete(@PathVariable Long ruleId) {
         projectGuard.requireMethodRule(ruleId);
-        ruleService.delete(ruleId);
+        return Map.of("recycleItemId", ruleService.delete(ruleId));
     }
 }

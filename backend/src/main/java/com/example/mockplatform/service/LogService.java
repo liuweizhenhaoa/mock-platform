@@ -1,7 +1,10 @@
 package com.example.mockplatform.service;
 
 import com.example.mockplatform.entity.InvocationLog;
+import com.example.mockplatform.repository.HttpMockRuleRepository;
 import com.example.mockplatform.repository.InvocationLogRepository;
+import com.example.mockplatform.repository.MethodMockRuleRepository;
+import com.example.mockplatform.repository.MqRuleRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -29,13 +32,22 @@ public class LogService {
 
     private final InvocationLogRepository logRepository;
     private final ProjectService projectService;
+    private final HttpMockRuleRepository httpRuleRepository;
+    private final MethodMockRuleRepository methodRuleRepository;
+    private final MqRuleRepository mqRuleRepository;
     private final TransactionTemplate logTransaction;
 
     public LogService(InvocationLogRepository logRepository,
                       ProjectService projectService,
+                      HttpMockRuleRepository httpRuleRepository,
+                      MethodMockRuleRepository methodRuleRepository,
+                      MqRuleRepository mqRuleRepository,
                       PlatformTransactionManager transactionManager) {
         this.logRepository = logRepository;
         this.projectService = projectService;
+        this.httpRuleRepository = httpRuleRepository;
+        this.methodRuleRepository = methodRuleRepository;
+        this.mqRuleRepository = mqRuleRepository;
         this.logTransaction = new TransactionTemplate(transactionManager);
         this.logTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
@@ -50,8 +62,10 @@ public class LogService {
         String normalizedEnvironment = environment == null || environment.isBlank()
                 ? null : environment.trim();
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
-        return logRepository.search(projectId, normalizedType, matched, normalizedEnvironment,
-                normalizedTrace, pageable);
+        Page<InvocationLog> result = logRepository.search(projectId, normalizedType, matched,
+                normalizedEnvironment, normalizedTrace, pageable);
+        result.getContent().forEach(this::enrichOwner);
+        return result;
     }
 
     @Transactional(readOnly = true)
@@ -64,7 +78,37 @@ public class LogService {
             throw new com.example.mockplatform.common.NotFoundException(
                     "Invocation log " + logId + " not found");
         }
+        enrichOwner(entry);
         return entry;
+    }
+
+    /**
+     * Resolves the owner of the matched rule at read time. Legacy rows and rules deleted after
+     * the call simply keep a null owner.
+     */
+    private void enrichOwner(InvocationLog entry) {
+        if (entry == null || entry.getRuleId() == null || entry.getProjectId() == null) {
+            return;
+        }
+        String owner = null;
+        switch (entry.getType() == null ? "" : entry.getType()) {
+            case "HTTP" -> owner = httpRuleRepository.findById(entry.getRuleId())
+                    .filter(rule -> entry.getProjectId().equals(rule.getProjectId()))
+                    .map(rule -> rule.getCreatedBy())
+                    .orElse(null);
+            case "METHOD" -> owner = methodRuleRepository.findById(entry.getRuleId())
+                    .filter(rule -> entry.getProjectId().equals(rule.getProjectId()))
+                    .map(rule -> rule.getCreatedBy())
+                    .orElse(null);
+            case "MQ" -> owner = mqRuleRepository.findById(entry.getRuleId())
+                    .map(rule -> rule.getCreatedBy())
+                    .orElse(null);
+            default -> {
+            }
+        }
+        if (owner != null && !owner.isBlank()) {
+            entry.setRuleOwner(owner);
+        }
     }
 
     /**

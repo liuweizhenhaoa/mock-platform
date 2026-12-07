@@ -19,8 +19,8 @@ import lombok.Setter;
 public abstract class Auditable {
 
     /**
-     * Kept updatable so legacy rows can be backfilled to "admin"; API payloads
-     * never expose a writer for this field (see @JsonProperty READ_ONLY).
+     * Kept updatable so legacy rows can be backfilled; API payloads never expose a
+     * writer for this field (see @JsonProperty READ_ONLY).
      */
     @Column(name = "created_by", length = 128)
     @JsonProperty(access = JsonProperty.Access.READ_ONLY)

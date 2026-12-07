@@ -277,7 +277,7 @@ public class PortabilityService {
                     entry.name(), entry.path(), entry.method(), entry.matchHeaders(), entry.matchQuery(),
                     entry.bodyMatchType(), entry.bodyMatchValue(), entry.statusCode(), entry.contentType(),
                     entry.responseBody(), entry.responseHeaders(), entry.delayMs(), entry.priority(),
-                    entry.enabled(), environment.getId());
+                    entry.enabled(), environment.getId(), null, true);
             if (action.kind() == Kind.CREATE) {
                 httpRuleService.create(target.getId(), request);
             } else {
@@ -293,7 +293,8 @@ public class PortabilityService {
             Environment environment = environments.get(entry.environment());
             MethodRuleRequest request = new MethodRuleRequest(
                     entry.className(), entry.methodName(), entry.argMatchType(), entry.argMatchValue(),
-                    entry.returnJson(), entry.priority(), entry.enabled(), environment.getId(), null);
+                    entry.returnJson(), entry.priority(), entry.enabled(), environment.getId(), null,
+                    null, true);
             if (action.kind() == Kind.CREATE) {
                 methodRuleService.create(target.getId(), request);
             } else {
@@ -338,7 +339,7 @@ public class PortabilityService {
             MqRuleEntry entry = action.entry();
             MqRuleRequest request = new MqRuleRequest(
                     entry.name(), entry.matchType(), entry.matchValue(), entry.replyBody(),
-                    entry.delayMs(), entry.enabled());
+                    entry.delayMs(), entry.enabled(), null, true);
             if (action.kind() == Kind.CREATE) {
                 mqService.createRule(topic.getId(), request);
             } else {

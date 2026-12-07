@@ -14,6 +14,9 @@ import com.example.mockplatform.repository.ProjectRepository;
 import com.example.mockplatform.service.*;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -64,11 +67,21 @@ public class DataSeeder implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
-        if (!projectRepository.existsByCode("DEMO")) {
-            seedDemoProject();
+        // Seed and backfill as the legacy owner so auth-mode data keeps a real username.
+        // No-login deployments must seed under their fixed local identity through the same
+        // audit resolver; the field shape is unchanged.
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(LEGACY_ACTOR, "system",
+                        List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))));
+        try {
+            if (!projectRepository.existsByCode("DEMO")) {
+                seedDemoProject();
+            }
+            backfillOwnership();
+            backfillAudit();
+        } finally {
+            SecurityContextHolder.clearContext();
         }
-        backfillOwnership();
-        backfillAudit();
     }
 
     private void backfillOwnership() {
@@ -153,7 +166,9 @@ public class DataSeeder implements ApplicationRunner {
                 20,
                 10,
                 true,
-                env.getId()));
+                env.getId(),
+                null,
+                true));
 
         httpRuleService.create(project.getId(), new HttpRuleRequest(
                 "Demo search with query match",
@@ -170,7 +185,9 @@ public class DataSeeder implements ApplicationRunner {
                 0,
                 5,
                 true,
-                env.getId()));
+                env.getId(),
+                null,
+                true));
 
         methodRuleService.create(project.getId(), new MethodRuleRequest(
                 "com.example.demo.UserService",
@@ -181,7 +198,9 @@ public class DataSeeder implements ApplicationRunner {
                 10,
                 true,
                 env.getId(),
-                null));
+                null,
+                null,
+                true));
 
         methodRuleService.create(project.getId(), new MethodRuleRequest(
                 "com.example.demo.DemoUtils",
@@ -192,7 +211,9 @@ public class DataSeeder implements ApplicationRunner {
                 9,
                 true,
                 env.getId(),
-                null));
+                null,
+                null,
+                true));
 
         MqTopic topic = mqService.createTopic(project.getId(), new MqTopicRequest(
                 "demo-topic", "Seeded demo topic with auto reply"));
@@ -202,6 +223,8 @@ public class DataSeeder implements ApplicationRunner {
                 null,
                 "{\"ack\":true,\"source\":\"mock-mq\"}",
                 0,
+                true,
+                null,
                 true));
 
         cacheService.set(project.getId(), new CacheSetRequest("demo:key", "hello-cache", 0));

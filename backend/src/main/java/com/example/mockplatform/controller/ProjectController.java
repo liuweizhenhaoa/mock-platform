@@ -66,6 +66,13 @@ public class ProjectController {
         return projectService.update(id, request);
     }
 
+    /** Collaboration webhook; an empty url disables delivery. */
+    @PutMapping("/{id}/webhook")
+    public Project updateWebhook(@PathVariable Long id, @RequestBody Map<String, String> body) {
+        projectGuard.requireProject(id);
+        return projectService.updateWebhook(id, body == null ? null : body.get("url"));
+    }
+
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable Long id) {

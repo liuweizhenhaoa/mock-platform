@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -139,6 +140,11 @@ public class HttpMockService {
         List<HttpMockRule> rules = ruleRepository
                 .findByProjectIdAndEnabledTrueAndEnvironmentIdOrderByPriorityDescIdAsc(
                         project.getId(), environment.getId());
+        // Expired rules stop matching immediately, even before the scheduler flips their state.
+        Instant now = Instant.now();
+        rules = rules.stream()
+                .filter(rule -> rule.getExpiresAt() == null || rule.getExpiresAt().isAfter(now))
+                .toList();
         rules = orderBySpecificity(rules);
 
         String missReason = "NO_RULE";

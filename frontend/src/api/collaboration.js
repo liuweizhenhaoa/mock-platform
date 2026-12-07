@@ -1,0 +1,38 @@
+import api from './client'
+
+export const getActiveRules = (projectId, environment) =>
+  api.get(`/projects/${projectId}/active-rules`, { params: { environment } })
+
+export const emergencyStop = (projectId, environment) =>
+  api.post(`/projects/${projectId}/emergency-stop`, null, { params: { environment } })
+
+export const requestDisable = (projectId, resourceType, ruleId, reason) =>
+  api.post(`/projects/${projectId}/rules/${resourceType}/${ruleId}/request-disable`, { reason })
+
+export const enableRule = (projectId, resourceType, ruleId, { minutes = 60, permanent = false } = {}) =>
+  api.post(`/projects/${projectId}/rules/${resourceType}/${ruleId}/enable`, null,
+    { params: { minutes, permanent } })
+
+export const disableRule = (projectId, resourceType, ruleId, reason) =>
+  api.post(`/projects/${projectId}/rules/${resourceType}/${ruleId}/disable`, null, { params: { reason } })
+
+export const listActivity = (projectId, params) =>
+  api.get(`/projects/${projectId}/activity`, { params })
+
+export const listRecycle = (projectId) => api.get(`/projects/${projectId}/recycle`)
+export const restoreRecycleItem = (projectId, itemId) =>
+  api.post(`/projects/${projectId}/recycle/${itemId}/restore`)
+export const purgeRecycleItem = (projectId, itemId) =>
+  api.delete(`/projects/${projectId}/recycle/${itemId}`)
+
+export const listVersions = (projectId, resourceType, ruleId) =>
+  api.get(`/projects/${projectId}/rules/${resourceType}/${ruleId}/versions`)
+export const getVersionDiff = (projectId, resourceType, ruleId, versionId, against) =>
+  api.get(`/projects/${projectId}/rules/${resourceType}/${ruleId}/versions/${versionId}/diff`, {
+    params: { against }
+  })
+export const rollbackVersion = (projectId, resourceType, ruleId, versionId) =>
+  api.post(`/projects/${projectId}/rules/${resourceType}/${ruleId}/versions/${versionId}/rollback`)
+
+export const updateWebhook = (projectId, url) =>
+  api.put(`/projects/${projectId}/webhook`, { url })

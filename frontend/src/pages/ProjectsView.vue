@@ -23,6 +23,7 @@ import {
   updateProject
 } from '../api/projects'
 import { listMethodRules } from '../api/methodRules'
+import { updateWebhook } from '../api/collaboration'
 
 const store = useProjectStore()
 const auth = useAuthStore()
@@ -36,7 +37,7 @@ let agentTimer = null
 
 const projectDialog = ref(false)
 const editingProject = ref(null)
-const projectForm = reactive({ code: '', name: '', description: '' })
+const projectForm = reactive({ code: '', name: '', description: '', webhookUrl: '' })
 
 const envDialog = ref(false)
 const envProject = ref(null)
@@ -249,6 +250,7 @@ function openCreate() {
   projectForm.code = ''
   projectForm.name = ''
   projectForm.description = ''
+  projectForm.webhookUrl = ''
   projectDialog.value = true
 }
 
@@ -257,6 +259,7 @@ function openEdit(project) {
   projectForm.code = project.code
   projectForm.name = project.name
   projectForm.description = project.description || ''
+  projectForm.webhookUrl = project.webhookUrl || ''
   projectDialog.value = true
 }
 
@@ -266,11 +269,16 @@ async function saveProject() {
     return
   }
   let created = null
+  const { webhookUrl, ...projectPayload } = projectForm
   if (editingProject.value) {
-    await updateProject(editingProject.value.id, { ...projectForm })
+    await updateProject(editingProject.value.id, projectPayload)
+    await updateWebhook(editingProject.value.id, webhookUrl || '')
   } else {
-    const { data } = await createProject({ ...projectForm })
+    const { data } = await createProject(projectPayload)
     created = data
+    if (created?.id && webhookUrl) {
+      await updateWebhook(created.id, webhookUrl)
+    }
   }
   projectDialog.value = false
   await store.loadProjects()
@@ -793,6 +801,10 @@ async function handleTokenCommand(command, project) {
         </el-form-item>
         <el-form-item label="描述">
           <el-input v-model="projectForm.description" type="textarea" :rows="2" />
+        </el-form-item>
+        <el-form-item label="Webhook">
+          <el-input v-model="projectForm.webhookUrl" placeholder="https://example.com/hooks/mock" />
+          <div class="muted">规则新增/修改/停用/删除时 POST 事件；留空表示不通知。仅 http/https。</div>
         </el-form-item>
       </el-form>
       <template #footer>

@@ -1,7 +1,6 @@
 package com.example.mockplatform.security;
 
 import org.springframework.security.access.AccessDeniedException;
-import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 
@@ -13,14 +12,12 @@ public final class CurrentUser {
     private CurrentUser() {
     }
 
+    /**
+     * Login name used for project ownership checks. It resolves through the same actor source as
+     * audit fields, so no-login mode gets the fixed {@code local} identity instead of null/throw.
+     */
     public static String username() {
-        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        if (authentication == null
-                || !authentication.isAuthenticated()
-                || authentication instanceof AnonymousAuthenticationToken) {
-            throw new AccessDeniedException("Authentication required");
-        }
-        return authentication.getName();
+        return AuditSupport.currentActor();
     }
 
     public static boolean isAdmin() {

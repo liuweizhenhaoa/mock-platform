@@ -14,6 +14,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api")
@@ -67,10 +68,9 @@ public class MqController {
     }
 
     @DeleteMapping("/mq/rules/{ruleId}")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void deleteRule(@PathVariable Long ruleId) {
+    public Map<String, Object> deleteRule(@PathVariable Long ruleId) {
         projectGuard.requireMqRule(ruleId);
-        mqService.deleteRule(ruleId);
+        return Map.of("recycleItemId", mqService.deleteRule(ruleId));
     }
 
     @PostMapping("/mq/topics/{topicId}/publish")

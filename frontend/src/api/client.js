@@ -42,7 +42,9 @@ api.interceptors.response.use(
 
     const message =
       error.response?.data?.message || error.message || '请求失败'
-    ElMessage.error(message)
+    if (!error.config?.skipGlobalError) {
+      ElMessage.error(message)
+    }
     return Promise.reject(error)
   }
 )

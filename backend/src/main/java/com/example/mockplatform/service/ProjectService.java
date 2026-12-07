@@ -7,6 +7,7 @@ import com.example.mockplatform.dto.ProjectRequest;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.repository.*;
+import com.example.mockplatform.security.AuditSupport;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,6 +32,9 @@ public class ProjectService {
     private final CacheEntryRepository cacheEntryRepository;
     private final InvocationLogRepository invocationLogRepository;
     private final AgentStatusRepository agentStatusRepository;
+    private final ActivityEventRepository activityEventRepository;
+    private final RuleVersionRepository ruleVersionRepository;
+    private final RecycleBinItemRepository recycleBinItemRepository;
 
     public ProjectService(ProjectRepository projectRepository,
                           EnvironmentRepository environmentRepository,
@@ -41,7 +45,10 @@ public class ProjectService {
                           MqMessageRepository mqMessageRepository,
                           CacheEntryRepository cacheEntryRepository,
                           InvocationLogRepository invocationLogRepository,
-                          AgentStatusRepository agentStatusRepository) {
+                          AgentStatusRepository agentStatusRepository,
+                          ActivityEventRepository activityEventRepository,
+                          RuleVersionRepository ruleVersionRepository,
+                          RecycleBinItemRepository recycleBinItemRepository) {
         this.projectRepository = projectRepository;
         this.environmentRepository = environmentRepository;
         this.httpMockRuleRepository = httpMockRuleRepository;
@@ -52,6 +59,9 @@ public class ProjectService {
         this.cacheEntryRepository = cacheEntryRepository;
         this.invocationLogRepository = invocationLogRepository;
         this.agentStatusRepository = agentStatusRepository;
+        this.activityEventRepository = activityEventRepository;
+        this.ruleVersionRepository = ruleVersionRepository;
+        this.recycleBinItemRepository = recycleBinItemRepository;
     }
 
     @Transactional(readOnly = true)
@@ -72,7 +82,7 @@ public class ProjectService {
 
     @Transactional
     public Project create(ProjectRequest request) {
-        return create(request, "admin");
+        return create(request, AuditSupport.currentActor());
     }
 
     @Transactional
@@ -154,7 +164,28 @@ public class ProjectService {
         cacheEntryRepository.deleteByProjectId(id);
         invocationLogRepository.deleteByProjectId(id);
         agentStatusRepository.deleteByProjectId(id);
+        activityEventRepository.deleteByProjectId(id);
+        ruleVersionRepository.deleteByProjectId(id);
+        recycleBinItemRepository.deleteByProjectId(id);
         projectRepository.delete(project);
+    }
+
+    @Transactional
+    public Project updateWebhook(Long id, String webhookUrl) {
+        Project project = get(id);
+        if (webhookUrl != null && !webhookUrl.isBlank()) {
+            String trimmed = webhookUrl.trim();
+            if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+                throw new IllegalArgumentException("Webhook URL must start with http:// or https://");
+            }
+            if (trimmed.length() > 1024) {
+                throw new IllegalArgumentException("Webhook URL must be at most 1024 characters");
+            }
+            project.setWebhookUrl(trimmed);
+        } else {
+            project.setWebhookUrl(null);
+        }
+        return projectRepository.save(project);
     }
 
     @Transactional(readOnly = true)
