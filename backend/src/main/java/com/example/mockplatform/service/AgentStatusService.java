@@ -72,6 +72,29 @@ public class AgentStatusService {
         applyRuleValidation(project.getId(), statuses, now);
     }
 
+    /**
+     * Marks every enabled rule of one environment as UNVERIFIED again. The agent validates rules
+     * on its next refresh (default 3s) and reports back through the heartbeat, so this never needs
+     * the agent to be online at request time.
+     *
+     * @return number of rules queued for revalidation
+     */
+    @Transactional
+    public int revalidate(Long projectId, String environmentCode) {
+        projectService.get(projectId);
+        Long environmentId = projectService.resolveEnvironment(projectId, environmentCode).getId();
+        List<MethodMockRule> rules = methodRuleRepository
+                .findByProjectIdAndEnabledTrueAndEnvironmentIdOrderByPriorityDescIdAsc(projectId, environmentId);
+        for (MethodMockRule rule : rules) {
+            rule.setValidationStatus("UNVERIFIED");
+            rule.setValidationCode(null);
+            rule.setValidationMessage("已请求重新校验，等待 Agent 下一轮心跳");
+            rule.setValidatedAt(null);
+        }
+        methodRuleRepository.saveAll(rules);
+        return rules.size();
+    }
+
     @Transactional(readOnly = true)
     public List<AgentStatusView> list(Long projectId) {
         Instant now = Instant.now();

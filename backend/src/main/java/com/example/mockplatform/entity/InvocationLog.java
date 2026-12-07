@@ -11,7 +11,8 @@ import java.time.Instant;
 @Table(name = "invocation_logs", indexes = {
         @Index(name = "idx_log_project", columnList = "project_id"),
         @Index(name = "idx_log_type", columnList = "log_type"),
-        @Index(name = "idx_log_matched", columnList = "matched")
+        @Index(name = "idx_log_matched", columnList = "matched"),
+        @Index(name = "idx_log_trace", columnList = "trace_id")
 })
 @Getter
 @Setter
@@ -35,6 +36,10 @@ public class InvocationLog {
     @Column(name = "log_type", nullable = false, length = 16)
     private String type;
 
+    /** Correlation id returned to callers as X-Mock-Trace-Id. Null on legacy rows. */
+    @Column(name = "trace_id", length = 40)
+    private String traceId;
+
     /**
      * Environment code for HTTP/METHOD calls. Null for project-level MQ/CACHE logs and for
      * legacy rows created before environments were enforced.
@@ -57,6 +62,23 @@ public class InvocationLog {
     /** Stable machine readable reason such as NO_RULE / ARGS_MISMATCH / CONVERSION_FAILED. */
     @Column(length = 64)
     private String missReason;
+
+    /** Concrete HTTP request fields, stored for replay/curl from the log detail. */
+    @Column(name = "http_method", length = 16)
+    private String httpMethod;
+
+    @Column(name = "request_path", length = 512)
+    private String requestPath;
+
+    @Column(name = "request_query", length = 2048)
+    private String requestQuery;
+
+    /**
+     * JSON diagnostics: every candidate rule and the exact condition(s) it failed. Kept as a
+     * separate detail payload so list pages can render without parsing it.
+     */
+    @Lob
+    private String diagnostics;
 
     @Lob
     @Column(name = "request_headers")

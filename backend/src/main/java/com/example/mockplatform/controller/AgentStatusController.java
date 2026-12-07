@@ -5,10 +5,14 @@ import com.example.mockplatform.security.ProjectGuard;
 import com.example.mockplatform.service.AgentStatusService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/projects/{projectId}/agents")
@@ -31,5 +35,20 @@ public class AgentStatusController {
     public List<AgentStatusView> list(@PathVariable Long projectId) {
         projectGuard.requireProject(projectId);
         return agentStatusService.list(projectId);
+    }
+
+    /**
+     * Manual "重新校验" from the Agent page. Queues the rules for the agent's next refresh;
+     * an offline agent simply leaves them in UNVERIFIED until it reconnects.
+     */
+    @PostMapping("/revalidate")
+    public Map<String, Object> revalidate(@PathVariable Long projectId,
+                                          @RequestParam(required = false) String environment) {
+        projectGuard.requireProject(projectId);
+        int requested = agentStatusService.revalidate(projectId, environment);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("requested", requested);
+        result.put("environment", environment == null || environment.isBlank() ? "default" : environment);
+        return result;
     }
 }

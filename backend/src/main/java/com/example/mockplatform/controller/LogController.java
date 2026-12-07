@@ -27,9 +27,16 @@ public class LogController {
                                     @RequestParam(required = false) String type,
                                     @RequestParam(required = false) Boolean matched,
                                     @RequestParam(required = false) String environment,
+                                    @RequestParam(required = false) String traceId,
                                     @RequestParam(defaultValue = "0") int page,
                                     @RequestParam(defaultValue = "20") int size) {
         projectGuard.requireProject(projectId);
-        return logService.query(projectId, type, matched, environment, page, size);
+        return logService.query(projectId, type, matched, environment, traceId, page, size);
+    }
+
+    @GetMapping("/{logId}")
+    public InvocationLog detail(@PathVariable Long projectId, @PathVariable Long logId) {
+        projectGuard.requireProject(projectId);
+        return logService.get(projectId, logId);
     }
 }

@@ -38,6 +38,9 @@ public class HttpMockService {
      * one extra byte so an oversized body can be classified without buffering it all.
      */
     private static final int MAX_BODY_BYTES = 1024 * 1024;
+    /** Diagnostics keep at most this many rules; enough to explain a miss without huge logs. */
+    private static final int CANDIDATE_LIMIT = 10;
+    private static final int DIAGNOSTIC_VALUE_LIMIT = 200;
     private static final Pattern CHARSET = Pattern.compile("(?i)charset\\s*=\\s*\"?([A-Za-z0-9._-]+)");
 
     private final ProjectRepository projectRepository;
@@ -77,12 +80,15 @@ public class HttpMockService {
 
         Project project = projectRepository.findByCode(projectCode).orElse(null);
         if (project == null) {
-            logService.record(null, "HTTP", target, false, null, null, "PROJECT_NOT_FOUND",
-                    requestSummary(method, path, queryString), headers, body,
-                    "404 project code '" + projectCode + "' not found", elapsedMsCeil(startedAt));
+            String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
+                    requestBody, List.of(), null);
+            String traceId = logService.recordDetailed(null, null, "HTTP", target, false, null, null,
+                    "PROJECT_NOT_FOUND", requestSummary(method, path, queryString), headers, body,
+                    "404 project code '" + projectCode + "' not found", elapsedMsCeil(startedAt),
+                    method, path, safeQuery, diagnostics);
             return error(HttpStatus.NOT_FOUND, Map.of(
                     "matched", false,
-                    "message", "Project code '" + projectCode + "' not found"));
+                    "message", "Project code '" + projectCode + "' not found"), traceId);
         }
 
         String paramToken = queryParameter(queryString, "token");
@@ -91,12 +97,16 @@ public class HttpMockService {
         }
         if (mockTokenAuth.isRequired()
                 && !mockTokenAuth.verify(project, request.getHeader("X-Mock-Token"), paramToken)) {
-            logService.record(project.getId(), "HTTP", target, false, null, null, "MOCK_TOKEN_INVALID",
+            String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
+                    requestBody, List.of(), null);
+            String traceId = logService.recordDetailed(project.getId(), null, "HTTP", target, false,
+                    null, null, "MOCK_TOKEN_INVALID",
                     requestSummary(method, path, queryString), headers, body,
-                    "401 invalid or missing X-Mock-Token", elapsedMsCeil(startedAt));
+                    "401 invalid or missing X-Mock-Token", elapsedMsCeil(startedAt),
+                    method, path, safeQuery, diagnostics);
             return error(HttpStatus.UNAUTHORIZED, Map.of(
                     "matched", false,
-                    "message", "Invalid or missing X-Mock-Token"));
+                    "message", "Invalid or missing X-Mock-Token"), traceId);
         }
 
         // X-Mock-Env only accepts the immutable environment code. A present but unknown code is
@@ -108,17 +118,20 @@ public class HttpMockService {
         } else {
             environment = projectService.findEnvironment(project.getId(), requestedEnvironment).orElse(null);
             if (environment == null) {
-                logService.record(project.getId(), requestedEnvironment, "HTTP", target, false, null, null,
-                        "ENV_NOT_FOUND", requestSummary(method, path, queryString), headers, body,
+                String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
+                        requestBody, List.of(), null);
+                String traceId = logService.recordDetailed(project.getId(), requestedEnvironment, "HTTP",
+                        target, false, null, null, "ENV_NOT_FOUND",
+                        requestSummary(method, path, queryString), headers, body,
                         "404 environment code '" + requestedEnvironment + "' not found",
-                        elapsedMsCeil(startedAt));
+                        elapsedMsCeil(startedAt), method, path, safeQuery, diagnostics);
                 Map<String, Object> payload = new LinkedHashMap<>();
                 payload.put("matched", false);
                 payload.put("missReason", "ENV_NOT_FOUND");
                 payload.put("environment", requestedEnvironment);
                 payload.put("message", "Environment '" + requestedEnvironment + "' not found in project");
                 payload.put("project", projectCode);
-                return error(HttpStatus.NOT_FOUND, payload);
+                return error(HttpStatus.NOT_FOUND, payload, traceId);
             }
         }
         String environmentCode = environment.getCode();
@@ -131,8 +144,10 @@ public class HttpMockService {
         String missReason = "NO_RULE";
         for (HttpMockRule rule : rules) {
             if (matches(rule, request, path, requestBody)) {
+                String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
+                        requestBody, rules, rule);
                 return respond(project, environmentCode, rule, request, method, path, queryString,
-                        headers, body, startedAt);
+                        headers, body, startedAt, diagnostics);
             }
             String reason = missReasonFor(rule, request, path, requestBody);
             if ("NO_RULE".equals(missReason) && reason != null) {
@@ -140,9 +155,13 @@ public class HttpMockService {
             }
         }
 
-        logService.record(project.getId(), environmentCode, "HTTP", target, false, null, null, missReason,
+        String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
+                requestBody, rules, null);
+        String traceId = logService.recordDetailed(project.getId(), environmentCode, "HTTP", target, false,
+                null, null, missReason,
                 requestSummary(method, path, queryString), headers, body,
-                "404 No mock rule matched", elapsedMsCeil(startedAt));
+                "404 No mock rule matched", elapsedMsCeil(startedAt),
+                method, path, safeQuery, diagnostics);
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("matched", false);
@@ -152,25 +171,28 @@ public class HttpMockService {
         payload.put("project", projectCode);
         payload.put("method", method);
         payload.put("path", path);
-        return error(HttpStatus.NOT_FOUND, payload);
+        payload.put("traceId", traceId);
+        return error(HttpStatus.NOT_FOUND, payload, traceId);
     }
 
     private ResponseEntity<byte[]> respond(Project project, String environmentCode, HttpMockRule rule,
                                            HttpServletRequest request,
                                            String method, String path, String queryString,
-                                           String headers, String body, long startedAt) {
+                                           String headers, String body, long startedAt,
+                                           String diagnostics) {
         try {
             if (rule.getDelayMs() > 0) {
                 Thread.sleep(rule.getDelayMs());
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            logService.record(project.getId(), environmentCode, "HTTP", method + " " + path, false,
-                    rule.getId(), rule.getName(), "DELAY_INTERRUPTED",
+            String traceId = logService.recordDetailed(project.getId(), environmentCode, "HTTP",
+                    method + " " + path, false, rule.getId(), rule.getName(), "DELAY_INTERRUPTED",
                     requestSummary(method, path, queryString), headers, body,
-                    "500 mock delay interrupted", elapsedMsCeil(startedAt));
+                    "500 mock delay interrupted", elapsedMsCeil(startedAt),
+                    method, path, sanitizeQuery(queryString), diagnostics);
             return error(HttpStatus.INTERNAL_SERVER_ERROR,
-                    Map.of("matched", false, "message", "Mock delay interrupted"));
+                    Map.of("matched", false, "message", "Mock delay interrupted"), traceId);
         }
 
         String responseBody = rule.getResponseBody() == null ? "" : rule.getResponseBody();
@@ -185,10 +207,12 @@ public class HttpMockService {
         responseHeaders.set("X-Mock-Rule-Id", String.valueOf(rule.getId()));
         responseHeaders.set("X-Mock-Delay-Ms", String.valueOf(rule.getDelayMs()));
 
-        logService.record(project.getId(), environmentCode, "HTTP", method + " " + path, true,
-                rule.getId(), rule.getName(), null,
+        String traceId = logService.recordDetailed(project.getId(), environmentCode, "HTTP",
+                method + " " + path, true, rule.getId(), rule.getName(), null,
                 requestSummary(method, path, queryString), headers, body,
-                rule.getStatusCode() + " " + snippet(responseBody), elapsedMsCeil(startedAt));
+                rule.getStatusCode() + " " + snippet(responseBody), elapsedMsCeil(startedAt),
+                method, path, sanitizeQuery(queryString), diagnostics);
+        responseHeaders.set("X-Mock-Trace-Id", traceId);
 
         return ResponseEntity.status(rule.getStatusCode())
                 .headers(responseHeaders)
@@ -586,6 +610,9 @@ public class HttpMockService {
     }
 
     private String snippet(String body) {
+        if (body == null) {
+            return null;
+        }
         return body.length() <= 1000 ? body : body.substring(0, 1000) + "...[truncated]";
     }
 
@@ -593,7 +620,114 @@ public class HttpMockService {
         return Math.max(1, (System.nanoTime() - startedAt + 999_999) / 1_000_000);
     }
 
+    /**
+     * Explains why a request did or did not match: every candidate rule (same environment,
+     * already ordered by specificity) and each condition it failed. Stored on the log so the UI
+     * can show more than a single HEADERS_MISMATCH code.
+     */
+    private String buildDiagnostics(String method, String path, String sanitizedQuery,
+                                    HttpServletRequest request, BodyContext body,
+                                    List<HttpMockRule> rules, HttpMockRule matchedRule) {
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("method", method);
+        root.put("path", path);
+        if (sanitizedQuery != null && !sanitizedQuery.isBlank()) {
+            root.put("query", sanitizedQuery);
+        }
+        root.put("totalRules", rules.size());
+        List<Map<String, Object>> candidates = new ArrayList<>();
+        int limit = Math.min(rules.size(), CANDIDATE_LIMIT);
+        for (int i = 0; i < limit; i++) {
+            HttpMockRule rule = rules.get(i);
+            List<Map<String, Object>> failures = new ArrayList<>();
+            if (!methodMatches(rule, request)) {
+                failures.add(condition("METHOD", "method", rule.getMethod(), request.getMethod(),
+                        "请求方法与规则不匹配"));
+            }
+            if (!pathMatches(rule.getPath(), path)) {
+                failures.add(condition("PATH", "path", rule.getPath(), path,
+                        "请求路径与规则不匹配"));
+            }
+            for (Map.Entry<String, String> entry : jsonSupport.readStringMap(rule.getMatchHeaders()).entrySet()) {
+                String actual = request.getHeader(entry.getKey());
+                if (actual == null) {
+                    failures.add(condition("HEADER", entry.getKey(), entry.getValue(), null,
+                            "缺少请求头 " + entry.getKey()));
+                } else if (!"*".equals(entry.getValue())
+                        && !actual.toLowerCase().contains(entry.getValue().toLowerCase())) {
+                    failures.add(condition("HEADER", entry.getKey(), entry.getValue(), actual,
+                            "请求头 " + entry.getKey() + " 不等于/不包含期望值"));
+                }
+            }
+            for (Map.Entry<String, String> entry : jsonSupport.readStringMap(rule.getMatchQuery()).entrySet()) {
+                String[] values = request.getParameterValues(entry.getKey());
+                if (values == null) {
+                    failures.add(condition("QUERY", entry.getKey(), entry.getValue(), null,
+                            "缺少查询参数 " + entry.getKey()));
+                } else if (!"*".equals(entry.getValue())) {
+                    boolean any = false;
+                    for (String value : values) {
+                        if (value.equalsIgnoreCase(entry.getValue())) {
+                            any = true;
+                            break;
+                        }
+                    }
+                    if (!any) {
+                        failures.add(condition("QUERY", entry.getKey(), entry.getValue(),
+                                String.join(",", values), "查询参数 " + entry.getKey() + " 不匹配"));
+                    }
+                }
+            }
+            BodyMatch bodyMatch = bodyMatch(rule, body);
+            if (bodyMatch != BodyMatch.MATCH) {
+                String message = switch (bodyMatch) {
+                    case INVALID -> "规则要求请求体是合法 JSON，但实际请求体不是";
+                    case TOO_LARGE -> "请求体超过 1MB 匹配上限";
+                    default -> "请求体与规则不匹配";
+                };
+                failures.add(condition("BODY", rule.getBodyMatchType(),
+                        snippet(rule.getBodyMatchValue()), snippet(body.text), message));
+            }
+            Map<String, Object> candidate = new LinkedHashMap<>();
+            candidate.put("ruleId", rule.getId());
+            candidate.put("ruleName", rule.getName());
+            candidate.put("method", rule.getMethod());
+            candidate.put("path", rule.getPath());
+            candidate.put("priority", rule.getPriority());
+            candidate.put("matched", matchedRule != null && matchedRule.getId().equals(rule.getId()));
+            candidate.put("failedConditions", failures);
+            candidates.add(candidate);
+        }
+        root.put("candidates", candidates);
+        if (matchedRule != null) {
+            root.put("matchedRuleId", matchedRule.getId());
+        }
+        try {
+            return jsonSupport.write(root);
+        } catch (RuntimeException e) {
+            log.debug("Unable to serialize HTTP diagnostics: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private Map<String, Object> condition(String type, String key, String expected, String actual,
+                                          String message) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("type", type);
+        if (key != null) {
+            item.put("key", key);
+        }
+        item.put("expected", snippet(expected));
+        item.put("actual", snippet(actual));
+        item.put("message", message);
+        return item;
+    }
+
     private ResponseEntity<byte[]> error(HttpStatus status, Map<String, Object> payload) {
+        return error(status, payload, null);
+    }
+
+    private ResponseEntity<byte[]> error(HttpStatus status, Map<String, Object> payload, String traceId) {
         byte[] body;
         try {
             body = jsonSupport.write(payload).getBytes(StandardCharsets.UTF_8);
@@ -601,8 +735,13 @@ public class HttpMockService {
             log.warn("Unable to serialize mock error body", e);
             body = "{\"matched\":false}".getBytes(StandardCharsets.UTF_8);
         }
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        if (traceId != null) {
+            headers.set("X-Mock-Trace-Id", traceId);
+        }
         return ResponseEntity.status(status)
-                .contentType(MediaType.APPLICATION_JSON)
+                .headers(headers)
                 .body(body);
     }
 }
