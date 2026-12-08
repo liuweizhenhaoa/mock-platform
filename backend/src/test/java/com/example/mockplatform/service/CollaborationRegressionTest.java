@@ -285,6 +285,39 @@ class CollaborationRegressionTest {
                         containsString("Probe#call"))));
     }
 
+    @Test
+    void activityExportHonorsActionAndDateFilters() throws Exception {
+        Project project = project("ACTEXPORT");
+        Long environmentId = projectService.ensureDefaultEnvironment(project.getId()).getId();
+        activityService.record(project.getId(), environmentId, ActivityService.ACTION_CREATED,
+                "HTTP_RULE", 1L, "rule,one", "created,first", Map.of("path", "/orders,a"));
+        activityService.record(project.getId(), environmentId, ActivityService.ACTION_DISABLED,
+                "HTTP_RULE", 1L, "rule,one", "=disabled", Map.of("reason", "maintenance"));
+        Instant now = Instant.now();
+
+        mockMvc.perform(get("/api/projects/{projectId}/activity/export", project.getId())
+                        .header("Host", "127.0.0.1")
+                        .param("action", "CREATED")
+                        .param("from", now.minusSeconds(60).toString())
+                        .param("to", now.plusSeconds(60).toString()))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", containsString("text/csv")))
+                .andExpect(header().string("X-Export-Count", "1"))
+                .andExpect(header().string("X-Export-Truncated", "false"))
+                .andExpect(content().string(containsString("\"created,first\"")))
+                .andExpect(content().string(containsString("\"rule,one\"")))
+                .andExpect(content().string(org.hamcrest.Matchers.not(containsString("=disabled"))))
+                .andExpect(content().string(org.hamcrest.Matchers.not(
+                        containsString(ActivityService.ACTION_DISABLED))));
+
+        mockMvc.perform(get("/api/projects/{projectId}/activity", project.getId())
+                        .header("Host", "127.0.0.1")
+                        .param("from", now.plusSeconds(120).toString()))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .jsonPath("$.totalElements").value(0));
+    }
+
     private Project project(String codePrefix) {
         String code = codePrefix + System.nanoTime();
         return projectService.create(new ProjectRequest(code, codePrefix + " test", null));

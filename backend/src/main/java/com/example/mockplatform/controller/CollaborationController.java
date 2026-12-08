@@ -3,13 +3,23 @@ package com.example.mockplatform.controller;
 import com.example.mockplatform.entity.ActivityEvent;
 import com.example.mockplatform.security.AccessLevel;
 import com.example.mockplatform.security.ProjectGuard;
+import com.example.mockplatform.service.ActivityCsvWriter;
 import com.example.mockplatform.service.ActivityService;
 import com.example.mockplatform.service.CollaborationService;
 import com.example.mockplatform.service.RuleHistoryService;
 import com.example.mockplatform.service.RuleRecycleService;
 import org.springframework.data.domain.Page;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
 
@@ -20,6 +30,8 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/projects/{projectId}")
 public class CollaborationController {
+
+    private static final DateTimeFormatter FILE_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
 
     private final CollaborationService collaborationService;
     private final ActivityService activityService;
@@ -89,23 +101,58 @@ public class CollaborationController {
         return collaborationService.setRuleState(projectId, resourceType, ruleId, false, null, reason, false);
     }
 
+    @GetMapping("/activity/export")
+    public ResponseEntity<byte[]> exportActivity(@PathVariable Long projectId,
+                                                 @RequestParam(required = false) String environment,
+                                                 @RequestParam(required = false) String actor,
+                                                 @RequestParam(required = false) String action,
+                                                 @RequestParam(required = false) String resourceType,
+                                                 @RequestParam(required = false) Instant from,
+                                                 @RequestParam(required = false) Instant to) {
+        ActivityService.ActivityExport export;
+        if (environment != null && !environment.isBlank()) {
+            projectGuard.requireEnvironmentByCodeForRead(projectId, environment);
+            export = activityService.export(projectId, environment, actor, action, resourceType,
+                    from, to);
+        } else if (!projectGuard.hasFullEnvironmentAccess(projectId)) {
+            export = activityService.exportScoped(projectId,
+                    projectGuard.accessibleEnvironmentIds(projectId), actor, action, resourceType,
+                    from, to);
+        } else {
+            export = activityService.export(projectId, null, actor, action, resourceType, from, to);
+        }
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(new MediaType("text", "csv", StandardCharsets.UTF_8));
+        headers.setContentDisposition(ContentDisposition.attachment()
+                .filename("activity-" + projectId + "-"
+                        + LocalDateTime.now().format(FILE_TIME) + ".csv", StandardCharsets.UTF_8)
+                .build());
+        headers.set("X-Export-Count", String.valueOf(export.rows().size()));
+        headers.set("X-Export-Truncated", String.valueOf(export.truncated()));
+        return new ResponseEntity<>(ActivityCsvWriter.write(export.rows()), headers, HttpStatus.OK);
+    }
+
     @GetMapping("/activity")
     public Page<ActivityEvent> activity(@PathVariable Long projectId,
                                         @RequestParam(required = false) String environment,
                                         @RequestParam(required = false) String actor,
                                         @RequestParam(required = false) String action,
                                         @RequestParam(required = false) String resourceType,
+                                        @RequestParam(required = false) Instant from,
+                                        @RequestParam(required = false) Instant to,
                                         @RequestParam(defaultValue = "0") int page,
                                         @RequestParam(defaultValue = "20") int size) {
         if (environment != null && !environment.isBlank()) {
             projectGuard.requireEnvironmentByCodeForRead(projectId, environment);
-            return activityService.list(projectId, environment, actor, action, resourceType, page, size);
+            return activityService.list(projectId, environment, actor, action, resourceType,
+                    from, to, page, size);
         }
         if (!projectGuard.hasFullEnvironmentAccess(projectId)) {
             return activityService.listScoped(projectId, projectGuard.accessibleEnvironmentIds(projectId),
-                    actor, action, resourceType, page, size);
+                    actor, action, resourceType, from, to, page, size);
         }
-        return activityService.list(projectId, null, actor, action, resourceType, page, size);
+        return activityService.list(projectId, null, actor, action, resourceType, from, to,
+                page, size);
     }
 
     @GetMapping("/recycle")

@@ -25,6 +25,15 @@ export const disableRule = (projectId, resourceType, ruleId, reason) =>
 export const listActivity = (projectId, params) =>
   api.get(`/projects/${projectId}/activity`, { params, ...readOptions })
 
+// Audit download can scan more rows than a page; keep its errors inline like the list.
+export const exportActivity = (projectId, params) =>
+  api.get(`/projects/${projectId}/activity/export`, {
+    params,
+    responseType: 'blob',
+    timeout: READ_TIMEOUT_MS * 3,
+    skipGlobalError: true
+  })
+
 export const listRecycle = (projectId) => api.get(`/projects/${projectId}/recycle`)
 export const restoreRecycleItem = (projectId, itemId) =>
   api.post(`/projects/${projectId}/recycle/${itemId}/restore`)

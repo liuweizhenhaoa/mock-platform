@@ -1,6 +1,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
-import { listActivity } from '../api/collaboration'
+import { ElMessage } from 'element-plus'
+import { exportActivity, listActivity } from '../api/collaboration'
 import { describeApiError } from '../api/client'
 import { useProjectStore } from '../store/project'
 import { actorLabel } from '../utils/actor'
@@ -16,7 +17,13 @@ const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
 const rows = ref([])
+const exporting = ref(false)
+const dateRange = ref([])
 const filters = reactive({ environment: '', actor: '', action: '', resourceType: '' })
+const defaultRangeTime = [
+  new Date(2000, 0, 1, 0, 0, 0),
+  new Date(2000, 0, 1, 23, 59, 59)
+]
 
 const ACTION_OPTIONS = [
   { value: 'CREATED', label: '新增' },
@@ -56,10 +63,7 @@ async function load() {
   loadError.value = ''
   try {
     const { data } = await listActivity(store.currentId, {
-      environment: filters.environment || undefined,
-      actor: filters.actor || undefined,
-      action: filters.action || undefined,
-      resourceType: filters.resourceType || undefined,
+      ...queryParams(),
       page: page.value - 1,
       size: pageSize.value
     })
@@ -74,6 +78,55 @@ async function load() {
   }
 }
 
+function queryParams() {
+  const [start, end] = dateRange.value || []
+  return {
+    environment: filters.environment || undefined,
+    actor: filters.actor || undefined,
+    action: filters.action || undefined,
+    resourceType: filters.resourceType || undefined,
+    from: start ? new Date(start).toISOString() : undefined,
+    to: end ? new Date(end).toISOString() : undefined
+  }
+}
+
+function exportFilename(headers) {
+  const disposition = headers?.['content-disposition'] || ''
+  const utf8 = disposition.match(/filename\*=UTF-8''([^;]+)/i)
+  if (utf8) return decodeURIComponent(utf8[1])
+  const plain = disposition.match(/filename="?([^";]+)"?/i)
+  return plain ? plain[1] : 'activity.csv'
+}
+
+async function exportCsv() {
+  if (!store.currentId) return
+  exporting.value = true
+  try {
+    const response = await exportActivity(store.currentId, queryParams())
+    const blob = response.data instanceof Blob
+      ? response.data
+      : new Blob([response.data], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = exportFilename(response.headers)
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    URL.revokeObjectURL(url)
+    const count = Number(response.headers?.['x-export-count'] ?? 0)
+    if (response.headers?.['x-export-truncated'] === 'true') {
+      ElMessage.warning(`已导出最近 ${count} 条（超过上限，较早记录未包含）`)
+    } else {
+      ElMessage.success(`已导出 ${count} 条活动记录`)
+    }
+  } catch (error) {
+    ElMessage.error(describeApiError(error, '导出活动流失败'))
+  } finally {
+    exporting.value = false
+  }
+}
+
 function applyFilters() {
   page.value = 1
   load()
@@ -84,6 +137,7 @@ function resetFilters() {
   filters.actor = ''
   filters.action = ''
   filters.resourceType = ''
+  dateRange.value = []
   applyFilters()
 }
 
@@ -118,15 +172,27 @@ function formatTime(value) {
   <div class="page">
     <PageHeader
       title="活动流"
-      subtitle="记录谁在什么时候改了哪条规则，可按环境、操作人与动作过滤。"
+      subtitle="记录谁在什么时候改了哪条规则，可按时间、环境、操作人与动作过滤并导出审计 CSV。"
     >
       <template #actions>
+        <el-button :loading="exporting" :disabled="!store.currentId" @click="exportCsv">导出 CSV</el-button>
         <el-button @click="load">刷新</el-button>
       </template>
     </PageHeader>
 
     <div class="data-panel">
       <div class="filter-bar panel-toolbar">
+        <el-date-picker
+          v-model="dateRange"
+          type="datetimerange"
+          unlink-panels
+          range-separator="至"
+          start-placeholder="开始时间"
+          end-placeholder="结束时间"
+          :default-time="defaultRangeTime"
+          class="filter-range"
+          @change="applyFilters"
+        />
         <el-select v-model="filters.environment" clearable placeholder="全部环境" class="filter-select" @change="applyFilters">
           <el-option v-for="env in envOptions" :key="env.id" :label="env.name" :value="env.code" />
         </el-select>
@@ -218,6 +284,11 @@ function formatTime(value) {
   width: 150px;
 }
 
+.filter-range {
+  width: 360px;
+  max-width: 100%;
+}
+
 .filter-select-sm {
   width: 124px;
 }
@@ -239,6 +310,7 @@ function formatTime(value) {
 }
 
 @media (max-width: 960px) {
+  .filter-range,
   .filter-select,
   .filter-select-sm {
     width: calc(50% - var(--mp-space-1));

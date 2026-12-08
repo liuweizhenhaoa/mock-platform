@@ -26,6 +26,9 @@ import java.util.Map;
 @Service
 public class ActivityService {
 
+    /** Same cap as invocation-log export so audit downloads stay bounded. */
+    public static final int EXPORT_LIMIT = 10_000;
+
     public static final String ACTION_CREATED = "CREATED";
     public static final String ACTION_UPDATED = "UPDATED";
     public static final String ACTION_ENABLED = "ENABLED";
@@ -59,9 +62,16 @@ public class ActivityService {
     @Transactional(readOnly = true)
     public Page<ActivityEvent> list(Long projectId, String environment, String actor,
                                     String action, String resourceType, int page, int size) {
+        return list(projectId, environment, actor, action, resourceType, null, null, page, size);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<ActivityEvent> list(Long projectId, String environment, String actor,
+                                    String action, String resourceType, Instant from, Instant to,
+                                    int page, int size) {
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)));
         return eventRepository.search(projectId, blankToNull(environment), normalizeActor(actor),
-                blankToNull(action), normalizeResourceType(resourceType), pageable);
+                blankToNull(action), normalizeResourceType(resourceType), from, to, pageable);
     }
 
     /**
@@ -72,12 +82,51 @@ public class ActivityService {
     public Page<ActivityEvent> listScoped(Long projectId, List<Long> environmentIds,
                                           String actor, String action, String resourceType,
                                           int page, int size) {
+        return listScoped(projectId, environmentIds, actor, action, resourceType, null, null,
+                page, size);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<ActivityEvent> listScoped(Long projectId, List<Long> environmentIds,
+                                          String actor, String action, String resourceType,
+                                          Instant from, Instant to, int page, int size) {
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)));
         if (environmentIds == null || environmentIds.isEmpty()) {
             return Page.empty(pageable);
         }
         return eventRepository.searchScoped(projectId, environmentIds, normalizeActor(actor),
-                blankToNull(action), normalizeResourceType(resourceType), pageable);
+                blankToNull(action), normalizeResourceType(resourceType), from, to, pageable);
+    }
+
+    @Transactional(readOnly = true)
+    public ActivityExport export(Long projectId, String environment, String actor, String action,
+                                 String resourceType, Instant from, Instant to) {
+        List<ActivityEvent> rows = eventRepository.search(projectId, blankToNull(environment),
+                normalizeActor(actor), blankToNull(action), normalizeResourceType(resourceType),
+                from, to, PageRequest.of(0, EXPORT_LIMIT + 1)).getContent();
+        return toExport(rows);
+    }
+
+    @Transactional(readOnly = true)
+    public ActivityExport exportScoped(Long projectId, List<Long> environmentIds, String actor,
+                                       String action, String resourceType, Instant from,
+                                       Instant to) {
+        if (environmentIds == null || environmentIds.isEmpty()) {
+            return new ActivityExport(List.of(), false);
+        }
+        List<ActivityEvent> rows = eventRepository.searchScoped(projectId, environmentIds,
+                normalizeActor(actor), blankToNull(action), normalizeResourceType(resourceType),
+                from, to, PageRequest.of(0, EXPORT_LIMIT + 1)).getContent();
+        return toExport(rows);
+    }
+
+    private ActivityExport toExport(List<ActivityEvent> rows) {
+        boolean truncated = rows.size() > EXPORT_LIMIT;
+        return new ActivityExport(truncated ? rows.subList(0, EXPORT_LIMIT) : rows, truncated);
+    }
+
+    /** Bounded audit export; {@code truncated} reports that older events were left out. */
+    public record ActivityExport(List<ActivityEvent> rows, boolean truncated) {
     }
 
     /**
