@@ -11,7 +11,6 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AgentConfigTest {
 
@@ -28,8 +27,7 @@ class AgentConfigTest {
         assertThat(config.getRefreshSeconds()).isEqualTo(3);
         assertThat(config.getHeartbeatSeconds()).isEqualTo(10);
         assertThat(config.getEnvironment()).isEmpty();
-        assertThat(config.isTokenBlank()).isTrue();
-        assertThat(config.isLoopback()).isTrue();
+        assertThat(config.getAgentId()).isEmpty();
         assertThatCode(config::validate).doesNotThrowAnyException();
     }
 
@@ -43,83 +41,55 @@ class AgentConfigTest {
     }
 
     @Test
-    void loopbackWithoutTokenIsAllowedForTheLocalNoLoginMode() {
-        for (String baseUrl : new String[]{"http://localhost:8081", "http://127.0.0.1:8081",
-                "http://[::1]:8081", "localhost:8081"}) {
+    void remoteTargetIsAcceptedWithoutAnyCredential() {
+        for (String baseUrl : new String[]{"http://mock.example.com:8081", "http://localhost:8081",
+                "http://127.0.0.1:8081", "http://[::1]:8081", "localhost:8081"}) {
             AgentConfig config = AgentConfig.parse("base_url=" + baseUrl, Map.of());
 
-            assertThat(config.isLoopback()).as(baseUrl).isTrue();
-            assertThat(config.isTokenBlank()).isTrue();
             assertThatCode(config::validate).as(baseUrl).doesNotThrowAnyException();
         }
     }
 
     @Test
-    void nonLoopbackWithoutTokenIsRejectedLoudly() {
-        AgentConfig config = AgentConfig.parse("base_url=http://mock.example.com:8081", Map.of());
-
-        assertThat(config.isLoopback()).isFalse();
-        assertThatThrownBy(config::validate)
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("not loopback")
-                .hasMessageContaining("no token");
-    }
-
-    @Test
-    void explicitTokenAllowsASharedEnvironment() {
+    void legacyTokenOptionsAreIgnored() {
         AgentConfig config = AgentConfig.parse(
-                "base_url=http://mock.example.com:8081,token=shared-secret", Map.of());
-
-        assertThat(config.getToken()).isEqualTo("shared-secret");
-        assertThatCode(config::validate).doesNotThrowAnyException();
-    }
-
-    @Test
-    void legacyTokenOptionStillWorks() {
-        AgentConfig config = AgentConfig.parse(
-                "server=http://127.0.0.1:18081,projectCode=LEGACY,agentToken=old-token,environment=dev",
+                "server=http://127.0.0.1:18081,projectCode=LEGACY,agentToken=old-token,"
+                        + "token=legacy-secret,environment=dev",
                 Map.of());
 
         assertThat(config.getServer()).isEqualTo("http://127.0.0.1:18081");
         assertThat(config.getProjectCode()).isEqualTo("LEGACY");
-        assertThat(config.getToken()).isEqualTo("old-token");
         assertThat(config.getEnvironment()).isEqualTo("dev");
+        // The removed token option must not leak into the effective configuration.
+        assertThat(config.toString()).doesNotContain("legacy-secret").doesNotContain("old-token");
     }
 
     @Test
-    void tokenPlaceholderIsResolvedFromTheEnvironment() {
-        AgentConfig config = AgentConfig.parse("token=${MOCK_TOKEN}", Map.of("MOCK_TOKEN", "from-env"));
+    void environmentVariablesForTheRemovedTokenAreIgnored() {
+        AgentConfig config = AgentConfig.parse(null, Map.of("MOCK_AGENT_TOKEN", "env-secret"));
 
-        assertThat(config.getToken()).isEqualTo("from-env");
+        assertThat(config.getProjectCode()).isEqualTo("DEMO");
+        assertThat(config.toString()).doesNotContain("env-secret");
+        assertThatCode(config::validate).doesNotThrowAnyException();
     }
 
     @Test
-    void unresolvedTokenPlaceholderBecomesBlankAndFailsForRemoteTargets() {
-        AgentConfig config = AgentConfig.parse(
-                "base_url=http://mock.example.com:8081,token=${MISSING_TOKEN}", Map.of());
-
-        assertThat(config.isTokenBlank()).isTrue();
-        assertThatThrownBy(config::validate).isInstanceOf(IllegalStateException.class);
-    }
-
-    @Test
-    void configFileProvidesValuesAndEnvironmentReferences() throws IOException {
+    void configFileProvidesValues() throws IOException {
         Path file = writeConfig("""
                 enabled=true
                 base_url=http://127.0.0.1:8081
                 project=PAY
                 environment=staging
-                token=${MOCK_TOKEN}
                 refreshSeconds=7
                 heartbeatSeconds=20
+                agentId=agent-pay-staging
                 """);
 
-        AgentConfig config = AgentConfig.parse("config=" + file,
-                Map.of("MOCK_TOKEN", "file-env-token"));
+        AgentConfig config = AgentConfig.parse("config=" + file, Map.of());
 
         assertThat(config.getProjectCode()).isEqualTo("PAY");
         assertThat(config.getEnvironment()).isEqualTo("staging");
-        assertThat(config.getToken()).isEqualTo("file-env-token");
+        assertThat(config.getAgentId()).isEqualTo("agent-pay-staging");
         assertThat(config.getRefreshSeconds()).isEqualTo(7);
         assertThat(config.getHeartbeatSeconds()).isEqualTo(20);
     }
@@ -139,21 +109,22 @@ class AgentConfigTest {
         Path file = writeConfig("""
                 base_url=http://127.0.0.1:8081
                 project=FROM_FILE
-                token=file-token
                 environment=file-env
                 """);
 
         AgentConfig fileOnly = AgentConfig.parse("config=" + file, Map.of());
-        assertThat(fileOnly.getToken()).isEqualTo("file-token");
+        assertThat(fileOnly.getProjectCode()).isEqualTo("FROM_FILE");
+        assertThat(fileOnly.getEnvironment()).isEqualTo("file-env");
 
         Map<String, String> env = new LinkedHashMap<>();
-        env.put("MOCK_AGENT_TOKEN", "env-token");
+        env.put("MOCK_AGENT_PROJECT", "FROM_ENV");
         AgentConfig fromEnv = AgentConfig.parse("config=" + file, env);
-        assertThat(fromEnv.getToken()).isEqualTo("env-token");
+        assertThat(fromEnv.getProjectCode()).isEqualTo("FROM_ENV");
+        assertThat(fromEnv.getEnvironment()).isEqualTo("file-env");
 
         AgentConfig fromArgs = AgentConfig.parse(
-                "config=" + file + ",token=arg-token,environment=arg-env", env);
-        assertThat(fromArgs.getToken()).isEqualTo("arg-token");
+                "config=" + file + ",project=FROM_ARG,environment=arg-env", env);
+        assertThat(fromArgs.getProjectCode()).isEqualTo("FROM_ARG");
         assertThat(fromArgs.getEnvironment()).isEqualTo("arg-env");
     }
 

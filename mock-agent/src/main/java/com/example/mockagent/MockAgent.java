@@ -31,8 +31,8 @@ public final class MockAgent {
      *
      * <p>Package-private for tests. A disabled agent returns before any thread, rule fetch,
      * annotation report or bytecode transformation: {@code enabled=false} is a true no-op. An
-     * enabled agent validates its access configuration first, so a non-loopback target without a
-     * token fails loudly instead of silently reporting unauthenticated heartbeats.</p>
+     * enabled agent validates its registration configuration first, so an empty base_url fails
+     * loudly instead of silently reporting nowhere.</p>
      */
     static void start(AgentConfig config, Instrumentation instrumentation) {
         log("starting, config: " + config);

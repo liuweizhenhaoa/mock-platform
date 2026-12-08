@@ -2,7 +2,6 @@ package com.example.mockagent;
 
 import java.io.IOException;
 import java.io.Reader;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -10,19 +9,18 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
- * Agent-side access configuration.
+ * Agent-side registration configuration.
  *
  * <p>Values are layered, lowest priority first: built-in defaults, config file, environment
  * variables, then {@code -javaagent} startup arguments. The config file is a Java
  * {@code .properties} file whose path comes from the {@code config=} startup argument or the
  * {@code MOCK_AGENT_CONFIG} environment variable.</p>
  *
- * <p>The token may reference environment variables (for example {@code token=${MOCK_TOKEN}}), so
- * plaintext secrets are not required in the config file or on the command line.</p>
+ * <p>Access is configuration based: the agent declares {@code base_url}, {@code project} and
+ * {@code environment}; no token is read, sent or required. A legacy {@code token} option is
+ * accepted for upgrade compatibility but ignored.</p>
  */
 public final class AgentConfig {
 
@@ -30,25 +28,22 @@ public final class AgentConfig {
 
     private static final String DEFAULT_SERVER = "http://localhost:8081";
     private static final String DEFAULT_PROJECT = "DEMO";
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{([^}]+)}");
 
     private final boolean enabled;
     private final String server;
     private final String projectCode;
     private final int refreshSeconds;
     private final int heartbeatSeconds;
-    private final String token;
     private final String environment;
     private final String agentId;
 
     private AgentConfig(boolean enabled, String server, String projectCode, int refreshSeconds,
-                        int heartbeatSeconds, String token, String environment, String agentId) {
+                        int heartbeatSeconds, String environment, String agentId) {
         this.enabled = enabled;
         this.server = server;
         this.projectCode = projectCode;
         this.refreshSeconds = refreshSeconds;
         this.heartbeatSeconds = heartbeatSeconds;
-        this.token = token;
         this.environment = environment;
         this.agentId = agentId;
     }
@@ -73,26 +68,24 @@ public final class AgentConfig {
         applyEnvironment(values, environmentVariables);
         applyAll(values, rawArgs, "agent argument");
 
-        String token = resolvePlaceholders(values.get("token"), environmentVariables);
+        if (!values.getOrDefault("token", "").isBlank()) {
+            MockAgent.log("token option is ignored: access is configured by project/environment");
+        }
         return new AgentConfig(
                 parseBoolean(values.get("enabled"), true, "enabled"),
                 normalizeServer(values.get("server")),
                 firstNonBlank(values.get("project"), DEFAULT_PROJECT),
                 Math.max(0, parseInt(values.get("refreshSeconds"), 3)),
                 clampHeartbeat(parseInt(values.get("heartbeatSeconds"), 10)),
-                token == null ? "" : token.trim(),
                 values.getOrDefault("environment", "").trim(),
                 values.getOrDefault("agentId", "").trim());
     }
 
     /**
-     * Validates the effective access configuration.
+     * Validates the effective registration configuration.
      *
-     * <p>A disabled agent never validates or reports. An enabled agent may omit the token only
-     * when it talks to loopback: the platform trusts loopback requests solely in its local
-     * no-login mode, which is equivalent to the current no-login experience. A non-loopback
-     * target without a token is a configuration error and must fail loudly instead of silently
-     * sending unauthenticated heartbeats that the platform will reject with 401.</p>
+     * <p>A disabled agent never validates or reports. An enabled agent only needs a usable
+     * platform address; there is no credential to check.</p>
      *
      * @throws IllegalStateException when the configuration cannot be used
      */
@@ -103,12 +96,6 @@ public final class AgentConfig {
         if (server == null || server.isBlank()) {
             throw new IllegalStateException("mock-agent base_url is empty. Configure base_url=...");
         }
-        if (isTokenBlank() && !isLoopback()) {
-            throw new IllegalStateException("mock-agent base_url '" + server
-                    + "' is not loopback but no token is configured. Set token=<environment agent token>, "
-                    + "MOCK_AGENT_TOKEN, or token=${MOCK_TOKEN} in the config file. "
-                    + "A token may be omitted only for loopback base_url in local no-login mode.");
-        }
     }
 
     private static Map<String, String> defaults() {
@@ -118,7 +105,6 @@ public final class AgentConfig {
         values.put("project", DEFAULT_PROJECT);
         values.put("refreshSeconds", "3");
         values.put("heartbeatSeconds", "10");
-        values.put("token", "");
         values.put("environment", "");
         values.put("agentId", "");
         return values;
@@ -158,7 +144,6 @@ public final class AgentConfig {
         apply(values, "enabled", env.get("MOCK_AGENT_ENABLED"));
         apply(values, "server", firstNonBlank(env.get("MOCK_AGENT_BASE_URL"), env.get("MOCK_AGENT_SERVER")));
         apply(values, "project", firstNonBlank(env.get("MOCK_AGENT_PROJECT"), env.get("MOCK_AGENT_PROJECT_CODE")));
-        apply(values, "token", env.get("MOCK_AGENT_TOKEN"));
         apply(values, "environment", firstNonBlank(env.get("MOCK_AGENT_ENVIRONMENT"), env.get("MOCK_AGENT_ENV")));
         apply(values, "agentId", env.get("MOCK_AGENT_AGENT_ID"));
         apply(values, "refreshSeconds", env.get("MOCK_AGENT_REFRESH_SECONDS"));
@@ -203,28 +188,6 @@ public final class AgentConfig {
             case "config", "configfile", "config_file" -> "config";
             default -> null;
         };
-    }
-
-    private static String resolvePlaceholders(String value, Map<String, String> env) {
-        if (value == null || !value.contains("${")) {
-            return value;
-        }
-        Matcher matcher = PLACEHOLDER.matcher(value);
-        StringBuilder resolved = new StringBuilder();
-        while (matcher.find()) {
-            String name = matcher.group(1).trim();
-            String replacement = env.get(name);
-            if (replacement == null) {
-                replacement = System.getProperty(name);
-            }
-            if (replacement == null) {
-                MockAgent.log("unresolved token placeholder ${" + name + "} in agent configuration");
-                replacement = "";
-            }
-            matcher.appendReplacement(resolved, Matcher.quoteReplacement(replacement));
-        }
-        matcher.appendTail(resolved);
-        return resolved.toString();
     }
 
     private static String normalizeServer(String value) {
@@ -302,14 +265,6 @@ public final class AgentConfig {
         return heartbeatSeconds;
     }
 
-    public String getToken() {
-        return token;
-    }
-
-    public boolean isTokenBlank() {
-        return token == null || token.isBlank();
-    }
-
     /** Environment code; blank means the project default is used. */
     public String getEnvironment() {
         return environment;
@@ -320,24 +275,6 @@ public final class AgentConfig {
         return agentId;
     }
 
-    /** True when the configured base URL host is loopback. */
-    public boolean isLoopback() {
-        try {
-            String host = URI.create(server).getHost();
-            if (host == null) {
-                return false;
-            }
-            String normalized = host.toLowerCase(Locale.ROOT);
-            return "localhost".equals(normalized)
-                    || "127.0.0.1".equals(normalized)
-                    || "::1".equals(normalized)
-                    || "[::1]".equals(normalized)
-                    || "0:0:0:0:0:0:0:1".equals(normalized);
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
-    }
-
     @Override
     public String toString() {
         return "enabled=" + enabled
@@ -346,7 +283,6 @@ public final class AgentConfig {
                 + ", environment=" + (environment == null || environment.isBlank() ? "<default>" : environment)
                 + ", agentId=" + (agentId == null || agentId.isBlank() ? "<derived>" : agentId)
                 + ", refreshSeconds=" + refreshSeconds
-                + ", heartbeatSeconds=" + heartbeatSeconds
-                + ", token=" + (isTokenBlank() ? "<unset>" : "<set>");
+                + ", heartbeatSeconds=" + heartbeatSeconds;
     }
 }

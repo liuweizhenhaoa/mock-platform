@@ -78,7 +78,6 @@ public final class RuleRegistry {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(3))
                 .GET();
-        applyToken(builder, agentConfig);
         HttpResponse<String> response = CLIENT.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() != 200) {
             throw new IllegalStateException("platform returned HTTP " + response.statusCode());
@@ -288,7 +287,6 @@ public final class RuleRegistry {
                             URI.create(config.getServer() + "/api/agent/hits"))
                     .timeout(Duration.ofSeconds(2))
                     .header("Content-Type", "application/json");
-            applyToken(builder, config);
             HttpRequest request = builder
                     .POST(HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(payload)))
                     .build();
@@ -309,13 +307,6 @@ public final class RuleRegistry {
             LAST_MISS_REPORT.clear();
         }
         return true;
-    }
-
-    static void applyToken(HttpRequest.Builder builder, AgentConfig agentConfig) {
-        String token = agentConfig.getToken();
-        if (token != null && !token.isBlank()) {
-            builder.header("X-Agent-Token", token);
-        }
     }
 
     private static Pattern pattern(String regex) {

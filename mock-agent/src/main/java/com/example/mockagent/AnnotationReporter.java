@@ -87,9 +87,6 @@ public final class AnnotationReporter {
                         URI.create(config.getServer() + "/api/agent/annotations"))
                 .timeout(Duration.ofSeconds(3))
                 .header("Content-Type", "application/json");
-        if (config.getToken() != null && !config.getToken().isBlank()) {
-            builder.header("X-Agent-Token", config.getToken());
-        }
         HttpRequest request = builder
                 .POST(HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(payload)))
                 .build();

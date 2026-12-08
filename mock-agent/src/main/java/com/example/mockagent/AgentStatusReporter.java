@@ -146,9 +146,6 @@ public final class AgentStatusReporter {
                             URI.create(current.getServer() + "/api/agent/heartbeat"))
                     .timeout(Duration.ofSeconds(3))
                     .header("Content-Type", "application/json");
-            if (current.getToken() != null && !current.getToken().isBlank()) {
-                builder.header("X-Agent-Token", current.getToken());
-            }
             HttpRequest request = builder
                     .POST(HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(payload)))
                     .build();

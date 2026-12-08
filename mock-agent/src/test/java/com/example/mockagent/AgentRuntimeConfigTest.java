@@ -2,8 +2,6 @@ package com.example.mockagent;
 
 import org.junit.jupiter.api.Test;
 
-import java.net.URI;
-import java.net.http.HttpRequest;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,7 +20,7 @@ class AgentRuntimeConfigTest {
     @Test
     void ruleFetchTargetsTheConfiguredEnvironment() {
         AgentConfig config = AgentConfig.parse(
-                "base_url=http://127.0.0.1:18081,project=PAY,environment=staging,token=t", Map.of());
+                "base_url=http://127.0.0.1:18081,project=PAY,environment=staging", Map.of());
 
         assertThat(RuleRegistry.rulesUrl(config))
                 .isEqualTo("http://127.0.0.1:18081/api/agent/rules?projectCode=PAY&environment=staging");
@@ -30,29 +28,17 @@ class AgentRuntimeConfigTest {
 
     @Test
     void ruleFetchOmitsEnvironmentWhenItUsesTheProjectDefault() {
-        AgentConfig config = AgentConfig.parse("project=PAY,token=t", Map.of());
+        AgentConfig config = AgentConfig.parse("project=PAY", Map.of());
 
         assertThat(RuleRegistry.rulesUrl(config))
                 .isEqualTo("http://localhost:8081/api/agent/rules?projectCode=PAY");
     }
 
     @Test
-    void explicitTokenIsSentThroughTheCompatibleHeader() {
-        AgentConfig config = AgentConfig.parse("token=secret", Map.of());
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create("http://localhost:8081/api/agent/hits"));
+    void leftoverTokenArgumentDoesNotChangeTheRuleUrl() {
+        AgentConfig withToken = AgentConfig.parse("project=PAY,token=legacy-secret", Map.of());
+        AgentConfig plain = AgentConfig.parse("project=PAY", Map.of());
 
-        RuleRegistry.applyToken(builder, config);
-
-        assertThat(builder.build().headers().firstValue("X-Agent-Token")).hasValue("secret");
-    }
-
-    @Test
-    void blankTokenSendsNoHeader() {
-        AgentConfig config = AgentConfig.parse("base_url=http://127.0.0.1:8081", Map.of());
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create("http://localhost:8081/api/agent/hits"));
-
-        RuleRegistry.applyToken(builder, config);
-
-        assertThat(builder.build().headers().firstValue("X-Agent-Token")).isEmpty();
+        assertThat(RuleRegistry.rulesUrl(withToken)).isEqualTo(RuleRegistry.rulesUrl(plain));
     }
 }
