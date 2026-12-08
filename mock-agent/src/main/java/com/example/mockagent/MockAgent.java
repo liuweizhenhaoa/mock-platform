@@ -23,8 +23,24 @@ public final class MockAgent {
     }
 
     public static void premain(String agentArgs, Instrumentation instrumentation) {
-        log("starting, args: " + agentArgs);
-        AgentConfig config = AgentConfig.parse(agentArgs);
+        start(AgentConfig.parse(agentArgs), instrumentation);
+    }
+
+    /**
+     * Starts the agent from an already parsed configuration.
+     *
+     * <p>Package-private for tests. A disabled agent returns before any thread, rule fetch,
+     * annotation report or bytecode transformation: {@code enabled=false} is a true no-op. An
+     * enabled agent validates its access configuration first, so a non-loopback target without a
+     * token fails loudly instead of silently reporting unauthenticated heartbeats.</p>
+     */
+    static void start(AgentConfig config, Instrumentation instrumentation) {
+        log("starting, config: " + config);
+        if (!config.isEnabled()) {
+            log("disabled by enabled=false, no heartbeat, rules or annotations will be reported");
+            return;
+        }
+        config.validate();
         // Start heartbeat before fetching rules so an unreachable platform only delays this
         // daemon thread, never premain / business startup.
         AgentStatusReporter.start(config);

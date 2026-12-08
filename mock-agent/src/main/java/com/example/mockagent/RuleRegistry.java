@@ -74,12 +74,7 @@ public final class RuleRegistry {
     }
 
     public static List<MethodRule> fetchRules(AgentConfig agentConfig) throws Exception {
-        String url = agentConfig.getServer() + "/api/agent/rules?projectCode="
-                + URLEncoder.encode(agentConfig.getProjectCode(), StandardCharsets.UTF_8);
-        if (agentConfig.getEnvironment() != null && !agentConfig.getEnvironment().isBlank()) {
-            url += "&environment="
-                    + URLEncoder.encode(agentConfig.getEnvironment().trim(), StandardCharsets.UTF_8);
-        }
+        String url = rulesUrl(agentConfig);
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(3))
                 .GET();
@@ -91,6 +86,17 @@ public final class RuleRegistry {
         List<MethodRule> parsed = MAPPER.readValue(response.body(), new TypeReference<List<MethodRule>>() {
         });
         return parsed == null ? List.of() : parsed;
+    }
+
+    /** Builds the rule-fetch URL; the configured environment is always the target environment. */
+    static String rulesUrl(AgentConfig agentConfig) {
+        String url = agentConfig.getServer() + "/api/agent/rules?projectCode="
+                + URLEncoder.encode(agentConfig.getProjectCode(), StandardCharsets.UTF_8);
+        if (agentConfig.getEnvironment() != null && !agentConfig.getEnvironment().isBlank()) {
+            url += "&environment="
+                    + URLEncoder.encode(agentConfig.getEnvironment().trim(), StandardCharsets.UTF_8);
+        }
+        return url;
     }
 
     public static void loadWithRetry(AgentConfig agentConfig) {
@@ -305,7 +311,7 @@ public final class RuleRegistry {
         return true;
     }
 
-    private static void applyToken(HttpRequest.Builder builder, AgentConfig agentConfig) {
+    static void applyToken(HttpRequest.Builder builder, AgentConfig agentConfig) {
         String token = agentConfig.getToken();
         if (token != null && !token.isBlank()) {
             builder.header("X-Agent-Token", token);
