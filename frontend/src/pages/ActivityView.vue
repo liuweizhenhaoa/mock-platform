@@ -4,6 +4,7 @@ import { listActivity } from '../api/collaboration'
 import { describeApiError } from '../api/client'
 import { useProjectStore } from '../store/project'
 import { actorLabel } from '../utils/actor'
+import PageHeader from '../components/ui/PageHeader.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
@@ -108,74 +109,92 @@ function formatTime(value) {
 
 <template>
   <div class="page">
-    <div class="page-head">
-      <h2 class="page-title">
-        活动流
-        <small>谁在什么时候改了哪条规则</small>
-      </h2>
-      <el-button @click="load">刷新</el-button>
-    </div>
-
-    <div class="filter-bar">
-      <el-select v-model="filters.environment" clearable placeholder="全部环境" style="width: 160px">
-        <el-option v-for="env in envOptions" :key="env.id" :label="env.name" :value="env.code" />
-      </el-select>
-      <el-input v-model="filters.actor" clearable placeholder="操作人 / 本机用户" style="width: 160px" />
-      <el-select v-model="filters.action" clearable placeholder="操作类型" style="width: 150px">
-        <el-option v-for="item in ACTION_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
-      </el-select>
-      <el-select v-model="filters.resourceType" clearable placeholder="资源类型" style="width: 130px">
-        <el-option v-for="item in TYPE_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
-      </el-select>
-      <el-button type="primary" @click="applyFilters">筛选</el-button>
-      <el-button @click="resetFilters">重置</el-button>
-    </div>
-
-    <ErrorState v-if="loadError" title="活动流加载失败" :message="loadError" @retry="load" />
-    <LoadingSkeleton v-else-if="loading && !rows.length" :rows="6" />
-    <EmptyState
-      v-else-if="!rows.length"
-      title="当前筛选条件下没有活动记录"
-      description="修改 Mock 规则后这里会记录操作人、动作与变更摘要；也可以清空筛选条件后重试。"
+    <PageHeader
+      title="活动流"
+      subtitle="记录谁在什么时候改了哪条规则，可按环境、操作人与动作过滤。"
     >
       <template #actions>
-        <el-button @click="resetFilters">清空筛选</el-button>
+        <el-button @click="load">刷新</el-button>
       </template>
-    </EmptyState>
-    <el-table v-else :data="rows" v-loading="loading" border>
-      <el-table-column label="时间" width="160">
-        <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
-      </el-table-column>
-      <el-table-column label="操作人" width="120">
-        <template #default="{ row }"><el-tag size="small">{{ actorLabel(row.actor) }}</el-tag></template>
-      </el-table-column>
-      <el-table-column label="操作" width="110">
-        <template #default="{ row }">
-          <el-tag size="small" :type="actionTag(row.action)">{{ actionLabel(row.action) }}</el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column label="资源" width="90">
-        <template #default="{ row }">
-          <span class="mono">{{ typeLabel(row.resourceType) }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column prop="resourceName" label="规则" min-width="170" show-overflow-tooltip />
-      <el-table-column prop="environmentCode" label="环境" width="130">
-        <template #default="{ row }">{{ row.environmentCode || '-' }}</template>
-      </el-table-column>
-      <el-table-column prop="summary" label="变更摘要" min-width="260" show-overflow-tooltip />
-    </el-table>
+    </PageHeader>
 
-    <div v-if="!loadError && rows.length" class="pager">
-      <el-pagination
-        v-model:current-page="page"
-        v-model:page-size="pageSize"
-        :total="total"
-        :page-sizes="[20, 50, 100]"
-        layout="total, sizes, prev, pager, next"
-        @current-change="load"
-        @size-change="applyFilters"
-      />
+    <div class="data-panel">
+      <div class="filter-bar panel-toolbar">
+        <el-select v-model="filters.environment" clearable placeholder="全部环境" class="filter-select" @change="applyFilters">
+          <el-option v-for="env in envOptions" :key="env.id" :label="env.name" :value="env.code" />
+        </el-select>
+        <el-input
+          v-model="filters.actor"
+          clearable
+          placeholder="操作人 / 本机用户"
+          class="filter-select"
+          @keyup.enter="applyFilters"
+        />
+        <el-select v-model="filters.action" clearable placeholder="操作类型" class="filter-select" @change="applyFilters">
+          <el-option v-for="item in ACTION_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
+        </el-select>
+        <el-select v-model="filters.resourceType" clearable placeholder="资源类型" class="filter-select filter-select-sm" @change="applyFilters">
+          <el-option v-for="item in TYPE_OPTIONS" :key="item.value" :label="item.label" :value="item.value" />
+        </el-select>
+        <div class="filter-actions">
+          <el-button type="primary" @click="applyFilters">筛选</el-button>
+          <el-button @click="resetFilters">重置</el-button>
+        </div>
+      </div>
+
+      <div v-if="loadError" class="panel-body">
+        <ErrorState title="活动流加载失败" :message="loadError" @retry="load" />
+      </div>
+      <div v-else-if="loading && !rows.length" class="panel-body">
+        <LoadingSkeleton :rows="6" />
+      </div>
+      <EmptyState
+        v-else-if="!rows.length"
+        plain
+        title="当前筛选条件下没有活动记录"
+        description="修改 Mock 规则后这里会记录操作人、动作与变更摘要；也可以清空筛选条件后重试。"
+      >
+        <template #actions>
+          <el-button @click="resetFilters">清空筛选</el-button>
+        </template>
+      </EmptyState>
+      <template v-else>
+        <el-table :data="rows" v-loading="loading">
+          <el-table-column label="时间" width="160">
+            <template #default="{ row }"><span class="time-cell">{{ formatTime(row.createdAt) }}</span></template>
+          </el-table-column>
+          <el-table-column label="操作人" width="120">
+            <template #default="{ row }"><el-tag size="small">{{ actorLabel(row.actor) }}</el-tag></template>
+          </el-table-column>
+          <el-table-column label="操作" width="110">
+            <template #default="{ row }">
+              <el-tag size="small" :type="actionTag(row.action)">{{ actionLabel(row.action) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="资源" width="90">
+            <template #default="{ row }">
+              <span class="mono">{{ typeLabel(row.resourceType) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="resourceName" label="规则" min-width="170" show-overflow-tooltip />
+          <el-table-column prop="environmentCode" label="环境" width="130">
+            <template #default="{ row }">{{ row.environmentCode || '-' }}</template>
+          </el-table-column>
+          <el-table-column prop="summary" label="变更摘要" min-width="260" show-overflow-tooltip />
+        </el-table>
+
+        <div class="pager">
+          <el-pagination
+            v-model:current-page="page"
+            v-model:page-size="pageSize"
+            :total="total"
+            :page-sizes="[20, 50, 100]"
+            layout="total, sizes, prev, pager, next"
+            @current-change="load"
+            @size-change="applyFilters"
+          />
+        </div>
+      </template>
     </div>
   </div>
 </template>
@@ -183,13 +202,43 @@ function formatTime(value) {
 <style scoped>
 .filter-bar {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: var(--mp-space-2);
   flex-wrap: wrap;
-  margin-bottom: 12px;
 }
+
+.filter-select {
+  width: 150px;
+}
+
+.filter-select-sm {
+  width: 124px;
+}
+
+.filter-actions {
+  display: flex;
+  gap: var(--mp-space-2);
+  margin-left: auto;
+}
+
+.time-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .pager {
   display: flex;
   justify-content: flex-end;
-  margin-top: 12px;
+}
+
+@media (max-width: 960px) {
+  .filter-select,
+  .filter-select-sm {
+    width: calc(50% - var(--mp-space-1));
+  }
+  .filter-actions {
+    width: 100%;
+    margin-left: 0;
+  }
 }
 </style>

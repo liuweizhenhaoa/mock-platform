@@ -99,8 +99,20 @@ function filterByTrace(traceId) {
   onFilterChange()
 }
 
+function pad(value) {
+  return String(value).padStart(2, '0')
+}
+
 function formatTime(value) {
-  return value ? new Date(value).toLocaleString() : '-'
+  if (!value) return '-'
+  const date = new Date(value)
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+    + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+function shortTrace(value) {
+  if (!value) return ''
+  return value.length > 14 ? `${value.slice(0, 14)}…` : value
 }
 
 function typeTag(typeValue) {
@@ -312,37 +324,44 @@ async function applyDisable() {
       </template>
     </EmptyState>
 
-    <template v-else>
-      <TableToolbar>
-        <template #left>
-          <el-select v-model="type" placeholder="全部类型" clearable class="filter-select" @change="onFilterChange">
-            <el-option label="HTTP" value="HTTP" />
-            <el-option label="METHOD" value="METHOD" />
-            <el-option label="MQ" value="MQ" />
-            <el-option label="CACHE" value="CACHE" />
-          </el-select>
-          <el-select v-model="matched" placeholder="命中情况" clearable class="filter-select" @change="onFilterChange">
-            <el-option label="仅命中" value="true" />
-            <el-option label="仅未命中" value="false" />
-          </el-select>
-          <el-input
-            v-model="traceFilter"
-            placeholder="按 trace 定位"
-            clearable
-            class="trace-filter"
-            @keyup.enter="onFilterChange"
-            @clear="onFilterChange"
-          />
-        </template>
-        <template #right>
-          <el-button @click="load">刷新</el-button>
-        </template>
-      </TableToolbar>
+    <div v-else class="data-panel">
+      <div class="panel-toolbar">
+        <TableToolbar dense>
+          <template #left>
+            <el-select v-model="type" placeholder="全部类型" clearable class="filter-select" @change="onFilterChange">
+              <el-option label="HTTP" value="HTTP" />
+              <el-option label="METHOD" value="METHOD" />
+              <el-option label="MQ" value="MQ" />
+              <el-option label="CACHE" value="CACHE" />
+            </el-select>
+            <el-select v-model="matched" placeholder="命中情况" clearable class="filter-select" @change="onFilterChange">
+              <el-option label="仅命中" value="true" />
+              <el-option label="仅未命中" value="false" />
+            </el-select>
+            <el-input
+              v-model="traceFilter"
+              placeholder="按 Trace ID 定位"
+              clearable
+              class="trace-filter"
+              @keyup.enter="onFilterChange"
+              @clear="onFilterChange"
+            />
+          </template>
+          <template #right>
+            <el-button size="small" @click="load">刷新</el-button>
+          </template>
+        </TableToolbar>
+      </div>
 
-      <ErrorState v-if="loadError" title="调用日志加载失败" :message="loadError" @retry="load" />
-      <LoadingSkeleton v-else-if="loading && !logs.length" :rows="6" />
+      <div v-if="loadError" class="panel-body">
+        <ErrorState title="调用日志加载失败" :message="loadError" @retry="load" />
+      </div>
+      <div v-else-if="loading && !logs.length" class="panel-body">
+        <LoadingSkeleton :rows="6" />
+      </div>
       <EmptyState
         v-else-if="!logs.length"
+        plain
         title="当前筛选条件下没有调用日志"
         description="发起一次 Mock 调用，或清空筛选条件后重试。"
       >
@@ -352,74 +371,78 @@ async function applyDisable() {
       </EmptyState>
       <template v-else>
         <el-table :data="logs" v-loading="loading" row-key="id">
-          <el-table-column prop="id" label="ID" width="80" fixed="left" />
-          <el-table-column label="类型" width="100">
+          <el-table-column label="类型" width="78">
             <template #default="{ row }">
               <el-tag size="small" :type="typeTag(row.type)">{{ row.type }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="trace" width="180">
+          <el-table-column label="Trace ID" width="158">
             <template #default="{ row }">
-              <el-button v-if="row.traceId" link type="primary" class="mono" @click="filterByTrace(row.traceId)">
-                {{ row.traceId }}
-              </el-button>
+              <el-tooltip v-if="row.traceId" :content="row.traceId" placement="top">
+                <el-button link type="primary" class="mono trace-link" @click="filterByTrace(row.traceId)">
+                  {{ shortTrace(row.traceId) }}
+                </el-button>
+              </el-tooltip>
               <span v-else class="muted">-</span>
             </template>
           </el-table-column>
-          <el-table-column label="目标" min-width="220" show-overflow-tooltip>
+          <el-table-column label="目标" min-width="200" show-overflow-tooltip>
             <template #default="{ row }">
               <span class="mono">{{ row.target }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="规则" min-width="160" show-overflow-tooltip>
+          <el-table-column label="规则" min-width="150" show-overflow-tooltip>
             <template #default="{ row }">
               <template v-if="row.ruleId || row.ruleName">
-                <span>#{{ row.ruleId ?? '-' }}</span>
+                <span class="rule-id">#{{ row.ruleId ?? '-' }}</span>
                 <span v-if="row.ruleName" class="rule-label">{{ row.ruleName }}</span>
               </template>
               <span v-else class="muted">-</span>
             </template>
           </el-table-column>
-          <el-table-column label="命中" width="90">
+          <el-table-column label="命中" width="78">
             <template #default="{ row }">
               <StatusTag :status="row.matched ? 'success' : 'danger'" :label="row.matched ? '命中' : '未命中'" />
             </template>
           </el-table-column>
-          <el-table-column label="未命中原因" width="160" show-overflow-tooltip>
+          <el-table-column label="未命中原因" width="140" show-overflow-tooltip>
             <template #default="{ row }">
               <el-tag v-if="row.missReason" size="small" type="info">{{ row.missReason }}</el-tag>
               <span v-else class="muted">-</span>
             </template>
           </el-table-column>
-          <el-table-column prop="durationMs" label="耗时(ms)" width="100" />
-          <el-table-column label="时间" width="180">
-            <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
-          </el-table-column>
-          <el-table-column label="操作" width="160" fixed="right">
+          <el-table-column label="耗时" width="88">
             <template #default="{ row }">
-              <el-button link type="primary" @click="openDetail(row)">定位</el-button>
-              <el-dropdown trigger="click" @command="(command) => onRowCommand(command, row)">
-                <el-button link>更多</el-button>
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item v-if="row.type === 'HTTP'" command="replay">重放请求</el-dropdown-item>
-                    <el-dropdown-item v-if="row.type === 'HTTP'" command="curl">复制 curl</el-dropdown-item>
-                    <el-dropdown-item
-                      v-if="['HTTP', 'METHOD'].includes(row.type)"
-                      command="save"
-                      :divided="row.type === 'HTTP'"
-                    >存为规则</el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
+              <span class="num-cell">{{ row.durationMs }}<small v-if="row.durationMs != null"> ms</small></span>
             </template>
           </el-table-column>
-          <template #empty>
-            <EmptyState title="没有匹配的日志" description="换个筛选条件，或清空搜索后重试。" />
-          </template>
+          <el-table-column label="时间" width="172">
+            <template #default="{ row }"><span class="time-cell">{{ formatTime(row.createdAt) }}</span></template>
+          </el-table-column>
+          <el-table-column label="操作" width="112" fixed="right">
+            <template #default="{ row }">
+              <div class="row-actions">
+                <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+                <el-dropdown trigger="click" @command="(command) => onRowCommand(command, row)">
+                  <el-button link>更多</el-button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item v-if="row.type === 'HTTP'" command="replay">重放请求</el-dropdown-item>
+                      <el-dropdown-item v-if="row.type === 'HTTP'" command="curl">复制 curl</el-dropdown-item>
+                      <el-dropdown-item
+                        v-if="['HTTP', 'METHOD'].includes(row.type)"
+                        command="save"
+                        :divided="row.type === 'HTTP'"
+                      >存为规则</el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
+              </div>
+            </template>
+          </el-table-column>
         </el-table>
 
-        <div class="pagination-row">
+        <div class="pager pagination-row">
           <el-pagination
             v-model:current-page="page"
             v-model:page-size="size"
@@ -459,7 +482,7 @@ async function applyDisable() {
 
           <el-descriptions :column="2" border>
             <el-descriptions-item label="ID">{{ detail.id }}</el-descriptions-item>
-            <el-descriptions-item label="trace">
+            <el-descriptions-item label="Trace ID">
               <el-button v-if="detail.traceId" link type="primary" class="mono" @click="filterByTrace(detail.traceId)">
                 {{ detail.traceId }}
               </el-button>
@@ -474,7 +497,7 @@ async function applyDisable() {
             <el-descriptions-item label="耗时">{{ detail.durationMs }} ms</el-descriptions-item>
             <el-descriptions-item label="规则 ID">{{ detail.ruleId ?? '-' }}</el-descriptions-item>
             <el-descriptions-item label="规则名称">{{ detail.ruleName || '-' }}</el-descriptions-item>
-            <el-descriptions-item label="规则 owner">
+            <el-descriptions-item label="规则所有者">
               <span v-if="detail.ruleOwner">{{ actorLabel(detail.ruleOwner) }}</span>
               <span v-else class="muted">-</span>
             </el-descriptions-item>
@@ -541,17 +564,40 @@ async function applyDisable() {
           </div>
         </template>
       </el-drawer>
-    </template>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .filter-select {
-  width: 140px;
+  width: 132px;
 }
 
 .trace-filter {
-  width: 220px;
+  width: 210px;
+}
+
+.trace-link {
+  max-width: 132px;
+  overflow: hidden;
+  font-size: var(--mp-font-xs);
+}
+
+.trace-link :deep(span) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--mp-space-2);
+  white-space: nowrap;
+}
+
+.rule-id {
+  color: var(--mp-text-secondary);
 }
 
 .rule-label {
@@ -559,8 +605,21 @@ async function applyDisable() {
   color: var(--mp-text-secondary);
 }
 
+.num-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.num-cell small {
+  color: var(--mp-text-secondary);
+}
+
+.time-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .pagination-row {
-  margin-top: var(--mp-space-3);
   display: flex;
   justify-content: flex-end;
 }

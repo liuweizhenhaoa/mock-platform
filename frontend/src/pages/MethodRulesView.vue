@@ -849,8 +849,9 @@ async function batchDelete() {
       </template>
     </EmptyState>
 
-    <template v-else>
-      <TableToolbar>
+    <div v-else class="data-panel">
+      <div class="panel-toolbar">
+      <TableToolbar dense>
         <template #left>
           <el-input
             v-model="searchKeyword"
@@ -873,7 +874,7 @@ async function batchDelete() {
             <div class="column-setting">
               <div class="column-setting-title">显示低频列</div>
               <el-checkbox v-model="extraColumns.env">环境</el-checkbox>
-              <el-checkbox v-model="extraColumns.owner">Owner</el-checkbox>
+              <el-checkbox v-model="extraColumns.owner">创建人</el-checkbox>
               <el-checkbox v-model="extraColumns.expiry">有效期至</el-checkbox>
               <el-checkbox v-model="extraColumns.argMatch">参数匹配</el-checkbox>
               <el-checkbox v-model="extraColumns.returnJson">返回 JSON</el-checkbox>
@@ -883,19 +884,16 @@ async function batchDelete() {
           <el-button size="small" @click="Promise.all([loadRules(), loadAgents()])">刷新</el-button>
         </template>
       </TableToolbar>
+      </div>
 
-      <ErrorState
-        v-if="loadError"
-        title="方法规则加载失败"
-        :message="loadError"
-        @retry="loadRules"
-      />
+      <div v-if="loadError" class="panel-body">
+        <ErrorState title="方法规则加载失败" :message="loadError" @retry="loadRules" />
+      </div>
 
       <el-table
         v-else
         :data="filteredRules"
         v-loading="loading"
-        border
         @selection-change="onSelectionChange"
       >
         <el-table-column type="selection" width="44" fixed="left" />
@@ -928,7 +926,7 @@ async function batchDelete() {
             <span class="mono muted">{{ envCode(row.environmentId) }}</span>
           </template>
         </el-table-column>
-        <el-table-column v-if="extraColumns.owner" label="Owner" width="100">
+        <el-table-column v-if="extraColumns.owner" label="创建人" width="100">
           <template #default="{ row }">
             <span v-if="row.createdBy">{{ actorLabel(row.createdBy) }}</span>
             <span v-else class="muted">-</span>
@@ -971,6 +969,7 @@ async function batchDelete() {
         </el-table-column>
         <template #empty>
           <EmptyState
+            plain
             :title="rules.length ? '没有匹配的规则' : '还没有方法 Mock 规则'"
             :description="rules.length
               ? '换个关键词，或清空搜索查看当前环境的全部规则。'
@@ -983,7 +982,7 @@ async function batchDelete() {
           </EmptyState>
         </template>
       </el-table>
-    </template>
+    </div>
 
     <DrawerForm
       v-model="dialogVisible"
@@ -1198,7 +1197,7 @@ async function batchDelete() {
         <el-table-column label="规则" min-width="150">
           <template #default="{ row }">#{{ row.ruleId }} {{ row.ruleName || '' }}</template>
         </el-table-column>
-        <el-table-column label="Owner" width="110">
+        <el-table-column label="创建人" width="110">
           <template #default="{ row }">{{ actorLabel(row.owner) }}</template>
         </el-table-column>
         <el-table-column label="方法" min-width="220">

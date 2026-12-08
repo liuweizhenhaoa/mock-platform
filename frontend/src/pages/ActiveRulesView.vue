@@ -27,6 +27,7 @@ const payload = ref({
 const renewVisible = ref(false)
 const renewTarget = ref(null)
 const renewMode = ref('1h')
+const envActionsVisible = ref(false)
 const extraColumns = reactive({ updatedAt: false, lastHit: false })
 
 const rules = computed(() => payload.value.rules || [])
@@ -130,6 +131,7 @@ async function stopAll() {
     '环境应急全停',
     { type: 'warning', confirmButtonText: '确认全停' }
   )
+  envActionsVisible.value = false
   stopping.value = true
   try {
     const { data } = await emergencyStop(store.currentId, store.currentEnvironmentCode || undefined)
@@ -148,6 +150,7 @@ async function restoreAll() {
     '解除应急全停',
     { type: 'warning', confirmButtonText: '确认恢复' }
   )
+  envActionsVisible.value = false
   restoring.value = true
   try {
     const { data } = await emergencyRestore(store.currentId, store.currentEnvironmentCode || undefined)
@@ -175,27 +178,47 @@ function formatTime(value) {
     >
       <template #actions>
         <el-button @click="load">刷新</el-button>
-        <el-tooltip
-          v-if="payload.lastEmergencyStop"
-          :content="restoreHint"
-          placement="bottom"
-          :disabled="!restoreHint"
+        <el-popover
+          v-model:visible="envActionsVisible"
+          placement="bottom-end"
+          :width="300"
+          trigger="click"
         >
-          <span class="restore-wrap">
+          <template #reference>
+            <el-button>环境操作</el-button>
+          </template>
+          <div class="env-actions">
+            <div class="env-actions-title">环境级批量操作</div>
+            <p class="env-actions-desc">
+              影响当前环境下的全部规则，操作会记录到活动流。
+            </p>
             <el-button
+              v-if="payload.lastEmergencyStop"
               type="warning"
               plain
+              class="env-action-btn"
               :loading="restoring"
               :disabled="!payload.lastEmergencyStop.restoreableCount"
               @click="restoreAll"
             >
               解除全停（{{ payload.lastEmergencyStop.restoreableCount }}）
             </el-button>
-          </span>
-        </el-tooltip>
-        <el-button type="danger" plain :loading="stopping" :disabled="!payload.activeCount" @click="stopAll">
-          环境应急全停（{{ payload.activeCount }}）
-        </el-button>
+            <p v-if="restoreHint" class="env-actions-hint">{{ restoreHint }}</p>
+            <el-button
+              type="danger"
+              plain
+              class="env-action-btn"
+              :loading="stopping"
+              :disabled="!payload.activeCount"
+              @click="stopAll"
+            >
+              环境应急全停（{{ payload.activeCount }}）
+            </el-button>
+            <p class="env-actions-hint">
+              应急全停不会删除规则，确认面板停止后可在列表中逐条启用。
+            </p>
+          </div>
+        </el-popover>
       </template>
     </PageHeader>
 
@@ -214,28 +237,35 @@ function formatTime(value) {
       </template>
     </EmptyState>
 
-    <template v-else>
-      <TableToolbar>
-        <template #left>
-          <span class="muted">按环境过滤，HTTP 与方法规则共用有效期策略。</span>
-        </template>
-        <template #right>
-          <el-popover placement="bottom-end" :width="180" trigger="click">
-            <template #reference>
-              <el-button>列设置</el-button>
-            </template>
-            <div class="column-setting">
-              <el-checkbox v-model="extraColumns.updatedAt">更新时间</el-checkbox>
-              <el-checkbox v-model="extraColumns.lastHit">最近命中</el-checkbox>
-            </div>
-          </el-popover>
-        </template>
-      </TableToolbar>
+    <div v-else class="data-panel">
+      <div class="panel-toolbar">
+        <TableToolbar dense>
+          <template #left>
+            <span class="muted">HTTP 与方法规则共用有效期策略，按剩余时间排序。</span>
+          </template>
+          <template #right>
+            <el-popover placement="bottom-end" :width="180" trigger="click">
+              <template #reference>
+                <el-button size="small">列设置</el-button>
+              </template>
+              <div class="column-setting">
+                <el-checkbox v-model="extraColumns.updatedAt">更新时间</el-checkbox>
+                <el-checkbox v-model="extraColumns.lastHit">最近命中</el-checkbox>
+              </div>
+            </el-popover>
+          </template>
+        </TableToolbar>
+      </div>
 
-      <ErrorState v-if="loadError" title="生效中的 Mock 加载失败" :message="loadError" @retry="load" />
-      <LoadingSkeleton v-else-if="loading && !rules.length" :rows="6" />
+      <div v-if="loadError" class="panel-body">
+        <ErrorState title="生效中的 Mock 加载失败" :message="loadError" @retry="load" />
+      </div>
+      <div v-else-if="loading && !rules.length" class="panel-body">
+        <LoadingSkeleton :rows="6" />
+      </div>
       <EmptyState
         v-else-if="!rules.length"
+        plain
         title="当前环境还没有生效中的 Mock"
         description="创建并启用 HTTP / 方法规则后，会在这里集中展示有效期与命中情况。"
       >
@@ -244,13 +274,13 @@ function formatTime(value) {
         </template>
       </EmptyState>
       <el-table v-else :data="rules" v-loading="loading" row-key="ruleId">
-        <el-table-column label="类型" width="100">
+        <el-table-column label="类型" width="104">
           <template #default="{ row }">
             <el-tag size="small" :type="row.type === 'METHOD' ? 'warning' : 'success'">{{ row.type }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="name" label="规则" min-width="180" fixed="left" show-overflow-tooltip />
-        <el-table-column label="来源" width="110">
+        <el-table-column label="来源" width="92">
           <template #default="{ row }">
             <el-tooltip
               v-if="row.source === 'ANNOTATION'"
@@ -265,24 +295,24 @@ function formatTime(value) {
         <el-table-column label="目标" min-width="220" show-overflow-tooltip>
           <template #default="{ row }"><span class="mono">{{ row.target }}</span></template>
         </el-table-column>
-        <el-table-column label="Owner" width="120">
+        <el-table-column label="所有者" width="116">
           <template #default="{ row }">
             <StatusTag :status="row.notMine ? 'warning' : 'success'" :label="actorLabel(row.owner)" />
           </template>
         </el-table-column>
-        <el-table-column v-if="extraColumns.updatedAt" label="更新时间" width="180">
-          <template #default="{ row }">{{ formatTime(row.updatedAt) }}</template>
+        <el-table-column v-if="extraColumns.updatedAt" label="更新时间" width="168">
+          <template #default="{ row }"><span class="time-cell">{{ formatTime(row.updatedAt) }}</span></template>
         </el-table-column>
-        <el-table-column v-if="extraColumns.lastHit" label="最近命中" width="180">
-          <template #default="{ row }">{{ formatTime(row.lastHitAt) }}</template>
+        <el-table-column v-if="extraColumns.lastHit" label="最近命中" width="168">
+          <template #default="{ row }"><span class="time-cell">{{ formatTime(row.lastHitAt) }}</span></template>
         </el-table-column>
-        <el-table-column label="剩余有效期" width="160">
+        <el-table-column label="剩余有效期" width="150">
           <template #default="{ row }">
             <StatusTag v-if="row.expiringSoon" status="danger" :label="remainingText(row.remainingSeconds)" />
             <span v-else :class="{ muted: !row.expiresAt }">{{ remainingText(row.remainingSeconds) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="160" fixed="right">
+        <el-table-column label="操作" width="120" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="editRule(row)">编辑</el-button>
             <el-dropdown trigger="click" @command="(command) => onRowCommand(command, row)">
@@ -296,11 +326,8 @@ function formatTime(value) {
             </el-dropdown>
           </template>
         </el-table-column>
-        <template #empty>
-          <EmptyState title="没有匹配的规则" description="清空筛选条件后重试。" />
-        </template>
       </el-table>
-    </template>
+    </div>
 
     <el-dialog v-model="renewVisible" title="续期" width="420px">
       <div class="muted renew-target">{{ renewTarget?.name }}</div>
@@ -319,10 +346,33 @@ function formatTime(value) {
 </template>
 
 <style scoped>
-.restore-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.env-actions-title {
+  font-size: var(--mp-font-base);
+  font-weight: 600;
+  color: var(--mp-text);
+}
+
+.env-actions-desc {
+  margin: var(--mp-space-1) 0 var(--mp-space-3);
+  font-size: var(--mp-font-xs);
+  line-height: var(--mp-line-xs);
+  color: var(--mp-text-secondary);
+}
+
+.env-action-btn {
+  width: 100%;
+}
+
+.env-actions-hint {
+  margin: var(--mp-space-1) 0 var(--mp-space-3);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--mp-text-secondary);
+}
+
+.time-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .notice {
