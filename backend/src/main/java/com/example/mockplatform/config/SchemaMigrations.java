@@ -197,6 +197,12 @@ public class SchemaMigrations implements ApplicationRunner {
      */
     private void migrateEnvironments() {
         try {
+            // Same legacy-upgrade guard as MQ/cache: a populated table cannot gain a NOT NULL
+            // column through ddl-auto=update, so create it nullable and let the backfill fill it.
+            jdbcTemplate.execute(
+                    "ALTER TABLE mock_http_rules ADD COLUMN IF NOT EXISTS environment_id BIGINT");
+            jdbcTemplate.execute(
+                    "ALTER TABLE mock_method_rules ADD COLUMN IF NOT EXISTS environment_id BIGINT");
             List<Long> projectIds = jdbcTemplate.queryForList("SELECT id FROM projects", Long.class);
             for (Long projectId : projectIds) {
                 ensureProjectDefault(projectId);
