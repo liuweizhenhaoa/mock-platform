@@ -5,7 +5,6 @@ import { ElMessage } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import {
   agentJarUrl,
-  getProjectTokens,
   listAgents,
   revalidateAgents
 } from '../api/projects'
@@ -18,8 +17,6 @@ const router = useRouter()
 
 const agents = ref([])
 const rules = ref([])
-const tokens = ref(null)
-const tokenError = ref('')
 const loading = ref(false)
 const revalidating = ref(false)
 
@@ -50,12 +47,11 @@ function sectionPath(section) {
 }
 
 const command = computed(() => {
-  const token = tokens.value?.agentToken || '<项目 Agent Token>'
   return `java ${agentCommand({
     projectCode: project.value?.code,
     environmentCode: environmentCode.value,
     server: backendBaseUrl
-  }).replace('token=<项目 Agent Token>', `token=${token}`)} -jar your-application.jar`
+  })} -jar your-application.jar`
 })
 
 const jarLink = computed(() => (store.currentId ? agentJarUrl(store.currentId) : '#'))
@@ -72,16 +68,6 @@ async function load() {
     rules.value = ruleResponse.data || []
   } finally {
     loading.value = false
-  }
-  try {
-    const { data } = await getProjectTokens(store.currentId)
-    tokens.value = data
-    tokenError.value = ''
-  } catch (error) {
-    tokens.value = null
-    tokenError.value = error.response?.status === 403
-      ? '仅管理员可查看完整 Agent Token'
-      : '无法获取 Agent Token'
   }
 }
 
@@ -169,13 +155,11 @@ function formatTime(value) {
             </div>
           </template>
           <div class="muted" style="margin-bottom: 8px">
-            下载 jar，把 -javaagent 拼到你自己的启动命令最前面；命令已包含项目、环境与 Token，可整段复制。
+            下载 jar，把 -javaagent 拼到你自己的启动命令最前面；命令已包含项目与环境，可整段复制。
           </div>
           <pre class="command-box">{{ command }}</pre>
-          <div class="muted" v-if="tokenError">{{ tokenError }}</div>
           <div class="address-actions">
-            <el-button size="small" @click="router.push({ path: sectionPath('settings') })">管理 Agent Token</el-button>
-            <el-link :href="jarLink" target="_blank" type="primary" style="margin-left: 8px; line-height: 32px">
+            <el-link :href="jarLink" target="_blank" type="primary" style="line-height: 32px">
               下载 mock-agent.jar
             </el-link>
           </div>

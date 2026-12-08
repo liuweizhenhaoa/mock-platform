@@ -72,7 +72,7 @@ function formatTime(value) {
     <el-alert
       type="info"
       :closable="false"
-      title="快照不含 token、密码等凭据；恢复后凭据需要重新配置。"
+      title="快照不含账号、密码等敏感信息；恢复后相关配置按当前项目重新生效。"
       style="margin-bottom: 12px"
     />
 

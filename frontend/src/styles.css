@@ -320,31 +320,6 @@ a {
   color: var(--mp-danger);
 }
 
-/* Token blocks */
-.token-block {
-  margin-bottom: var(--mp-space-1);
-}
-
-.token-title {
-  display: flex;
-  align-items: center;
-  gap: var(--mp-space-2);
-  font-weight: 600;
-  margin-bottom: 6px;
-}
-
-.token-row {
-  display: flex;
-  gap: var(--mp-space-2);
-  align-items: center;
-}
-
-.token-actions {
-  margin-top: var(--mp-space-2);
-  display: flex;
-  gap: var(--mp-space-2);
-}
-
 /* Element Plus density and surfaces */
 .el-card {
   border-color: var(--mp-border-light);

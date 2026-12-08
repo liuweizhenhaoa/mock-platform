@@ -40,7 +40,6 @@ export function agentCommand({ projectCode, environmentCode, server = backendBas
     `projectCode=${projectCode || '<项目编码>'}`
   ]
   if (environmentCode) parts.push(`environment=${environmentCode}`)
-  parts.push('token=<项目 Agent Token>')
   return parts.join(',')
 }
 

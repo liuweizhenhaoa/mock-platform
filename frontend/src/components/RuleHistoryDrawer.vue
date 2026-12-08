@@ -85,7 +85,7 @@ function display(value) {
     <el-alert
       type="info"
       :closable="false"
-      title="每次保存都会生成一个版本；回滚本身也会生成新版本。快照不包含 Token、密码等凭据。"
+      title="每次保存都会生成一个版本；回滚本身也会生成新版本。快照不包含账号、密码等敏感信息。"
       style="margin-bottom: 12px"
     />
     <el-table :data="versions" v-loading="loading" border size="small">

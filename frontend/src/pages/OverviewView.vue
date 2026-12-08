@@ -44,7 +44,7 @@ const statsCards = computed(() => [
 const steps = computed(() => [
   {
     title: '创建项目与环境',
-    description: '当前已在项目内，可继续在“项目 / 环境 / Token”中调整环境。',
+    description: '当前已在项目内，可继续在“项目 / 环境”中调整环境。',
     done: Boolean(project.value),
     action: '管理项目',
     to: { path: sectionPath('settings') }
