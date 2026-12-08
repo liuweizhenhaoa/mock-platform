@@ -480,6 +480,7 @@ function applyTemplate(id) {
   if (!id) return
   const template = httpTemplates.value.find((item) => item.id === id)
   if (!template) return
+  templateId.value = template.id
   let payload
   try {
     payload = JSON.parse(template.payload)
