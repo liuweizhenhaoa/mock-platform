@@ -7,20 +7,29 @@ import { useProjectStore } from '../store/project'
 import { dryRunImport, executeImport, exportProject as exportProjectConfig } from '../api/portability'
 import { agentCommand, backendBaseUrl, environmentHint, mockBaseUrl as buildMockBaseUrl } from '../utils/endpoint'
 import {
+  addEnvironmentMember,
+  addProjectMember,
   createEnvironment,
   createProject,
   deleteEnvironment,
   deleteProject,
   disableAgentToken,
   enableAgentToken,
+  ensurePersonalEnvironment,
   getProjectTokens,
   getStats,
   listAgents,
+  listEnvironmentMembers,
   listEnvironments,
+  listProjectMembers,
+  removeEnvironmentMember,
+  removeProjectMember,
   rotateAgentToken,
   setDefaultEnvironment,
   updateEnvironment,
-  updateProject
+  updateEnvironmentMember,
+  updateProject,
+  updateProjectMember
 } from '../api/projects'
 import { listMethodRules } from '../api/methodRules'
 import { updateWebhook } from '../api/collaboration'
@@ -46,6 +55,26 @@ const envForm = reactive({ code: '', name: '', description: '' })
 const envEditDialog = ref(false)
 const envEditing = ref(null)
 const envEditForm = reactive({ name: '', description: '' })
+
+const memberDialog = ref(false)
+const memberProject = ref(null)
+const members = ref([])
+const memberForm = reactive({ username: '', role: 'EDITOR' })
+
+const grantDialog = ref(false)
+const grantProject = ref(null)
+const grantEnvironment = ref(null)
+const envGrants = ref([])
+const grantForm = reactive({ username: '', permission: 'VIEW' })
+
+const canManageProject = (project) => ['OWNER', 'ADMIN'].includes(project?.access)
+const isPersonalEnvironment = (environment) => Boolean(environment?.personal)
+const accessLabel = (access) =>
+  ({ MANAGE: '管理', EDIT: '可写', VIEW: '只读' }[access] || access || '-')
+const projectRoleLabel = (project) =>
+  canManageProject(project)
+    ? (project.access === 'ADMIN' ? 'ADMIN' : '我的')
+    : `共享·${project.access || 'MEMBER'}`
 
 const tokenDialog = ref(false)
 const tokenProject = ref(null)
@@ -502,7 +531,151 @@ async function removeEnvironment(environment) {
   ElMessage.success('环境已删除')
 }
 
+async function createPersonalEnvironment() {
+  if (!envProject.value) return
+  try {
+    await ensurePersonalEnvironment(envProject.value.id)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '创建个人环境失败')
+    return
+  }
+  await loadEnvironments()
+  ElMessage.success('个人环境已就绪；只有你与项目 owner 可见')
+}
+
+async function openMembers(project) {
+  memberProject.value = project
+  memberForm.username = ''
+  memberForm.role = 'EDITOR'
+  memberDialog.value = true
+  await loadMembers()
+}
+
+async function loadMembers() {
+  if (!memberProject.value) return
+  const { data } = await listProjectMembers(memberProject.value.id)
+  members.value = data || []
+}
+
+async function addMember() {
+  if (!memberForm.username.trim()) {
+    ElMessage.warning('请填写登录用户名')
+    return
+  }
+  try {
+    await addProjectMember(memberProject.value.id, {
+      username: memberForm.username.trim(),
+      role: memberForm.role
+    })
+  } catch (error) {
+    return
+  }
+  memberForm.username = ''
+  await loadMembers()
+  ElMessage.success('成员已添加')
+}
+
+async function changeMemberRole(member, role) {
+  try {
+    await updateProjectMember(memberProject.value.id, member.username, {
+      username: member.username,
+      role
+    })
+  } catch (error) {
+    await loadMembers()
+    return
+  }
+  await loadMembers()
+  ElMessage.success('成员角色已更新')
+}
+
+async function removeMember(member) {
+  await ElMessageBox.confirm(
+    `移除成员 ${member.username}？其项目角色与全部环境授权会一并删除。`,
+    '移除成员',
+    { type: 'warning' }
+  )
+  try {
+    await removeProjectMember(memberProject.value.id, member.username)
+  } catch (error) {
+    return
+  }
+  await loadMembers()
+  if (grantDialog.value) await loadGrants()
+  ElMessage.success('成员已移除')
+}
+
+async function openGrants(environment) {
+  grantProject.value = envProject.value
+  grantEnvironment.value = environment
+  grantForm.username = ''
+  grantForm.permission = 'VIEW'
+  grantDialog.value = true
+  await loadGrants()
+}
+
+async function loadGrants() {
+  if (!grantProject.value || !grantEnvironment.value) return
+  const { data } = await listEnvironmentMembers(
+    grantProject.value.id,
+    grantEnvironment.value.id
+  )
+  envGrants.value = data || []
+}
+
+async function addGrant() {
+  if (!grantForm.username.trim()) {
+    ElMessage.warning('请填写项目成员的用户名')
+    return
+  }
+  try {
+    await addEnvironmentMember(grantProject.value.id, grantEnvironment.value.id, {
+      username: grantForm.username.trim(),
+      permission: grantForm.permission
+    })
+  } catch (error) {
+    return
+  }
+  grantForm.username = ''
+  await loadGrants()
+  ElMessage.success('环境授权已添加')
+}
+
+async function changeGrant(member, permission) {
+  try {
+    await updateEnvironmentMember(
+      grantProject.value.id,
+      grantEnvironment.value.id,
+      member.username,
+      { username: member.username, permission }
+    )
+  } catch (error) {
+    await loadGrants()
+    return
+  }
+  await loadGrants()
+  ElMessage.success('授权已更新')
+}
+
+async function removeGrant(member) {
+  await ElMessageBox.confirm(`撤销 ${member.username} 对该环境的授权？`, '撤销授权', {
+    type: 'warning'
+  })
+  try {
+    await removeEnvironmentMember(
+      grantProject.value.id,
+      grantEnvironment.value.id,
+      member.username
+    )
+  } catch (error) {
+    return
+  }
+  await loadGrants()
+  ElMessage.success('授权已撤销')
+}
+
 function openToken(project) {
+  if (!canManageProject(project)) return
   tokenProject.value = project
   tokenDialog.value = true
   hideTokenSecrets()
@@ -618,7 +791,7 @@ async function handleTokenCommand(command, project) {
       统计环境：
       <b v-if="store.currentEnvironment">{{ store.currentEnvironment.name }} ({{ store.currentEnvironment.code }})</b>
       <b v-else>全部环境</b>
-      ；MQ 与缓存为项目级，环境不生效。
+      ；MQ Topic 为项目级，自动回复规则与缓存 key 按环境隔离。
     </div>
 
     <el-row v-if="stats" :gutter="12" class="stat-card">
@@ -749,31 +922,37 @@ async function handleTokenCommand(command, project) {
     </el-card>
 
     <el-table :data="projects" v-loading="store.loading" border>
-      <el-table-column label="项目" min-width="200">
+      <el-table-column label="项目" min-width="220">
         <template #default="{ row }">
           <div>
             <b>{{ row.name }}</b>
             <el-tag v-if="row.id === store.currentId" size="small" type="success" style="margin-left: 8px">当前</el-tag>
+            <el-tag size="small" :type="canManageProject(row) ? 'success' : 'info'" effect="plain" style="margin-left: 8px">
+              {{ projectRoleLabel(row) }}
+            </el-tag>
           </div>
           <span class="muted mono">{{ row.code }}</span>
         </template>
       </el-table-column>
-      <el-table-column prop="description" label="描述" min-width="220" show-overflow-tooltip />
+      <el-table-column prop="description" label="描述" min-width="200" show-overflow-tooltip />
       <el-table-column label="Agent Token" width="200">
         <template #default="{ row }">
-          <span class="mono muted">{{ row.agentTokenMasked || '未生成' }}</span>
-          <el-tag v-if="!row.agentTokenEnabled" size="small" type="danger" style="margin-left: 6px">已吊销</el-tag>
+          <template v-if="canManageProject(row)">
+            <span class="mono muted">{{ row.agentTokenMasked || '未生成' }}</span>
+            <el-tag v-if="!row.agentTokenEnabled" size="small" type="danger" style="margin-left: 6px">已吊销</el-tag>
+          </template>
+          <span v-else class="muted">仅项目 owner 可见</span>
         </template>
       </el-table-column>
-      <el-table-column label="创建时间" width="180">
+      <el-table-column label="创建时间" width="170">
         <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="520" fixed="right">
+      <el-table-column label="操作" width="580" fixed="right">
         <template #default="{ row }">
           <el-button size="small" type="primary" plain @click="store.selectProject(row.id)">切换</el-button>
           <el-button size="small" @click="openEnvironments(row)">环境</el-button>
-          <el-button v-if="isAdmin" size="small" @click="downloadExport(row)">导出</el-button>
-          <el-dropdown trigger="click" @command="(command) => handleTokenCommand(command, row)">
+          <el-button v-if="canManageProject(row)" size="small" @click="openMembers(row)">成员</el-button>
+          <el-dropdown v-if="canManageProject(row)" trigger="click" @command="(command) => handleTokenCommand(command, row)">
             <el-button size="small">Token</el-button>
             <template #dropdown>
               <el-dropdown-menu>
@@ -784,8 +963,9 @@ async function handleTokenCommand(command, project) {
               </el-dropdown-menu>
             </template>
           </el-dropdown>
-          <el-button size="small" @click="openEdit(row)">编辑</el-button>
-          <el-button size="small" type="danger" plain @click="removeProject(row)">删除</el-button>
+          <el-button v-if="isAdmin" size="small" @click="downloadExport(row)">导出</el-button>
+          <el-button v-if="canManageProject(row)" size="small" @click="openEdit(row)">编辑</el-button>
+          <el-button v-if="canManageProject(row)" size="small" type="danger" plain @click="removeProject(row)">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -813,14 +993,14 @@ async function handleTokenCommand(command, project) {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="envDialog" :title="`环境管理 - ${envProject?.name || ''}`" width="760px">
+    <el-dialog v-model="envDialog" :title="`环境管理 - ${envProject?.name || ''}`" width="980px">
       <el-alert
         type="info"
         :closable="false"
-        title="环境编码创建后不可修改，X-Mock-Env 只识别编码；显示名可随时改名且不影响引用。默认环境不可删除。"
+        title="环境编码创建后不可修改，X-Mock-Env 只识别编码。共享环境由项目成员按角色访问；个人环境只有你与项目 owner 可见。默认环境不可删除。"
         style="margin-bottom: 12px"
       />
-      <el-form :inline="true">
+      <el-form v-if="canManageProject(envProject)" :inline="true">
         <el-form-item label="编码">
           <el-input v-model="envForm.code" placeholder="dev" style="width: 120px" />
         </el-form-item>
@@ -831,35 +1011,75 @@ async function handleTokenCommand(command, project) {
           <el-input v-model="envForm.description" placeholder="可选" style="width: 180px" />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" @click="addEnvironment">添加</el-button>
+          <el-button type="primary" @click="addEnvironment">添加共享环境</el-button>
         </el-form-item>
       </el-form>
+      <div v-else class="muted" style="margin-bottom: 12px">
+        共享环境由项目 owner 创建；你可以创建自己的个人环境用于调试。
+      </div>
+      <el-button
+        v-if="!auth.isLocal"
+        size="small"
+        type="primary"
+        plain
+        style="margin-bottom: 12px"
+        @click="createPersonalEnvironment"
+      >创建我的个人环境</el-button>
       <el-table :data="environments" border size="small">
-        <el-table-column prop="code" label="编码（不可改）" width="140">
+        <el-table-column prop="code" label="编码（不可改）" width="130">
           <template #default="{ row }"><span class="mono">{{ row.code }}</span></template>
         </el-table-column>
-        <el-table-column prop="name" label="显示名" width="150" />
-        <el-table-column prop="description" label="描述" min-width="180" show-overflow-tooltip />
-        <el-table-column label="默认" width="80">
+        <el-table-column prop="name" label="显示名" width="130" />
+        <el-table-column label="类型" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="isPersonalEnvironment(row) ? 'warning' : 'info'" effect="plain">
+              {{ isPersonalEnvironment(row) ? '个人' : '共享' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="Owner" width="110">
+          <template #default="{ row }">
+            <span class="mono">{{ row.owner || '项目 owner' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="我的权限" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.access === 'MANAGE' ? 'success' : 'info'">
+              {{ accessLabel(row.access) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="默认" width="70">
           <template #default="{ row }">
             <el-tag v-if="row.isDefault" size="small" type="success">默认</el-tag>
             <span v-else class="muted">-</span>
           </template>
         </el-table-column>
-        <el-table-column label="更新时间" width="170">
-          <template #default="{ row }">{{ formatTime(row.updatedAt) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="220">
+        <el-table-column label="操作" width="260">
           <template #default="{ row }">
-            <el-button size="small" link type="primary" @click="editEnvironment(row)">编辑</el-button>
             <el-button
-              v-if="!row.isDefault"
+              v-if="row.access === 'MANAGE'"
+              size="small"
+              link
+              type="primary"
+              @click="editEnvironment(row)"
+            >编辑</el-button>
+            <el-button
+              v-if="!isPersonalEnvironment(row) && canManageProject(envProject)"
+              size="small"
+              link
+              type="primary"
+              @click="openGrants(row)"
+            >授权</el-button>
+            <el-button
+              v-if="!row.isDefault && canManageProject(envProject)"
               size="small"
               link
               type="warning"
               @click="makeDefault(row)"
             >设为默认</el-button>
             <el-button
+              v-if="row.access === 'MANAGE'"
               size="small"
               link
               type="danger"
@@ -891,6 +1111,109 @@ async function handleTokenCommand(command, project) {
         <el-button @click="envEditDialog = false">取消</el-button>
         <el-button type="primary" @click="saveEnvironment">保存</el-button>
       </template>
+    </el-dialog>
+
+    <el-dialog v-model="memberDialog" :title="`项目成员 - ${memberProject?.name || ''}`" width="640px">
+      <el-alert
+        type="info"
+        :closable="false"
+        title="项目 EDITOR 默认可写全部共享环境，VIEWER 只读；个人环境仅本人与项目 owner 可见。"
+        style="margin-bottom: 12px"
+      />
+      <el-form :inline="true">
+        <el-form-item label="用户名">
+          <el-input v-model="memberForm.username" placeholder="登录用户名" style="width: 180px" />
+        </el-form-item>
+        <el-form-item label="角色">
+          <el-select v-model="memberForm.role" style="width: 120px">
+            <el-option label="EDITOR" value="EDITOR" />
+            <el-option label="VIEWER" value="VIEWER" />
+          </el-select>
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" @click="addMember">添加成员</el-button>
+        </el-form-item>
+      </el-form>
+      <el-table :data="members" border size="small">
+        <el-table-column prop="username" label="用户名" min-width="180">
+          <template #default="{ row }"><span class="mono">{{ row.username }}</span></template>
+        </el-table-column>
+        <el-table-column label="角色" width="150">
+          <template #default="{ row }">
+            <el-select
+              v-if="row.role !== 'OWNER'"
+              :model-value="row.role"
+              size="small"
+              @change="(role) => changeMemberRole(row, role)"
+            >
+              <el-option label="EDITOR" value="EDITOR" />
+              <el-option label="VIEWER" value="VIEWER" />
+            </el-select>
+            <el-tag v-else size="small" type="success">OWNER</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="100">
+          <template #default="{ row }">
+            <el-button
+              v-if="row.role !== 'OWNER'"
+              size="small"
+              link
+              type="danger"
+              @click="removeMember(row)"
+            >移除</el-button>
+            <span v-else class="muted">不可移除</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
+
+    <el-dialog
+      v-model="grantDialog"
+      :title="`环境授权 - ${grantEnvironment?.name || ''} (${grantEnvironment?.code || ''})`"
+      width="640px"
+    >
+      <el-alert
+        type="info"
+        :closable="false"
+        title="只对共享环境生效，授权对象必须是项目成员。VIEW 只读，EDIT 可写；授权可覆盖项目角色的默认权限。"
+        style="margin-bottom: 12px"
+      />
+      <el-form :inline="true">
+        <el-form-item label="用户名">
+          <el-input v-model="grantForm.username" placeholder="项目成员用户名" style="width: 180px" />
+        </el-form-item>
+        <el-form-item label="权限">
+          <el-select v-model="grantForm.permission" style="width: 120px">
+            <el-option label="VIEW（只读）" value="VIEW" />
+            <el-option label="EDIT（可写）" value="EDIT" />
+          </el-select>
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" @click="addGrant">添加授权</el-button>
+        </el-form-item>
+      </el-form>
+      <el-table :data="envGrants" border size="small">
+        <el-table-column prop="username" label="用户名" min-width="180">
+          <template #default="{ row }"><span class="mono">{{ row.username }}</span></template>
+        </el-table-column>
+        <el-table-column label="权限" width="150">
+          <template #default="{ row }">
+            <el-select
+              :model-value="row.permission"
+              size="small"
+              @change="(permission) => changeGrant(row, permission)"
+            >
+              <el-option label="VIEW" value="VIEW" />
+              <el-option label="EDIT" value="EDIT" />
+            </el-select>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="100">
+          <template #default="{ row }">
+            <el-button size="small" link type="danger" @click="removeGrant(row)">撤销</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
     </el-dialog>
 
     <el-dialog v-model="tokenDialog" :title="`Token 管理 - ${tokenProject?.name || ''}`" width="680px">

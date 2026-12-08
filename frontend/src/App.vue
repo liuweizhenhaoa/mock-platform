@@ -13,7 +13,6 @@ const route = useRoute()
 const router = useRouter()
 
 const isStandalone = computed(() => ['/login', '/change-password'].includes(route.path))
-const envScopeDisabled = computed(() => ['mq', 'cache'].includes(currentSection.value))
 const invalidRuleCount = ref(0)
 const agentOffline = ref(false)
 let badgeTimer = null
@@ -46,6 +45,21 @@ const SECTION_LABELS = {
   activity: '活动流',
   recycle: '回收站',
   settings: '项目与环境'
+}
+
+function projectLabel(project) {
+  if (!project.access || project.access === 'OWNER' || project.access === 'ADMIN') {
+    return `${project.name} (${project.code})`
+  }
+  return `${project.name} (${project.code}) · ${project.access}`
+}
+
+function environmentLabel(environment) {
+  let label = `${environment.name} (${environment.code})`
+  if (environment.isDefault) label += ' · 默认'
+  label += environment.personal ? ' · 个人' : ' · 共享'
+  if (!environment.personal && environment.owner) label += ` · ${environment.owner}`
+  return label
 }
 
 const currentSection = computed(() => {
@@ -204,7 +218,7 @@ async function logout() {
           <el-option
             v-for="project in store.projects"
             :key="project.id"
-            :label="`${project.name} (${project.code})`"
+            :label="projectLabel(project)"
             :value="project.id"
           />
         </el-select>
@@ -213,15 +227,14 @@ async function logout() {
           :model-value="store.currentEnvironmentId"
           placeholder="选择环境"
           size="small"
-          style="width: 180px"
-          :disabled="!store.environments.length || envScopeDisabled"
-          :title="envScopeDisabled ? 'MQ / 缓存为项目级，环境不生效' : ''"
+          style="width: 270px"
+          :disabled="!store.environments.length"
           @change="onEnvironmentChange"
         >
           <el-option
             v-for="environment in store.environments"
             :key="environment.id"
-            :label="`${environment.name} (${environment.code})${environment.isDefault ? ' · 默认' : ''}`"
+            :label="environmentLabel(environment)"
             :value="environment.id"
           />
         </el-select>

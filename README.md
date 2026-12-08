@@ -45,7 +45,7 @@
 - 可选第二账号（用于隔离验证/多人）：同时设置 `MOCK_USER_USER` 与 `MOCK_USER_PASSWORD` 才会创建，角色 `USER`，首次登录不要求改密。
 - 修改密码：`POST /api/auth/change-password`，提交 `oldPassword` / `newPassword`；新密码至少 8 位且不能是 `admin123`，使用 BCrypt 保存，旧密码立即失效。本机免登录模式下该接口返回 400。
 - 会话 cookie：`HttpOnly`、`SameSite=Lax`；CORS 只允许 `MOCK_CORS_ALLOWED_ORIGINS`（默认 `http://localhost:5173,http://127.0.0.1:5173`），不允许 `*`，允许 credentials。所有改变状态的 `/api/**`、`/mock/**` 请求还会校验 `Origin` / `Referer`（跨站来源返回 403 `CSRF_ORIGIN_REJECTED`），两种模式都生效。
-- **项目归属**：认证模式下项目有 `owner`，按 `projectId` 访问的接口都会校验 owner，越权返回 403/404；本机免登录模式下不校验归属，所有项目均可见可改。
+- **项目归属与成员**：认证模式下项目有 `owner`，并可通过 `project_members` 共享给 `EDITOR` / `VIEWER`；平台 `ADMIN` 可跨项目读写。单项目配置（改名、删除、Webhook）与 Token 仍仅项目 owner（或 ADMIN）。本机免登录模式下不校验归属，所有项目均可见可改。
 - **审计字段**：Project、HTTP/方法规则、MQ Topic/MQ Rule、缓存条目均带只读的 `createdBy` / `updatedBy`，创建/更新时自动记录当前身份（`local` 或真实登录用户）；字段结构在两种模式下保持一致。
 - Java Agent：每个项目有独立 `agentToken`，Agent 请求 `/api/agent/**` 必须带 `X-Agent-Token` 或 `token` 参数，否则 401。可轮换或吊销，旧 Token 立即失效。
 - Token 脱敏：项目列表与所有普通响应只返回 `agentTokenMasked` / `mockTokenMasked`（`****` + 后四位）和 `agentTokenEnabled`。完整 Token 只能通过 `GET /api/projects/{id}/tokens` 显式获取（认证模式还要求 owner）；日志、错误信息和列表响应都不包含完整 Token。免登录模式不放松该策略。
@@ -74,6 +74,7 @@ mock-platform/
 │   ├── verify-import-export.sh # 导入导出验收（需认证实例 + 普通用户）
 │   ├── verify-rule-templates.sh # 规则模板版本/导出导入验收（自动识别模式）
 │   ├── verify-mq-cache-environments.sh # MQ 规则/缓存环境隔离验收（自动识别模式）
+│   ├── verify-user-isolation.sh # 用户隔离/个人环境/共享环境授权验收（需认证实例 + 第二账号）
 │   ├── verify-agent-status.sh  # 心跳/在线离线/规则校验验收（临时 8083）
 │   ├── verify-annotation-mock.sh # @Mock 注解自动发现验收（临时 8086 + 可选 UI 冒烟）
 │   └── verify-annotation-ui.mjs  # @Mock 草稿确认的 1280x800 UI 冒烟（CDP）
@@ -338,6 +339,22 @@ curl -s -b "$COOKIE" -X POST "$BASE/api/projects/1/agent-token/enable"
 - **删除保护**：默认环境不可删除；删除其他环境前检查 HTTP / 方法 / MQ 规则与缓存 key 引用，存在引用返回 409 并给出数量，无引用才允许删除，不会留下悬空 `environmentId`。
 - **Agent**：方法规则只加载 Agent 参数 `environment` 对应环境的规则；未传时使用默认环境，环境不存在时规则拉取/心跳返回明确错误。
 - **MQ / 缓存**：Topic 与消息记录仍为项目级容器；自动回复规则与缓存 key 随环境隔离，同名规则/key 可在不同环境共存，未知环境 404 不回落。缓存条目唯一约束为 `(project_id, environment_id, cache_key)`。
+
+---
+
+## 5.2 按用户隔离与共享环境授权（P1）
+
+同一项目内的多个登录用户各自拥有调试空间，同时共享环境可以按人授权。本机免登录模式（固定身份 `local`）不受影响。
+
+- **角色**：项目 owner（`projects.owner`，隐式 OWNER）> EDITOR > VIEWER；平台 ADMIN 可跨项目读写。项目 owner 可添加/移除成员、修改成员角色，OWNER 不能通过成员 API 授予。
+- **ADMIN**：完全跨项目读写，不要求是项目成员；仍不能绕过登录。
+- **EDITOR / VIEWER**：`EDITOR` 默认可写本项目全部共享环境，`VIEWER` 默认只读；共享环境可对单个成员加授 `EDIT` / `VIEW`，覆盖项目角色的默认权限（可升可降）。
+- **个人环境**：编码 `dev-{username}`，`visibility=PRIVATE`。项目编辑者首次列环境时懒创建；项目 owner 通过 `POST /api/projects/{id}/environments/personal` 显式创建（幂等）。其他成员在列表中看不到，直接访问返回 404；个人环境不可授权、不参与导出。项目 owner 可读写成员的个人环境，用于排障。
+- **共享环境写权限**：创建共享环境、删除环境、改名、授权仅项目 owner；环境 owner 可管理自己拥有的共享环境。环境不可见 = 404，可见但权限不足 = 403，未知环境编码仍为 404 且不回落默认。
+- **可观测数据**：HTTP / 方法 / MQ 规则、缓存 key、调用日志、统计、活动流、规则版本、回收站均按当前用户可见环境过滤；项目 owner 与 ADMIN 看全部。MQ Topic 与消息记录仍为项目级。
+- **Token**：`GET /api/projects/{id}/tokens`、轮换、吊销仅项目 owner（或 ADMIN）；其他成员在列表只能看到脱敏值，前端不展示完整 Token 入口。
+- **成员 API**：`/api/projects/{id}/members`（CRUD）、`/api/projects/{id}/environments/{envId}/members`（共享环境授权 CRUD）。移除成员会同步清理其全部环境授权。
+- **验收**：认证实例（含 `MOCK_USER_USER` / `MOCK_USER_PASSWORD`）上运行 `BASE_URL=http://127.0.0.1:8083 bash scripts/verify-user-isolation.sh`，覆盖允许与拒绝两类路径。
 
 ---
 

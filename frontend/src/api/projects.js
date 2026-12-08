@@ -23,3 +23,27 @@ export const updateEnvironment = (environmentId, payload) =>
 export const setDefaultEnvironment = (environmentId) =>
   api.post(`/environments/${environmentId}/default`)
 export const deleteEnvironment = (environmentId) => api.delete(`/environments/${environmentId}`)
+export const ensurePersonalEnvironment = (projectId) =>
+  api.post(`/projects/${projectId}/environments/personal`)
+
+export const listProjectMembers = (projectId) => api.get(`/projects/${projectId}/members`)
+export const addProjectMember = (projectId, payload) =>
+  api.post(`/projects/${projectId}/members`, payload)
+export const updateProjectMember = (projectId, username, payload) =>
+  api.put(`/projects/${projectId}/members/${encodeURIComponent(username)}`, payload)
+export const removeProjectMember = (projectId, username) =>
+  api.delete(`/projects/${projectId}/members/${encodeURIComponent(username)}`)
+
+export const listEnvironmentMembers = (projectId, environmentId) =>
+  api.get(`/projects/${projectId}/environments/${environmentId}/members`)
+export const addEnvironmentMember = (projectId, environmentId, payload) =>
+  api.post(`/projects/${projectId}/environments/${environmentId}/members`, payload)
+export const updateEnvironmentMember = (projectId, environmentId, username, payload) =>
+  api.put(
+    `/projects/${projectId}/environments/${environmentId}/members/${encodeURIComponent(username)}`,
+    payload
+  )
+export const removeEnvironmentMember = (projectId, environmentId, username) =>
+  api.delete(
+    `/projects/${projectId}/environments/${environmentId}/members/${encodeURIComponent(username)}`
+  )
