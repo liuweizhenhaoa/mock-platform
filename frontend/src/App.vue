@@ -39,6 +39,7 @@ const roleText = computed(() => {
 const LEGACY_PATHS = {
   'http-rules': '/http-rules',
   'method-rules': '/method-rules',
+  templates: '/templates',
   mq: '/mq',
   cache: '/cache',
   logs: '/logs',
@@ -58,6 +59,7 @@ const SECTION_LABELS = {
   overview: '概览',
   'http-rules': 'HTTP Mock',
   'method-rules': '方法 Mock',
+  templates: '规则模板',
   mq: '消息 Mock',
   cache: '缓存 Mock',
   logs: '调用日志',
@@ -109,6 +111,7 @@ const menuGroups = computed(() => [
     items: [
       { key: 'http-rules', label: 'HTTP Mock' },
       { key: 'method-rules', label: '方法 Mock', badge: invalidRuleCount.value },
+      { key: 'templates', label: '规则模板' },
       { key: 'mq', label: '消息 Mock' },
       { key: 'cache', label: '缓存 Mock' }
     ]

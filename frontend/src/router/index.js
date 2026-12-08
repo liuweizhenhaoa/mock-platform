@@ -13,6 +13,7 @@ import AgentView from '../pages/AgentView.vue'
 import ActiveRulesView from '../pages/ActiveRulesView.vue'
 import ActivityView from '../pages/ActivityView.vue'
 import RecycleView from '../pages/RecycleView.vue'
+import TemplatesView from '../pages/TemplatesView.vue'
 import SettingsView from '../pages/SettingsView.vue'
 import { useAuthStore } from '../store/auth'
 import { useProjectStore } from '../store/project'
@@ -38,9 +39,11 @@ const router = createRouter({
     { path: '/active-rules', name: 'active-rules', component: ActiveRulesView },
     { path: '/activity', name: 'activity', component: ActivityView },
     { path: '/recycle', name: 'recycle', component: RecycleView },
+    { path: '/templates', name: 'templates-legacy', component: TemplatesView },
     // Shareable scoped URLs: /p/PAY/e/prod/http-rules.
     { path: '/p/:projectCode/e/:envCode/overview', name: 'overview', component: OverviewView, meta: { scoped: true, section: 'overview' } },
     { path: '/p/:projectCode/e/:envCode/http-rules', name: 'scoped-http-rules', component: HttpRulesView, meta: { scoped: true, section: 'http-rules' } },
+    { path: '/p/:projectCode/e/:envCode/templates', name: 'scoped-templates', component: TemplatesView, meta: { scoped: true, section: 'templates' } },
     { path: '/p/:projectCode/e/:envCode/method-rules', name: 'scoped-method-rules', component: MethodRulesView, meta: { scoped: true, section: 'method-rules' } },
     { path: '/p/:projectCode/e/:envCode/mq', name: 'scoped-mq', component: MqView, meta: { scoped: true, section: 'mq' } },
     { path: '/p/:projectCode/e/:envCode/cache', name: 'scoped-cache', component: CacheView, meta: { scoped: true, section: 'cache' } },

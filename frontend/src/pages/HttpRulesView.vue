@@ -249,16 +249,22 @@ function clearQueryKeys(keys) {
 
 async function openCreateFromQuery() {
   if (!(await openCreate())) {
-    clearQueryKeys(['new', 'method', 'path', 'fromLogId'])
+    clearQueryKeys(['new', 'method', 'path', 'fromLogId', 'templateId'])
     return
   }
-  const method = String(route.query.method || 'GET').toUpperCase()
-  const path = typeof route.query.path === 'string' ? route.query.path : ''
-  if (method) form.method = method
-  if (path) form.path = path
-  if (method || path) form.name = `${form.method} ${form.path}`.slice(0, 120)
+  const templateIdFromQuery = Number(route.query.templateId)
+  if (templateIdFromQuery) {
+    if (!templates.value.length) await loadTemplates()
+    applyTemplate(templateIdFromQuery)
+  } else {
+    const method = String(route.query.method || 'GET').toUpperCase()
+    const path = typeof route.query.path === 'string' ? route.query.path : ''
+    if (method) form.method = method
+    if (path) form.path = path
+    if (method || path) form.name = `${form.method} ${form.path}`.slice(0, 120)
+  }
   markClean()
-  clearQueryKeys(['new', 'method', 'path', 'fromLogId'])
+  clearQueryKeys(['new', 'method', 'path', 'fromLogId', 'templateId'])
 }
 
 function envName(id) {

@@ -314,8 +314,17 @@ function openDeepLink() {
     if (handlingNewQuery) return
     handlingNewQuery = true
     openCreate()
+    const templateIdFromQuery = Number(route.query.templateId)
+    if (templateIdFromQuery) {
+      if (methodTemplates.value.some((item) => item.id === templateIdFromQuery)) {
+        applyTemplate(templateIdFromQuery)
+      } else {
+        ElMessage.warning('模板不存在或已删除，已打开空白新建表单')
+      }
+    }
     const query = { ...route.query }
     delete query.new
+    delete query.templateId
     router.replace({ query }).finally(() => {
       handlingNewQuery = false
     })
