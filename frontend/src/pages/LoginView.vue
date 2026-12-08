@@ -77,7 +77,7 @@ async function submit() {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: radial-gradient(circle at 30% 20%, #1d3557 0%, #0b1220 55%, #070b12 100%);
+  background: var(--mp-login-bg);
 }
 .login-card {
   width: 380px;
@@ -86,10 +86,10 @@ async function submit() {
 .login-brand {
   font-size: 24px;
   font-weight: 700;
-  color: #1d3557;
+  color: var(--mp-brand);
 }
 .login-sub {
-  color: #6b7280;
+  color: var(--mp-text-secondary);
   margin: 6px 0 24px;
   font-size: 13px;
 }
@@ -97,6 +97,6 @@ async function submit() {
   margin-top: 18px;
   font-size: 12px;
   line-height: 1.6;
-  color: #9ca3af;
+  color: var(--mp-text-tertiary);
 }
 </style>

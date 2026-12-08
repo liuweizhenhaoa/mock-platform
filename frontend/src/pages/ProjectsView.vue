@@ -39,6 +39,12 @@ import {
 } from '../api/projects'
 import { listMethodRules } from '../api/methodRules'
 import { updateWebhook } from '../api/collaboration'
+import PageHeader from '../components/ui/PageHeader.vue'
+import TableToolbar from '../components/ui/TableToolbar.vue'
+import EmptyState from '../components/ui/EmptyState.vue'
+import ErrorState from '../components/ui/ErrorState.vue'
+import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
+import StatusTag from '../components/ui/StatusTag.vue'
 
 const store = useProjectStore()
 const auth = useAuthStore()
@@ -48,6 +54,9 @@ const stats = ref(null)
 const agents = ref([])
 const methodRules = ref([])
 const failureKeyword = ref('')
+const projectKeyword = ref('')
+const projectError = ref('')
+const extraColumns = reactive({ token: false, createdAt: false })
 let agentTimer = null
 
 const projectDialog = ref(false)
@@ -125,6 +134,55 @@ const importCategories = computed(() => {
 })
 
 const projects = computed(() => store.projects)
+const filteredProjects = computed(() => {
+  const keyword = projectKeyword.value.trim().toLowerCase()
+  if (!keyword) return projects.value
+  return projects.value.filter((project) =>
+    [project.name, project.code, project.description].some((value) =>
+      String(value || '').toLowerCase().includes(keyword)
+    )
+  )
+})
+
+async function refreshProjects() {
+  projectError.value = ''
+  try {
+    await store.loadProjects()
+  } catch (error) {
+    projectError.value = error?.response?.data?.message || error?.message || '项目列表加载失败'
+  }
+}
+
+async function switchProject(row) {
+  if (row.id === store.currentId) return
+  try {
+    await store.selectProject(row.id)
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.message || '切换项目失败')
+    return
+  }
+  const environment =
+    store.currentEnvironment ||
+    store.environments.find((item) => item.isDefault) ||
+    store.environments[0] ||
+    null
+  if (!environment) {
+    ElMessage.warning('该项目还没有环境，请先创建环境')
+    router.push('/projects')
+    return
+  }
+  store.selectEnvironment(environment.id)
+  await router.push(`/p/${row.code}/e/${environment.code}/overview`)
+}
+
+function onProjectCommand(command, row) {
+  if (command === 'environments') openEnvironments(row)
+  if (command === 'members') openMembers(row)
+  if (command === 'token') handleTokenCommand('view', row)
+  if (command === 'export') downloadExport(row)
+  if (command === 'edit') openEdit(row)
+  if (command === 'delete') removeProject(row)
+}
 
 function clearTokenTimer() {
   if (tokenTimer) {
@@ -991,56 +1049,135 @@ async function handleTokenCommand(command, project) {
 
 <template>
   <div class="page">
-    <div class="page-head">
-      <h2 class="page-title">项目 / 环境</h2>
-      <div class="toolbar">
+    <PageHeader title="项目与成员" subtitle="切换项目与环境，管理成员、环境和访问凭证">
+      <template #actions>
         <el-button v-if="isAdmin && store.currentId" :disabled="!importProjectRow" @click="downloadExport(importProjectRow)">
           导出当前项目
         </el-button>
         <el-button v-if="isAdmin" @click="openImport">导入配置</el-button>
-        <el-button @click="store.loadProjects()">刷新</el-button>
+        <el-button @click="refreshProjects">刷新</el-button>
         <el-button type="primary" @click="openCreate">新建项目</el-button>
+      </template>
+    </PageHeader>
+
+    <ErrorState v-if="projectError" title="项目列表加载失败" :message="projectError" @retry="refreshProjects" />
+
+    <TableToolbar>
+      <template #left>
+        <el-input v-model="projectKeyword" placeholder="搜索项目名称或编码" clearable class="project-filter" />
+      </template>
+      <template #right>
+        <el-popover placement="bottom-end" :width="180" trigger="click">
+          <template #reference>
+            <el-button>列设置</el-button>
+          </template>
+          <div class="column-setting">
+            <el-checkbox v-model="extraColumns.token">Agent Token</el-checkbox>
+            <el-checkbox v-model="extraColumns.createdAt">创建时间</el-checkbox>
+          </div>
+        </el-popover>
+        <el-button @click="refreshProjects">刷新</el-button>
+      </template>
+    </TableToolbar>
+
+    <LoadingSkeleton v-if="store.loading && !projects.length" :rows="4" />
+    <EmptyState
+      v-else-if="!projects.length"
+      title="还没有项目"
+      description="创建第一个项目，配置 Mock 规则、环境与成员。"
+    >
+      <template #actions>
+        <el-button type="primary" @click="openCreate">新建项目</el-button>
+      </template>
+    </EmptyState>
+    <el-table v-else :data="filteredProjects" row-key="id">
+      <el-table-column label="项目" min-width="260" fixed="left">
+        <template #default="{ row }">
+          <div class="project-main">
+            <span class="project-name">{{ row.name }}</span>
+            <StatusTag v-if="row.id === store.currentId" status="success" label="当前" />
+            <el-tag size="small" :type="canManageProject(row) ? 'success' : 'info'" effect="plain">
+              {{ projectRoleLabel(row) }}
+            </el-tag>
+          </div>
+          <span class="muted mono">{{ row.code }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column prop="description" label="描述" min-width="220" show-overflow-tooltip />
+      <el-table-column v-if="extraColumns.token" label="Agent Token" width="220">
+        <template #default="{ row }">
+          <template v-if="canManageProject(row)">
+            <span class="mono muted">{{ row.agentTokenMasked || '未生成' }}</span>
+            <StatusTag v-if="!row.agentTokenEnabled" status="revoked" label="已吊销" class="inline-tag" />
+            <StatusTag v-else-if="row.agentTokenDeprecated" status="warning" label="兼容期" class="inline-tag" />
+          </template>
+          <span v-else class="muted">仅项目 owner 可见</span>
+        </template>
+      </el-table-column>
+      <el-table-column v-if="extraColumns.createdAt" label="创建时间" width="180">
+        <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
+      </el-table-column>
+      <el-table-column label="操作" width="160" fixed="right">
+        <template #default="{ row }">
+          <el-button
+            link
+            type="primary"
+            :disabled="row.id === store.currentId"
+            @click="switchProject(row)"
+          >切换</el-button>
+          <el-dropdown trigger="click" @command="(command) => onProjectCommand(command, row)">
+            <el-button link>更多</el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="environments">环境管理</el-dropdown-item>
+                <el-dropdown-item v-if="canManageProject(row)" command="members">成员</el-dropdown-item>
+                <el-dropdown-item v-if="canManageProject(row)" command="token">Token</el-dropdown-item>
+                <el-dropdown-item v-if="isAdmin" command="export">导出配置</el-dropdown-item>
+                <el-dropdown-item v-if="canManageProject(row)" command="edit">编辑项目</el-dropdown-item>
+                <el-dropdown-item v-if="canManageProject(row)" command="delete" divided>删除项目</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </template>
+      </el-table-column>
+      <template #empty>
+        <EmptyState title="没有匹配的项目" description="换个关键词，或清空搜索条件。" />
+      </template>
+    </el-table>
+
+    <section v-if="store.currentId && stats" class="stats-section">
+      <div class="section-head">
+        <h3 class="section-title">当前项目概况</h3>
+        <span class="muted">
+          统计环境：<b v-if="store.currentEnvironment">{{ store.currentEnvironment.name }} ({{ store.currentEnvironment.code }})</b>
+          <b v-else>全部环境</b>
+          ；MQ Topic 为项目级，自动回复规则与缓存 Key 按环境隔离。
+        </span>
       </div>
-    </div>
-
-    <div v-if="store.currentId" class="muted" style="margin-bottom: 8px">
-      统计环境：
-      <b v-if="store.currentEnvironment">{{ store.currentEnvironment.name }} ({{ store.currentEnvironment.code }})</b>
-      <b v-else>全部环境</b>
-      ；MQ Topic 为项目级，自动回复规则与缓存 key 按环境隔离。
-    </div>
-
-    <el-row v-if="stats" :gutter="12" class="stat-card">
-      <el-col :span="4"><el-card shadow="never"><div class="muted">HTTP 规则</div><b>{{ stats.httpRules }}</b></el-card></el-col>
-      <el-col :span="4"><el-card shadow="never"><div class="muted">方法规则</div><b>{{ stats.methodRules }}</b></el-card></el-col>
-      <el-col :span="4"><el-card shadow="never"><div class="muted">MQ Topic</div><b>{{ stats.mqTopics }}</b></el-card></el-col>
-      <el-col :span="4"><el-card shadow="never"><div class="muted">缓存 Key</div><b>{{ stats.cacheEntries }}</b></el-card></el-col>
-      <el-col :span="4"><el-card shadow="never"><div class="muted">日志总数</div><b>{{ stats.logs }}</b></el-card></el-col>
-      <el-col :span="4"><el-card shadow="never"><div class="muted">命中日志</div><b>{{ stats.matchedLogs }}</b></el-card></el-col>
-    </el-row>
+      <div class="stat-grid">
+        <div class="stat-item"><span class="muted">HTTP 规则</span><b>{{ stats.httpRules }}</b></div>
+        <div class="stat-item"><span class="muted">方法规则</span><b>{{ stats.methodRules }}</b></div>
+        <div class="stat-item"><span class="muted">MQ Topic</span><b>{{ stats.mqTopics }}</b></div>
+        <div class="stat-item"><span class="muted">缓存 Key</span><b>{{ stats.cacheEntries }}</b></div>
+        <div class="stat-item"><span class="muted">日志总数</span><b>{{ stats.logs }}</b></div>
+        <div class="stat-item"><span class="muted">命中日志</span><b>{{ stats.matchedLogs }}</b></div>
+      </div>
+    </section>
 
     <el-card v-if="store.currentId" class="agent-card" shadow="never">
       <div class="agent-head">
         <div>
           <b>Agent 状态</b>
-          <span class="muted">
-            最后心跳超过 TTL 判离线；默认 TTL = 3 × heartbeatSeconds，未上报时显示未接入。
-          </span>
+          <span class="muted">最后心跳超过 TTL 判离线；默认 TTL = 3 × heartbeatSeconds，未上报时显示未接入。</span>
         </div>
         <div class="toolbar">
-          <el-tag :type="agentState.type">{{ agentState.label }}</el-tag>
+          <StatusTag :status="agentState.type" :label="agentState.label" />
           <span class="muted">{{ agentState.detail }}</span>
           <el-button size="small" text @click="refreshAgentData">刷新</el-button>
         </div>
       </div>
 
-      <el-alert
-        v-if="!agents.length"
-        type="info"
-        :closable="false"
-        title="未接入：从未收到该项目的 Agent 心跳"
-        style="margin-top: 10px"
-      />
+      <p v-if="!agents.length" class="muted agent-note">未接入：从未收到该项目的 Agent 心跳。</p>
       <template v-else>
         <el-row :gutter="12" class="agent-grid">
           <el-col :span="4">
@@ -1086,35 +1223,16 @@ async function handleTokenCommand(command, project) {
           <b>规则校验失败清单</b>
           <span class="muted">按当前项目过滤；类名与方法来自规则，原因和最后上报来自 Agent。</span>
         </div>
-        <el-input
-          v-model="failureKeyword"
-          placeholder="搜索类名 / 方法 / 原因"
-          clearable
-          style="width: 280px"
-        />
+        <el-input v-model="failureKeyword" placeholder="搜索类名 / 方法 / 原因" clearable class="failure-filter" />
       </div>
+      <p v-if="!agents.length" class="muted agent-note">
+        Agent 未接入，无法校验；保存规则不受影响，接入后由 Agent 回填结果。
+      </p>
+      <p v-else-if="!onlineAgents.length" class="muted agent-note">
+        Agent 离线，下表仅代表最后一次上报结果，不视为当前通过。
+      </p>
 
-      <el-alert
-        v-if="!agents.length"
-        type="info"
-        :closable="false"
-        title="Agent 未接入，无法校验；保存规则不受影响，接入后由 Agent 回填结果。"
-        style="margin: 10px 0"
-      />
-      <el-alert
-        v-else-if="!onlineAgents.length"
-        type="warning"
-        :closable="false"
-        title="Agent 离线，无法校验；下表仅代表最后一次上报结果，不视为当前通过。"
-        style="margin: 10px 0"
-      />
-
-      <el-table
-        :data="filteredFailedRules"
-        border
-        size="small"
-        empty-text="暂无校验失败规则"
-      >
+      <el-table :data="filteredFailedRules" row-key="id">
         <el-table-column label="规则 ID" width="90">
           <template #default="{ row }"><span class="mono">#{{ row.id }}</span></template>
         </el-table-column>
@@ -1127,65 +1245,18 @@ async function handleTokenCommand(command, project) {
         <el-table-column label="原因" min-width="280">
           <template #default="{ row }">
             <el-tag type="danger" size="small">{{ validationCodeLabel(row.validationCode) }}</el-tag>
-            <span class="muted" style="margin-left: 8px">{{ row.validationCode }}</span>
+            <span class="muted reason-code">{{ row.validationCode }}</span>
             <div class="muted">{{ row.validationMessage }}</div>
           </template>
         </el-table-column>
         <el-table-column label="最后上报" width="190">
           <template #default="{ row }">{{ formatTime(row.validatedAt) }}</template>
         </el-table-column>
+        <template #empty>
+          <EmptyState title="暂无校验失败规则" description="Agent 上报的失败结果会出现在这里。" />
+        </template>
       </el-table>
     </el-card>
-
-    <el-table :data="projects" v-loading="store.loading" border>
-      <el-table-column label="项目" min-width="220">
-        <template #default="{ row }">
-          <div>
-            <b>{{ row.name }}</b>
-            <el-tag v-if="row.id === store.currentId" size="small" type="success" style="margin-left: 8px">当前</el-tag>
-            <el-tag size="small" :type="canManageProject(row) ? 'success' : 'info'" effect="plain" style="margin-left: 8px">
-              {{ projectRoleLabel(row) }}
-            </el-tag>
-          </div>
-          <span class="muted mono">{{ row.code }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column prop="description" label="描述" min-width="200" show-overflow-tooltip />
-      <el-table-column label="Agent Token" width="200">
-        <template #default="{ row }">
-          <template v-if="canManageProject(row)">
-            <span class="mono muted">{{ row.agentTokenMasked || '未生成' }}</span>
-            <el-tag v-if="!row.agentTokenEnabled" size="small" type="danger" style="margin-left: 6px">已吊销</el-tag>
-            <el-tag v-else-if="row.agentTokenDeprecated" size="small" type="warning" style="margin-left: 6px">兼容期</el-tag>
-          </template>
-          <span v-else class="muted">仅项目 owner 可见</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="创建时间" width="170">
-        <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
-      </el-table-column>
-      <el-table-column label="操作" width="580" fixed="right">
-        <template #default="{ row }">
-          <el-button size="small" type="primary" plain @click="store.selectProject(row.id)">切换</el-button>
-          <el-button size="small" @click="openEnvironments(row)">环境</el-button>
-          <el-button v-if="canManageProject(row)" size="small" @click="openMembers(row)">成员</el-button>
-          <el-dropdown v-if="canManageProject(row)" trigger="click" @command="(command) => handleTokenCommand(command, row)">
-            <el-button size="small">Token</el-button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="view">查看 / 复制 Token</el-dropdown-item>
-                <el-dropdown-item command="rotate">轮换 Agent Token</el-dropdown-item>
-                <el-dropdown-item v-if="row.agentTokenDisabled" command="enable">启用 Agent Token</el-dropdown-item>
-                <el-dropdown-item v-else command="disable">吊销 Agent Token</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
-          <el-button v-if="isAdmin" size="small" @click="downloadExport(row)">导出</el-button>
-          <el-button v-if="canManageProject(row)" size="small" @click="openEdit(row)">编辑</el-button>
-          <el-button v-if="canManageProject(row)" size="small" type="danger" plain @click="removeProject(row)">删除</el-button>
-        </template>
-      </el-table-column>
-    </el-table>
 
     <el-dialog v-model="projectDialog" :title="editingProject ? '编辑项目' : '新建项目'" width="520px">
       <el-form label-width="90px">
@@ -1809,3 +1880,98 @@ async function handleTokenCommand(command, project) {
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.project-filter {
+  width: 260px;
+}
+
+.column-setting {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mp-space-1);
+}
+
+.project-main {
+  display: flex;
+  align-items: center;
+  gap: var(--mp-space-2);
+  flex-wrap: wrap;
+}
+
+.project-name {
+  font-weight: 600;
+  color: var(--mp-text);
+}
+
+.inline-tag {
+  margin-left: 6px;
+}
+
+.stats-section {
+  margin-top: var(--mp-space-6);
+  padding: var(--mp-space-4);
+  background: var(--mp-surface);
+  border: 1px solid var(--mp-border-light);
+  border-radius: var(--mp-radius);
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--mp-space-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--mp-space-3);
+}
+
+.section-title {
+  margin: 0;
+  font-size: var(--mp-font-md);
+  line-height: var(--mp-line-md);
+  font-weight: 600;
+  color: var(--mp-text);
+}
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--mp-space-3);
+}
+
+.stat-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mp-space-1);
+  padding: var(--mp-space-3);
+  background: var(--mp-surface-hover);
+  border-radius: var(--mp-radius);
+}
+
+.stat-item b {
+  font-size: var(--mp-font-lg);
+  line-height: var(--mp-line-lg);
+  color: var(--mp-text);
+}
+
+@media (max-width: 1080px) {
+  .stat-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.agent-note {
+  margin: var(--mp-space-3) 0 0;
+  font-size: var(--mp-font-xs);
+  line-height: var(--mp-line-xs);
+  color: var(--mp-text-secondary);
+}
+
+.failure-filter {
+  width: 280px;
+}
+
+.reason-code {
+  margin-left: var(--mp-space-2);
+}
+</style>

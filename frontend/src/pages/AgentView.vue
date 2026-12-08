@@ -248,8 +248,8 @@ function formatTime(value) {
 .command-box {
   margin: 0;
   padding: 12px;
-  background: #0f172a;
-  color: #d6e2f0;
+  background: var(--mp-code-bg);
+  color: var(--mp-code-text);
   border-radius: 6px;
   font-family: 'SFMono-Regular', Consolas, monospace;
   font-size: 12px;
@@ -266,7 +266,7 @@ function formatTime(value) {
 
 .agent-row {
   padding: 10px 0;
-  border-bottom: 1px dashed #ebeef5;
+  border-bottom: 1px dashed var(--mp-border-light);
 }
 
 .agent-row:last-child {

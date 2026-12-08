@@ -8,6 +8,10 @@ import { listHttpRules } from '../api/httpRules'
 import { disableRule, enableRule } from '../api/collaboration'
 import { backendBaseUrl } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
+import PageHeader from '../components/ui/PageHeader.vue'
+import EmptyState from '../components/ui/EmptyState.vue'
+import ErrorState from '../components/ui/ErrorState.vue'
+import StatusTag from '../components/ui/StatusTag.vue'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -23,18 +27,29 @@ const form = reactive({
 const headerRows = ref([])
 const queryRows = ref([])
 const rules = ref([])
+const rulesError = ref('')
 const loading = ref(false)
 const response = ref(null)
 const traceId = ref('')
 const matchedRule = ref(null)
 
+const returnTo = computed(() => {
+  const value = route.query.returnTo
+  return typeof value === 'string' && value.startsWith('/') ? value : ''
+})
+
 async function loadRules() {
+  rulesError.value = ''
   if (!store.currentId) {
     rules.value = []
     return
   }
-  const { data } = await listHttpRules(store.currentId)
-  rules.value = data
+  try {
+    const { data } = await listHttpRules(store.currentId)
+    rules.value = data
+  } catch (error) {
+    rulesError.value = error?.response?.data?.message || error?.message || '规则列表加载失败'
+  }
 }
 
 watch(
@@ -239,7 +254,13 @@ function sectionPath(section) {
 }
 
 function openLogs() {
-  router.push({ path: sectionPath('logs'), query: traceId.value ? { traceId: traceId.value } : {} })
+  router.push({
+    path: sectionPath('logs'),
+    query: {
+      ...(traceId.value ? { traceId: traceId.value } : {}),
+      returnTo: route.path
+    }
+  })
 }
 
 async function stopMatchedRule() {
@@ -264,137 +285,211 @@ async function enableMatchedOneHour() {
 
 function statusType(code) {
   if (code >= 200 && code < 300) return 'success'
-  if (code >= 400) return 'danger'
+  if (code >= 400 || code === 0) return 'danger'
   return 'warning'
+}
+
+function statusLabel(code, text) {
+  return `${code} ${text || ''}`.trim()
 }
 </script>
 
 <template>
   <div class="page">
-    <div class="page-head">
-      <h2 class="page-title">
-        调试面板
-        <small v-if="project">
-          请求 {{ project.code }}<template v-if="activeEnvironment"> / {{ activeEnvironment.code }}</template>
-        </small>
-      </h2>
-      <div class="toolbar">
-        <el-tag v-if="activeEnvironment" type="success">
-          自动注入 X-Mock-Env: {{ activeEnvironment.code }}
-        </el-tag>
-        <el-tag v-else type="warning">未选择环境</el-tag>
-      </div>
-    </div>
+    <PageHeader
+      title="调试台"
+      :subtitle="project
+        ? `发送真实请求，查看命中规则与响应 · 当前环境 ${activeEnvironment ? activeEnvironment.name + ' (' + activeEnvironment.code + ')' : '未选择环境'}`
+        : '发送真实请求，定位规则命中情况'"
+    >
+      <template #actions>
+        <el-button v-if="returnTo" @click="router.push(returnTo)">返回来源</el-button>
+        <StatusTag v-if="activeEnvironment" status="success" :label="`自动注入 X-Mock-Env: ${activeEnvironment.code}`" />
+        <StatusTag v-else status="warning" label="未选择环境" />
+      </template>
+    </PageHeader>
 
-    <el-alert
+    <EmptyState
       v-if="!project"
-      type="info"
-      :closable="false"
-      title="请先在「项目 / 环境」中选择或创建项目"
-    />
+      title="还没有可用的项目"
+      description="调试请求需要项目上下文，先创建或加入一个项目。"
+    >
+      <template #actions>
+        <el-button type="primary" @click="$router.push('/projects')">前往项目与成员</el-button>
+      </template>
+    </EmptyState>
 
-    <el-row v-else :gutter="16">
-      <el-col :span="12">
-        <el-card shadow="never">
-          <div class="toolbar" style="margin-bottom: 12px">
-            <el-select placeholder="从规则填充完整请求" style="width: 100%" @change="fillFromRule">
-              <el-option
-                v-for="rule in rules"
-                :key="rule.id"
-                :label="`${rule.method} ${rule.path} (${rule.name}) · ${store.environments.find((env) => env.id === rule.environmentId)?.code || '未知环境'}`"
-                :value="rule.id"
-              />
-            </el-select>
+    <div v-else class="debug-grid">
+      <section class="panel">
+        <div class="panel-head">
+          <h3 class="panel-title">请求</h3>
+        </div>
+        <ErrorState v-if="rulesError" title="规则列表加载失败" :message="rulesError" @retry="loadRules" />
+        <el-select
+          v-else
+          placeholder="从规则填充完整请求"
+          class="full-width rule-picker"
+          @change="fillFromRule"
+        >
+          <el-option
+            v-for="rule in rules"
+            :key="rule.id"
+            :label="`${rule.method} ${rule.path} (${rule.name}) · ${store.environments.find((env) => env.id === rule.environmentId)?.code || '未知环境'}`"
+            :value="rule.id"
+          />
+        </el-select>
+        <el-form label-position="top" @submit.prevent>
+          <div class="request-line">
+            <el-form-item label="方法">
+              <el-select v-model="form.method" class="full-width">
+                <el-option v-for="m in ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']" :key="m" :label="m" :value="m" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="路径">
+              <el-input v-model="form.path" placeholder="/api/users/1" />
+            </el-form-item>
           </div>
-          <el-form label-width="76px">
-            <el-row :gutter="10">
-              <el-col :span="9">
-                <el-form-item label="方法">
-                  <el-select v-model="form.method" style="width: 100%">
-                    <el-option v-for="m in ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']" :key="m" :label="m" :value="m" />
-                  </el-select>
-                </el-form-item>
-              </el-col>
-              <el-col :span="15">
-                <el-form-item label="路径">
-                  <el-input v-model="form.path" placeholder="/api/users/1" />
-                </el-form-item>
-              </el-col>
-            </el-row>
 
-            <el-form-item label="Query">
-              <div class="kv-editor">
-                <div v-for="(row, index) in queryRows" :key="`q-${index}`" class="kv-row">
-                  <el-input v-model="row.name" size="small" placeholder="参数名" />
-                  <el-input v-model="row.value" size="small" placeholder="参数值" />
-                  <el-button size="small" text type="danger" @click="removeRow(queryRows, index)">删除</el-button>
-                </div>
-                <el-button size="small" plain @click="addRow(queryRows)">+ 添加 Query 参数</el-button>
+          <el-form-item label="Query">
+            <div class="kv-editor">
+              <div v-for="(row, index) in queryRows" :key="`q-${index}`" class="kv-row">
+                <el-input v-model="row.name" size="small" placeholder="参数名" />
+                <el-input v-model="row.value" size="small" placeholder="参数值" />
+                <el-button size="small" text type="danger" @click="removeRow(queryRows, index)">删除</el-button>
               </div>
-            </el-form-item>
+              <el-button size="small" plain @click="addRow(queryRows)">+ 添加 Query 参数</el-button>
+            </div>
+          </el-form-item>
 
-            <el-form-item label="Headers">
-              <div class="kv-editor">
-                <div v-for="(row, index) in headerRows" :key="`h-${index}`" class="kv-row">
-                  <el-input v-model="row.name" size="small" placeholder="Header 名" />
-                  <el-input v-model="row.value" size="small" placeholder="值" />
-                  <el-button size="small" text type="danger" @click="removeRow(headerRows, index)">删除</el-button>
-                </div>
-                <el-button size="small" plain @click="addRow(headerRows)">+ 添加 Header</el-button>
-                <div class="muted">发送时自动补充 Content-Type 与 X-Mock-Env。</div>
+          <el-form-item label="Headers">
+            <div class="kv-editor">
+              <div v-for="(row, index) in headerRows" :key="`h-${index}`" class="kv-row">
+                <el-input v-model="row.name" size="small" placeholder="Header 名" />
+                <el-input v-model="row.value" size="small" placeholder="值" />
+                <el-button size="small" text type="danger" @click="removeRow(headerRows, index)">删除</el-button>
               </div>
-            </el-form-item>
+              <el-button size="small" plain @click="addRow(headerRows)">+ 添加 Header</el-button>
+              <div class="field-hint">发送时自动补充 Content-Type 与 X-Mock-Env。</div>
+            </div>
+          </el-form-item>
 
-            <el-form-item label="Body" :error="bodyError">
-              <el-input v-model="form.body" type="textarea" :rows="7" class="mono" placeholder='{"id":1}' />
-            </el-form-item>
-            <el-form-item>
-              <el-button type="primary" :loading="loading" :disabled="Boolean(bodyError)" @click="send">发送请求</el-button>
-            </el-form-item>
-          </el-form>
-          <div class="muted mono" style="word-break: break-all">完整 URL：{{ backendBaseUrl }}{{ requestUrl }}</div>
-        </el-card>
-      </el-col>
+          <el-form-item label="Body" :error="bodyError">
+            <el-input v-model="form.body" type="textarea" :rows="7" class="mono" placeholder='{"id":1}' />
+          </el-form-item>
+          <div class="panel-actions">
+            <el-button type="primary" :loading="loading" :disabled="Boolean(bodyError)" @click="send">发送请求</el-button>
+          </div>
+        </el-form>
+        <div class="url-line mono">完整 URL：{{ backendBaseUrl }}{{ requestUrl }}</div>
+      </section>
 
-      <el-col :span="12">
-        <el-card shadow="never">
-          <div class="response-head">
-            <h4>响应</h4>
-            <div class="toolbar">
-              <el-tag v-if="traceId" type="success" class="mono">{{ traceId }}</el-tag>
-              <el-button v-if="traceId" size="small" @click="openLogs">查看本次日志</el-button>
+      <section class="panel">
+        <div class="panel-head">
+          <h3 class="panel-title">响应</h3>
+          <div class="toolbar">
+            <el-button v-if="traceId" size="small" text type="primary" @click="openLogs">查看本次日志</el-button>
+          </div>
+        </div>
+        <EmptyState
+          v-if="!response"
+          title="尚未发送请求"
+          description="填写左侧请求信息后发送，这里会展示状态、命中规则与响应内容。"
+        />
+        <div v-else>
+          <div class="response-meta">
+            <StatusTag :status="statusType(response.status)" :label="statusLabel(response.status, response.statusText)" />
+            <el-tag v-if="traceId" type="success" class="mono trace-tag">{{ traceId }}</el-tag>
+            <span class="muted">耗时 {{ response.durationMs }} ms</span>
+          </div>
+          <div v-if="matchedRule" class="match-banner">
+            <div>
+              命中规则 #{{ matchedRule.id }}「{{ matchedRule.name }}」· owner {{ actorLabel(matchedRule.createdBy) }}
+            </div>
+            <div class="match-actions">
+              <el-button link type="danger" size="small" @click="stopMatchedRule">停用这条规则</el-button>
+              <el-button link type="primary" size="small" @click="enableMatchedOneHour">临时开启 1 小时</el-button>
             </div>
           </div>
-          <div v-if="!response" class="empty-tip">尚未发送请求</div>
-          <div v-else>
-            <div class="toolbar" style="margin-bottom: 10px">
-              <el-tag :type="statusType(response.status)">{{ response.status }} {{ response.statusText }}</el-tag>
-              <span class="muted">耗时 {{ response.durationMs }} ms</span>
-            </div>
-            <el-alert v-if="matchedRule" type="success" :closable="false" style="margin-bottom: 10px">
-              <template #title>
-                命中规则 #{{ matchedRule.id }}「{{ matchedRule.name }}」· owner {{ actorLabel(matchedRule.createdBy) }}
-                <el-button link type="danger" size="small" @click="stopMatchedRule">停用这条规则</el-button>
-                <el-button link type="primary" size="small" @click="enableMatchedOneHour">临时开启 1 小时</el-button>
-              </template>
-            </el-alert>
-            <div class="muted">响应头</div>
-            <div class="json-box" style="max-height: 150px">{{ JSON.stringify(response.headers, null, 2) }}</div>
-            <div class="muted" style="margin-top: 10px">响应体</div>
-            <div class="json-box">{{ prettyResponseBody }}</div>
+          <div class="response-block">
+            <div class="block-label">响应头</div>
+            <pre class="json-box response-headers">{{ JSON.stringify(response.headers, null, 2) }}</pre>
           </div>
-        </el-card>
-      </el-col>
-    </el-row>
+          <div class="response-block">
+            <div class="block-label">响应体</div>
+            <pre class="json-box">{{ prettyResponseBody }}</pre>
+          </div>
+        </div>
+      </section>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.debug-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--mp-space-4);
+  align-items: start;
+}
+
+@media (max-width: 1080px) {
+  .debug-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.panel {
+  padding: var(--mp-space-4);
+  background: var(--mp-surface);
+  border: 1px solid var(--mp-border-light);
+  border-radius: var(--mp-radius);
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mp-space-2);
+  margin-bottom: var(--mp-space-3);
+}
+
+.panel-title {
+  margin: 0;
+  font-size: var(--mp-font-md);
+  line-height: var(--mp-line-md);
+  font-weight: 600;
+  color: var(--mp-text);
+}
+
+.panel-actions {
+  display: flex;
+  gap: var(--mp-space-2);
+}
+
+.rule-picker {
+  margin-bottom: var(--mp-space-4);
+}
+
+.request-line {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr);
+  gap: var(--mp-space-3);
+}
+
+.full-width {
+  width: 100%;
+}
+
 .kv-editor {
   width: 100%;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 6px;
+}
+
+.kv-editor > .el-button {
+  align-self: flex-start;
 }
 
 .kv-row {
@@ -403,16 +498,63 @@ function statusType(code) {
   align-items: center;
 }
 
-.response-head {
+.field-hint {
+  font-size: var(--mp-font-xs);
+  line-height: var(--mp-line-xs);
+  color: var(--mp-text-secondary);
+}
+
+.url-line {
+  margin-top: var(--mp-space-4);
+  color: var(--mp-text-secondary);
+  word-break: break-all;
+}
+
+.response-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--mp-space-2);
+  flex-wrap: wrap;
+  margin-bottom: var(--mp-space-3);
+}
+
+.trace-tag {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.match-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--mp-space-3);
   flex-wrap: wrap;
-  margin-bottom: 10px;
+  padding: var(--mp-space-3);
+  margin-bottom: var(--mp-space-3);
+  background: var(--mp-success-soft);
+  border: 1px solid var(--mp-border-light);
+  border-radius: var(--mp-radius);
+  font-size: var(--mp-font-xs);
+  color: var(--mp-text);
 }
 
-.response-head h4 {
-  margin: 0;
+.match-actions {
+  display: flex;
+  gap: var(--mp-space-2);
+}
+
+.response-block {
+  margin-top: var(--mp-space-3);
+}
+
+.block-label {
+  margin-bottom: var(--mp-space-1);
+  font-size: var(--mp-font-xs);
+  color: var(--mp-text-secondary);
+}
+
+.response-headers {
+  max-height: 150px;
 }
 </style>

@@ -7,6 +7,7 @@ import { getStats } from '../api/projects'
 import { listHttpRules, createHttpRule } from '../api/httpRules'
 import { getActiveRules } from '../api/collaboration'
 import { exampleMockUrl } from '../utils/endpoint'
+import PageHeader from '../components/ui/PageHeader.vue'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -208,19 +209,12 @@ function openStep(step) {
 
 <template>
   <div class="page">
-    <div class="page-head">
-      <h2 class="page-title">
-        概览
-        <small v-if="project">
-          {{ project.name }} ({{ project.code }})
-          <template v-if="environment">/ {{ environment.name }} ({{ environment.code }})</template>
-        </small>
-      </h2>
-      <div class="toolbar">
+    <PageHeader title="概览" subtitle="当前环境的规则、命中与接入状态">
+      <template #actions>
         <el-tag v-if="isDemo" type="warning" effect="plain">示例项目</el-tag>
-        <el-button size="small" :loading="loading" @click="load">刷新</el-button>
-      </div>
-    </div>
+        <el-button :loading="loading" @click="load">刷新</el-button>
+      </template>
+    </PageHeader>
 
     <el-alert
       v-if="activeSummary.activeCount"
@@ -367,7 +361,7 @@ function openStep(step) {
   align-items: center;
   gap: 14px;
   padding: 10px 12px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--mp-border-light);
   border-radius: 6px;
 }
 
@@ -377,15 +371,15 @@ function openStep(step) {
   line-height: 28px;
   border-radius: 50%;
   text-align: center;
-  background: #ecf5ff;
-  color: #409eff;
+  background: var(--mp-primary-soft);
+  color: var(--mp-primary);
   font-weight: 600;
   flex: none;
 }
 
 .step-index.done {
-  background: #f0f9eb;
-  color: #67c23a;
+  background: var(--mp-success-soft);
+  color: var(--mp-success);
 }
 
 .step-body {
@@ -407,7 +401,7 @@ function openStep(step) {
 
 .url-text {
   padding: 4px 8px;
-  background: #f5f7fa;
+  background: var(--mp-surface-hover);
   border-radius: 4px;
   word-break: break-all;
 }
@@ -431,7 +425,7 @@ function openStep(step) {
   justify-content: space-between;
   gap: 12px;
   padding-bottom: 10px;
-  border-bottom: 1px dashed #ebeef5;
+  border-bottom: 1px dashed var(--mp-border-light);
 }
 
 .template-item:last-child {
