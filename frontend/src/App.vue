@@ -18,8 +18,6 @@ const agentOffline = ref(false)
 let badgeTimer = null
 
 const LEGACY_PATHS = {
-  overview: '/',
-  settings: '/',
   'http-rules': '/http-rules',
   'method-rules': '/method-rules',
   mq: '/mq',
@@ -32,6 +30,12 @@ const LEGACY_PATHS = {
   recycle: '/recycle'
 }
 
+const GLOBAL_PATHS = {
+  projects: '/projects',
+  tokens: '/tokens',
+  settings: '/settings'
+}
+
 const SECTION_LABELS = {
   overview: '概览',
   'http-rules': 'HTTP Mock',
@@ -39,27 +43,11 @@ const SECTION_LABELS = {
   mq: '消息 Mock',
   cache: '缓存 Mock',
   logs: '调用日志',
-  debug: '调试面板',
+  debug: '调试台',
   agent: 'Agent 接入',
   'active-rules': '生效中的 Mock',
   activity: '活动流',
-  recycle: '回收站',
-  settings: '项目与环境'
-}
-
-function projectLabel(project) {
-  if (!project.access || project.access === 'OWNER' || project.access === 'ADMIN') {
-    return `${project.name} (${project.code})`
-  }
-  return `${project.name} (${project.code}) · ${project.access}`
-}
-
-function environmentLabel(environment) {
-  let label = `${environment.name} (${environment.code})`
-  if (environment.isDefault) label += ' · 默认'
-  label += environment.personal ? ' · 个人' : ' · 共享'
-  if (!environment.personal && environment.owner) label += ` · ${environment.owner}`
-  return label
+  recycle: '回收站'
 }
 
 const currentSection = computed(() => {
@@ -68,53 +56,91 @@ const currentSection = computed(() => {
   return hit ? hit[0] : 'overview'
 })
 
+const scopeBase = computed(() => {
+  const project = store.currentProject
+  const environment = store.currentEnvironment
+  if (!project || !environment) return null
+  return `/p/${project.code}/e/${environment.code}`
+})
+
 const scopedBase = computed(() => {
   if (!route.meta.scoped) return null
   return `/p/${route.params.projectCode}/e/${route.params.envCode}`
 })
 
 function sectionPath(section) {
-  return route.meta.scoped ? `${scopedBase.value}/${section}` : LEGACY_PATHS[section]
+  if (route.meta.scoped) return `${scopedBase.value}/${section}`
+  // Keep a legacy flat URL active while it is open; every other entry point
+  // resolves to the shareable scoped URL when a project and environment exist.
+  if (LEGACY_PATHS[section] === route.path) return route.path
+  if (scopeBase.value) return `${scopeBase.value}/${section}`
+  return LEGACY_PATHS[section] || '/projects'
 }
 
 const menuGroups = computed(() => [
   {
-    title: '概览',
-    items: [{ section: 'overview', label: '总览' }]
-  },
-  {
-    title: 'Mock 配置',
+    title: '运行态',
     items: [
-      { section: 'http-rules', label: 'HTTP Mock' },
-      { section: 'method-rules', label: '方法 Mock', badge: invalidRuleCount.value },
-      { section: 'mq', label: '消息 Mock' },
-      { section: 'cache', label: '缓存 Mock' }
+      { key: 'overview', label: '概览' },
+      { key: 'active-rules', label: '生效中的 Mock' },
+      { key: 'logs', label: '调用日志' }
     ]
   },
   {
-    title: '观测与接入',
+    title: '规则配置',
     items: [
-      { section: 'active-rules', label: '生效中的 Mock' },
-      { section: 'activity', label: '活动流' },
-      { section: 'logs', label: '调用日志' },
-      { section: 'debug', label: '调试面板' },
-      { section: 'agent', label: 'Agent 接入', badgeText: agentOffline.value ? '离线' : '' }
+      { key: 'http-rules', label: 'HTTP Mock' },
+      { key: 'method-rules', label: '方法 Mock', badge: invalidRuleCount.value },
+      { key: 'mq', label: '消息 Mock' },
+      { key: 'cache', label: '缓存 Mock' }
     ]
   },
   {
-    title: '设置',
+    title: '接入调试',
     items: [
-      { section: 'recycle', label: '回收站' },
-      { section: 'settings', label: '项目 / 环境 / Token' }
+      { key: 'debug', label: '调试台' },
+      { key: 'agent', label: 'Agent 接入', badgeText: agentOffline.value ? '离线' : '' },
+      { key: 'activity', label: '活动流' }
+    ]
+  },
+  {
+    title: '管理',
+    items: [
+      { key: 'projects', label: '项目与成员', path: GLOBAL_PATHS.projects },
+      { key: 'tokens', label: 'Token', path: GLOBAL_PATHS.tokens },
+      { key: 'recycle', label: '回收站' },
+      { key: 'settings', label: '设置', path: GLOBAL_PATHS.settings }
     ]
   }
 ])
 
-const activeMenu = computed(() => sectionPath(currentSection.value) || route.path)
+const activeMenu = computed(() => {
+  if (route.path === '/projects' || route.path === '/settings' || route.path === '/tokens') {
+    return route.path
+  }
+  if (route.meta.scoped || route.path === '/') return route.path
+  return route.path
+})
+
+function projectLabel(project) {
+  if (!project) return ''
+  const access = project.access && !['OWNER', 'ADMIN'].includes(project.access)
+    ? ` · ${project.access}`
+    : ''
+  return `${project.name} · ${project.code}${access}`
+}
+
+function environmentLabel(environment) {
+  if (!environment) return ''
+  let label = `${environment.name} · ${environment.code}`
+  if (environment.isDefault) label += ' · 默认'
+  label += environment.personal ? ' · 个人' : ' · 共享'
+  return label
+}
 
 function loadProjectsIfNeeded() {
   if (auth.user && !auth.user.mustChangePassword && !store.loading) {
-    store.loadProjects()
+    store.loadProjects().catch(() => {})
   }
 }
 
@@ -123,7 +149,7 @@ onMounted(() => {
   refreshBadges()
   badgeTimer = setInterval(refreshBadges, 20000)
   if (route.query.scopeError) {
-    ElMessage.error('链接中的项目或环境不存在，已返回项目列表')
+    ElMessage.error('链接中的项目或环境不存在，已返回项目与成员')
   }
 })
 onBeforeUnmount(() => clearInterval(badgeTimer))
@@ -165,30 +191,41 @@ async function refreshBadges() {
 
 async function onProjectChange(id) {
   const target = store.projects.find((project) => project.id === id)
-  if (!route.meta.scoped || !target) {
-    store.selectProject(id)
+  if (!target) return
+  const environments = await store.selectProject(id)
+  if (!environments || !environments.length) {
+    ElMessage.warning('该项目下还没有环境，请先在“项目与成员”中创建')
+    if (route.meta.scoped) router.push('/projects')
     return
   }
-  const environments = await store.selectProject(id)
-  const keepCode = route.params.envCode
+  const keepCode = route.meta.scoped ? route.params.envCode : ''
   const environment =
     environments.find((item) => item.code === keepCode) ||
     environments.find((item) => item.isDefault) ||
     environments[0]
-  if (!environment) {
-    ElMessage.warning('该项目下还没有环境，请先在“项目 / 环境 / Token”中创建')
-    router.push('/')
-    return
+  store.selectEnvironment(environment.id)
+  if (route.meta.scoped) {
+    router.push(`/p/${target.code}/e/${environment.code}/${currentSection.value}`)
   }
-  router.push(`/p/${target.code}/e/${environment.code}/${currentSection.value}`)
 }
 
 function onEnvironmentChange(id) {
   store.selectEnvironment(id)
   if (!route.meta.scoped) return
+  const project = store.currentProject
   const environment = store.environments.find((item) => item.id === id)
-  if (!environment) return
-  router.push(`/p/${route.params.projectCode}/e/${environment.code}/${currentSection.value}`)
+  if (!project || !environment) return
+  router.push(`/p/${project.code}/e/${environment.code}/${currentSection.value}`)
+}
+
+function onHelpCommand(command) {
+  if (command === 'api') {
+    window.open('/swagger-ui.html', '_blank', 'noopener')
+    return
+  }
+  if (command === 'agent') {
+    router.push(sectionPath('agent'))
+  }
 }
 
 async function logout() {
@@ -202,60 +239,74 @@ async function logout() {
 
   <el-container v-else class="app-shell">
     <el-header class="app-header">
-      <div class="brand">
-        Mock Platform
-        <span>团队内部 Mock 平台</span>
+      <router-link to="/" class="app-brand">
+        <span class="brand-mark">MP</span>
+        <span class="brand-name">Mock Platform</span>
+        <span class="brand-sub">团队内部</span>
+      </router-link>
+
+      <div class="app-scope">
+        <div class="scope-picker">
+          <el-select
+            :model-value="store.currentId"
+            placeholder="选择项目"
+            size="small"
+            filterable
+            class="scope-select scope-project"
+            :disabled="!store.projects.length"
+            @change="onProjectChange"
+          >
+            <el-option
+              v-for="project in store.projects"
+              :key="project.id"
+              :label="projectLabel(project)"
+              :value="project.id"
+            />
+          </el-select>
+          <span class="scope-divider" aria-hidden="true" />
+          <el-select
+            :model-value="store.currentEnvironmentId"
+            placeholder="选择环境"
+            size="small"
+            class="scope-select scope-environment"
+            :disabled="!store.environments.length"
+            @change="onEnvironmentChange"
+          >
+            <el-option
+              v-for="environment in store.environments"
+              :key="environment.id"
+              :label="environmentLabel(environment)"
+              :value="environment.id"
+            />
+          </el-select>
+        </div>
       </div>
-      <div class="header-actions">
-        <span class="label">项目</span>
-        <el-select
-          :model-value="store.currentId"
-          placeholder="选择项目"
-          size="small"
-          style="width: 200px"
-          @change="onProjectChange"
-        >
-          <el-option
-            v-for="project in store.projects"
-            :key="project.id"
-            :label="projectLabel(project)"
-            :value="project.id"
-          />
-        </el-select>
-        <span class="label">环境</span>
-        <el-select
-          :model-value="store.currentEnvironmentId"
-          placeholder="选择环境"
-          size="small"
-          style="width: 270px"
-          :disabled="!store.environments.length"
-          @change="onEnvironmentChange"
-        >
-          <el-option
-            v-for="environment in store.environments"
-            :key="environment.id"
-            :label="environmentLabel(environment)"
-            :value="environment.id"
-          />
-        </el-select>
-        <el-link href="/swagger-ui.html" target="_blank" :underline="false" style="color: #7ec8ff">
-          API 文档
-        </el-link>
-        <span class="user-badge">{{ auth.displayName }}</span>
-        <el-tag v-if="auth.isLocal" size="small" effect="plain" class="mode-tag">本机免登录</el-tag>
-        <el-button v-if="!auth.isLocal" size="small" text style="color: #7ec8ff" @click="logout">退出</el-button>
+
+      <div class="app-header-actions">
+        <el-dropdown trigger="click" @command="onHelpCommand">
+          <span class="header-link help-link">帮助</span>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="agent">Agent 接入指引</el-dropdown-item>
+              <el-dropdown-item command="api">接口文档（Swagger）</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+        <span class="user-badge">{{ auth.displayName || '本机用户' }}</span>
+        <el-tag v-if="auth.isLocal" size="small" effect="plain" class="mode-tag">本机</el-tag>
+        <el-button v-if="!auth.isLocal" link class="header-link" @click="logout">退出</el-button>
       </div>
     </el-header>
 
-    <el-container>
-      <el-aside width="216px">
+    <el-container class="app-body">
+      <el-aside width="216px" class="app-aside">
         <el-menu class="side-menu" router :default-active="activeMenu">
           <template v-for="group in menuGroups" :key="group.title">
             <div class="menu-group-title">{{ group.title }}</div>
             <el-menu-item
               v-for="item in group.items"
-              :key="item.section"
-              :index="sectionPath(item.section)"
+              :key="item.key"
+              :index="item.path || sectionPath(item.key)"
             >
               <span>{{ item.label }}</span>
               <el-badge
@@ -270,16 +321,74 @@ async function logout() {
         </el-menu>
       </el-aside>
       <el-main>
-        <el-breadcrumb v-if="store.currentProject && !route.path.startsWith('/login')" separator="/" class="crumb">
-          <el-breadcrumb-item :to="{ path: '/' }">项目列表</el-breadcrumb-item>
-          <el-breadcrumb-item>{{ store.currentProject.name }} ({{ store.currentProject.code }})</el-breadcrumb-item>
-          <el-breadcrumb-item v-if="store.currentEnvironment">
-            {{ store.currentEnvironment.name }} ({{ store.currentEnvironment.code }})
-          </el-breadcrumb-item>
-          <el-breadcrumb-item>{{ SECTION_LABELS[currentSection] || '概览' }}</el-breadcrumb-item>
-        </el-breadcrumb>
         <router-view />
       </el-main>
     </el-container>
   </el-container>
 </template>
+
+<style scoped>
+.scope-picker {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  width: 520px;
+  max-width: 100%;
+  padding: 2px;
+  border: 1px solid var(--mp-white-40);
+  border-radius: var(--mp-radius-lg);
+  background: var(--mp-white-12);
+}
+
+.scope-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.scope-select :deep(.el-select__wrapper) {
+  min-height: 28px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+
+.scope-select :deep(.el-select__wrapper.is-focused) {
+  box-shadow: none;
+}
+
+.scope-select :deep(.el-select__selected-item) {
+  color: var(--mp-text-inverse);
+}
+
+.scope-select :deep(.el-select__placeholder) {
+  color: var(--mp-header-text-muted);
+}
+
+.scope-select :deep(.el-select__caret) {
+  color: var(--mp-header-text);
+}
+
+.scope-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--mp-white-40);
+  flex: none;
+}
+
+.help-link {
+  cursor: pointer;
+}
+
+.app-body {
+  height: calc(100% - var(--mp-header-height));
+}
+
+@media (max-width: 1100px) {
+  .scope-picker {
+    width: 380px;
+  }
+  .brand-sub {
+    display: none;
+  }
+}
+</style>

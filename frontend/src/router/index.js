@@ -13,6 +13,8 @@ import AgentView from '../pages/AgentView.vue'
 import ActiveRulesView from '../pages/ActiveRulesView.vue'
 import ActivityView from '../pages/ActivityView.vue'
 import RecycleView from '../pages/RecycleView.vue'
+import SettingsView from '../pages/SettingsView.vue'
+import TokensView from '../pages/TokensView.vue'
 import { useAuthStore } from '../store/auth'
 import { useProjectStore } from '../store/project'
 
@@ -21,7 +23,13 @@ const router = createRouter({
   routes: [
     { path: '/login', name: 'login', component: LoginView, meta: { public: true } },
     { path: '/change-password', name: 'change-password', component: ChangePasswordView },
-    { path: '/', name: 'projects', component: ProjectsView },
+    // Global management pages.
+    { path: '/projects', name: 'projects', component: ProjectsView },
+    { path: '/settings', name: 'settings', component: SettingsView },
+    { path: '/tokens', name: 'tokens', component: TokensView },
+    // '/' is resolved to the current project/environment overview by the guard.
+    { path: '/', name: 'root', component: OverviewView },
+    // Legacy flat routes stay available for old bookmarks and existing automation.
     { path: '/http-rules', name: 'http-rules', component: HttpRulesView },
     { path: '/method-rules', name: 'method-rules', component: MethodRulesView },
     { path: '/mq', name: 'mq', component: MqView },
@@ -32,8 +40,7 @@ const router = createRouter({
     { path: '/active-rules', name: 'active-rules', component: ActiveRulesView },
     { path: '/activity', name: 'activity', component: ActivityView },
     { path: '/recycle', name: 'recycle', component: RecycleView },
-    // Shareable scoped URLs: /p/PAY/e/prod/http-rules. Legacy flat routes above stay
-    // available for old bookmarks and existing automation.
+    // Shareable scoped URLs: /p/PAY/e/prod/http-rules.
     { path: '/p/:projectCode/e/:envCode/overview', name: 'overview', component: OverviewView, meta: { scoped: true, section: 'overview' } },
     { path: '/p/:projectCode/e/:envCode/http-rules', name: 'scoped-http-rules', component: HttpRulesView, meta: { scoped: true, section: 'http-rules' } },
     { path: '/p/:projectCode/e/:envCode/method-rules', name: 'scoped-method-rules', component: MethodRulesView, meta: { scoped: true, section: 'method-rules' } },
@@ -45,9 +52,37 @@ const router = createRouter({
     { path: '/p/:projectCode/e/:envCode/active-rules', name: 'scoped-active-rules', component: ActiveRulesView, meta: { scoped: true, section: 'active-rules' } },
     { path: '/p/:projectCode/e/:envCode/activity', name: 'scoped-activity', component: ActivityView, meta: { scoped: true, section: 'activity' } },
     { path: '/p/:projectCode/e/:envCode/recycle', name: 'scoped-recycle', component: RecycleView, meta: { scoped: true, section: 'recycle' } },
-    { path: '/p/:projectCode/e/:envCode/settings', name: 'scoped-settings', component: ProjectsView, meta: { scoped: true, section: 'settings' } }
+    // Settings is a global page now; keep old shareable links working.
+    { path: '/p/:projectCode/e/:envCode/settings', redirect: '/settings' }
   ]
 })
+
+async function resolveRoot() {
+  const store = useProjectStore()
+  try {
+    if (!store.projects.length) {
+      await store.loadProjects()
+    }
+  } catch (error) {
+    return { path: '/projects' }
+  }
+  const project = store.currentProject || store.projects[0]
+  if (!project) return { path: '/projects' }
+  if (store.currentId !== project.id || !store.environments.length) {
+    try {
+      await store.selectProject(project.id)
+    } catch (error) {
+      return { path: '/projects' }
+    }
+  }
+  const environment =
+    store.currentEnvironment ||
+    store.environments.find((item) => item.isDefault) ||
+    store.environments[0]
+  if (!environment) return { path: '/projects' }
+  store.selectEnvironment(environment.id)
+  return { path: `/p/${project.code}/e/${environment.code}/overview` }
+}
 
 router.beforeEach(async (to) => {
   const auth = useAuthStore()
@@ -64,7 +99,7 @@ router.beforeEach(async (to) => {
     if (auth.user.mustChangePassword) {
       return { path: '/change-password' }
     }
-    return to.path === '/login' ? '/' : true
+    return to.path === '/login' ? { path: '/' } : true
   }
 
   if (!auth.user) {
@@ -77,11 +112,15 @@ router.beforeEach(async (to) => {
     return { path: '/' }
   }
 
+  if (to.name === 'root') {
+    return resolveRoot()
+  }
+
   if (to.meta.scoped) {
     const store = useProjectStore()
     const scope = await store.applyRoute(to.params.projectCode, to.params.envCode)
     if (!scope) {
-      return { path: '/', query: { scopeError: to.fullPath } }
+      return { path: '/projects', query: { scopeError: to.fullPath } }
     }
   }
   return true
