@@ -36,7 +36,7 @@ public final class RuleRegistry {
     private static final long MISS_REPORT_INTERVAL_MS = 5000L;
 
     private static volatile List<MethodRule> rules = List.of();
-    private static volatile AgentConfig config = AgentConfig.parse(null);
+    private static volatile AgentConfig config = AgentConfig.parse(null, Map.of());
 
     private RuleRegistry() {
     }
