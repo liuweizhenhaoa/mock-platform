@@ -148,7 +148,6 @@ function onEntryCommand(command, row) {
   <div class="page">
     <PageHeader title="缓存 Mock" :subtitle="`模拟 Redis key/value 与 TTL · 当前环境 ${envLabel}`">
       <template #actions>
-        <el-button @click="loadEntries">刷新</el-button>
         <el-button type="danger" plain :disabled="!project" @click="flushAll">清空缓存</el-button>
       </template>
     </PageHeader>

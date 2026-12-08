@@ -417,7 +417,6 @@ function pretty(value) {
   <div class="page">
     <PageHeader title="消息 Mock" :subtitle="`内置 Topic 模拟，不依赖真实 MQ · 当前环境 ${envLabel}`">
       <template #actions>
-        <el-button @click="loadTopics">刷新</el-button>
         <el-button type="primary" :disabled="!project" @click="openCreateTopic">新建 Topic</el-button>
       </template>
     </PageHeader>

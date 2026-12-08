@@ -1076,7 +1076,6 @@ async function handleTokenCommand(command, project) {
             <el-checkbox v-model="extraColumns.createdAt">创建时间</el-checkbox>
           </div>
         </el-popover>
-        <el-button @click="refreshProjects">刷新</el-button>
       </template>
     </TableToolbar>
 
