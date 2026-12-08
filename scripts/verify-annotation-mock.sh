@@ -4,7 +4,7 @@
 # Starts a disposable backend (default 127.0.0.1:8086) with a temp H2 database, then exercises:
 # draft creation, placeholders, confirm guards, selective enablement, overloads, class-level
 # annotations, restart idempotency, multi-agent merge, manual-rule conflicts, environment
-# isolation, token rejection, real annotation removal (ORPHANED) and restore.
+# isolation, credential-free reporting, real annotation removal (ORPHANED) and restore.
 #
 # Set RUN_UI_SMOKE=1 to also build/preview the Web UI, launch headless Chrome and confirm one
 # draft through the browser. Never points at resident 8081; BASE_URL is intentionally ignored.
@@ -39,9 +39,9 @@ api() {
   command curl -sS -b "$COOKIE" -c "$COOKIE" "$@"
 }
 
-agent_api() { # token path-query
-  local token="$1" query="$2"
-  command curl -sS -H "X-Agent-Token: $token" "$BASE/api/agent/$query"
+agent_api() { # path-query
+  local query="$1"
+  command curl -sS "$BASE/api/agent/$query"
 }
 
 stop_pid() {
@@ -151,9 +151,9 @@ start_backend() {
   ok "backend healthy on $PORT"
 }
 
-start_agent() { # log classes project token agent-id env refresh keepalive
-  local log="$1" classes="$2" project="$3" token="$4" agent_id="$5" env="$6" refresh="$7" keepalive="$8"
-  local args="server=$BASE,projectCode=$project,token=$token,refreshSeconds=$refresh"
+start_agent() { # log classes project agent-id env refresh keepalive
+  local log="$1" classes="$2" project="$3" agent_id="$4" env="$5" refresh="$6" keepalive="$7"
+  local args="server=$BASE,projectCode=$project,refreshSeconds=$refresh"
   [[ -n "$agent_id" ]] && args="$args,agentId=$agent_id"
   [[ -n "$env" ]] && args="$args,environment=$env"
   java -javaagent:"$AGENT_JAR"="$args" -cp "$classes" \
@@ -210,8 +210,6 @@ check_eq "forced password change is skipped for this instance" \
 api "$BASE/api/projects" >"$WORK/projects.json"
 PROJECT_ID="$(jq -r '[.[] | select(.code == "DEMO")][0].id // empty' "$WORK/projects.json")"
 if [[ -z "$PROJECT_ID" ]]; then echo "DEMO project missing" >&2; exit 1; fi
-api "$BASE/api/projects/$PROJECT_ID/tokens" >"$WORK/tokens.json"
-TOKEN="$(jf "$WORK/tokens.json" '.agentToken')"
 api "$BASE/api/projects/$PROJECT_ID/environments" >"$WORK/envs.json"
 DEFAULT_ENV_ID="$(jq -r '[.[] | select(.isDefault == true)][0].id // empty' "$WORK/envs.json")"
 DEV_ENV_ID="$(jq -r '[.[] | select(.code == "dev")][0].id // empty' "$WORK/envs.json")"
@@ -220,7 +218,7 @@ ok "DEMO project id=$PROJECT_ID defaultEnv=$DEFAULT_ENV_ID devEnv=$DEV_ENV_ID"
 # ---------------------------------------------------------------- initial scan
 
 echo "== Agent startup creates disabled, unverified drafts =="
-start_agent "$WORK/agent-stable.log" "$DEMO_CLASSES" DEMO "$TOKEN" "" "" 2 120
+start_agent "$WORK/agent-stable.log" "$DEMO_CLASSES" DEMO "" "" 2 120
 if ! wait_for_log "$WORK/agent-stable.log" 'reported 7 @Mock method' 45; then
   bad "agent did not report 7 annotations"
   tail -60 "$WORK/agent-stable.log"
@@ -281,7 +279,7 @@ check_not_contains "report/rules carry no method body" "$INITIAL_RULES" "return 
 check_contains "rules expose only the signature" "$(rule_field "$USER_RULE" '.methodSignature')" \
   "AnnotatedDemoService#annotatedUser(java.lang.String)"
 
-agent_api "$TOKEN" "rules?projectCode=DEMO" >"$WORK/agent-rules-draft.json"
+agent_api "rules?projectCode=DEMO" >"$WORK/agent-rules-draft.json"
 check_eq "agent /rules excludes disabled drafts" \
   "$(jq '[.[] | select(.className | endswith("AnnotatedDemoService"))] | length' "$WORK/agent-rules-draft.json")" "0"
 
@@ -329,7 +327,7 @@ check_eq "String overload stays disabled" \
 check_eq "only 4 annotation rules are enabled" \
   "$(jq '[.[] | select(.source == "ANNOTATION" and .enabled == true)] | length' "$WORK/rules-enabled.json")" "4"
 
-agent_api "$TOKEN" "rules?projectCode=DEMO" >"$WORK/agent-rules-enabled.json"
+agent_api "rules?projectCode=DEMO" >"$WORK/agent-rules-enabled.json"
 check_eq "agent /rules now includes the enabled annotated method" \
   "$(jq '[.[] | select((.className | endswith("AnnotatedDemoService")) and .methodName == "annotatedUser")] | length' "$WORK/agent-rules-enabled.json")" "1"
 check_contains "agent rule carries the reviewed return value" \
@@ -360,7 +358,7 @@ check_contains "unconfirmed class-level method stays real" \
 
 echo "== A second agent reporting the same rules merges instead of duplicating =="
 stop_pid "$AGENT_PID"; AGENT_PID=""
-start_agent "$WORK/agent-peer.log" "$DEMO_CLASSES" DEMO "$TOKEN" "verify-peer" "" 0 8
+start_agent "$WORK/agent-peer.log" "$DEMO_CLASSES" DEMO "verify-peer" "" 0 8
 wait_for_log "$WORK/agent-peer.log" 'reported 7 @Mock method' 30
 check_eq "peer report refreshes 7 existing rules" \
   "$(grep -o '"refreshed":7' "$WORK/agent-peer.log" | head -1)" '"refreshed":7'
@@ -377,7 +375,7 @@ check_eq "peer report does not overwrite a confirmed value" \
 stop_pid "$AGENT_PID"; AGENT_PID=""
 
 echo "== Restart is idempotent and reclaims stable ownership =="
-start_agent "$WORK/agent-stable2.log" "$DEMO_CLASSES" DEMO "$TOKEN" "" "" 2 600
+start_agent "$WORK/agent-stable2.log" "$DEMO_CLASSES" DEMO "" "" 2 600
 STABLE2_PID="$AGENT_PID"
 wait_for_log "$WORK/agent-stable2.log" 'reported 7 @Mock method' 45
 check_eq "restart refreshes existing rules" \
@@ -403,8 +401,6 @@ conf_code="$(api -o "$WORK/conf-project.json" -w '%{http_code}' -X POST "$BASE/a
   -d "{\"code\":\"$CONF_CODE\",\"name\":\"Annotation conflict\",\"description\":\"verify conflict\"}")"
 check_code "create conflict project" "$conf_code" 201
 CONF_ID="$(jf "$WORK/conf-project.json" '.id')"
-api "$BASE/api/projects/$CONF_ID/tokens" >"$WORK/conf-tokens.json"
-CONF_TOKEN="$(jf "$WORK/conf-tokens.json" '.agentToken')"
 api "$BASE/api/projects/$CONF_ID/environments" >"$WORK/conf-envs.json"
 CONF_ENV_ID="$(jq -r '[.[] | select(.isDefault == true)][0].id' "$WORK/conf-envs.json")"
 manual_code="$(api -o "$WORK/conf-manual.json" -w '%{http_code}' -X POST \
@@ -413,7 +409,7 @@ manual_code="$(api -o "$WORK/conf-manual.json" -w '%{http_code}' -X POST \
 check_code "create manual rule for the annotated method" "$manual_code" 201
 MANUAL_ID="$(jf "$WORK/conf-manual.json" '.id')"
 
-start_agent "$WORK/agent-conflict.log" "$DEMO_CLASSES" "$CONF_CODE" "$CONF_TOKEN" "conflict-check" "" 0 8
+start_agent "$WORK/agent-conflict.log" "$DEMO_CLASSES" "$CONF_CODE" "conflict-check" "" 0 8
 wait_for_log "$WORK/agent-conflict.log" 'reported 7 @Mock method' 30
 check_eq "conflict report links one manual rule" \
   "$(grep -o '"conflicts":1' "$WORK/agent-conflict.log" | head -1)" '"conflicts":1'
@@ -434,7 +430,7 @@ stop_pid "$AGENT_PID"; AGENT_PID=""
 # ---------------------------------------------------------------- environment
 
 echo "== environment=dev keeps drafts out of the default environment =="
-start_agent "$WORK/agent-dev.log" "$DEMO_CLASSES" DEMO "$TOKEN" "env-check" "dev" 0 8
+start_agent "$WORK/agent-dev.log" "$DEMO_CLASSES" DEMO "env-check" "dev" 0 8
 wait_for_log "$WORK/agent-dev.log" 'reported 7 @Mock method' 30
 check_eq "dev scan creates 7 drafts in dev" \
   "$(grep -o '"created":7' "$WORK/agent-dev.log" | head -1)" '"created":7'
@@ -450,7 +446,7 @@ stop_pid "$AGENT_PID"; AGENT_PID=""
 
 # ---------------------------------------------------------------- auth
 
-echo "== Annotation endpoint enforces project tokens =="
+echo "== Annotation endpoint accepts configuration-based reports =="
 jq -n '{
   projectCode: "DEMO",
   agentId: "auth-check",
@@ -463,38 +459,28 @@ jq -n '{
     returnJson: "\"probe\""
   }]
 }' >"$WORK/auth-payload.json"
-check_code "missing token is rejected" \
-  "$(command curl -sS -o "$WORK/auth-none.json" -w '%{http_code}' -X POST "$BASE/api/agent/annotations" \
-    -H 'Content-Type: application/json' \
-    --data-binary @"$WORK/auth-payload.json")" 401
-check_code "wrong token is rejected" \
-  "$(command curl -sS -o "$WORK/auth-wrong.json" -w '%{http_code}' -X POST "$BASE/api/agent/annotations" \
-    -H 'Content-Type: application/json' -H 'X-Agent-Token: wrong-token' \
-    --data-binary @"$WORK/auth-payload.json")" 401
 jq '.projectCode = "NO-SUCH-PROJECT"' "$WORK/auth-payload.json" >"$WORK/auth-unknown-payload.json"
 check_code "unknown project is rejected" \
   "$(command curl -sS -o "$WORK/auth-unknown.json" -w '%{http_code}' -X POST "$BASE/api/agent/annotations" \
-    -H 'Content-Type: application/json' -H "X-Agent-Token: $TOKEN" \
+    -H 'Content-Type: application/json' \
     --data-binary @"$WORK/auth-unknown-payload.json")" 404
 
 AUTH_CODE="ANN-AUTH-$(date +%s)"
 auth_project_code="$(api -o "$WORK/auth-project.json" -w '%{http_code}' -X POST "$BASE/api/projects" \
   -H 'Content-Type: application/json' \
-  -d "{\"code\":\"$AUTH_CODE\",\"name\":\"Annotation auth\",\"description\":\"verify token\"}")"
+  -d "{\"code\":\"$AUTH_CODE\",\"name\":\"Annotation auth\",\"description\":\"verify credential-free report\"}")"
 check_code "create auth project" "$auth_project_code" 201
 AUTH_ID="$(jf "$WORK/auth-project.json" '.id')"
-api "$BASE/api/projects/$AUTH_ID/tokens" >"$WORK/auth-tokens.json"
-AUTH_TOKEN="$(jf "$WORK/auth-tokens.json" '.agentToken')"
 jq --arg code "$AUTH_CODE" '.projectCode = $code' "$WORK/auth-payload.json" >"$WORK/auth-report.json"
 check_code "valid report is accepted" \
   "$(command curl -sS -o "$WORK/auth-ok.json" -w '%{http_code}' -X POST "$BASE/api/agent/annotations" \
-    -H 'Content-Type: application/json' -H "X-Agent-Token: $AUTH_TOKEN" \
+    -H 'Content-Type: application/json' \
     --data-binary @"$WORK/auth-report.json")" 202
 check_eq "valid report creates one draft" "$(jf "$WORK/auth-ok.json" '.created')" "1"
 jq '.annotations = []' "$WORK/auth-report.json" >"$WORK/auth-empty.json"
 check_code "empty report fails validation" \
   "$(command curl -sS -o "$WORK/auth-empty-response.json" -w '%{http_code}' -X POST "$BASE/api/agent/annotations" \
-    -H 'Content-Type: application/json' -H "X-Agent-Token: $AUTH_TOKEN" \
+    -H 'Content-Type: application/json' \
     --data-binary @"$WORK/auth-empty.json")" 400
 check_contains "empty report explains the validation failure" \
   "$(cat "$WORK/auth-empty-response.json")" "annotations 不能为空"
@@ -568,7 +554,7 @@ open(path, "w", encoding="utf-8").write(text)
 PY
 javac -cp "$WORK/removal-classes:$ANNOTATIONS_JAR" -d "$WORK/removal-classes" \
   "$WORK/removal-src/com/example/demo/AnnotatedDemoService.java" || bad "failed to compile removal variant"
-start_agent "$WORK/agent-removed.log" "$WORK/removal-classes:$ANNOTATIONS_JAR" DEMO "$TOKEN" "" "" 0 10
+start_agent "$WORK/agent-removed.log" "$WORK/removal-classes:$ANNOTATIONS_JAR" DEMO "" "" 0 10
 wait_for_log "$WORK/agent-removed.log" 'reported 6 @Mock method' 30
 check_eq "removal variant reports 6 annotations" \
   "$(grep -o '"received":6' "$WORK/agent-removed.log" | head -1)" '"received":6'
@@ -589,7 +575,7 @@ check_contains "rejection explains the orphan state" "$(cat "$WORK/update.json")
 stop_pid "$AGENT_PID"; AGENT_PID=""
 
 echo "== Restoring the annotation returns the rule to ACTIVE =="
-start_agent "$WORK/agent-restored.log" "$DEMO_CLASSES" DEMO "$TOKEN" "" "" 2 60
+start_agent "$WORK/agent-restored.log" "$DEMO_CLASSES" DEMO "" "" 2 60
 wait_for_log "$WORK/agent-restored.log" 'reported 7 @Mock method' 45
 check_eq "restored scan reports 7 annotations again" \
   "$(grep -o '"received":7' "$WORK/agent-restored.log" | head -1)" '"received":7'

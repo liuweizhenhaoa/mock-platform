@@ -81,7 +81,7 @@ curl -H 'X-Mock-Env: staging' http://mock.internal:8081/mock/PAY/orders/1
 
 ## 5. 遗留项与风险
 
-- `scripts/` 下仍有多个脚本通过 `/tokens` 获取 Agent Token（`demo-method.sh`、`verify-agent-status.sh`、`verify-annotation-mock.sh`、`verify-environment-tokens.sh`、`verify-hardening.sh`、`verify-security.sh`、UI 冒烟脚本等）。它们在新版上会失败或跳过，需后续改为配置注册；`verify-environment-tokens.sh` 已不适用，建议直接删除。
+- `scripts/` 已按无 Token 口径更新：Agent 示例、环境/可观测性/注解/回收站/安全与加固验收均不再获取或携带 Token；`verify-environment-tokens.sh` 已删除。脚本仅做静态语法检查，运行验收需在隔离实例上执行。
 - Docker/Helm/CI 若注入了 `MOCK_AGENT_TOKEN` 或 `MOCK_REQUIRE_AGENT_TOKEN`，可安全移除；新版不会读取。
 - 安全边界变化：Agent 与 `/mock/**` 不再有凭证校验。**只能部署在可信内网**；公网暴露必须在网关/反代层启用认证与访问控制。
 - 旧版本 Agent 连新版平台仍可用：它携带的 Token 会被忽略。新版 Agent 连旧版平台会失败（旧平台仍要求 Token），因此升级顺序应优先升级平台，或同批升级。

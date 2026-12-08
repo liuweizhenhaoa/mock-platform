@@ -267,7 +267,7 @@ result.history = await evaluate(`(() => {
     versions: drawer.querySelectorAll('.el-table__body-wrapper tbody tr').length,
     hasDiff: [...drawer.querySelectorAll('button')].some((b) => b.innerText.trim() === '对比'),
     hasRollback: [...drawer.querySelectorAll('button')].some((b) => b.innerText.trim() === '回滚'),
-    credentialNote: drawer.innerText.includes('不包含 Token、密码')
+    credentialNote: drawer.innerText.includes('不包含密码等敏感信息')
   }
 })()`)
 if (result.history.versions < 1 || !result.history.hasDiff || !result.history.hasRollback) {
@@ -458,7 +458,7 @@ await goto(`${scoped}/recycle`)
 await waitFor(`document.body.innerText.includes('${createdName}')`, 20000, 'recycle item')
 result.recycle = await evaluate(`(() => ({
   days: document.body.innerText.includes('天'),
-  credentialNote: document.body.innerText.includes('凭据') || document.body.innerText.includes('Token')
+  credentialNote: document.body.innerText.includes('密码等敏感信息')
 }))()`)
 await clickRowButton(createdName, '恢复')
 await waitFor(`Boolean(document.querySelector('.el-message-box')?.offsetParent)`, 10000, 'restore confirm')

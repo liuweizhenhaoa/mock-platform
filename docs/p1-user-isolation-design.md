@@ -225,7 +225,7 @@ POST   /api/projects/{id}/environments/{envId}/agent-token/revoke 立即吊销
 4. 共享环境授权：admin 的环境授权 user1 VIEW，user1 不能写规则（403）；升为 EDIT 后可写；撤销后 403。
 5. 默认环境：成员未授权也可用 `default`（按项目角色）；未知环境仍 404，不回落。
 6. 规则/缓存/MQ/日志/统计/活动/版本/回收站：逐项按 §3 矩阵断言读写与过滤。
-7. 令牌：user1 调 `/tokens` 403；owner 200；环境 token 的跨环境/轮换/吊销由 `verify-environment-tokens.sh` 单独覆盖。
+7. 令牌：已整体移除；Agent 与 `/mock/**` 按配置声明接入，不再校验 Token。
 8. 导出：只含共享环境；个人环境规则不出现。
 9. 本机模式回归：`verify-local-noauth.sh` 通过，且不产生个人环境/成员行。
 10. 迁移脚本幂等：同一库重启两次，成员/owner 回填行数不增长。

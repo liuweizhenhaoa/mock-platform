@@ -1041,13 +1041,11 @@ cd /path/to/mock-platform
 - 首次登录 `mustChangePassword=true`；改密前 `/api/projects` 返回 403 `PASSWORD_CHANGE_REQUIRED`，`/api/auth/me` 可用；
 - 弱密码、默认密码 `admin123`、错误的旧密码均返回 400；改密成功后旧密码 401、新密码 200 且不再要求改密；
 - 项目/环境响应中不出现任何 Token 字段或完整敏感值；
-- `?token=` 等敏感字段在调用日志中写成 `token=***`，密码不出现在日志或后端日志文件。
-
-> 该脚本仍包含少量旧 Token 断言，Token 子系统移除后部分检查会跳过或失效，已在迁移说明中列为待更新脚本。
+- 密码不出现在调用日志或后端日志文件。
 
 ### 11.4.1 Token 相关验收（已移除）
 
-Token 功能已整体移除，`verify-environment-tokens.sh` 不再适用，建议删除或改写为「配置注册无 Token 接入」验收（见迁移说明的待办清单）。
+Token 功能已整体移除，`verify-environment-tokens.sh` 已删除；无 Token 接入改由 `verify-security.sh`、`verify-agent-status.sh`、`verify-environments.sh` 等脚本覆盖。
 
 ### 11.5 HTTP 完整性验收
 

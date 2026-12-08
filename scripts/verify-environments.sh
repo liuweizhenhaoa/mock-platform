@@ -248,11 +248,9 @@ method_dev_code="$(post_method_rule "$WORK_DIR/m-dev.json" \
 check_code "create method rule dev" "$method_dev_code" 201
 METHOD_DEV_ID="$(json_field "$WORK_DIR/m-dev.json" '.id')"
 
-api "$BASE/api/projects/$PROJECT_ID/tokens" > "$WORK_DIR/tokens.json"
-AGENT_TOKEN="$(json_field "$WORK_DIR/tokens.json" '.agentToken')"
 agent_rules() { # query
   command curl -sS -o "$WORK_DIR/agent-rules.json" -w '%{http_code}' \
-    -H "X-Agent-Token: $AGENT_TOKEN" "$BASE/api/agent/rules?projectCode=$PROJECT_CODE$1"
+    "$BASE/api/agent/rules?projectCode=$PROJECT_CODE$1"
 }
 
 code="$(agent_rules '')"
@@ -280,7 +278,6 @@ check_contains "agent unknown environment error is explicit" "$(cat "$WORK_DIR/a
 
 heartbeat() { # environment
   api -o "$WORK_DIR/hb.json" -w '%{http_code}' -H 'Content-Type: application/json' \
-    -H "X-Agent-Token: $AGENT_TOKEN" \
     -d "{\"projectCode\":\"$PROJECT_CODE\",\"agentId\":\"verify-env-agent\",\"environment\":\"$1\",\"heartbeatSeconds\":10,\"loadedRules\":1}" \
     "$BASE/api/agent/heartbeat"
 }

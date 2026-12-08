@@ -111,8 +111,6 @@ check_eq "restored rule has no CREATED activity" \
   "$(jq --argjson id "$RESTORED_HTTP_ID" '[.content[] | select(.resourceId==$id and .action=="CREATED")] | length' "$WORK_DIR/activity-http.json")" "0"
 
 echo "== Annotation provenance survives restore =="
-api "$BASE/api/projects/$PROJECT_ID/tokens" > "$WORK_DIR/tokens.json"
-TOKEN="$(json_field "$WORK_DIR/tokens.json" '.agentToken')"
 jq -n --arg code "$PROJECT_CODE" '{
   projectCode: $code,
   agentId: "recycle-annotation-agent",
@@ -127,7 +125,7 @@ jq -n --arg code "$PROJECT_CODE" '{
   }]
 }' > "$WORK_DIR/report.json"
 code="$(command curl -sS -o "$WORK_DIR/report-result.json" -w '%{http_code}' -X POST "$BASE/api/agent/annotations" \
-  -H 'Content-Type: application/json' -H "X-Agent-Token: $TOKEN" \
+  -H 'Content-Type: application/json' \
   --data-binary @"$WORK_DIR/report.json")"
 check_code "agent annotation report" "$code" 202
 api "$BASE/api/projects/$PROJECT_ID/method-rules?environment=dev" > "$WORK_DIR/methods.json"

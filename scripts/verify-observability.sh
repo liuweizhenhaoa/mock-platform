@@ -184,7 +184,6 @@ if [[ -z "$project_id" || "$project_id" == "null" ]]; then
   echo "Project '$PROJECT_CODE' not found."
   exit 1
 fi
-agent_token="$(json_scalar "$(curl "$BASE/api/projects/$project_id/tokens")" '.agentToken // empty' 'd.get("agentToken") or ""')"
 suffix="$RANDOM$RANDOM$RANDOM"
 echo "  project $PROJECT_CODE id=$project_id"
 
@@ -237,7 +236,7 @@ check_eq "HTTP header-mismatch status" "${header_response##*$'\n'}" "404"
 check_eq "HTTP header-mismatch reason" "$(log_field "$(logs_for HTTP false)" "$header_path" missReason)" "HEADERS_MISMATCH"
 
 echo "== METHOD: hit / args mismatch / conversion failure =="
-if MOCK_SERVER="$BASE" MOCK_PROJECT="$PROJECT_CODE" MOCK_AGENT_TOKEN="$agent_token" \
+if MOCK_SERVER="$BASE" MOCK_PROJECT="$PROJECT_CODE" \
     "$ROOT/scripts/demo-method.sh" > "$WORK_DIR/demo.log" 2>&1; then
   check_contains "agent demo still passes" "$(cat "$WORK_DIR/demo.log")" "RESULT: PASS"
 else
@@ -271,7 +270,7 @@ public final class ObsProbe {
 }
 JAVA
 if command -v javac >/dev/null 2>&1 && javac -cp "$ROOT/demo-app/target/classes" -d "$WORK_DIR/classes" "$WORK_DIR/ObsProbe.java" 2> "$WORK_DIR/javac.log"; then
-  probe_output="$(java -javaagent:"$ROOT/mock-agent/target/mock-agent.jar"=server="$BASE",projectCode="$PROJECT_CODE",token="$agent_token",refreshSeconds=0 \
+  probe_output="$(java -javaagent:"$ROOT/mock-agent/target/mock-agent.jar"=server="$BASE",projectCode="$PROJECT_CODE",refreshSeconds=0 \
     -cp "$WORK_DIR/classes:$ROOT/demo-app/target/classes" ObsProbe conversion-probe 2>&1)"
   check_contains "conversion failure falls back to real method" "$probe_output" "PROBE=real-user-conversion-probe"
   conv_logs="$(logs_for METHOD false)"

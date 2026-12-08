@@ -92,12 +92,6 @@ if [[ -z "$project_id" || "$project_id" == "null" ]]; then
 fi
 echo "  project $PROJECT_CODE id=$project_id"
 
-agent_token="$(curl "$BASE/api/projects/$project_id/tokens" | jq -r '.agentToken // empty' | head -1)"
-if [[ -z "$agent_token" ]]; then
-  echo "Project '$PROJECT_CODE' has no agent token; the method-mock demo cannot authenticate."
-  exit 1
-fi
-
 suffix="$RANDOM$RANDOM"
 
 echo "== HTTP mock =="
@@ -204,7 +198,7 @@ else
 fi
 
 echo "== Java method mock (agent) =="
-if MOCK_SERVER="$BASE" MOCK_PROJECT="$PROJECT_CODE" MOCK_AGENT_TOKEN="$agent_token" \
+if MOCK_SERVER="$BASE" MOCK_PROJECT="$PROJECT_CODE" \
     "$ROOT/scripts/demo-method.sh" > logs/verify-method.log 2>&1; then
   demo_output="$(cat logs/verify-method.log)"
   check_contains "agent demo RESULT PASS" "$demo_output" "RESULT: PASS"

@@ -178,18 +178,7 @@ check_code "loopback Origin on POST is accepted" "$code" 201
 echo "== Local mode has no cross-project boundary =="
 code="$(command curl -sS -o /dev/null -w '%{http_code}' "$LOCAL_BASE/api/projects/$new_project")"
 check_code "local identity can read any project" "$code" 200
-code="$(command curl -sS -o /dev/null -w '%{http_code}' "$LOCAL_BASE/api/projects/$new_project/tokens")"
-check_code "local identity can reveal project tokens" "$code" 200
-
-echo "== Token masking and auth endpoints in local mode =="
-projects="$(command curl -sS "$LOCAL_BASE/api/projects")"
-check_absent "project list has no full agentToken field" "$projects" '"agentToken":'
-check_absent "project list has no full mockToken field" "$projects" '"mockToken":'
-check_eq "project list exposes masked token suffix" "$(echo "$projects" | jq -r '.[0].agentTokenMasked' | grep -cE '^\*{4}[0-9a-fA-F]{4}$')" "1"
-tokens="$(command curl -sS "$LOCAL_BASE/api/projects/$new_project/tokens")"
-token="$(echo "$tokens" | jq -r '.agentToken')"
-check_eq "explicit token reveal still returns 64 chars" "${#token}" "64"
-check_absent "project list does not contain the full token" "$projects" "$token"
+echo "== Auth endpoints in local mode =="
 code="$(command curl -sS -o "$TEMP_DIR/login-local.json" -w '%{http_code}' \
   -H 'Content-Type: application/json' \
   -d '{"username":"admin","password":"whatever"}' -X POST "$LOCAL_BASE/api/auth/login")"

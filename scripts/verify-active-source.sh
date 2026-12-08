@@ -96,8 +96,6 @@ code="$(api -o "$WORK_DIR/method.json" -w '%{http_code}' -H 'Content-Type: appli
 check_code "create manual METHOD rule" "$code" 200 201
 
 echo "== Annotation rule carries source=ANNOTATION with annotationKey/agentId =="
-api "$BASE/api/projects/$PROJECT_ID/tokens" > "$WORK_DIR/tokens.json"
-TOKEN="$(json_field "$WORK_DIR/tokens.json" '.agentToken')"
 jq -n --arg code "$PROJECT_CODE" '{
   projectCode: $code,
   agentId: "source-probe-agent",
@@ -112,7 +110,7 @@ jq -n --arg code "$PROJECT_CODE" '{
   }]
 }' > "$WORK_DIR/report.json"
 code="$(command curl -sS -o "$WORK_DIR/report-result.json" -w '%{http_code}' -X POST "$BASE/api/agent/annotations" \
-  -H 'Content-Type: application/json' -H "X-Agent-Token: $TOKEN" \
+  -H 'Content-Type: application/json' \
   --data-binary @"$WORK_DIR/report.json")"
 check_code "agent annotation report" "$code" 202
 

@@ -305,7 +305,7 @@ result.methodRules = await evaluate(`(() => ({
 }))()`)
 if (!result.methodRules.hasSearch) throw new Error('method rules search missing')
 
-// 6. Settings is standalone; project and token management live in their own pages.
+// 6. Settings is standalone; project management lives on its own page.
 await goto('/settings')
 await waitFor(`document.body.innerText.includes('设置')`, 20000, 'settings')
 result.settings = await evaluate(`(() => ({
@@ -315,14 +315,6 @@ result.settings = await evaluate(`(() => ({
 }))()`)
 if (!result.settings.title.includes('设置')) throw new Error(`settings title missing: ${result.settings.title}`)
 if (!result.settings.hasScope) throw new Error('settings scope summary missing')
-
-await goto('/tokens')
-await waitFor(`document.body.innerText.includes('Agent Token')`, 20000, 'tokens')
-result.tokens = await evaluate(`(() => ({
-  title: document.querySelector('.ui-page-title')?.innerText || '',
-  hasEnvToken: document.body.innerText.includes('环境凭证') || document.body.innerText.includes('环境 Token')
-}))()`)
-if (!result.tokens.title.includes('Token')) throw new Error(`token page title missing: ${result.tokens.title}`)
 
 // 7. Projects page: delete flow stays behind the row's 更多 menu.
 await goto('/projects')

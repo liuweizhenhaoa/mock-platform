@@ -114,7 +114,7 @@ if [[ "$backend_ok" != "1" ]]; then
 fi
 ok "isolated backend started (pid $BACKEND_PID)"
 
-echo "== Login and project/token =="
+echo "== Login and project =="
 login_code="$(command curl -sS -o "$WORK_DIR/login.json" -w '%{http_code}' -c "$COOKIE_JAR" \
   -H 'Content-Type: application/json' \
   -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASSWORD\"}" "$BASE/api/auth/login")"
@@ -127,20 +127,9 @@ if [[ -z "$project_id" || "$project_id" == "null" ]]; then
   echo "DEMO project not found" >&2
   exit 1
 fi
-agent_token="$(api "$BASE/api/projects/$project_id/tokens" | jq -r '.agentToken // empty')"
-check_nonempty "agent token is available" "$agent_token"
-
-echo "== Heartbeat auth =="
-bad_token_code="$(command curl -sS -o /dev/null -w '%{http_code}' -X POST "$BASE/api/agent/heartbeat" \
-  -H 'Content-Type: application/json' -H 'X-Agent-Token: wrong-token' \
-  -d "{\"projectCode\":\"DEMO\",\"agentId\":\"probe\",\"pid\":1,\"ruleStatuses\":[]}")"
-check_eq "heartbeat rejects invalid agent token" "$bad_token_code" "401"
-missing_token_code="$(command curl -sS -o /dev/null -w '%{http_code}' -X POST "$BASE/api/agent/heartbeat" \
-  -H 'Content-Type: application/json' \
-  -d "{\"projectCode\":\"DEMO\",\"agentId\":\"probe\",\"pid\":1,\"ruleStatuses\":[]}")"
-check_eq "heartbeat requires agent token" "$missing_token_code" "401"
+echo "== Heartbeat validation (no credential) =="
 missing_project_code="$(command curl -sS -o /dev/null -w '%{http_code}' -X POST "$BASE/api/agent/heartbeat" \
-  -H 'Content-Type: application/json' -H "X-Agent-Token: $agent_token" \
+  -H 'Content-Type: application/json' \
   -d "{\"projectCode\":\"MISSING\",\"agentId\":\"probe\",\"pid\":1,\"ruleStatuses\":[]}")"
 check_eq "heartbeat validates projectCode" "$missing_project_code" "404"
 
@@ -148,7 +137,7 @@ echo "== Agent starts: online, pid, loaded rules =="
 before_agents="$(api "$BASE/api/projects/$project_id/agents")"
 check_eq "no agent reports before startup" "$(printf '%s' "$before_agents" | jq 'length')" "0"
 
-java -javaagent:"$AGENT_JAR"=server="$BASE",projectCode=DEMO,token="$agent_token",refreshSeconds=1,heartbeatSeconds=1 \
+java -javaagent:"$AGENT_JAR"=server="$BASE",projectCode=DEMO,refreshSeconds=1,heartbeatSeconds=1 \
   -cp "$DEMO_CLASSES" com.example.demo.AgentStatusDemo 120 \
   > "$AGENT_LOG" 2>&1 &
 AGENT_PID=$!

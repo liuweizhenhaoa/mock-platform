@@ -7,7 +7,7 @@
 #
 # Covers: project membership lifecycle, personal environments, shared-environment
 # grants, ADMIN cross-project access, write enforcement, scoped observability and
-# token restrictions. Both allow and deny cases are asserted.
+# write enforcement. Both allow and deny cases are asserted.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -141,9 +141,6 @@ expect "viewer cannot write cache" 403 -b "$USER_JAR" -H 'Content-Type: applicat
 expect "viewer reads cache list" 200 -b "$USER_JAR" "$BASE/api/projects/$P/cache"
 expect "viewer cannot create environment" 403 -b "$USER_JAR" -H 'Content-Type: application/json' \
   -d '{"code":"x","name":"X"}' "$BASE/api/projects/$P/environments"
-expect "viewer cannot reveal tokens" 403 -b "$USER_JAR" "$BASE/api/projects/$P/tokens"
-expect "viewer cannot rotate token" 403 -b "$USER_JAR" -X POST \
-  "$BASE/api/projects/$P/agent-token/rotate"
 expect "viewer cannot create topic" 403 -b "$USER_JAR" -H 'Content-Type: application/json' \
   -d '{"name":"t"}' "$BASE/api/projects/$P/mq/topics"
 

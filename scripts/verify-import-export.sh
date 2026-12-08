@@ -254,8 +254,6 @@ COPY_ID="$(jf "$WORK/exec.json" '.projectId')"
 check_eq "copy created a new project code" "$(jf "$WORK/exec.json" '.projectCode')" "$COPY_CODE"
 check_eq "copy execute counts equal dry-run" "$(jq -S -c '.counts' "$WORK/exec.json")" "$DRY_COUNTS"
 check_eq "copy result reports copy mode" "$(jf "$WORK/exec.json" '.mode')" "copy"
-check_eq "copy reports token regenerated" "$(jf "$WORK/exec.json" '.agentTokenRegenerated')" "true"
-check_eq "copy requires agent reattach" "$(jf "$WORK/exec.json" '.requiresAgentReattach')" "true"
 admin_api "$BASE/api/projects/$COPY_ID/http-rules" > "$WORK/copy-http.json"
 check_eq "copied HTTP rule path" "$(jf "$WORK/copy-http.json" '[.[] | select(.name == "src http")][0].path')" "/import/src"
 admin_api "$BASE/api/projects/$COPY_ID/environments" > "$WORK/copy-envs.json"
@@ -270,9 +268,6 @@ jq '
   | .project.methodRules[0].returnJson = "{\"ok\":2}"
   | .project.mqTopics[0].rules[0].replyBody = "pong2"
 ' "$WORK/bundle.json" > "$WORK/merge.json"
-
-admin_api "$BASE/api/projects/$SRC_ID/tokens" > "$WORK/tokens-before.json"
-TOKEN_BEFORE="$(jf "$WORK/tokens-before.json" '.agentToken')"
 
 code="$(dry_run "$COOKIE" "$WORK/merge.json")"
 check_code "merge dry-run" "$code" 200
@@ -295,13 +290,6 @@ check_eq "merge execute counts equal dry-run" "$(jq -S -c '.counts' "$WORK/exec.
 check_eq "merge result reports merge mode" "$(jf "$WORK/exec.json" '.mode')" "merge"
 check_contains "merge result states one-way import" "$(jf "$WORK/exec.json" '.notes | join(" ")')" "不会删除"
 
-admin_api "$BASE/api/projects/$SRC_ID/tokens" > "$WORK/tokens-after.json"
-TOKEN_AFTER="$(jf "$WORK/tokens-after.json" '.agentToken')"
-if [[ -n "$TOKEN_BEFORE" && -n "$TOKEN_AFTER" && "$TOKEN_BEFORE" != "$TOKEN_AFTER" ]]; then
-  ok "merge regenerated the Agent Token"
-else
-  bad "merge must regenerate the Agent Token"
-fi
 admin_api "$BASE/api/projects/$SRC_ID/http-rules" > "$WORK/merged-http.json"
 check_eq "merged HTTP rule was overwritten" \
   "$(jf "$WORK/merged-http.json" '[.[] | select(.name == "src http")][0].responseBody')" '{"value":"v2"}'

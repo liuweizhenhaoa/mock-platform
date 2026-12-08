@@ -21,39 +21,12 @@ if [ ! -f "$AGENT_JAR" ] || [ ! -d "$CLASSES" ]; then
   fi
 fi
 
-TOKEN="${MOCK_AGENT_TOKEN:-}"
-if [ -z "$TOKEN" ]; then
-  COOKIE="$(mktemp)"
-  USER_NAME="${MOCK_ADMIN_USER:-admin}"
-  PASSWORD="${MOCK_ADMIN_PASSWORD:-admin123}"
-  LOGIN_CODE="$(curl -s -o /dev/null -w '%{http_code}' -c "$COOKIE" \
-    -H 'Content-Type: application/json' \
-    -d "{\"username\":\"$USER_NAME\",\"password\":\"$PASSWORD\"}" \
-    "$SERVER/api/auth/login" || true)"
-  if [ "$LOGIN_CODE" = "200" ]; then
-    MUST_CHANGE="$(curl -s -b "$COOKIE" "$SERVER/api/auth/me" | jq -r '.mustChangePassword // false')"
-    if [ "$MUST_CHANGE" = "true" ]; then
-      echo "[demo] admin must change the initial password before the token can be fetched." >&2
-      echo "       Change it in the Web UI, or run a temporary instance with MOCK_SKIP_PASSWORD_CHANGE=true." >&2
-    else
-      PROJECT_ID="$(curl -s -b "$COOKIE" "$SERVER/api/projects" \
-        | jq -r --arg code "$PROJECT" '.[] | select(.code==$code) | .id // empty' | head -1)"
-      if [ -n "$PROJECT_ID" ]; then
-        TOKEN="$(curl -s -b "$COOKIE" "$SERVER/api/projects/$PROJECT_ID/tokens" \
-          | jq -r '.agentToken // empty')"
-      fi
-    fi
-  fi
-  rm -f "$COOKIE"
+ENVIRONMENT="${MOCK_ENVIRONMENT:-}"
+AGENT_ARGS="server=${SERVER},projectCode=${PROJECT},refreshSeconds=0"
+if [ -n "$ENVIRONMENT" ]; then
+  AGENT_ARGS="$AGENT_ARGS,environment=${ENVIRONMENT}"
 fi
 
-if [ -z "$TOKEN" ]; then
-  echo "[demo] no agent token available. Set MOCK_AGENT_TOKEN=<project agent token>," >&2
-  echo "       or MOCK_ADMIN_USER / MOCK_ADMIN_PASSWORD so the token can be fetched." >&2
-  echo "       The token is shown in the Web UI (项目 / 环境 -> Agent Token)." >&2
-  exit 1
-fi
-
-echo "[demo] server=${SERVER} project=${PROJECT} token=<set>"
-java -javaagent:"$AGENT_JAR"=server="${SERVER}",projectCode="${PROJECT}",token="${TOKEN}",refreshSeconds=0 \
+echo "[demo] server=${SERVER} project=${PROJECT} environment=${ENVIRONMENT:-<default>}"
+java -javaagent:"$AGENT_JAR"="$AGENT_ARGS" \
   -cp "$CLASSES" com.example.demo.DemoMain

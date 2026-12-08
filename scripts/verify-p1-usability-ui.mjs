@@ -42,10 +42,6 @@ if (created.status !== 200 && created.status !== 201) {
   throw new Error(`project create failed: ${created.status} ${JSON.stringify(created.data)}`)
 }
 projectId = created.data.id
-const tokenResponse = await api(`/api/projects/${projectId}/tokens`)
-const agentToken = tokenResponse.data?.agentToken
-if (!agentToken) throw new Error(`agent token missing: ${JSON.stringify(tokenResponse)}`)
-
 console.error('fixture: unmatched HTTP call and METHOD hit')
 const hit = await fetch(`${backend}/mock/${projectCode}${httpPath}?tag=abc`, {
   method: 'POST',
@@ -53,7 +49,7 @@ const hit = await fetch(`${backend}/mock/${projectCode}${httpPath}?tag=abc`, {
   body: JSON.stringify({ q: 1 })
 })
 if (hit.status !== 404) throw new Error(`expected unmatched 404, got ${hit.status}`)
-const methodHit = await api(`/api/agent/hits?token=${encodeURIComponent(agentToken)}`, {
+const methodHit = await api(`/api/agent/hits`, {
   method: 'POST',
   body: JSON.stringify({
     projectCode,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# P0 hardening verification: forced password change and token masking/reveal.
+# P0 hardening verification: forced password change and credential exposure.
 # Starts a fresh isolated instance (default port 8083) unless RESIDENT_URL is used.
 set -uo pipefail
 
@@ -100,7 +100,7 @@ echo "== First login and forced password change =="
 login_body="$(command curl -sS -c "$ADMIN_JAR" -H 'Content-Type: application/json' \
   -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASSWORD\"}" "$BASE/api/auth/login")"
 check_true "login response has mustChangePassword=true" "$(echo "$login_body" | jq -r '.mustChangePassword // false')"
-check_absent "login response does not contain a token" "$login_body" '"agentToken"'
+check_absent "login response does not leak credential fields" "$login_body" '"agentToken"'
 check_absent "login response does not contain the admin password" "$login_body" "$ADMIN_PASSWORD"
 
 code="$(command curl -sS -o "$TEMP_DIR/blocked.json" -w '%{http_code}' -b "$ADMIN_JAR" "$BASE/api/projects")"
@@ -112,9 +112,6 @@ code="$(command curl -sS -o "$TEMP_DIR/me.json" -w '%{http_code}' -b "$ADMIN_JAR
 check_code "/api/auth/me stays available" "$code" 200
 check_true "/api/auth/me reports authenticated" "$(jq -r '.authenticated // false' "$TEMP_DIR/me.json")"
 check_true "/api/auth/me reports mustChangePassword" "$(jq -r '.mustChangePassword // false' "$TEMP_DIR/me.json")"
-
-code="$(command curl -sS -o "$TEMP_DIR/tokens-anon.json" -w '%{http_code}' "$BASE/api/projects/1/tokens")"
-check_code "anonymous token reveal is rejected" "$code" 401
 
 echo "== Password policy =="
 code="$(command curl -sS -o "$TEMP_DIR/weak.json" -w '%{http_code}' -b "$ADMIN_JAR" \
@@ -157,75 +154,17 @@ check_code "old password is invalid after the change" "$old_login" 401
 code="$(command curl -sS -o /dev/null -w '%{http_code}' -b "$ADMIN_JAR" "$BASE/api/projects")"
 check_code "existing session can use the API after the change" "$code" 200
 
-echo "== Masked project list and explicit token reveal =="
+echo "== Project list omits credential material =="
 projects="$(command curl -sS -b "$ADMIN_JAR" "$BASE/api/projects")"
 project_id="$(echo "$projects" | jq -r '.[0].id // empty')"
-project_code="$(echo "$projects" | jq -r '.[0].code // empty')"
 if [[ -z "$project_id" ]]; then
-  bad "no project available for token checks"
+  bad "no project available for credential checks"
 else
-  check_absent "project list has no full agentToken field" "$projects" '"agentToken":'
-  check_absent "project list has no full mockToken field" "$projects" '"mockToken":'
-  check_eq "project list exposes a masked agent token" \
-    "$(echo "$projects" | jq -r '.[0].agentTokenMasked // empty' | grep -cE '^\*{4}[0-9a-fA-F]{4}$')" "1"
-  check_eq "project list exposes a masked mock token" \
-    "$(echo "$projects" | jq -r '.[0].mockTokenMasked // empty' | grep -cE '^\*{4}[0-9a-fA-F]{4}$')" "1"
-  check_true "project list exposes agentTokenEnabled" "$(echo "$projects" | jq -r '.[0].agentTokenEnabled // false')"
-
-  tokens="$(command curl -sS -b "$ADMIN_JAR" "$BASE/api/projects/$project_id/tokens")"
-  agent_token="$(echo "$tokens" | jq -r '.agentToken // empty')"
-  mock_token="$(echo "$tokens" | jq -r '.mockToken // empty')"
-  check_eq "token endpoint returns a 64-char agent token" "${#agent_token}" "64"
-  check_eq "token endpoint returns a 64-char mock token" "${#mock_token}" "64"
-  check_eq "token endpoint matches the masked suffix" \
-    "$(echo "$projects" | jq -r '.[0].agentTokenMasked')" "****${agent_token: -4}"
-  check_absent "project list does not contain the full agent token" "$projects" "$agent_token"
-  check_absent "project list does not contain the full mock token" "$projects" "$mock_token"
-
-  user2_code="$(command curl -sS -o /dev/null -w '%{http_code}' -c "$USER2_JAR" \
-    -H 'Content-Type: application/json' \
-    -d "{\"username\":\"$SECONDARY_USER\",\"password\":\"$SECONDARY_PASSWORD\"}" "$BASE/api/auth/login")"
-  check_code "secondary account logs in" "$user2_code" 200
-  code="$(command curl -sS -o /dev/null -w '%{http_code}' -b "$USER2_JAR" \
-    "$BASE/api/projects/$project_id/tokens")"
-  check_code "non-owner cannot reveal tokens" "$code" 403
-
-  echo "== Rotate / disable / enable still work =="
-  rotate_body="$(command curl -sS -b "$ADMIN_JAR" -X POST "$BASE/api/projects/$project_id/agent-token/rotate")"
-  check_absent "rotate response does not contain the full token field" "$rotate_body" '"agentToken":'
-  check_present "rotate response still carries masked status" "$rotate_body" '"agentTokenMasked"'
-  rotated="$(command curl -sS -b "$ADMIN_JAR" "$BASE/api/projects/$project_id/tokens")"
-  new_token="$(echo "$rotated" | jq -r '.agentToken // empty')"
-  if [[ -n "$new_token" && "$new_token" != "$agent_token" ]]; then ok "rotate issues a new token"; else bad "rotate did not change the token"; fi
-  code="$(command curl -sS -o /dev/null -w '%{http_code}' -H "X-Agent-Token: $agent_token" \
-    "$BASE/api/agent/rules?projectCode=$project_code")"
-  check_code "rotated-away token is rejected" "$code" 401
-  code="$(command curl -sS -o /dev/null -w '%{http_code}' -H "X-Agent-Token: $new_token" \
-    "$BASE/api/agent/rules?projectCode=$project_code")"
-  check_code "rotated token is accepted" "$code" 200
-
-  command curl -sS -b "$ADMIN_JAR" -X POST "$BASE/api/projects/$project_id/agent-token/disable" >/dev/null
-  disabled="$(command curl -sS -b "$ADMIN_JAR" "$BASE/api/projects/$project_id/tokens")"
-  check_eq "disable is reflected by the token endpoint" "$(echo "$disabled" | jq -r '.agentTokenEnabled')" "false"
-  code="$(command curl -sS -o /dev/null -w '%{http_code}' -H "X-Agent-Token: $new_token" \
-    "$BASE/api/agent/rules?projectCode=$project_code")"
-  check_code "disabled token is rejected" "$code" 401
-
-  command curl -sS -b "$ADMIN_JAR" -X POST "$BASE/api/projects/$project_id/agent-token/enable" >/dev/null
-  enab="$(command curl -sS -b "$ADMIN_JAR" "$BASE/api/projects/$project_id/tokens")"
-  check_eq "enable is reflected by the token endpoint" "$(echo "$enab" | jq -r '.agentTokenEnabled')" "true"
-  code="$(command curl -sS -o /dev/null -w '%{http_code}' -H "X-Agent-Token: $new_token" \
-    "$BASE/api/agent/rules?projectCode=$project_code")"
-  check_code "re-enabled token is accepted" "$code" 200
-
-  echo "== Token values never reach logs =="
-  command curl -sS "$BASE/mock/$project_code/log-leak-probe?token=$mock_token" >/dev/null
-  logs="$(command curl -sS -b "$ADMIN_JAR" "$BASE/api/projects/$project_id/logs?size=20")"
-  check_present "query token is masked in diagnostics" "$logs" 'token=***'
-  check_absent "mock token is absent from logs" "$logs" "$mock_token"
-  check_absent "agent token is absent from logs" "$logs" "$new_token"
+  check_absent "project list has no agentToken field" "$projects" '"agentToken":'
+  check_absent "project list has no mockToken field" "$projects" '"mockToken":'
+  check_absent "project list has no masked agent token" "$projects" '"agentTokenMasked"'
+  check_absent "project list has no masked mock token" "$projects" '"mockTokenMasked"'
   check_absent "password is absent from backend log" "$(cat "$TEMP_DIR/backend.log")" "$NEW_PASSWORD"
-  check_absent "mock token is absent from backend log" "$(cat "$TEMP_DIR/backend.log")" "$mock_token"
 fi
 
 if [[ -n "${RESIDENT_URL:-}" ]]; then
@@ -240,8 +179,6 @@ if [[ -n "${RESIDENT_URL:-}" ]]; then
   check_code "resident API is locked until the password is changed" "$code" 403
   check_eq "resident lock uses PASSWORD_CHANGE_REQUIRED" \
     "$(jq -r '.code // empty' "$TEMP_DIR/resident-blocked.json")" "PASSWORD_CHANGE_REQUIRED"
-  code="$(command curl -sS -o /dev/null -w '%{http_code}' "$RESIDENT_URL/api/projects/1/tokens")"
-  check_code "resident anonymous token reveal is rejected" "$code" 401
   rm -f "$resident_jar"
 fi
 
