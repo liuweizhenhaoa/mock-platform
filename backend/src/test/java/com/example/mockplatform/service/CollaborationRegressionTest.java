@@ -11,16 +11,24 @@ import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.entity.MethodMockRule;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.repository.EnvironmentRepository;
+import jakarta.servlet.ReadListener;
+import jakarta.servlet.ServletInputStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.domain.Page;
+import org.springframework.http.ResponseEntity;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -43,6 +51,8 @@ class CollaborationRegressionTest {
     private ProjectService projectService;
     @Autowired
     private HttpRuleService httpRuleService;
+    @Autowired
+    private HttpMockService httpMockService;
     @Autowired
     private MethodRuleService methodRuleService;
     @Autowired
@@ -75,6 +85,36 @@ class CollaborationRegressionTest {
         projectService.backfillEnvironmentMockTokens();
         Environment unchanged = environmentRepository.findById(environment.getId()).orElseThrow();
         assertThat(unchanged.getMockToken()).isEqualTo(firstToken);
+    }
+
+    @Test
+    void requestsWithoutBodyRulesOnlyConsumeTheLogPreview() {
+        Project project = project("BODYPROBE");
+        httpRuleService.create(project.getId(), httpRequest("probe", "/probe", 0, "{}", null));
+        AtomicInteger consumed = new AtomicInteger();
+        byte[] payload = "a".repeat(256 * 1024).getBytes(StandardCharsets.UTF_8);
+
+        ResponseEntity<byte[]> response = httpMockService.handle(project.getCode(),
+                countingRequest(project, "/probe", payload, consumed));
+
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        assertThat(consumed.get()).isLessThanOrEqualTo(LogSanitizer.BODY_BYTE_LIMIT + 1);
+    }
+
+    @Test
+    void bodyRulesReadPastTheLogPreview() {
+        Project project = project("BODYFULL");
+        httpRuleService.create(project.getId(), new HttpRuleRequest("large", "/large-body", "GET",
+                null, null, "CONTAINS", "needle", 200, "application/json",
+                "{\"body\":\"hit\"}", null, 0, 0, true, null, null, true));
+        AtomicInteger consumed = new AtomicInteger();
+        byte[] payload = ("a".repeat(16 * 1024) + "needle").getBytes(StandardCharsets.UTF_8);
+
+        ResponseEntity<byte[]> response = httpMockService.handle(project.getCode(),
+                countingRequest(project, "/large-body", payload, consumed));
+
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        assertThat(consumed.get()).isGreaterThan(LogSanitizer.BODY_BYTE_LIMIT);
     }
 
     @Test
@@ -244,6 +284,55 @@ class CollaborationRegressionTest {
     private Project project(String codePrefix) {
         String code = codePrefix + System.nanoTime();
         return projectService.create(new ProjectRequest(code, codePrefix + " test", null));
+    }
+
+    private MockHttpServletRequest countingRequest(Project project, String path, byte[] payload,
+                                                   AtomicInteger consumed) {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET",
+                "/mock/" + project.getCode() + path) {
+            private final ByteArrayInputStream source = new ByteArrayInputStream(payload);
+
+            @Override
+            public ServletInputStream getInputStream() {
+                return new ServletInputStream() {
+                    @Override
+                    public int read() {
+                        int value = source.read();
+                        if (value >= 0) {
+                            consumed.incrementAndGet();
+                        }
+                        return value;
+                    }
+
+                    @Override
+                    public int read(byte[] buffer, int offset, int length) {
+                        int read = source.read(buffer, offset, length);
+                        if (read > 0) {
+                            consumed.addAndGet(read);
+                        }
+                        return read;
+                    }
+
+                    @Override
+                    public boolean isFinished() {
+                        return source.available() == 0;
+                    }
+
+                    @Override
+                    public boolean isReady() {
+                        return true;
+                    }
+
+                    @Override
+                    public void setReadListener(ReadListener listener) {
+                        // Synchronous test stream; listeners are not used.
+                    }
+                };
+            }
+        };
+        request.setContent(payload);
+        request.setContentType("application/json");
+        return request;
     }
 
     private HttpRuleRequest httpRequest(String name, String path, int priority,

@@ -423,7 +423,7 @@ curl -s -b "$COOKIE" -X POST "$BASE/api/projects/1/environments/<envId>/mock-tok
 | `bodyMatchType` | `NONE`（默认）/ `EXACT` / `CONTAINS` / `JSON` |
 | `bodyMatchValue` | 文本或 JSON 字符串；`EXACT` / `CONTAINS` / `JSON` 时不能为空，最大 1MB 字符 |
 
-- 请求体只读取一次并复用；上限 **1MB**。超过上限时，带 body 匹配的规则不命中并记录 `BODY_TOO_LARGE`；只按 path/header/query 匹配的规则仍可命中。
+- 请求体按需读取：先读 4KB 日志预览；仅当当前环境存在 body 规则时继续读取到上限 **1MB**。超过上限时，带 body 匹配的规则不命中并记录 `BODY_TOO_LARGE`；只按 path/header/query 匹配的规则仍可命中。
 - `EXACT`：请求体按 UTF-8 解码后与规则值逐字符完全相等（不做 trim、不忽略空白）。
 - `CONTAINS`：请求体字符串包含规则值。
 - `JSON`：请求体必须是合法 JSON，且规则 JSON 是请求 JSON 的“子集”：
@@ -870,7 +870,7 @@ curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache?environm
 - 请求体按 UTF-8 截断到 4KB；`multipart/*`、`application/octet-stream`、图片/音视频/压缩包等二进制内容只记录 `[binary omitted: ...]`。
 - 日志写入使用独立事务并吞掉异常：日志失败只打后端 `WARN`，不会把正常 Mock 响应变成 500。
 - METHOD 未命中上报做节流：同一 `类#方法 + 原因` 每 5 秒最多一条，避免高频透传调用刷爆日志。
-- HTTP 请求体只读取一次（最多 1MB + 1 字节用于判断超限），同一份 buffer 同时用于 body 匹配、脱敏日志和表单 `token` 解析，不会二次读取输入流；超过 1MB 的 body 规则记录 `BODY_TOO_LARGE`。
+- HTTP 请求体按需读取：默认只读 4KB 日志预览；当前环境存在 body 规则时在同一 buffer 上追加读取到 1MB + 1 字节用于匹配与超限判断，不会二次打开输入流；超过 1MB 的 body 规则记录 `BODY_TOO_LARGE`。
 
 `GET /api/projects/{id}/logs` 兼容原有参数并新增：
 
@@ -1179,7 +1179,7 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - HTTP body 匹配只读取请求最多 1MB；超出后 body 规则不命中（`BODY_TOO_LARGE`），无 body 条件的规则仍可命中。
 - 每条 MQ 消息最多触发一条自动回复规则。
 - 未命中日志中的 METHOD 上报有 5 秒节流，短时间内的重复透传只保留一条，不代表实际调用次数。
-- 请求体日志上限 4KB；HTTP 请求体最多读取 1MB + 1 字节用于 body 匹配与超限判断，日志只保留脱敏后的前 4KB。
+- 请求体日志上限 4KB；HTTP 请求体默认只读 4KB，只有当前环境存在 body 规则时才继续读取到 1MB + 1 字节用于匹配与超限判断。
 - 不存在的项目代码会以 `project_id=null` 记录 `PROJECT_NOT_FOUND`，该记录不在任何项目的日志页展示（项目本身不存在），只用于本地排障。
 - MySQL profile 已提供但未在真实 MySQL 实例上验证；H2 文件库不支持多进程同时写。
 - 环境隔离覆盖 HTTP / 方法 / MQ 规则与缓存 key；MQ Topic 与消息记录仍为项目级容器。缓存按 `(project, environment, key)` 唯一，切换环境互不影响。
@@ -1188,7 +1188,7 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - 导入只支持 `schemaVersion: 1` 的 JSON；导出/导入不含 Agent/Mock Token、owner/审计字段、缓存值、MQ 消息与调用日志，导入后必须用新 Token 重新接入 Agent。
 - 同名项目合并按「环境 code + 规则 name + method/path（方法规则为类名+方法名+参数匹配）」匹配；副本模式自动追加 `-2` 等后缀，重复导入前请先确认目标项目。
 - 前端生产包约 1.20MB（gzip 395KB），Vite 仅提示 chunk 过大，未做代码分包；不影响 MVP 使用。
-- **P2 待办（P0-5 未做）**：HTTP 请求体在匹配前会预读最多 1MB；后续应按“当前项目是否存在 body 规则”短路，没有 body 规则时不读取请求体。
+- HTTP 请求体按需读取：先读 4KB 日志预览；仅当当前环境存在 body 规则时才继续读取到 1MB 上限。无 body 规则的大请求不会整包缓冲。
 
 ---
 

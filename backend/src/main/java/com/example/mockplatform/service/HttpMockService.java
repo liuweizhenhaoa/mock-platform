@@ -22,6 +22,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,6 +40,11 @@ public class HttpMockService {
      * one extra byte so an oversized body can be classified without buffering it all.
      */
     private static final int MAX_BODY_BYTES = 1024 * 1024;
+    /**
+     * When no rule inspects the body we only read enough for the 4KB invocation-log preview.
+     * The extra byte lets the sanitizer append its truncation marker.
+     */
+    private static final int LOG_BODY_PROBE_BYTES = LogSanitizer.BODY_BYTE_LIMIT + 1;
     /** Diagnostics keep at most this many rules; enough to explain a miss without huge logs. */
     private static final int CANDIDATE_LIMIT = 10;
     private static final int DIAGNOSTIC_VALUE_LIMIT = 200;
@@ -73,8 +79,14 @@ public class HttpMockService {
         String method = request.getMethod();
         String target = method + " " + path + (safeQuery == null || safeQuery.isBlank() ? "" : "?" + safeQuery);
 
-        // Read the body exactly once. Matching, token extraction, and logging all reuse this buffer.
-        byte[] rawBody = readBody(request);
+        String headerToken = request.getHeader("X-Mock-Token");
+        String paramToken = queryParameter(queryString, "token");
+        // A form-encoded token can appear anywhere in the body, so keep the old full read for
+        // that rare credential path. Everything else starts with the 4KB log preview.
+        boolean formTokenPossible = headerToken == null && paramToken == null
+                && mockTokenAuth.isRequired() && isFormContentType(request.getContentType());
+        byte[] rawBody = readBody(request,
+                formTokenPossible ? MAX_BODY_BYTES + 1 : LOG_BODY_PROBE_BYTES);
         BodyContext requestBody = new BodyContext(rawBody, jsonSupport);
         String headers = LogSanitizer.headers(request);
         String body = LogSanitizer.body(request.getContentType(), rawBody);
@@ -120,12 +132,11 @@ public class HttpMockService {
         }
         String environmentCode = environment.getCode();
 
-        String paramToken = queryParameter(queryString, "token");
         if (paramToken == null) {
             paramToken = formParameter(rawBody, request.getContentType(), "token");
         }
         MockTokenAuth.Verification verification = mockTokenAuth.verify(
-                project, environment, request.getHeader("X-Mock-Token"), paramToken);
+                project, environment, headerToken, paramToken);
         if (!verification.valid()) {
             String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
                     requestBody, List.of(), null);
@@ -154,6 +165,15 @@ public class HttpMockService {
                 .filter(rule -> rule.getExpiresAt() == null || rule.getExpiresAt().isAfter(now))
                 .toList();
         rules = orderBySpecificity(rules);
+
+        // The 4KB prefix is enough for logging and body-less rules. Only fetch the rest when a
+        // rule actually inspects the body, which keeps large payloads out of memory otherwise.
+        if (rules.stream().anyMatch(rule -> bodySpecificity(rule) > 0)
+                && mayHaveUnreadBody(request, rawBody)) {
+            rawBody = readRemainingBody(request, rawBody, MAX_BODY_BYTES + 1);
+            requestBody = new BodyContext(rawBody, jsonSupport);
+            body = LogSanitizer.body(request.getContentType(), rawBody);
+        }
 
         String missReason = "NO_RULE";
         for (HttpMockRule rule : rules) {
@@ -472,16 +492,42 @@ public class HttpMockService {
         return UriUtils.decode(raw, StandardCharsets.UTF_8);
     }
 
-    private byte[] readBody(HttpServletRequest request) {
+    private byte[] readBody(HttpServletRequest request, int limit) {
         if (request.getContentLengthLong() == 0) {
             return new byte[0];
         }
         try {
             // One extra byte distinguishes "exactly at the limit" from "over the limit".
-            return request.getInputStream().readNBytes(MAX_BODY_BYTES + 1);
+            return request.getInputStream().readNBytes(limit);
         } catch (IOException e) {
             log.debug("Unable to read mock request body: {}", e.getMessage());
             return new byte[0];
+        }
+    }
+
+    private boolean mayHaveUnreadBody(HttpServletRequest request, byte[] prefix) {
+        long declared = request.getContentLengthLong();
+        return declared < 0 || prefix.length < Math.min(declared, (long) MAX_BODY_BYTES + 1);
+    }
+
+    /** Appends the rest of a partially read request body, capped at the matching limit. */
+    private byte[] readRemainingBody(HttpServletRequest request, byte[] prefix, int limit) {
+        if (prefix.length >= limit
+                || request.getContentLengthLong() >= 0
+                && prefix.length >= Math.min(request.getContentLengthLong(), (long) limit)) {
+            return prefix;
+        }
+        try {
+            byte[] tail = request.getInputStream().readNBytes(limit - prefix.length);
+            if (tail.length == 0) {
+                return prefix;
+            }
+            byte[] combined = Arrays.copyOf(prefix, prefix.length + tail.length);
+            System.arraycopy(tail, 0, combined, prefix.length, tail.length);
+            return combined;
+        } catch (IOException e) {
+            log.debug("Unable to read the rest of the mock request body: {}", e.getMessage());
+            return prefix;
         }
     }
 
@@ -581,8 +627,7 @@ public class HttpMockService {
     }
 
     private String formParameter(byte[] body, String contentType, String name) {
-        if (body.length == 0 || contentType == null
-                || !contentType.toLowerCase().startsWith("application/x-www-form-urlencoded")) {
+        if (body.length == 0 || !isFormContentType(contentType)) {
             return null;
         }
         String text = new String(body, charsetOf(contentType));
@@ -594,6 +639,12 @@ public class HttpMockService {
             }
         }
         return null;
+    }
+
+    private boolean isFormContentType(String contentType) {
+        return contentType != null
+                && contentType.toLowerCase(Locale.ROOT)
+                .startsWith("application/x-www-form-urlencoded");
     }
 
     private String decode(String value) {
