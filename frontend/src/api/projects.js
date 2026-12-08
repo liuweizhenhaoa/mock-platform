@@ -25,6 +25,12 @@ export const setDefaultEnvironment = (environmentId) =>
 export const deleteEnvironment = (environmentId) => api.delete(`/environments/${environmentId}`)
 export const ensurePersonalEnvironment = (projectId) =>
   api.post(`/projects/${projectId}/environments/personal`)
+export const getEnvironmentMockToken = (projectId, environmentId) =>
+  api.get(`/projects/${projectId}/environments/${environmentId}/mock-token`)
+export const rotateEnvironmentMockToken = (projectId, environmentId) =>
+  api.post(`/projects/${projectId}/environments/${environmentId}/mock-token/rotate`)
+export const revokeEnvironmentMockToken = (projectId, environmentId) =>
+  api.post(`/projects/${projectId}/environments/${environmentId}/mock-token/revoke`)
 
 export const listProjectMembers = (projectId) => api.get(`/projects/${projectId}/members`)
 export const addProjectMember = (projectId, payload) =>

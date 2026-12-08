@@ -1,6 +1,6 @@
 # P1 按用户隔离 / 共享环境 owner 授权：权限边界与迁移设计
 
-状态：已实施（2026-12-08，按 §12 分三步提交）
+状态：已实施（2026-12-08，按 §12 分三步提交）；每环境 Mock Token 已在后续批次落地（项目级 token 进入兼容期）
 日期：2026-12-08
 适用范围：认证模式（`mock.auth.enabled` 生效）；本机免登录模式保持单用户无隔离。
 
@@ -32,7 +32,7 @@
 
 非目标（本批不做）：
 
-- 每环境独立的 Agent Token / Mock Token（这是环境成为硬安全边界的必要条件，但改动大，单列）。
+- 每环境独立的 Agent Token（Mock Token 已下沉到环境；Agent Token 仍为项目级，单列）。
 - 账号增删改查、密码重置、LDAP/OAuth。
 - 环境级配额、计费、审批流。
 - 项目 owner 转移之外的团队级组织模型。
@@ -162,7 +162,7 @@ visibility  VARCHAR(16) NOT NULL DEFAULT 'SHARED'
 
 | 风险 | 影响 | 处理 |
 | --- | --- | --- |
-| 项目令牌是项目级 | 能取到 Agent/Mock Token 的成员可绕过环境授权，读写任意环境 | 本批把 `GET /tokens` 收紧为项目 owner（+ADMIN 不可跨项目）；明确“环境隔离是组织隔离，不是对抗同项目成员的硬安全边界”；每环境独立令牌列为后续项 |
+| 项目令牌是项目级 | 能取到 Agent/Mock Token 的成员可绕过环境授权，读写任意环境 | 已收紧 `GET /tokens` 为项目 owner（+ADMIN）；Mock Token 已改为每环境独立并按 `X-Mock-Env` 校验，旧项目 token 仅兼容期映射默认环境；Agent Token 仍为项目级 |
 | 日志/活动含他环境请求体 | 只按 UI 过滤会泄露 | 服务端按可见环境集合过滤；无环境参数时对非项目 owner 只返回可见环境；项目 owner 全量 |
 | 个人环境命名冲突 | 两个用户 slug 相同 | 以 `owner` 判定归属，编码冲突追加序号；编码不可改，避免日志漂移 |
 | 迁移半完成（只加表不收紧） | 一段时间内仍无隔离 | 分两阶段发布：先 schema+回填（行为不变），再启用校验；回填脚本幂等可重跑 |
@@ -188,6 +188,10 @@ PUT    /api/projects/{id}/environments/{envId}/members/{username}  {permission}
 DELETE /api/projects/{id}/environments/{envId}/members/{username}
 
 POST   /api/projects/{id}/environments/personal   幂等确保 dev-{user} 存在并返回
+
+GET    /api/projects/{id}/environments/{envId}/mock-token        仅项目 owner，返回完整环境 token
+POST   /api/projects/{id}/environments/{envId}/mock-token/rotate 轮换并重新启用
+POST   /api/projects/{id}/environments/{envId}/mock-token/revoke 立即吊销
 ```
 
 调整：
@@ -204,7 +208,7 @@ POST   /api/projects/{id}/environments/personal   幂等确保 dev-{user} 存在
 - 顶部环境选择器只渲染可见环境；个人环境标注“个人”，共享环境标注 owner。
 - 环境管理页：共享环境显示授权成员列表（新增/改权限/移除）；个人环境不显示授权入口。
 - 项目列表显示“我的 / 共享给我”，成员项目只显示其角色允许的操作。
-- Token 面板：非项目 owner 只显示掩码与说明，不提供“显示完整令牌”按钮。
+- Token 面板：非项目 owner 只显示掩码与说明，不提供“显示完整令牌”按钮；环境管理表显示每环境 token 归属与有效/吊销状态，项目级 Mock Token 标注 Deprecated 兼容期。
 - 日志页：环境筛选只列可见环境；默认不跨环境聚合（项目 owner 可看全部）。
 - 无权限访问时展示 403/404 对应空态，不泄露资源是否存在。
 
@@ -218,7 +222,7 @@ POST   /api/projects/{id}/environments/personal   幂等确保 dev-{user} 存在
 4. 共享环境授权：admin 的环境授权 user1 VIEW，user1 不能写规则（403）；升为 EDIT 后可写；撤销后 403。
 5. 默认环境：成员未授权也可用 `default`（按项目角色）；未知环境仍 404，不回落。
 6. 规则/缓存/MQ/日志/统计/活动/版本/回收站：逐项按 §3 矩阵断言读写与过滤。
-7. 令牌：user1 调 `/tokens` 403；owner 200。
+7. 令牌：user1 调 `/tokens` 403；owner 200；环境 token 的跨环境/轮换/吊销由 `verify-environment-tokens.sh` 单独覆盖。
 8. 导出：只含共享环境；个人环境规则不出现。
 9. 本机模式回归：`verify-local-noauth.sh` 通过，且不产生个人环境/成员行。
 10. 迁移脚本幂等：同一库重启两次，成员/owner 回填行数不增长。

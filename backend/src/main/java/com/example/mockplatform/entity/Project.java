@@ -95,6 +95,20 @@ public class Project extends Auditable {
         return !agentTokenDisabled;
     }
 
+    /**
+     * Project-level mock tokens are kept during the compatibility period only. They are accepted
+     * exclusively for the default environment; new integrations must use the environment token.
+     */
+    @JsonProperty("mockTokenDeprecated")
+    public boolean isMockTokenDeprecated() {
+        return mockToken != null && !mockToken.isBlank();
+    }
+
+    @JsonProperty("mockTokenScope")
+    public String getMockTokenScope() {
+        return "default";
+    }
+
     private static String maskToken(String token) {
         if (token == null || token.isBlank()) {
             return null;

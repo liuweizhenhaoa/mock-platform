@@ -252,6 +252,9 @@ public class ProjectService {
         List<Environment> environments = environmentRepository.findByProjectIdOrderByIdAsc(projectId);
         for (Environment environment : environments) {
             if (environment.isDefault()) {
+                if (environment.getMockToken() == null || environment.getMockToken().isBlank()) {
+                    return environmentRepository.save(ensureMockToken(environment));
+                }
                 return environment;
             }
         }
@@ -264,6 +267,47 @@ public class ProjectService {
         if (environment.getUpdatedAt() == null) {
             environment.setUpdatedAt(java.time.Instant.now());
         }
+        ensureMockToken(environment);
+        return environmentRepository.save(environment);
+    }
+
+    /**
+     * One-time (and idempotent) migration for environments created before per-environment tokens.
+     * Runs at startup so a legacy database never exposes a token-less environment.
+     */
+    @Transactional
+    public void backfillEnvironmentMockTokens() {
+        for (Environment environment : environmentRepository.findAll()) {
+            if (environment.getMockToken() == null || environment.getMockToken().isBlank()) {
+                environmentRepository.save(ensureMockToken(environment));
+            }
+        }
+    }
+
+    private Environment ensureMockToken(Environment environment) {
+        if (environment.getMockToken() == null || environment.getMockToken().isBlank()) {
+            environment.setMockToken(newMockToken());
+            environment.setMockTokenDisabled(false);
+            environment.setMockTokenUpdatedAt(java.time.Instant.now());
+        }
+        return environment;
+    }
+
+    @Transactional
+    public Environment rotateEnvironmentMockToken(Environment environment) {
+        environment.setMockToken(newMockToken());
+        environment.setMockTokenDisabled(false);
+        environment.setMockTokenUpdatedAt(java.time.Instant.now());
+        return environmentRepository.save(environment);
+    }
+
+    @Transactional
+    public Environment revokeEnvironmentMockToken(Environment environment) {
+        if (environment.getMockToken() == null || environment.getMockToken().isBlank()) {
+            environment.setMockToken(newMockToken());
+        }
+        environment.setMockTokenDisabled(true);
+        environment.setMockTokenUpdatedAt(java.time.Instant.now());
         return environmentRepository.save(environment);
     }
 
@@ -336,7 +380,7 @@ public class ProjectService {
                     environment.setDefault(false);
                     environment.setOwner(username);
                     environment.setVisibility(AccessControlService.VISIBILITY_PRIVATE);
-                    return environmentRepository.save(environment);
+                    return environmentRepository.save(ensureMockToken(environment));
                 });
     }
 
@@ -363,7 +407,7 @@ public class ProjectService {
         environment.setDefault(false);
         environment.setOwner(AuditSupport.currentActor());
         environment.setVisibility(AccessControlService.VISIBILITY_SHARED);
-        return environmentRepository.save(environment);
+        return environmentRepository.save(ensureMockToken(environment));
     }
 
     /**
@@ -431,6 +475,6 @@ public class ProjectService {
         environment.setDefault(true);
         environment.setVisibility(AccessControlService.VISIBILITY_SHARED);
         environment.setOwner(projectRepository.findById(projectId).map(Project::getOwner).orElse(null));
-        return environmentRepository.save(environment);
+        return environmentRepository.save(ensureMockToken(environment));
     }
 }

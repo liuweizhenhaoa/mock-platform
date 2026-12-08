@@ -16,6 +16,7 @@ import {
   disableAgentToken,
   enableAgentToken,
   ensurePersonalEnvironment,
+  getEnvironmentMockToken,
   getProjectTokens,
   getStats,
   listAgents,
@@ -24,7 +25,9 @@ import {
   listProjectMembers,
   removeEnvironmentMember,
   removeProjectMember,
+  revokeEnvironmentMockToken,
   rotateAgentToken,
+  rotateEnvironmentMockToken,
   setDefaultEnvironment,
   updateEnvironment,
   updateEnvironmentMember,
@@ -82,6 +85,14 @@ const tokenSecrets = ref(null)
 const tokenLoading = ref(false)
 const tokenRemaining = ref(0)
 let tokenTimer = null
+
+const envTokenDialog = ref(false)
+const envTokenProject = ref(null)
+const envTokenEnvironment = ref(null)
+const envTokenSecret = ref(null)
+const envTokenLoading = ref(false)
+const envTokenRemaining = ref(0)
+let envTokenTimer = null
 
 const importDialog = ref(false)
 const importStep = ref(0)
@@ -154,6 +165,125 @@ watch(tokenDialog, (open) => {
   }
 })
 
+function clearEnvTokenTimer() {
+  if (envTokenTimer) {
+    clearInterval(envTokenTimer)
+    envTokenTimer = null
+  }
+}
+
+function hideEnvTokenSecret() {
+  clearEnvTokenTimer()
+  envTokenSecret.value = null
+  envTokenRemaining.value = 0
+}
+
+function scheduleEnvTokenHide() {
+  clearEnvTokenTimer()
+  envTokenRemaining.value = 30
+  envTokenTimer = setInterval(() => {
+    envTokenRemaining.value -= 1
+    if (envTokenRemaining.value <= 0) {
+      hideEnvTokenSecret()
+    }
+  }, 1000)
+}
+
+async function openEnvironmentToken(environment) {
+  if (!envProject.value || !canManageProject(envProject.value)) return
+  envTokenProject.value = envProject.value
+  envTokenEnvironment.value = environment
+  envTokenDialog.value = true
+  await loadEnvironmentToken()
+}
+
+async function loadEnvironmentToken() {
+  if (!envTokenProject.value || !envTokenEnvironment.value) return
+  envTokenLoading.value = true
+  try {
+    const { data } = await getEnvironmentMockToken(
+      envTokenProject.value.id,
+      envTokenEnvironment.value.id
+    )
+    envTokenSecret.value = data
+    scheduleEnvTokenHide()
+  } catch (error) {
+    hideEnvTokenSecret()
+    ElMessage.error(error.response?.data?.message || '获取环境 Token 失败')
+  } finally {
+    envTokenLoading.value = false
+  }
+}
+
+async function rotateEnvironmentToken() {
+  if (!envTokenProject.value || !envTokenEnvironment.value) return
+  try {
+    await ElMessageBox.confirm(
+      `轮换后环境 ${envTokenEnvironment.value.code} 的旧 Token 立即失效；请同步更新调用方。确定轮换吗？`,
+      '轮换环境 Token',
+      { type: 'warning', confirmButtonText: '轮换', cancelButtonText: '取消' }
+    )
+  } catch (error) {
+    return
+  }
+  try {
+    const { data } = await rotateEnvironmentMockToken(
+      envTokenProject.value.id,
+      envTokenEnvironment.value.id
+    )
+    envTokenSecret.value = data
+    scheduleEnvTokenHide()
+    await loadEnvironments()
+    syncEnvTokenEnvironment()
+    ElMessage.success('环境 Token 已轮换，旧值立即失效')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '轮换环境 Token 失败')
+  }
+}
+
+async function revokeEnvironmentToken() {
+  if (!envTokenProject.value || !envTokenEnvironment.value) return
+  try {
+    await ElMessageBox.confirm(
+      `吊销后环境 ${envTokenEnvironment.value.code} 的 Token 立即失效；需要恢复时请轮换出新 Token。确定吊销吗？`,
+      '吊销环境 Token',
+      { type: 'warning', confirmButtonText: '吊销', cancelButtonText: '取消' }
+    )
+  } catch (error) {
+    return
+  }
+  try {
+    const { data } = await revokeEnvironmentMockToken(
+      envTokenProject.value.id,
+      envTokenEnvironment.value.id
+    )
+    envTokenSecret.value = data
+    scheduleEnvTokenHide()
+    await loadEnvironments()
+    syncEnvTokenEnvironment()
+    ElMessage.success('环境 Token 已吊销')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '吊销环境 Token 失败')
+  }
+}
+
+function syncEnvTokenEnvironment() {
+  if (!envTokenEnvironment.value) return
+  const row = environments.value.find((item) => item.id === envTokenEnvironment.value.id)
+  if (row) envTokenEnvironment.value = row
+}
+
+async function copyEnvToken() {
+  const ok = await copyText(envTokenSecret.value?.token, '环境 Token ')
+  if (ok) scheduleEnvTokenHide()
+}
+
+watch(envTokenDialog, (open) => {
+  if (!open) {
+    hideEnvTokenSecret()
+  }
+})
+
 function clearAgentTimer() {
   if (agentTimer) {
     clearInterval(agentTimer)
@@ -163,6 +293,7 @@ function clearAgentTimer() {
 
 onUnmounted(() => {
   hideTokenSecrets()
+  hideEnvTokenSecret()
   clearAgentTimer()
 })
 
@@ -993,11 +1124,15 @@ async function handleTokenCommand(command, project) {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="envDialog" :title="`环境管理 - ${envProject?.name || ''}`" width="980px">
+    <el-dialog
+      v-model="envDialog"
+      :title="`环境管理 - ${envProject?.name || ''}`"
+      width="min(1120px, 94vw)"
+    >
       <el-alert
         type="info"
         :closable="false"
-        title="环境编码创建后不可修改，X-Mock-Env 只识别编码。共享环境由项目成员按角色访问；个人环境只有你与项目 owner 可见。默认环境不可删除。"
+        title="环境编码创建后不可修改，X-Mock-Env 只识别编码。共享环境由项目成员按角色访问；个人环境只有你与项目 owner 可见。默认环境不可删除。每个环境有独立 Mock Token，只能用于本环境。"
         style="margin-bottom: 12px"
       />
       <el-form v-if="canManageProject(envProject)" :inline="true">
@@ -1055,7 +1190,17 @@ async function handleTokenCommand(command, project) {
             <span v-else class="muted">-</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="260">
+        <el-table-column label="Mock Token" width="170">
+          <template #default="{ row }">
+            <template v-if="canManageProject(envProject)">
+              <span class="mono muted">{{ row.mockTokenMasked || '未生成' }}</span>
+              <el-tag v-if="row.mockTokenEnabled" size="small" type="success" style="margin-left: 6px">有效</el-tag>
+              <el-tag v-else-if="row.mockTokenMasked" size="small" type="danger" style="margin-left: 6px">已吊销</el-tag>
+            </template>
+            <span v-else class="muted">仅项目 owner 可见</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="300">
           <template #default="{ row }">
             <el-button
               v-if="row.access === 'MANAGE'"
@@ -1064,6 +1209,13 @@ async function handleTokenCommand(command, project) {
               type="primary"
               @click="editEnvironment(row)"
             >编辑</el-button>
+            <el-button
+              v-if="canManageProject(envProject)"
+              size="small"
+              link
+              type="primary"
+              @click="openEnvironmentToken(row)"
+            >Token</el-button>
             <el-button
               v-if="!isPersonalEnvironment(row) && canManageProject(envProject)"
               size="small"
@@ -1216,6 +1368,77 @@ async function handleTokenCommand(command, project) {
       </el-table>
     </el-dialog>
 
+    <el-dialog
+      v-model="envTokenDialog"
+      :title="`环境 Token - ${envTokenEnvironment?.code || ''}`"
+      width="640px"
+    >
+      <el-alert
+        v-if="envTokenEnvironment?.isDefault"
+        type="warning"
+        :closable="false"
+        title="默认环境在兼容期内仍接受旧项目 Token，但只映射到本环境。新接入请使用下面的环境 Token。"
+        style="margin-bottom: 12px"
+      />
+      <el-descriptions :column="2" border size="small" style="margin-bottom: 12px">
+        <el-descriptions-item label="环境">
+          <span class="mono">{{ envTokenEnvironment?.code }}</span>
+          <span class="muted" style="margin-left: 6px">{{ envTokenEnvironment?.name }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="归属">
+          <span class="mono">{{ envTokenEnvironment?.owner || '项目 owner' }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="类型">
+          {{ isPersonalEnvironment(envTokenEnvironment) ? '个人环境' : '共享环境' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="状态">
+          <el-tag v-if="envTokenSecret?.enabled" size="small" type="success">有效</el-tag>
+          <el-tag v-else-if="envTokenSecret" size="small" type="danger">已吊销</el-tag>
+          <span v-else class="muted">加载中</span>
+        </el-descriptions-item>
+      </el-descriptions>
+
+      <div class="token-block">
+        <div class="token-title">
+          <span>环境 Mock Token</span>
+          <span v-if="envTokenSecret && envTokenRemaining > 0" class="muted">
+            完整 Token {{ envTokenRemaining }} 秒后隐藏
+          </span>
+        </div>
+        <p class="muted">
+          仅接受本环境：请求头 <span class="mono">X-Mock-Token</span> 或 <span class="mono">?token=</span>，
+          非默认环境还需带 <span class="mono">X-Mock-Env: {{ envTokenEnvironment?.code }}</span>。
+          跨环境使用会返回 401。
+        </p>
+        <div class="token-row">
+          <el-input
+            :model-value="envTokenSecret?.token || ''"
+            :placeholder="envTokenLoading ? '正在获取...' : '已隐藏，点击重新获取'"
+            readonly
+            class="mono"
+          />
+          <el-button :disabled="!envTokenSecret" @click="copyEnvToken">复制</el-button>
+          <el-button :loading="envTokenLoading" @click="loadEnvironmentToken">重新获取</el-button>
+        </div>
+        <div class="token-actions">
+          <el-button size="small" type="warning" plain @click="rotateEnvironmentToken">轮换</el-button>
+          <el-button
+            size="small"
+            type="danger"
+            plain
+            :disabled="!envTokenSecret?.enabled"
+            @click="revokeEnvironmentToken"
+          >吊销</el-button>
+        </div>
+      </div>
+      <p class="muted" style="margin-top: 12px">
+        轮换后旧值立即失效并生成新 Token；吊销后该环境必须轮换才能恢复访问。
+      </p>
+      <template #footer>
+        <el-button @click="envTokenDialog = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="tokenDialog" :title="`Token 管理 - ${tokenProject?.name || ''}`" width="680px">
       <div class="token-block">
         <div class="token-title">
@@ -1262,10 +1485,14 @@ async function handleTokenCommand(command, project) {
       <el-divider />
 
       <div class="token-block">
-        <div class="token-title"><span>Mock Token</span></div>
+        <div class="token-title">
+          <span>项目 Mock Token</span>
+          <el-tag v-if="tokenSecrets?.mockTokenDeprecated" size="small" type="warning">Deprecated · 兼容期</el-tag>
+        </div>
         <p class="muted">
-          仅当平台监听非 127.0.0.1（或设置 <span class="mono">mock.require-token=true</span>）时生效；
-          请求需带 <span class="mono">X-Mock-Token</span> 或 <span class="mono">?token=</span>。
+          旧项目级凭证：仅当平台监听非 127.0.0.1（或设置
+          <span class="mono">mock.require-token=true</span>）时生效，且只映射到默认环境。
+          新接入请使用「环境管理」中每个环境的独立 Token。
         </p>
         <div class="token-row">
           <el-input
@@ -1283,6 +1510,8 @@ async function handleTokenCommand(command, project) {
         <p class="muted" style="margin: 8px 0 0">
           接入环境：<span class="mono">{{ tokenEnvironmentText }}</span>；真实后端 <span class="mono">{{ serverBase }}</span>，
           非 loopback 时还需带 <span class="mono">X-Mock-Token</span>。
+          使用旧项目 Token 时响应会带 <span class="mono">X-Mock-Token-Mode: LEGACY_PROJECT_DEFAULT_ENV</span>，
+          调用日志诊断也标记 <span class="mono">tokenDeprecated=true</span>。
         </p>
       </div>
 

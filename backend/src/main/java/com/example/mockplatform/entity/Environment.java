@@ -1,5 +1,6 @@
 package com.example.mockplatform.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.*;
 import lombok.Getter;
@@ -54,6 +55,23 @@ public class Environment {
     @Transient
     private String access;
 
+    /**
+     * Token bound to this environment. /mock requests may use it only with a matching
+     * {@code X-Mock-Env} (or no header when this is the default environment). Full values are
+     * never listed; only the explicit owner-only token endpoint reveals them.
+     */
+    @JsonIgnore
+    @Column(name = "mock_token", length = 128)
+    private String mockToken;
+
+    /** Revoked environment tokens fail immediately; rotating issues a new token and re-enables. */
+    @JsonIgnore
+    @Column(name = "mock_token_disabled", nullable = false, columnDefinition = "boolean default false")
+    private boolean mockTokenDisabled = false;
+
+    @Column(name = "mock_token_updated_at")
+    private Instant mockTokenUpdatedAt;
+
     @JsonProperty("personal")
     public boolean isPersonal() {
         return "PRIVATE".equals(visibility);
@@ -69,6 +87,22 @@ public class Environment {
     @JsonProperty("isDefault")
     public boolean isDefault() {
         return isDefault;
+    }
+
+    @JsonProperty("mockTokenMasked")
+    public String getMockTokenMasked() {
+        if (mockToken == null || mockToken.isBlank()) {
+            return null;
+        }
+        if (mockToken.length() <= 4) {
+            return "****";
+        }
+        return "****" + mockToken.substring(mockToken.length() - 4);
+    }
+
+    @JsonProperty("mockTokenEnabled")
+    public boolean isMockTokenEnabled() {
+        return mockToken != null && !mockToken.isBlank() && !mockTokenDisabled;
     }
 
     @Column(nullable = false, updatable = false)

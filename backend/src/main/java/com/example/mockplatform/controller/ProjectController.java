@@ -1,5 +1,6 @@
 package com.example.mockplatform.controller;
 
+import com.example.mockplatform.dto.EnvironmentMockToken;
 import com.example.mockplatform.dto.EnvironmentRequest;
 import com.example.mockplatform.dto.ProjectRequest;
 import com.example.mockplatform.dto.ProjectTokens;
@@ -66,7 +67,56 @@ public class ProjectController {
         Project project = projectGuard.requireProjectOwner(id);
         return new ProjectTokens(project.getId(), project.getCode(),
                 project.getAgentToken(), project.getMockToken(),
-                !project.isAgentTokenDisabled());
+                !project.isAgentTokenDisabled(), project.isMockTokenDeprecated(),
+                project.getMockTokenScope());
+    }
+
+    /**
+     * Reveals the token bound to one environment. The project-level token is deprecated, but the
+     * environment token is the only credential accepted for non-default environments.
+     */
+    @GetMapping("/{id}/environments/{environmentId}/mock-token")
+    public EnvironmentMockToken environmentMockToken(@PathVariable Long id,
+                                                     @PathVariable Long environmentId) {
+        Project project = projectGuard.requireProjectOwner(id);
+        Environment environment = projectService.requireProjectEnvironment(id, environmentId);
+        if (environment.getMockToken() == null || environment.getMockToken().isBlank()) {
+            environment = projectService.rotateEnvironmentMockToken(environment);
+        }
+        return environmentToken(project, environment);
+    }
+
+    @PostMapping("/{id}/environments/{environmentId}/mock-token/rotate")
+    public EnvironmentMockToken rotateEnvironmentMockToken(@PathVariable Long id,
+                                                           @PathVariable Long environmentId) {
+        Project project = projectGuard.requireProjectOwner(id);
+        Environment environment = projectService.requireProjectEnvironment(id, environmentId);
+        return environmentToken(project, projectService.rotateEnvironmentMockToken(environment));
+    }
+
+    /** Revocation is immediate; rotating the token is the way to re-enable access. */
+    @PostMapping("/{id}/environments/{environmentId}/mock-token/revoke")
+    public EnvironmentMockToken revokeEnvironmentMockToken(@PathVariable Long id,
+                                                           @PathVariable Long environmentId) {
+        Project project = projectGuard.requireProjectOwner(id);
+        Environment environment = projectService.requireProjectEnvironment(id, environmentId);
+        return environmentToken(project, projectService.revokeEnvironmentMockToken(environment));
+    }
+
+    private EnvironmentMockToken environmentToken(Project project, Environment environment) {
+        return new EnvironmentMockToken(
+                project.getId(),
+                environment.getId(),
+                environment.getCode(),
+                environment.getName(),
+                projectGuard.access().environmentOwner(project, environment),
+                environment.isPersonal(),
+                environment.isDefault(),
+                environment.isMockTokenEnabled(),
+                false,
+                environment.getMockToken(),
+                environment.getMockTokenMasked(),
+                environment.getMockTokenUpdatedAt());
     }
 
     @PutMapping("/{id}")

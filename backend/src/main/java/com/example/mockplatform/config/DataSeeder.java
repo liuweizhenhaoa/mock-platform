@@ -94,6 +94,8 @@ public class DataSeeder implements ApplicationRunner {
             }
             backfillOwnership(actor);
             backfillMemberships();
+            // Environment tokens are generated for legacy rows here; new rows get one at creation.
+            projectService.backfillEnvironmentMockTokens();
             backfillAudit(actor);
         } finally {
             SecurityContextHolder.setContext(previous);
