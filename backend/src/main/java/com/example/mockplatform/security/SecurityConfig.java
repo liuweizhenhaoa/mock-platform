@@ -73,6 +73,7 @@ public class SecurityConfig {
         config.setAllowedOrigins(origins);
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"));
         config.setAllowedHeaders(List.of("*"));
+        config.setExposedHeaders(List.of("Content-Disposition", "X-Export-Count", "X-Export-Truncated"));
         config.setAllowCredentials(true);
         config.setMaxAge(3600L);
 

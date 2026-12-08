@@ -31,6 +31,7 @@ public class LogService {
     private static final int SUMMARY_LIMIT = 4000;
     private static final int DIAGNOSTICS_LIMIT = 60000;
     private static final String DEFAULT_MISS_REASON = "UNKNOWN";
+    public static final int EXPORT_LIMIT = 10_000;
 
     private final InvocationLogRepository logRepository;
     private final ProjectService projectService;
@@ -89,6 +90,49 @@ public class LogService {
                 environments, normalizedTrace, pageable);
         result.getContent().forEach(this::enrichOwner);
         return result;
+    }
+
+    /**
+     * Loads at most {@link #EXPORT_LIMIT} rows for CSV export. The extra probe row lets the caller
+     * tell the user that the file was truncated instead of silently dropping older entries.
+     */
+    @Transactional(readOnly = true)
+    public LogExport export(Long projectId, String type, Boolean matched,
+                            String environment, String traceId) {
+        projectService.get(projectId);
+        Pageable pageable = PageRequest.of(0, EXPORT_LIMIT + 1,
+                Sort.by(Sort.Direction.DESC, "id"));
+        String normalizedType = type == null || type.isBlank() ? null : type.trim().toUpperCase();
+        String normalizedEnvironment = environment == null || environment.isBlank()
+                ? null : environment.trim();
+        String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
+        return toExport(logRepository.search(projectId, normalizedType, matched,
+                normalizedEnvironment, normalizedTrace, pageable).getContent());
+    }
+
+    @Transactional(readOnly = true)
+    public LogExport exportScoped(Long projectId, String type, Boolean matched,
+                                  List<String> environments, String traceId) {
+        projectService.get(projectId);
+        if (environments == null || environments.isEmpty()) {
+            return new LogExport(List.of(), false);
+        }
+        Pageable pageable = PageRequest.of(0, EXPORT_LIMIT + 1,
+                Sort.by(Sort.Direction.DESC, "id"));
+        String normalizedType = type == null || type.isBlank() ? null : type.trim().toUpperCase();
+        String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
+        return toExport(logRepository.searchScoped(projectId, normalizedType, matched,
+                environments, normalizedTrace, pageable).getContent());
+    }
+
+    private LogExport toExport(List<InvocationLog> rows) {
+        boolean truncated = rows.size() > EXPORT_LIMIT;
+        List<InvocationLog> visible = truncated ? rows.subList(0, EXPORT_LIMIT) : rows;
+        visible.forEach(this::enrichOwner);
+        return new LogExport(visible, truncated);
+    }
+
+    public record LogExport(List<InvocationLog> rows, boolean truncated) {
     }
 
     @Transactional(readOnly = true)

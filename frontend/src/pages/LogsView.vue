@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useProjectStore } from '../store/project'
-import { getLog, listLogs } from '../api/logs'
+import { getLog, listLogs, exportLogs } from '../api/logs'
 import { describeApiError } from '../api/client'
 import { disableRule as apiDisableRule, enableRule, requestDisable } from '../api/collaboration'
 import { backendBaseUrl } from '../utils/endpoint'
@@ -28,6 +28,7 @@ const type = ref('')
 const matched = ref('')
 const traceFilter = ref(route.query.traceId || '')
 const loading = ref(false)
+const exporting = ref(false)
 const loadError = ref('')
 const detail = ref(null)
 const drawerVisible = ref(false)
@@ -79,6 +80,55 @@ async function load() {
 function onFilterChange() {
   page.value = 1
   load()
+}
+
+function downloadFilename(headers) {
+  const disposition = headers?.['content-disposition'] || ''
+  const utf8 = disposition.match(/filename\*=UTF-8''([^;]+)/i)
+  if (utf8?.[1]) {
+    try {
+      return decodeURIComponent(utf8[1])
+    } catch (error) {
+      return utf8[1]
+    }
+  }
+  const plain = disposition.match(/filename="?([^";]+)"?/i)
+  return plain?.[1] || `invocation-logs-${project.value?.code || 'project'}.csv`
+}
+
+async function exportCsv() {
+  if (!store.currentId) return
+  exporting.value = true
+  try {
+    const response = await exportLogs(store.currentId, {
+      type: type.value || undefined,
+      matched: matched.value === '' ? undefined : matched.value === 'true',
+      environment: store.currentEnvironmentCode || undefined,
+      traceId: traceFilter.value || undefined
+    })
+    const blob = response.data instanceof Blob
+      ? response.data
+      : new Blob([response.data], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = downloadFilename(response.headers)
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    URL.revokeObjectURL(url)
+    const count = Number(response.headers?.['x-export-count'] ?? 0)
+    const truncated = response.headers?.['x-export-truncated'] === 'true'
+    if (truncated) {
+      ElMessage.warning(`已导出最近 ${count} 条（超过上限，较早日志未包含）`)
+    } else {
+      ElMessage.success(`已导出 ${count} 条调用日志`)
+    }
+  } catch (error) {
+    ElMessage.error(describeApiError(error, '导出日志失败'))
+  } finally {
+    exporting.value = false
+  }
 }
 
 async function openDetail(row) {
@@ -348,6 +398,7 @@ async function applyDisable() {
             />
           </template>
           <template #right>
+            <el-button size="small" :loading="exporting" @click="exportCsv">导出 CSV</el-button>
             <el-button size="small" @click="load">刷新</el-button>
           </template>
         </TableToolbar>

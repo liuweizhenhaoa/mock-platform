@@ -29,8 +29,10 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -61,6 +63,8 @@ class CollaborationRegressionTest {
     private RuleRecycleService recycleService;
     @Autowired
     private ActivityService activityService;
+    @Autowired
+    private LogService logService;
     @Autowired
     private MockMvc mockMvc;
 
@@ -256,6 +260,29 @@ class CollaborationRegressionTest {
         assertThat(last).isNotNull();
         assertThat(last.get("tracked")).isEqualTo(true);
         assertThat(last.get("restoreableCount")).isEqualTo(1);
+    }
+
+    @Test
+    void logExportReturnsCsvForTheCurrentFilters() throws Exception {
+        Project project = project("LOGEXPORT");
+        logService.recordDetailed(project.getId(), "default", "HTTP", "GET /orders,a", true,
+                7L, "say \"hi\"", null, "query q=1", "Accept: */*", null,
+                "200 OK", 12, "GET", "/orders,a", "q=1", null);
+        logService.record(project.getId(), "default", "METHOD", "Probe#call", false,
+                null, null, "NO_RULE", "arg=1", null, null, "real method", 4);
+
+        mockMvc.perform(get("/api/projects/{projectId}/logs/export", project.getId())
+                        .header("Host", "127.0.0.1")
+                        .param("type", "HTTP")
+                        .param("environment", "default"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", containsString("text/csv")))
+                .andExpect(header().string("X-Export-Count", "1"))
+                .andExpect(header().string("X-Export-Truncated", "false"))
+                .andExpect(content().string(containsString("\"GET /orders,a\"")))
+                .andExpect(content().string(containsString("\"say \"\"hi\"\"\"")))
+                .andExpect(content().string(org.hamcrest.Matchers.not(
+                        containsString("Probe#call"))));
     }
 
     private Project project(String codePrefix) {

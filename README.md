@@ -857,7 +857,7 @@ curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache?environm
 
 | 字段 | 说明 |
 | --- | --- |
-| `environment` | 本次请求解析出的环境编码（未知环境记录请求值），MQ/CACHE 为空 |
+| `environment` | 本次请求解析出的环境编码（未知环境记录请求值）；MQ / CACHE 记录当时选定的环境 |
 | `ruleId` / `ruleName` | 实际命中的规则；未命中或无规则的场景为空 |
 | `missReason` | 未命中原因，`matched=false` 时必填 |
 | `requestHeaders` | HTTP 请求头（按行）；METHOD/MQ/CACHE 可为空 |
@@ -885,6 +885,8 @@ curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache?environm
 # 只看未命中
 curl -b cookie.txt "http://127.0.0.1:8081/api/projects/1/logs?type=HTTP&matched=false&page=0&size=20"
 ```
+
+日志页右上角提供「导出 CSV」，复用当前类型 / 命中 / 环境 / Trace 筛选条件。接口为 `GET /api/projects/{id}/logs/export`，最多导出最近 10000 条；响应头 `X-Export-Count` 与 `X-Export-Truncated` 会在页面上提示是否被截断。CSV 带 UTF-8 BOM，含时间、Trace、目标、规则、命中原因、请求/响应摘要与耗时，不包含请求体，避免把业务报文带出；以 `= + - @` 开头的单元格会加单引号，防止表格公式注入。
 
 ### 10.2 协作、版本与生效管理（P0-9）
 
