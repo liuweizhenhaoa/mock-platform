@@ -13,7 +13,7 @@
 >
 > 默认以**本机单用户模式**运行：打开 Web 管理台直接进入控制台，不出现登录页；所有请求使用固定身份 `local`，界面显示“本机用户”，`owner` / `createdBy` / `updatedBy` 也记录为 `local`。
 >
-> 只有**配置了账号**（`MOCK_ADMIN_PASSWORD`，或库中已有 `app_users`）或**绑定非 `127.0.0.1` / `::1`** 时才启用登录。默认仍只绑 `127.0.0.1`。
+> 只有**显式配置认证**（`MOCK_ADMIN_PASSWORD` / 第二账号，或 `MOCK_AUTH_ENABLED=true`）时才启用登录；`app_users` 里的历史账号会保留，但不再自动触发认证。绑定非 `127.0.0.1` / `::1` 且没有任何认证配置时，进程会明确拒绝启动。默认仍只绑 `127.0.0.1`。
 >
 > **本机单用户模式仅适合本机单用户使用；多人共用或对外访问必须开启认证。** 免登录模式没有跨用户 / 跨项目的授权边界，任何能访问该端口的人都能读写全部项目。非 loopback 绑定但未配置账号时，进程会明确拒绝启动。
 
@@ -37,10 +37,11 @@
 
 鉴权与隔离（P0）：
 
-- **模式判定**：默认 `local`（本机单用户、免登录）。满足任一条件即启用 `authenticated`：显式 `MOCK_AUTH_ENABLED=true`；配置了 `MOCK_ADMIN_PASSWORD`（或第二账号）；`app_users` 已有账号；监听地址不是 `127.0.0.1` / `::1`。`MOCK_AUTH_ENABLED=false` 不能覆盖已有账号或非 loopback 绑定。
+- **模式判定（认证 opt-in）**：默认 `local`（本机单用户、免登录）。只有显式配置才启用 `authenticated`：`MOCK_AUTH_ENABLED=true`，或配置了 `MOCK_ADMIN_PASSWORD`（或第二账号）。**历史 `app_users` 账号会保留，但不再作为认证开关**。监听非 `127.0.0.1` / `::1` 且无认证配置时拒绝启动；`MOCK_AUTH_ENABLED=false` 不能覆盖已配置的凭据。
 - **免登录模式安全边界**：固定身份 `local`（显示名“本机用户”，角色 `ADMIN`）；`owner` / `createdBy` / `updatedBy` 记 `local`；不做项目归属校验（没有跨用户 / 跨项目授权边界）。为避免反向代理绕过，Host 不是 `localhost` / `127.0.0.1` / `[::1]`，或请求带 `X-Forwarded-For` 时直接返回 403 `LOCAL_MODE_EXTERNAL_ACCESS_BLOCKED`，提示“请开启认证后从外部访问”。
 - **认证模式**：除 `/api/health`、`/api/auth/login`、`/api/auth/me`、`/mock/**`、`/api/agent/**`（Agent Token 在 Controller 内校验）外，所有 `/api/**`、`/v3/api-docs/**`、`/swagger-ui/**` 都要求登录会话。
 - **账号初始化**：默认 `local` 模式不再创建 `admin/admin123`。启用认证时优先使用 `MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD`（配置的密码不强制修改；仍禁止把新密码设为 `admin123`）。仅显式 `MOCK_AUTH_ENABLED=true` 且未设置密码时，启动日志会打印一次随机临时口令，并要求首次登录强制改密。已存在的账号不会被环境变量静默重置。
+- **从旧版本升级**：`app_users` 中已有的账号**保留且不清空**，但不再让实例自动进入认证模式；升级后若仍希望登录，请显式设置 `MOCK_ADMIN_PASSWORD`（或 `MOCK_AUTH_ENABLED=true`）再重启。恢复免登录不需要删除账号。
 - **非 loopback 启动保护**：绑定 `0.0.0.0` / 具体网卡但未配置账号时，启动直接失败并提示配置 `MOCK_ADMIN_PASSWORD` 或 `MOCK_AUTH_ENABLED=true`，不会静默裸奔。
 - 可选第二账号（用于隔离验证/多人）：同时设置 `MOCK_USER_USER` 与 `MOCK_USER_PASSWORD` 才会创建，角色 `USER`，首次登录不要求改密。
 - 修改密码：`POST /api/auth/change-password`，提交 `oldPassword` / `newPassword`；新密码至少 8 位且不能是 `admin123`，使用 BCrypt 保存，旧密码立即失效。本机免登录模式下该接口返回 400。
@@ -67,6 +68,7 @@ mock-platform/
 │   ├── verify-all.sh           # 四类 Mock 端到端验收（自动识别模式）
 │   ├── verify-security.sh      # 鉴权/隔离/CORS/监听地址/Agent Token 验收（认证模式）
 │   ├── verify-local-noauth.sh  # 本机免登录模式 + 认证门禁验收（临时多端口实例）
+│   ├── verify-auth-mode-policy.sh # 历史账号不触发认证 / 显式认证 / 非 loopback 拒绝验收
 │   ├── verify-hardening.sh     # 强制改密 + Token 脱敏/显式获取验收（临时 8083）
 │   ├── verify-http-completeness.sh # Body 匹配 + 多值响应头 + 规则排序验收（自动识别模式）
 │   ├── verify-observability.sh # 命中原因/规则 ID/耗时/脱敏 验收（自动识别模式）
@@ -171,7 +173,7 @@ MOCK_ADMIN_USER=admin MOCK_ADMIN_PASSWORD='change-me' \
 ./start.sh
 ```
 
-默认不再自动创建 `admin/admin123`。配置的密码不会强制修改；若只设置 `MOCK_AUTH_ENABLED=true` 而未设置 `MOCK_ADMIN_PASSWORD`，启动日志会打印随机临时口令，首次登录必须改密。临时验收实例如需跳过首次改密，可显式设置 `MOCK_SKIP_PASSWORD_CHANGE=true`；不要在日常/共享实例上使用该开关。
+默认不再自动创建 `admin/admin123`。配置的密码不会强制修改；若只设置 `MOCK_AUTH_ENABLED=true` 而未设置 `MOCK_ADMIN_PASSWORD`，启动日志会打印随机临时口令，首次登录必须改密。历史 `app_users` 账号不再自动启用认证：升级后直接重启会回到 `local`，需要登录时显式加回账号配置或 `MOCK_AUTH_ENABLED=true`。临时验收实例如需跳过首次改密，可显式设置 `MOCK_SKIP_PASSWORD_CHANGE=true`；不要在日常/共享实例上使用该开关。
 
 ### 3.3 手动启动
 
@@ -1007,6 +1009,14 @@ cd /path/to/mock-platform
 - Token 脱敏/显式获取在免登录模式不放松；`/api/auth/login` 与改密接口返回 400 `AUTH_DISABLED`；
 - 非 loopback 绑定且无账号 → 启动明确失败；`MOCK_AUTH_ENABLED=true` 且无密码 → 临时口令 + 强制改密；配置密码 → 必须登录且不强制改密；
 - 本机身份是请求级的无状态身份：`/api/**` 与 `/mock/**` 响应不会附带 `JSESSIONID`，Mock 响应的多值 `Set-Cookie` 不会被额外 Cookie 污染。
+
+### 11.2.2 历史账号与认证开关验收
+
+```bash
+./scripts/verify-auth-mode-policy.sh
+```
+
+脚本使用独立临时端口（默认 18091）与临时 H2，验证：配置密码后账号落库 → 停止后**不带任何认证配置重启同一库**，实例回到 `local`、`/api/auth/login` 返回 400 `AUTH_DISABLED`、数据仍可读写；再加 `MOCK_AUTH_ENABLED=true` 重启，历史账号仍可登录；非 loopback 且无认证配置时启动仍被拒绝。历史账号不会被删除或重置。
 
 `verify-all.sh`、`verify-environments.sh`、`verify-http-completeness.sh`、`verify-observability.sh` 会读取 `/api/auth/me` 自动选择身份，两种模式均可直接运行；`verify-security.sh` 与 `verify-import-export.sh` 依赖多用户边界，只适用于认证实例。
 

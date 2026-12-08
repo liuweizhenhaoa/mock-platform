@@ -1,6 +1,5 @@
 package com.example.mockplatform.security;
 
-import com.example.mockplatform.repository.AppUserRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -9,10 +8,11 @@ import org.springframework.stereotype.Component;
  * Resolves the process-wide operating mode.
  *
  * <p>Local single-user mode is the default: no login, a fixed {@code local} identity and no
- * cross-user/cross-project authorization boundary. Login is enabled when an account exists, when
- * credentials are configured, when {@code mock.auth.enabled=true}, or when the server binds to a
- * non-loopback address. A non-loopback bind without any authentication configuration fails
- * startup instead of silently exposing an unauthenticated control plane.</p>
+ * cross-user/cross-project authorization boundary. Login is enabled only by an explicit
+ * configuration: {@code mock.auth.enabled=true} or configured credentials. Historical
+ * {@code app_users} rows are preserved but never enable authentication on their own, and a
+ * configuration on a non-loopback bind without any authentication is rejected at startup instead
+ * of silently exposing an unauthenticated control plane.</p>
  */
 @Slf4j
 @Component
@@ -25,8 +25,7 @@ public class AuthMode {
     private final boolean loopbackBinding;
     private final String adminUsername;
 
-    public AuthMode(AppUserRepository appUserRepository,
-                    @Value("${mock.auth.enabled:}") String enabledSetting,
+    public AuthMode(@Value("${mock.auth.enabled:}") String enabledSetting,
                     @Value("${server.address:127.0.0.1}") String serverAddress,
                     @Value("${MOCK_ADMIN_USER:admin}") String adminUsername,
                     @Value("${MOCK_ADMIN_PASSWORD:}") String adminPassword,
@@ -43,8 +42,7 @@ public class AuthMode {
         boolean forcedByConfig = "true".equals(setting);
         boolean configuredCredentials = !isBlank(adminPassword)
                 || (!isBlank(secondaryUser) && !isBlank(secondaryPassword));
-        boolean existingAccounts = appUserRepository.count() > 0;
-        boolean authRequested = forcedByConfig || configuredCredentials || existingAccounts;
+        boolean authRequested = forcedByConfig || configuredCredentials;
 
         if (!loopbackBinding && !authRequested) {
             throw new IllegalStateException("Refusing to start in local no-login mode on non-loopback address '"
@@ -57,12 +55,12 @@ public class AuthMode {
         AuditSupport.setFallbackActor(enabled ? "system" : LOCAL_USERNAME);
 
         if (enabled) {
-            log.info("Authentication enabled (accounts={}, credentialsConfigured={}, forced={}, bind={}).",
-                    existingAccounts, configuredCredentials, forcedByConfig, serverAddress);
+            log.info("Authentication enabled (credentialsConfigured={}, forced={}, bind={}).",
+                    configuredCredentials, forcedByConfig, serverAddress);
         } else {
             log.info("Local single-user mode: no login, fixed identity '{}'. "
-                            + "Bind address is {}. Configure an account or bind a non-loopback address "
-                            + "to require authentication.",
+                            + "Bind address is {}. Historical accounts do not enable login; configure "
+                            + "credentials or MOCK_AUTH_ENABLED=true to require authentication.",
                     LOCAL_USERNAME, serverAddress);
         }
     }
