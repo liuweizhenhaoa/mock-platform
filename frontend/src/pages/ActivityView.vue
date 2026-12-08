@@ -102,8 +102,15 @@ function typeLabel(type) {
   return { HTTP_RULE: 'HTTP', METHOD_RULE: 'METHOD', MQ_RULE: 'MQ', ENVIRONMENT: '环境' }[type] || type
 }
 
+function pad(value) {
+  return String(value).padStart(2, '0')
+}
+
 function formatTime(value) {
-  return value ? new Date(value).toLocaleString() : '-'
+  if (!value) return '-'
+  const date = new Date(value)
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+    + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
 </script>
 
@@ -160,7 +167,7 @@ function formatTime(value) {
       </EmptyState>
       <template v-else>
         <el-table :data="rows" v-loading="loading">
-          <el-table-column label="时间" width="160">
+          <el-table-column label="时间" width="172">
             <template #default="{ row }"><span class="time-cell">{{ formatTime(row.createdAt) }}</span></template>
           </el-table-column>
           <el-table-column label="操作人" width="120">

@@ -76,8 +76,15 @@ function typeLabel(type) {
   return { HTTP_RULE: 'HTTP', METHOD_RULE: '方法', MQ_RULE: 'MQ' }[type] || type || '-'
 }
 
+function pad(value) {
+  return String(value).padStart(2, '0')
+}
+
 function formatTime(value) {
-  return value ? new Date(value).toLocaleString() : '-'
+  if (!value) return '-'
+  const date = new Date(value)
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+    + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
 </script>
 
@@ -112,12 +119,12 @@ function formatTime(value) {
       />
       <el-table v-else :data="rows" v-loading="loading">
         <el-table-column prop="name" label="规则" min-width="200" show-overflow-tooltip />
-        <el-table-column label="类型" width="86">
+        <el-table-column label="类型" width="96">
           <template #default="{ row }">
             <el-tag size="small">{{ typeLabel(row.type) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="来源" width="86">
+        <el-table-column label="来源" width="96">
           <template #default="{ row }">
             <el-tooltip
               v-if="row.source === 'ANNOTATION'"
@@ -135,7 +142,7 @@ function formatTime(value) {
         <el-table-column label="删除人" width="110">
           <template #default="{ row }">{{ actorLabel(row.deletedBy) }}</template>
         </el-table-column>
-        <el-table-column label="删除时间" width="160">
+        <el-table-column label="删除时间" width="172">
           <template #default="{ row }"><span class="time-cell">{{ formatTime(row.deletedAt) }}</span></template>
         </el-table-column>
         <el-table-column label="剩余保留" width="104">
@@ -145,10 +152,12 @@ function formatTime(value) {
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="142" fixed="right">
+        <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="restore(row)">恢复</el-button>
-            <el-button link type="danger" @click="purge(row)">彻底删除</el-button>
+            <div class="row-actions">
+              <el-button link type="primary" @click="restore(row)">恢复</el-button>
+              <el-button link type="danger" @click="purge(row)">彻底删除</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -184,5 +193,12 @@ function formatTime(value) {
 .time-cell {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--mp-space-2);
+  white-space: nowrap;
 }
 </style>
