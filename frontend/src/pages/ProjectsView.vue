@@ -20,7 +20,6 @@ import {
   getEnvironmentMockToken,
   getProjectTokens,
   getStats,
-  listAgents,
   listEnvironmentMembers,
   listEnvironments,
   listProjectMembers,
@@ -37,27 +36,20 @@ import {
   updateProject,
   updateProjectMember
 } from '../api/projects'
-import { listMethodRules } from '../api/methodRules'
-import { updateWebhook } from '../api/collaboration'
+import { listActivity, updateWebhook } from '../api/collaboration'
+import { describeApiError } from '../api/client'
 import PageHeader from '../components/ui/PageHeader.vue'
-import TableToolbar from '../components/ui/TableToolbar.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
-import StatusTag from '../components/ui/StatusTag.vue'
 
 const store = useProjectStore()
 const auth = useAuthStore()
 const router = useRouter()
 const isAdmin = computed(() => (auth.user?.roles || []).includes('ROLE_ADMIN'))
-const stats = ref(null)
-const agents = ref([])
-const methodRules = ref([])
-const failureKeyword = ref('')
 const projectKeyword = ref('')
 const projectError = ref('')
-const extraColumns = reactive({ token: false, createdAt: false })
-let agentTimer = null
+const projectMeta = reactive({})
 
 const projectDialog = ref(false)
 const editingProject = ref(null)
@@ -148,17 +140,62 @@ async function refreshProjects() {
   projectError.value = ''
   try {
     await store.loadProjects()
+    await loadProjectMeta()
   } catch (error) {
-    projectError.value = error?.response?.data?.message || error?.message || '项目列表加载失败'
+    projectError.value = describeApiError(error, '项目列表加载失败')
   }
 }
 
-async function switchProject(row) {
-  if (row.id === store.currentId) return
+async function loadProjectMeta() {
+  const list = [...projects.value]
+  const ids = new Set(list.map((project) => project.id))
+  for (const key of Object.keys(projectMeta)) {
+    if (!ids.has(Number(key))) delete projectMeta[key]
+  }
+  await Promise.all(
+    list.map(async (project) => {
+      if (!projectMeta[project.id]) {
+        projectMeta[project.id] = {
+          environments: [],
+          stats: null,
+          activityAt: '',
+          loading: true,
+          error: ''
+        }
+      }
+      const entry = projectMeta[project.id]
+      entry.loading = true
+      entry.error = ''
+      const [envResult, statsResult, activityResult] = await Promise.allSettled([
+        listEnvironments(project.id),
+        getStats(project.id),
+        listActivity(project.id, { page: 0, size: 1 })
+      ])
+      entry.environments = envResult.status === 'fulfilled' ? envResult.value.data || [] : []
+      entry.stats = statsResult.status === 'fulfilled' ? statsResult.value.data : null
+      const activity = activityResult.status === 'fulfilled' ? activityResult.value.data?.content || [] : []
+      entry.activityAt = activity[0]?.createdAt || project.updatedAt || ''
+      entry.loading = false
+      entry.error = [envResult, statsResult, activityResult].every((result) => result.status === 'rejected')
+        ? '概况加载失败'
+        : ''
+    })
+  )
+}
+
+watch(
+  () => projects.value.map((project) => project.id).join(','),
+  () => loadProjectMeta(),
+  { immediate: true }
+)
+
+async function enterProject(project) {
   try {
-    await store.selectProject(row.id)
+    if (project.id !== store.currentId) {
+      await store.selectProject(project.id)
+    }
   } catch (error) {
-    ElMessage.error(error?.response?.data?.message || '切换项目失败')
+    ElMessage.error(describeApiError(error, '切换项目失败'))
     return
   }
   const environment =
@@ -168,11 +205,43 @@ async function switchProject(row) {
     null
   if (!environment) {
     ElMessage.warning('该项目还没有环境，请先创建环境')
-    router.push('/projects')
+    openEnvironments(project)
     return
   }
   store.selectEnvironment(environment.id)
-  await router.push(`/p/${row.code}/e/${environment.code}/overview`)
+  await router.push(`/p/${project.code}/e/${environment.code}/overview`)
+}
+
+function metaOf(project) {
+  return projectMeta[project.id] || { environments: [], stats: null, activityAt: '', loading: true, error: '' }
+}
+
+function ruleTotal(project) {
+  const meta = metaOf(project)
+  if (!meta.stats) return null
+  return (meta.stats.httpRules || 0) + (meta.stats.methodRules || 0)
+}
+
+function ruleBreakdown(project) {
+  const meta = metaOf(project)
+  if (!meta.stats) return '规则统计不可用'
+  return `HTTP ${meta.stats.httpRules || 0} 条 · 方法 ${meta.stats.methodRules || 0} 条`
+}
+
+function relativeTime(value) {
+  if (!value) return '暂无活动'
+  const time = new Date(value).getTime()
+  if (!Number.isFinite(time)) return '暂无活动'
+  const diff = Date.now() - time
+  if (diff < 60 * 1000) return '刚刚'
+  if (diff < 60 * 60 * 1000) return `${Math.floor(diff / (60 * 1000))} 分钟前`
+  if (diff < 24 * 60 * 60 * 1000) return `${Math.floor(diff / (60 * 60 * 1000))} 小时前`
+  if (diff < 7 * 24 * 60 * 60 * 1000) return `${Math.floor(diff / (24 * 60 * 60 * 1000))} 天前`
+  return new Date(value).toLocaleDateString()
+}
+
+function fullTime(value) {
+  return value ? new Date(value).toLocaleString() : '暂无活动'
 }
 
 function onProjectCommand(command, row) {
@@ -427,126 +496,10 @@ watch(envTokenDialog, (open) => {
   }
 })
 
-function clearAgentTimer() {
-  if (agentTimer) {
-    clearInterval(agentTimer)
-    agentTimer = null
-  }
-}
-
 onUnmounted(() => {
   hideTokenSecrets()
   hideEnvTokenSecret()
-  clearAgentTimer()
 })
-
-const onlineAgents = computed(() => agents.value.filter((agent) => agent.online))
-const displayAgent = computed(() => onlineAgents.value[0] || agents.value[0] || null)
-const agentState = computed(() => {
-  if (!store.currentId) {
-    return { label: '未选择项目', type: 'info', detail: '' }
-  }
-  if (!agents.value.length) {
-    return { label: '未接入', type: 'info', detail: '从未上报心跳' }
-  }
-  if (onlineAgents.value.length) {
-    return { label: '在线', type: 'success', detail: `${onlineAgents.value.length} 个 Agent 在线` }
-  }
-  return { label: '离线', type: 'danger', detail: '心跳超时' }
-})
-const failedRules = computed(() =>
-  methodRules.value.filter((rule) => rule.validationStatus === 'INVALID')
-)
-const filteredFailedRules = computed(() => {
-  const keyword = failureKeyword.value.trim().toLowerCase()
-  if (!keyword) return failedRules.value
-  return failedRules.value.filter((rule) =>
-    [rule.id, rule.className, rule.methodName, rule.validationCode, rule.validationMessage]
-      .filter(Boolean)
-      .some((value) => String(value).toLowerCase().includes(keyword))
-  )
-})
-
-const validationCodeLabels = {
-  LOADED: '已加载',
-  VALID: '已加载',
-  CLASS_NOT_FOUND: '类不存在',
-  METHOD_NOT_FOUND: '方法不存在',
-  ARG_TYPE_MISMATCH: '参数类型不匹配',
-  VALIDATION_ERROR: '校验失败'
-}
-
-function validationCodeLabel(code) {
-  return validationCodeLabels[code] || '校验失败'
-}
-
-function formatTime(value) {
-  return value ? new Date(value).toLocaleString() : '-'
-}
-
-async function loadAgentData(projectId) {
-  if (!projectId) {
-    agents.value = []
-    methodRules.value = []
-    return
-  }
-  try {
-    const [agentResponse, ruleResponse] = await Promise.all([
-      listAgents(projectId),
-      listMethodRules(projectId)
-    ])
-    if (store.currentId !== projectId) return
-    agents.value = agentResponse.data || []
-    methodRules.value = ruleResponse.data || []
-  } catch (error) {
-    if (store.currentId === projectId) {
-      agents.value = []
-      methodRules.value = []
-    }
-  }
-}
-
-async function refreshAgentData() {
-  if (!store.currentId) return
-  await loadAgentData(store.currentId)
-}
-
-async function loadStats() {
-  const id = store.currentId
-  if (!id) {
-    stats.value = null
-    return
-  }
-  const code = store.currentEnvironmentCode
-  try {
-    const { data } = await getStats(id, code ? { environment: code } : undefined)
-    if (store.currentId === id) stats.value = data
-  } catch (error) {
-    if (store.currentId === id) stats.value = null
-  }
-}
-
-watch(
-  () => [store.currentId, store.currentEnvironmentId],
-  loadStats,
-  { immediate: true }
-)
-
-watch(
-  () => store.currentId,
-  async (id) => {
-    agents.value = []
-    methodRules.value = []
-    failureKeyword.value = ''
-    clearAgentTimer()
-    if (!id) return
-    await loadAgentData(id)
-    if (store.currentId === id) {
-      agentTimer = setInterval(() => loadAgentData(id), 5000)
-    }
-  },
-  { immediate: true }
-)
 
 function openCreate() {
   editingProject.value = null
@@ -687,9 +640,6 @@ async function downloadExport(project) {
 }
 
 const importInput = ref(null)
-const importProjectRow = computed(() =>
-  store.projects.find((item) => item.id === store.currentId) || null
-)
 
 async function removeProject(project) {
   let impact = null
@@ -1049,213 +999,132 @@ async function handleTokenCommand(command, project) {
 
 <template>
   <div class="page">
-    <PageHeader title="项目与成员" subtitle="切换项目与环境，管理成员、环境和访问凭证">
+    <PageHeader title="项目与成员" subtitle="进入项目，管理环境、成员与访问凭证">
       <template #actions>
-        <el-button v-if="isAdmin && store.currentId" :disabled="!importProjectRow" @click="downloadExport(importProjectRow)">
-          导出当前项目
-        </el-button>
         <el-button v-if="isAdmin" @click="openImport">导入配置</el-button>
-        <el-button @click="refreshProjects">刷新</el-button>
+        <el-button :loading="store.loading" @click="refreshProjects">刷新</el-button>
         <el-button type="primary" @click="openCreate">新建项目</el-button>
       </template>
     </PageHeader>
 
     <ErrorState v-if="projectError" title="项目列表加载失败" :message="projectError" @retry="refreshProjects" />
 
-    <TableToolbar>
-      <template #left>
-        <el-input v-model="projectKeyword" placeholder="搜索项目名称或编码" clearable class="project-filter" />
-      </template>
-      <template #right>
-        <el-popover placement="bottom-end" :width="180" trigger="click">
-          <template #reference>
-            <el-button>列设置</el-button>
-          </template>
-          <div class="column-setting">
-            <el-checkbox v-model="extraColumns.token">Agent Token</el-checkbox>
-            <el-checkbox v-model="extraColumns.createdAt">创建时间</el-checkbox>
-          </div>
-        </el-popover>
-      </template>
-    </TableToolbar>
+    <div v-if="projects.length" class="projects-toolbar">
+      <el-input
+        v-model="projectKeyword"
+        placeholder="搜索项目名称、编码或描述"
+        clearable
+        class="project-search"
+      />
+      <span class="muted">{{ filteredProjects.length }} / {{ projects.length }} 个项目</span>
+    </div>
 
-    <LoadingSkeleton v-if="store.loading && !projects.length" :rows="4" />
+    <LoadingSkeleton v-if="store.loading && !projects.length" :rows="5" />
     <EmptyState
       v-else-if="!projects.length"
       title="还没有项目"
-      description="创建第一个项目，配置 Mock 规则、环境与成员。"
+      description="创建第一个项目，配置 Mock 规则、环境与成员；已有配置也可以直接导入。"
     >
       <template #actions>
         <el-button type="primary" @click="openCreate">新建项目</el-button>
+        <el-button v-if="isAdmin" @click="openImport">导入配置</el-button>
       </template>
     </EmptyState>
-    <el-table v-else :data="filteredProjects" row-key="id">
-      <el-table-column label="项目" min-width="260" fixed="left">
-        <template #default="{ row }">
-          <div class="project-main">
-            <span class="project-name">{{ row.name }}</span>
-            <StatusTag v-if="row.id === store.currentId" status="success" label="当前" />
-            <el-tag size="small" :type="canManageProject(row) ? 'success' : 'info'" effect="plain">
-              {{ projectRoleLabel(row) }}
-            </el-tag>
+    <EmptyState
+      v-else-if="!filteredProjects.length"
+      title="没有匹配的项目"
+      description="换个关键词，或清空搜索条件。"
+    >
+      <template #actions>
+        <el-button @click="projectKeyword = ''">清空搜索</el-button>
+      </template>
+    </EmptyState>
+    <div v-else class="project-grid">
+      <article
+        v-for="project in filteredProjects"
+        :key="project.id"
+        class="project-card"
+        :class="{ current: project.id === store.currentId }"
+      >
+        <header class="card-head">
+          <div class="card-title">
+            <div class="name-line">
+              <h3>{{ project.name }}</h3>
+              <el-tag v-if="project.id === store.currentId" size="small" type="success" effect="light">当前</el-tag>
+            </div>
+            <span class="mono code">{{ project.code }}</span>
           </div>
-          <span class="muted mono">{{ row.code }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column prop="description" label="描述" min-width="220" show-overflow-tooltip />
-      <el-table-column v-if="extraColumns.token" label="Agent Token" width="220">
-        <template #default="{ row }">
-          <template v-if="canManageProject(row)">
-            <span class="mono muted">{{ row.agentTokenMasked || '未生成' }}</span>
-            <StatusTag v-if="!row.agentTokenEnabled" status="revoked" label="已吊销" class="inline-tag" />
-            <StatusTag v-else-if="row.agentTokenDeprecated" status="warning" label="兼容期" class="inline-tag" />
+          <div class="card-head-right">
+            <el-tag size="small" :type="canManageProject(project) ? 'success' : 'info'" effect="plain">
+              {{ projectRoleLabel(project) }}
+            </el-tag>
+            <el-dropdown trigger="click" @command="(command) => onProjectCommand(command, project)">
+              <button type="button" class="more-btn" aria-label="项目操作">···</button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="environments">环境管理</el-dropdown-item>
+                  <el-dropdown-item v-if="canManageProject(project)" command="members">成员</el-dropdown-item>
+                  <el-dropdown-item v-if="canManageProject(project)" command="token">Token</el-dropdown-item>
+                  <el-dropdown-item v-if="isAdmin" command="export">导出配置</el-dropdown-item>
+                  <el-dropdown-item v-if="canManageProject(project)" command="edit">编辑项目</el-dropdown-item>
+                  <el-dropdown-item v-if="canManageProject(project)" command="delete" divided>删除项目</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </div>
+        </header>
+
+        <p class="card-desc">{{ project.description || '暂无描述' }}</p>
+
+        <div class="env-chips">
+          <template v-if="metaOf(project).loading">
+            <span class="env-chip loading">加载中</span>
           </template>
-          <span v-else class="muted">仅项目 owner 可见</span>
-        </template>
-      </el-table-column>
-      <el-table-column v-if="extraColumns.createdAt" label="创建时间" width="180">
-        <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
-      </el-table-column>
-      <el-table-column label="操作" width="160" fixed="right">
-        <template #default="{ row }">
-          <el-button
-            link
-            type="primary"
-            :disabled="row.id === store.currentId"
-            @click="switchProject(row)"
-          >切换</el-button>
-          <el-dropdown trigger="click" @command="(command) => onProjectCommand(command, row)">
-            <el-button link>更多</el-button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="environments">环境管理</el-dropdown-item>
-                <el-dropdown-item v-if="canManageProject(row)" command="members">成员</el-dropdown-item>
-                <el-dropdown-item v-if="canManageProject(row)" command="token">Token</el-dropdown-item>
-                <el-dropdown-item v-if="isAdmin" command="export">导出配置</el-dropdown-item>
-                <el-dropdown-item v-if="canManageProject(row)" command="edit">编辑项目</el-dropdown-item>
-                <el-dropdown-item v-if="canManageProject(row)" command="delete" divided>删除项目</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
-        </template>
-      </el-table-column>
-      <template #empty>
-        <EmptyState title="没有匹配的项目" description="换个关键词，或清空搜索条件。" />
-      </template>
-    </el-table>
-
-    <section v-if="store.currentId && stats" class="stats-section">
-      <div class="section-head">
-        <h3 class="section-title">当前项目概况</h3>
-        <span class="muted">
-          统计环境：<b v-if="store.currentEnvironment">{{ store.currentEnvironment.name }} ({{ store.currentEnvironment.code }})</b>
-          <b v-else>全部环境</b>
-          ；MQ Topic 为项目级，自动回复规则与缓存 Key 按环境隔离。
-        </span>
-      </div>
-      <div class="stat-grid">
-        <div class="stat-item"><span class="muted">HTTP 规则</span><b>{{ stats.httpRules }}</b></div>
-        <div class="stat-item"><span class="muted">方法规则</span><b>{{ stats.methodRules }}</b></div>
-        <div class="stat-item"><span class="muted">MQ Topic</span><b>{{ stats.mqTopics }}</b></div>
-        <div class="stat-item"><span class="muted">缓存 Key</span><b>{{ stats.cacheEntries }}</b></div>
-        <div class="stat-item"><span class="muted">日志总数</span><b>{{ stats.logs }}</b></div>
-        <div class="stat-item"><span class="muted">命中日志</span><b>{{ stats.matchedLogs }}</b></div>
-      </div>
-    </section>
-
-    <el-card v-if="store.currentId" class="agent-card" shadow="never">
-      <div class="agent-head">
-        <div>
-          <b>Agent 状态</b>
-          <span class="muted">最后心跳超过 TTL 判离线；默认 TTL = 3 × heartbeatSeconds，未上报时显示未接入。</span>
-        </div>
-        <div class="toolbar">
-          <StatusTag :status="agentState.type" :label="agentState.label" />
-          <span class="muted">{{ agentState.detail }}</span>
-          <el-button size="small" text @click="refreshAgentData">刷新</el-button>
-        </div>
-      </div>
-
-      <p v-if="!agents.length" class="muted agent-note">未接入：从未收到该项目的 Agent 心跳。</p>
-      <template v-else>
-        <el-row :gutter="12" class="agent-grid">
-          <el-col :span="4">
-            <div class="muted">最后心跳</div>
-            <b>{{ formatTime(displayAgent.lastHeartbeatAt) }}</b>
-            <div class="muted">{{ displayAgent.lastHeartbeatAgeSeconds }} 秒前 / TTL {{ displayAgent.ttlSeconds }} 秒</div>
-          </el-col>
-          <el-col :span="4">
-            <div class="muted">PID / 主机</div>
-            <b class="mono">{{ displayAgent.pid ?? '-' }}</b>
-            <div class="mono muted">{{ displayAgent.host || '-' }}</div>
-          </el-col>
-          <el-col :span="4">
-            <div class="muted">加载规则数</div>
-            <b>{{ displayAgent.loadedRules ?? 0 }}</b>
-            <div class="muted">已织入类 {{ displayAgent.instrumentedClasses ?? 0 }}</div>
-          </el-col>
-          <el-col :span="4">
-            <div class="muted">版本 / 环境</div>
-            <b class="mono">{{ displayAgent.version || '-' }}</b>
-            <div class="muted">环境：{{ displayAgent.environment || '默认' }}</div>
-          </el-col>
-          <el-col :span="4">
-            <div class="muted">最近规则刷新</div>
-            <b>{{ formatTime(displayAgent.lastRefreshAt) }}</b>
-          </el-col>
-          <el-col :span="4">
-            <div class="muted">校验失败规则</div>
-            <b :class="{ 'danger-text': failedRules.length }">{{ failedRules.length }}</b>
-            <div class="muted">{{ agents.length }} 个 Agent 记录</div>
-          </el-col>
-        </el-row>
-        <div v-if="!displayAgent.online" class="agent-offline-reason">
-          离线原因：{{ displayAgent.offlineReason === 'NEVER_REPORTED' ? '从未上报' : '心跳超时' }}；
-          最后心跳 {{ formatTime(displayAgent.lastHeartbeatAt) }}，超过 {{ displayAgent.ttlSeconds }} 秒未上报。
-        </div>
-      </template>
-    </el-card>
-
-    <el-card v-if="store.currentId" class="agent-card" shadow="never">
-      <div class="agent-head">
-        <div>
-          <b>规则校验失败清单</b>
-          <span class="muted">按当前项目过滤；类名与方法来自规则，原因和最后上报来自 Agent。</span>
-        </div>
-        <el-input v-model="failureKeyword" placeholder="搜索类名 / 方法 / 原因" clearable class="failure-filter" />
-      </div>
-      <p v-if="!agents.length" class="muted agent-note">
-        Agent 未接入，无法校验；保存规则不受影响，接入后由 Agent 回填结果。
-      </p>
-      <p v-else-if="!onlineAgents.length" class="muted agent-note">
-        Agent 离线，下表仅代表最后一次上报结果，不视为当前通过。
-      </p>
-
-      <el-table :data="filteredFailedRules" row-key="id">
-        <el-table-column label="规则 ID" width="90">
-          <template #default="{ row }"><span class="mono">#{{ row.id }}</span></template>
-        </el-table-column>
-        <el-table-column label="类名" min-width="240">
-          <template #default="{ row }"><span class="mono">{{ row.className }}</span></template>
-        </el-table-column>
-        <el-table-column label="方法" width="160">
-          <template #default="{ row }"><span class="mono">{{ row.methodName }}</span></template>
-        </el-table-column>
-        <el-table-column label="原因" min-width="280">
-          <template #default="{ row }">
-            <el-tag type="danger" size="small">{{ validationCodeLabel(row.validationCode) }}</el-tag>
-            <span class="muted reason-code">{{ row.validationCode }}</span>
-            <div class="muted">{{ row.validationMessage }}</div>
+          <template v-else-if="metaOf(project).environments.length">
+            <span
+              v-for="env in metaOf(project).environments.slice(0, 3)"
+              :key="env.id"
+              class="env-chip"
+              :class="{ default: env.isDefault, personal: env.personal }"
+              :title="`${env.name} (${env.code})`"
+            >
+              {{ env.code }}<span v-if="env.isDefault" class="chip-note">默认</span>
+            </span>
+            <span v-if="metaOf(project).environments.length > 3" class="env-chip more">
+              +{{ metaOf(project).environments.length - 3 }}
+            </span>
           </template>
-        </el-table-column>
-        <el-table-column label="最后上报" width="190">
-          <template #default="{ row }">{{ formatTime(row.validatedAt) }}</template>
-        </el-table-column>
-        <template #empty>
-          <EmptyState title="暂无校验失败规则" description="Agent 上报的失败结果会出现在这里。" />
-        </template>
-      </el-table>
-    </el-card>
+          <span v-else class="env-empty">暂无环境</span>
+        </div>
+
+        <div class="card-meta">
+          <div class="meta-item">
+            <span class="meta-label">规则数</span>
+            <span class="meta-value">
+              {{ metaOf(project).stats ? ruleTotal(project) : (metaOf(project).loading ? '…' : '—') }}
+            </span>
+            <span class="meta-sub">
+              {{ metaOf(project).stats ? ruleBreakdown(project) : (metaOf(project).error || '统计不可用') }}
+            </span>
+          </div>
+          <div class="meta-item meta-right">
+            <span class="meta-label">最近活动</span>
+            <span class="meta-value small">
+              {{ metaOf(project).loading ? '…' : relativeTime(metaOf(project).activityAt) }}
+            </span>
+            <span class="meta-sub">
+              {{ metaOf(project).activityAt ? fullTime(metaOf(project).activityAt) : '暂无活动记录' }}
+            </span>
+          </div>
+        </div>
+
+        <footer class="card-foot">
+          <el-button type="primary" plain @click="enterProject(project)">进入项目</el-button>
+          <el-button text @click="openEnvironments(project)">环境</el-button>
+          <el-button v-if="canManageProject(project)" text @click="openMembers(project)">成员</el-button>
+        </footer>
+      </article>
+    </div>
 
     <el-dialog v-model="projectDialog" :title="editingProject ? '编辑项目' : '新建项目'" width="520px">
       <el-form label-width="90px">
@@ -1881,96 +1750,234 @@ async function handleTokenCommand(command, project) {
 </template>
 
 <style scoped>
-.project-filter {
-  width: 260px;
-}
-
-.column-setting {
-  display: flex;
-  flex-direction: column;
-  gap: var(--mp-space-1);
-}
-
-.project-main {
+.projects-toolbar {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
-  flex-wrap: wrap;
-}
-
-.project-name {
-  font-weight: 600;
-  color: var(--mp-text);
-}
-
-.inline-tag {
-  margin-left: 6px;
-}
-
-.stats-section {
-  margin-top: var(--mp-space-6);
-  padding: var(--mp-space-4);
-  background: var(--mp-surface);
-  border: 1px solid var(--mp-border-light);
-  border-radius: var(--mp-radius);
-}
-
-.section-head {
-  display: flex;
-  align-items: baseline;
   justify-content: space-between;
   gap: var(--mp-space-3);
-  flex-wrap: wrap;
   margin-bottom: var(--mp-space-3);
 }
 
-.section-title {
+.project-search {
+  width: 320px;
+  max-width: 100%;
+}
+
+.project-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: var(--mp-space-4);
+}
+
+.project-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 248px;
+  padding: var(--mp-space-4);
+  background: var(--mp-surface);
+  border: 1px solid var(--mp-border-light);
+  border-radius: var(--mp-radius-lg);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.project-card:hover {
+  border-color: var(--mp-border);
+  box-shadow: var(--mp-shadow-popover);
+}
+
+.project-card.current {
+  border-color: var(--mp-primary);
+}
+
+.card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--mp-space-2);
+}
+
+.card-title {
+  min-width: 0;
+}
+
+.name-line {
+  display: flex;
+  align-items: center;
+  gap: var(--mp-space-2);
+  min-width: 0;
+}
+
+.name-line h3 {
   margin: 0;
   font-size: var(--mp-font-md);
   line-height: var(--mp-line-md);
   font-weight: 600;
   color: var(--mp-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.stat-grid {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: var(--mp-space-3);
+.code {
+  display: inline-block;
+  margin-top: 2px;
+  font-size: var(--mp-font-xs);
+  line-height: var(--mp-line-xs);
+  color: var(--mp-text-tertiary);
 }
 
-.stat-item {
+.card-head-right {
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: var(--mp-space-1);
-  padding: var(--mp-space-3);
-  background: var(--mp-surface-hover);
-  border-radius: var(--mp-radius);
+  flex: none;
 }
 
-.stat-item b {
-  font-size: var(--mp-font-lg);
-  line-height: var(--mp-line-lg);
+.more-btn {
+  padding: 2px 6px;
+  border: none;
+  border-radius: var(--mp-radius-sm);
+  background: none;
+  color: var(--mp-text-tertiary);
+  font-size: var(--mp-font-md);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.more-btn:hover {
+  background: var(--mp-surface-hover);
   color: var(--mp-text);
 }
 
-@media (max-width: 1080px) {
-  .stat-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
+.card-desc {
+  margin: var(--mp-space-2) 0 0;
+  min-height: 40px;
+  font-size: var(--mp-font-sm);
+  line-height: var(--mp-line-sm);
+  color: var(--mp-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
-.agent-note {
-  margin: var(--mp-space-3) 0 0;
+.env-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mp-space-1);
+  margin-top: var(--mp-space-3);
+  min-height: 24px;
+}
+
+.env-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border: 1px solid var(--mp-border-light);
+  border-radius: 999px;
+  background: var(--mp-surface-hover);
+  font-family: var(--mp-font-mono);
   font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
+  line-height: 18px;
   color: var(--mp-text-secondary);
 }
 
-.failure-filter {
-  width: 280px;
+.env-chip.default {
+  background: var(--mp-primary-soft);
+  border-color: var(--mp-primary-soft);
+  color: var(--mp-primary);
 }
 
-.reason-code {
-  margin-left: var(--mp-space-2);
+.env-chip.personal {
+  background: var(--mp-warning-soft);
+  border-color: var(--mp-warning-soft);
+  color: var(--mp-warning);
+}
+
+.env-chip.loading {
+  background: transparent;
+  border-style: dashed;
+  color: var(--mp-text-tertiary);
+}
+
+.chip-note {
+  font-family: var(--mp-font-family);
+  font-size: 10px;
+}
+
+.env-empty {
+  font-size: var(--mp-font-xs);
+  color: var(--mp-text-tertiary);
+}
+
+.card-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--mp-space-3);
+  margin-top: var(--mp-space-4);
+  padding-top: var(--mp-space-3);
+  border-top: 1px dashed var(--mp-border-light);
+}
+
+.meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.meta-right {
+  align-items: flex-end;
+  text-align: right;
+}
+
+.meta-label {
+  font-size: var(--mp-font-xs);
+  line-height: var(--mp-line-xs);
+  color: var(--mp-text-tertiary);
+}
+
+.meta-value {
+  font-family: var(--mp-font-mono);
+  font-size: var(--mp-font-lg);
+  line-height: var(--mp-line-lg);
+  font-weight: 600;
+  color: var(--mp-text);
+}
+
+.meta-value.small {
+  font-family: var(--mp-font-family);
+  font-size: var(--mp-font-sm);
+  line-height: var(--mp-line-sm);
+}
+
+.meta-sub {
+  max-width: 220px;
+  font-size: var(--mp-font-xs);
+  line-height: var(--mp-line-xs);
+  color: var(--mp-text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--mp-space-1);
+  margin-top: var(--mp-space-4);
+}
+
+.card-foot .el-button + .el-button {
+  margin-left: 0;
+}
+
+.muted {
+  color: var(--mp-text-tertiary);
+}
+
+.mono {
+  font-family: var(--mp-font-mono);
 }
 </style>
