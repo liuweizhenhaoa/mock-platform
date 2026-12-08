@@ -210,6 +210,21 @@ public class LogService {
                                  String responseSummary, long durationMs,
                                  String httpMethod, String requestPath, String requestQuery,
                                  String diagnostics) {
+        return recordDetailed(projectId, environment, type, target, matched, ruleId, ruleName,
+                missReason, requestSummary, requestHeaders, requestBody, responseSummary, durationMs,
+                httpMethod, requestPath, requestQuery, diagnostics, null, null);
+    }
+
+    /**
+     * HTTP hit variant that also pins the matched rule version (id + number). Non-HTTP callers
+     * and legacy paths keep the version columns null.
+     */
+    public String recordDetailed(Long projectId, String environment, String type, String target,
+                                 boolean matched, Long ruleId, String ruleName, String missReason,
+                                 String requestSummary, String requestHeaders, String requestBody,
+                                 String responseSummary, long durationMs,
+                                 String httpMethod, String requestPath, String requestQuery,
+                                 String diagnostics, Long ruleVersionId, Integer ruleVersion) {
         InvocationLog entry = new InvocationLog();
         entry.setTraceId(TraceIds.next());
         entry.setProjectId(projectId);
@@ -219,6 +234,8 @@ public class LogService {
         entry.setMatched(matched);
         entry.setRuleId(ruleId);
         entry.setRuleName(LogSanitizer.truncate(ruleName, 255));
+        entry.setRuleVersionId(ruleVersionId);
+        entry.setRuleVersion(ruleVersion);
         entry.setMissReason(matched ? null
                 : LogSanitizer.truncate(missReason == null || missReason.isBlank() ? DEFAULT_MISS_REASON : missReason, 64));
         entry.setHttpMethod(LogSanitizer.truncate(httpMethod, 16));

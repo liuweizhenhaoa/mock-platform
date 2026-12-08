@@ -20,6 +20,8 @@ class LogCsvWriterTest {
         log.setMatched(true);
         log.setRuleId(7L);
         log.setRuleName("say \"hi\"");
+        log.setRuleVersionId(12L);
+        log.setRuleVersion(3);
         log.setRuleOwner("local");
         log.setHttpMethod("GET");
         log.setRequestPath("/orders,a");
@@ -36,6 +38,7 @@ class LogCsvWriterTest {
         assertThat(csv).contains("'=1+1");
         assertThat(csv).contains("\"line1\nline2\"");
         assertThat(csv).contains("trace-1,HTTP");
+        assertThat(csv).contains("say \"\"hi\"\"\",12,3,local");
         assertThat(csv).contains(",12\r\n");
     }
 
@@ -43,7 +46,8 @@ class LogCsvWriterTest {
     void nullLogsProduceHeaderOnly() {
         String csv = new String(LogCsvWriter.write(null), StandardCharsets.UTF_8);
 
-        assertThat(csv).isEqualTo("\uFEFF时间,Trace ID,类型,环境,目标,命中,规则 ID,规则名称,规则所有者,"
+        assertThat(csv).isEqualTo("\uFEFF时间,Trace ID,类型,环境,目标,命中,规则 ID,规则名称,"
+                + "规则版本ID,规则版本,规则所有者,"
                 + "未命中原因,方法,路径,Query,请求摘要,响应摘要,耗时(ms)\r\n");
     }
 }

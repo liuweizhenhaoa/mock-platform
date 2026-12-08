@@ -60,6 +60,16 @@ public class InvocationLog {
     private String ruleName;
 
     /**
+     * Version of the matched rule at call time. Snapshot rows keep both the immutable version id
+     * and its 1-based number so a trace can be joined back to the exact rule configuration.
+     */
+    @Column(name = "rule_version_id")
+    private Long ruleVersionId;
+
+    @Column(name = "rule_version")
+    private Integer ruleVersion;
+
+    /**
      * Filled at read time from the rule's creator so the log detail can show who owns the rule.
      * Not persisted: a deleted rule simply loses this enrichment.
      */

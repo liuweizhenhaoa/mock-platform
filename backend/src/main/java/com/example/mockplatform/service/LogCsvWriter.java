@@ -20,7 +20,8 @@ public final class LogCsvWriter {
             .ofPattern("yyyy-MM-dd HH:mm:ss")
             .withZone(ZoneId.systemDefault());
     private static final String[] HEADERS = {
-            "时间", "Trace ID", "类型", "环境", "目标", "命中", "规则 ID", "规则名称", "规则所有者",
+            "时间", "Trace ID", "类型", "环境", "目标", "命中", "规则 ID", "规则名称",
+            "规则版本ID", "规则版本", "规则所有者",
             "未命中原因", "方法", "路径", "Query", "请求摘要", "响应摘要", "耗时(ms)"
     };
     private static final String BOM = "\uFEFF";
@@ -45,6 +46,8 @@ public final class LogCsvWriter {
                         log.isMatched() ? "是" : "否",
                         log.getRuleId() == null ? "" : String.valueOf(log.getRuleId()),
                         log.getRuleName(),
+                        log.getRuleVersionId() == null ? "" : String.valueOf(log.getRuleVersionId()),
+                        log.getRuleVersion() == null ? "" : String.valueOf(log.getRuleVersion()),
                         log.getRuleOwner(),
                         log.getMissReason(),
                         log.getHttpMethod(),

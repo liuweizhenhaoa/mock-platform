@@ -3,8 +3,10 @@ package com.example.mockplatform.service;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.entity.Project;
+import com.example.mockplatform.entity.RuleVersion;
 import com.example.mockplatform.repository.HttpMockRuleRepository;
 import com.example.mockplatform.repository.ProjectRepository;
+import com.example.mockplatform.repository.RuleVersionRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
@@ -45,19 +47,24 @@ public class HttpMockService {
     private static final int CANDIDATE_LIMIT = 10;
     private static final int DIAGNOSTIC_VALUE_LIMIT = 200;
 
+    public static final String RULE_VERSION_HEADER = "X-Mock-Rule-Version";
+
     private final ProjectRepository projectRepository;
     private final HttpMockRuleRepository ruleRepository;
+    private final RuleVersionRepository ruleVersionRepository;
     private final LogService logService;
     private final JsonSupport jsonSupport;
     private final ProjectService projectService;
 
     public HttpMockService(ProjectRepository projectRepository,
                            HttpMockRuleRepository ruleRepository,
+                           RuleVersionRepository ruleVersionRepository,
                            LogService logService,
                            JsonSupport jsonSupport,
                            ProjectService projectService) {
         this.projectRepository = projectRepository;
         this.ruleRepository = ruleRepository;
+        this.ruleVersionRepository = ruleVersionRepository;
         this.logService = logService;
         this.jsonSupport = jsonSupport;
         this.projectService = projectService;
@@ -200,12 +207,23 @@ public class HttpMockService {
         }
         responseHeaders.set("X-Mock-Rule-Id", String.valueOf(rule.getId()));
         responseHeaders.set("X-Mock-Delay-Ms", String.valueOf(rule.getDelayMs()));
+        // The header is the caller-facing half of the version evidence; the log row keeps the
+        // immutable version id as well so a trace can be joined to the exact snapshot.
+        RuleVersion ruleVersion = ruleVersionRepository
+                .findFirstByResourceTypeAndResourceIdOrderByVersionNumberDesc(
+                        HttpRuleService.RESOURCE_TYPE, rule.getId())
+                .orElse(null);
+        if (ruleVersion != null) {
+            responseHeaders.set(RULE_VERSION_HEADER, String.valueOf(ruleVersion.getVersionNumber()));
+        }
 
         String traceId = logService.recordDetailed(project.getId(), environmentCode, "HTTP",
                 method + " " + path, true, rule.getId(), rule.getName(), null,
                 requestSummary(method, path, queryString), headers, body,
                 rule.getStatusCode() + " " + snippet(responseBody), elapsedMsCeil(startedAt),
-                method, path, sanitizeQuery(queryString), diagnostics);
+                method, path, sanitizeQuery(queryString), diagnostics,
+                ruleVersion == null ? null : ruleVersion.getId(),
+                ruleVersion == null ? null : ruleVersion.getVersionNumber());
         responseHeaders.set("X-Mock-Trace-Id", traceId);
 
         return ResponseEntity.status(rule.getStatusCode())
