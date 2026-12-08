@@ -1,12 +1,12 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import { listEnvironments } from '../api/projects'
 import { getLog } from '../api/logs'
-import { backendBaseUrl, concreteMockPath, exampleMockUrl, mockBaseUrl } from '../utils/endpoint'
+import { concreteMockPath, exampleMockUrl, mockBaseUrl } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
 import {
   createHttpRule,
@@ -19,6 +19,11 @@ import { createRuleTemplate, deleteRuleTemplate, listRuleTemplates } from '../ap
 import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry } from '../utils/expiry'
 import RuleHistoryDrawer from '../components/RuleHistoryDrawer.vue'
 import RuleTemplateManager from '../components/RuleTemplateManager.vue'
+import PageHeader from '../components/ui/PageHeader.vue'
+import TableToolbar from '../components/ui/TableToolbar.vue'
+import EmptyState from '../components/ui/EmptyState.vue'
+import StatusTag from '../components/ui/StatusTag.vue'
+import DrawerForm from '../components/ui/DrawerForm.vue'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -47,6 +52,30 @@ const templates = ref([])
 const templateId = ref(null)
 const templateSaving = ref(false)
 const templateManagerVisible = ref(false)
+
+const activeTab = ref('basic')
+const nameInputRef = ref(null)
+const pathInputRef = ref(null)
+const errors = reactive({
+  name: '',
+  path: '',
+  environmentId: '',
+  bodyMatchValue: '',
+  responseBody: ''
+})
+const extraColumns = reactive({
+  owner: false,
+  expiry: false,
+  match: false,
+  responseHeaders: false,
+  priority: false
+})
+
+const editorTabs = [
+  { name: 'basic', label: '基本信息' },
+  { name: 'rules', label: '规则内容' },
+  { name: 'try', label: '试跑' }
+]
 
 const form = reactive({
   name: '',
@@ -80,12 +109,17 @@ const filteredRules = computed(() => {
   })
 })
 
-const drawerTitle = computed(() => {
-  const action = editingId.value ? '编辑' : '新建'
-  const scope = currentEnvironment.value
-    ? `${project.value?.name || ''} / ${currentEnvironment.value.name} (${currentEnvironment.value.code})`
-    : project.value?.name || ''
-  return `${action} HTTP 规则 · ${scope}`
+const returnTo = computed(() => {
+  const value = route.query.returnTo
+  return typeof value === 'string' && value.startsWith('/') ? value : ''
+})
+
+const drawerTitle = computed(() => `${editingId.value ? '编辑' : '新建'} HTTP 规则`)
+const drawerSubtitle = computed(() => {
+  const parts = []
+  if (currentEnvironment.value) parts.push(`${currentEnvironment.value.name} (${currentEnvironment.value.code})`)
+  if (entryBase.value) parts.push(`入口 ${entryBase.value}/**`)
+  return parts.join(' · ')
 })
 
 watch(
@@ -149,10 +183,6 @@ function markClean() {
 
 function envName(id) {
   return environments.value.find((environment) => environment.id === id)?.name || '-'
-}
-
-function formatTime(value) {
-  return value ? new Date(value).toLocaleString() : '-'
 }
 
 function envCode(id) {
@@ -289,6 +319,8 @@ function openCreate() {
   testBody.value = ''
   testResult.value = null
   templateId.value = null
+  activeTab.value = 'basic'
+  clearErrors()
   drawerVisible.value = true
   markClean()
 }
@@ -474,6 +506,8 @@ function openEdit(rule) {
   expiryMode.value = 'keep'
   testBody.value = rule.bodyMatchType === 'JSON' ? prettyJson(rule.bodyMatchValue) : (rule.bodyMatchValue || '')
   testResult.value = null
+  activeTab.value = 'basic'
+  clearErrors()
   drawerVisible.value = true
   markClean()
 }
@@ -510,22 +544,54 @@ function buildPayload() {
   }
 }
 
-function validate() {
-  if (!form.name || !form.path) return '请填写规则名称和路径'
-  if (!form.environmentId) return '请选择环境；规则必须且只能属于一个环境'
-  if (form.bodyMatchType !== 'NONE' && !(form.bodyMatchValue || '').trim()) return '请填写 Body 匹配内容'
-  const bodyError = bodyMatchError()
-  if (bodyError) return bodyError
-  if (responseJsonError.value) return responseJsonError.value
-  return ''
+function clearErrors() {
+  errors.name = ''
+  errors.path = ''
+  errors.environmentId = ''
+  errors.bodyMatchValue = ''
+  errors.responseBody = ''
+}
+
+function isExpired(rule) {
+  return Boolean(rule?.expiresAt) && new Date(rule.expiresAt).getTime() < Date.now()
+}
+
+function ruleStatus(rule) {
+  if (isExpired(rule)) return { status: 'danger', label: '已过期' }
+  return rule.enabled
+    ? { status: 'enabled', label: '启用' }
+    : { status: 'disabled', label: '停用' }
+}
+
+async function validate() {
+  clearErrors()
+  if (!form.name.trim()) errors.name = '请填写规则名称'
+  if (!form.path.trim()) errors.path = '请填写规则路径'
+  if (!form.environmentId) errors.environmentId = '请选择规则所属环境'
+  if (form.bodyMatchType !== 'NONE' && !(form.bodyMatchValue || '').trim()) {
+    errors.bodyMatchValue = '请填写 Body 匹配内容'
+  } else {
+    const bodyError = bodyMatchError()
+    if (bodyError) errors.bodyMatchValue = bodyError
+  }
+  if (responseJsonError.value) errors.responseBody = responseJsonError.value
+
+  const basicError = errors.name || errors.path || errors.environmentId
+  const contentError = errors.bodyMatchValue || errors.responseBody
+  if (!basicError && !contentError) return true
+
+  activeTab.value = basicError ? 'basic' : 'rules'
+  if (basicError) {
+    await nextTick()
+    if (errors.name) nameInputRef.value?.focus()
+    else if (errors.path) pathInputRef.value?.focus()
+  }
+  ElMessage.warning(basicError || contentError)
+  return false
 }
 
 async function save(runAfter = false, force = false) {
-  const error = validate()
-  if (error) {
-    ElMessage.warning(error)
-    return
-  }
+  if (!(await validate())) return
   let payload
   try {
     payload = buildPayload()
@@ -591,16 +657,6 @@ async function onRolledBack() {
     const rule = rules.value.find((item) => item.id === editingId.value)
     if (rule) openEdit(rule)
   }
-}
-
-function requestClose(done) {
-  if (!dirty.value) {
-    done()
-    return
-  }
-  ElMessageBox.confirm('当前修改尚未保存，确定关闭吗？', '放弃修改', { type: 'warning' })
-    .then(done)
-    .catch(() => {})
 }
 
 function resetEditor() {
@@ -759,9 +815,18 @@ function openDebug(rule) {
     query: {
       method: rule.method === 'ANY' ? 'GET' : rule.method,
       path: rule.path,
-      environment: envCode(rule.environmentId)
+      environment: envCode(rule.environmentId),
+      returnTo: returnTo.value || route.path
     }
   })
+}
+
+function onRowCommand(command, rule) {
+  if (command === 'copy-url') copyMockUrl(rule)
+  else if (command === 'copy-curl') copyCurl(rule)
+  else if (command === 'debug') openDebug(rule)
+  else if (command === 'history') openHistory(rule)
+  else if (command === 'delete') remove(rule)
 }
 
 async function runTest() {
@@ -826,7 +891,7 @@ function openTestLogs() {
     path: route.meta.scoped
       ? `/p/${route.params.projectCode}/e/${route.params.envCode}/logs`
       : '/logs',
-    query: { traceId: testResult.value.traceId }
+    query: { traceId: testResult.value.traceId, returnTo: route.path }
   })
 }
 
@@ -844,63 +909,102 @@ function testStatusType(code) {
 
 <template>
   <div class="page">
-    <div class="page-head">
-      <h2 class="page-title">
-        HTTP Mock
-        <small v-if="project">
-          {{ project.name }} ({{ project.code }})
-          <template v-if="currentEnvironment">/ {{ currentEnvironment.name }} ({{ currentEnvironment.code }})</template>
-          · 入口 {{ entryBase }}/**
-        </small>
-      </h2>
-      <div class="toolbar">
-        <el-input v-model="searchKeyword" placeholder="搜索名称 / 路径 / 方法" clearable style="width: 210px" />
-        <el-button @click="loadRules">刷新</el-button>
+    <PageHeader
+      title="HTTP Mock"
+      :subtitle="project
+        ? `入口 ${entryBase}/** · 列表仅显示当前环境，切换顶部环境即切换规则集`
+        : '为 HTTP 请求配置 Mock 响应'"
+    >
+      <template #actions>
+        <el-button v-if="returnTo" @click="router.push(returnTo)">返回来源</el-button>
         <el-button type="primary" :disabled="!project" @click="openCreate">新建规则</el-button>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
-    <el-alert
+    <EmptyState
       v-if="!project"
-      type="info"
-      :closable="false"
-      title="请先在「项目 / 环境」中选择或创建项目"
-      style="margin-bottom: 16px"
-    />
+      title="还没有可用的项目"
+      description="先创建项目与环境，再配置 HTTP Mock 规则。"
+    >
+      <template #actions>
+        <el-button type="primary" @click="router.push('/projects')">前往项目与成员</el-button>
+      </template>
+    </EmptyState>
 
-    <template v-if="project">
-      <div class="batch-bar">
-        <span class="muted">已选 {{ selectedRules.length }} 条</span>
-        <el-button size="small" :disabled="!selectedRules.length" @click="batchSetEnabled(true)">批量启用</el-button>
-        <el-button size="small" :disabled="!selectedRules.length" @click="batchSetEnabled(false)">批量停用</el-button>
-        <el-button size="small" type="danger" plain :disabled="!selectedRules.length" @click="batchDelete">批量删除</el-button>
-        <span class="muted">列表仅显示当前环境；切换顶部环境即切换规则集。</span>
-      </div>
+    <template v-else>
+      <TableToolbar>
+        <template #left>
+          <el-input
+            v-model="searchKeyword"
+            placeholder="搜索名称 / 路径 / 方法"
+            clearable
+            style="width: 240px"
+          />
+          <template v-if="selectedRules.length">
+            <span class="muted">已选 {{ selectedRules.length }} 条</span>
+            <el-button size="small" @click="batchSetEnabled(true)">批量启用</el-button>
+            <el-button size="small" @click="batchSetEnabled(false)">批量停用</el-button>
+            <el-button size="small" type="danger" plain @click="batchDelete">批量删除</el-button>
+          </template>
+        </template>
+        <template #right>
+          <el-popover placement="bottom-end" :width="180" trigger="click">
+            <template #reference>
+              <el-button size="small">列设置</el-button>
+            </template>
+            <div class="column-setting">
+              <div class="column-setting-title">显示低频列</div>
+              <el-checkbox v-model="extraColumns.owner">Owner</el-checkbox>
+              <el-checkbox v-model="extraColumns.expiry">有效期至</el-checkbox>
+              <el-checkbox v-model="extraColumns.match">匹配条件</el-checkbox>
+              <el-checkbox v-model="extraColumns.responseHeaders">响应头</el-checkbox>
+              <el-checkbox v-model="extraColumns.priority">优先级</el-checkbox>
+            </div>
+          </el-popover>
+          <el-button size="small" @click="loadRules">刷新</el-button>
+        </template>
+      </TableToolbar>
 
       <el-table :data="filteredRules" v-loading="loading" border @selection-change="onSelectionChange">
         <el-table-column type="selection" width="44" fixed="left" />
-        <el-table-column prop="name" label="规则名称" min-width="150" fixed="left" show-overflow-tooltip />
-        <el-table-column label="方法" width="84">
+        <el-table-column prop="name" label="规则名称" min-width="200" fixed="left" show-overflow-tooltip />
+        <el-table-column label="方法" width="96">
           <template #default="{ row }">
             <el-tag :type="methodTag(row.method)" size="small">{{ row.method }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="路径" min-width="180">
+        <el-table-column label="路径" min-width="220">
           <template #default="{ row }"><span class="mono">{{ row.path }}</span></template>
         </el-table-column>
-        <el-table-column label="Owner" width="100">
+        <el-table-column label="状态" width="130">
+          <template #default="{ row }">
+            <div class="state-cell">
+              <el-switch
+                v-model="row.enabled"
+                size="small"
+                inline-prompt
+                active-text="启"
+                inactive-text="停"
+                @change="toggleEnabled(row)"
+              />
+              <StatusTag v-if="isExpired(row)" status="danger" label="已过期" />
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="statusCode" label="状态码" width="96" />
+        <el-table-column v-if="extraColumns.owner" label="Owner" width="100">
           <template #default="{ row }">
             <el-tag v-if="row.createdBy" size="small" type="info">{{ actorLabel(row.createdBy) }}</el-tag>
             <span v-else class="muted">-</span>
           </template>
         </el-table-column>
-        <el-table-column label="有效期至" width="170">
+        <el-table-column v-if="extraColumns.expiry" label="有效期至" width="170">
           <template #default="{ row }">
             <span v-if="row.expiresAt" class="mono">{{ formatExpiry(row.expiresAt) }}</span>
             <el-tag v-else size="small" type="success">永久</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="匹配条件" min-width="190">
+        <el-table-column v-if="extraColumns.match" label="匹配条件" min-width="190">
           <template #default="{ row }">
             <div v-if="row.matchHeaders" class="muted mono">H: {{ row.matchHeaders }}</div>
             <div v-if="row.matchQuery" class="muted mono">Q: {{ row.matchQuery }}</div>
@@ -913,37 +1017,53 @@ function testStatusType(code) {
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="响应头" width="80">
+        <el-table-column v-if="extraColumns.responseHeaders" label="响应头" width="80">
           <template #default="{ row }"><span class="muted">{{ responseHeaderCount(row) }} 条</span></template>
         </el-table-column>
-        <el-table-column prop="statusCode" label="状态码" width="76" />
-        <el-table-column prop="priority" label="优先级" width="76" />
-        <el-table-column label="启用" width="80">
+        <el-table-column v-if="extraColumns.priority" prop="priority" label="优先级" width="80" />
+        <el-table-column label="操作" width="160" fixed="right">
           <template #default="{ row }">
-            <el-switch v-model="row.enabled" size="small" @change="toggleEnabled(row)" />
+            <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
+            <el-dropdown trigger="click" @command="(command) => onRowCommand(command, row)">
+              <el-button link type="primary" size="small">更多</el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="copy-url">复制地址</el-dropdown-item>
+                  <el-dropdown-item command="copy-curl">复制 curl</el-dropdown-item>
+                  <el-dropdown-item command="debug">调试</el-dropdown-item>
+                  <el-dropdown-item command="history">版本</el-dropdown-item>
+                  <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="430" fixed="right">
-          <template #default="{ row }">
-            <el-button size="small" @click="copyMockUrl(row)">复制地址</el-button>
-            <el-button size="small" @click="copyCurl(row)">复制 curl</el-button>
-            <el-button size="small" plain type="primary" @click="openDebug(row)">调试</el-button>
-            <el-button size="small" @click="openEdit(row)">编辑</el-button>
-            <el-button size="small" plain @click="openHistory(row)">版本</el-button>
-            <el-button size="small" type="danger" plain @click="remove(row)">删除</el-button>
-          </template>
-        </el-table-column>
+        <template #empty>
+          <EmptyState
+            :title="rules.length ? '没有匹配的规则' : '还没有 HTTP Mock 规则'"
+            :description="rules.length
+              ? '换个关键词，或清空搜索查看当前环境的全部规则。'
+              : '新建第一条规则，命中后返回固定响应；停用或到期时返回 404 NO_RULE。'"
+          >
+            <template #actions>
+              <el-button v-if="!rules.length" type="primary" @click="openCreate">新建规则</el-button>
+              <el-button v-else @click="searchKeyword = ''">清除搜索</el-button>
+            </template>
+          </EmptyState>
+        </template>
       </el-table>
     </template>
 
-    <el-drawer
+    <DrawerForm
       v-model="drawerVisible"
       :title="drawerTitle"
-      size="900px"
-      :before-close="requestClose"
+      :subtitle="drawerSubtitle"
+      :dirty="dirty"
+      :tabs="editorTabs"
+      :active-tab="activeTab"
+      @update:active-tab="activeTab = $event"
     >
-      <div class="editor-grid">
-        <div class="editor-form">
+      <div v-show="activeTab === 'basic'" class="tab-panel">
           <div v-if="!editingId" class="template-bar">
             <el-select
               v-model="templateId"
@@ -966,11 +1086,17 @@ function testStatusType(code) {
             </el-button>
             <span class="muted">模板为项目共享，保存规则字段与环境无关</span>
           </div>
-          <el-form label-width="92px" label-position="top">
+          <el-form label-position="top" @submit.prevent>
             <el-row :gutter="10">
               <el-col :span="14">
-                <el-form-item label="规则名称" required>
-                  <el-input v-model="form.name" />
+                <el-form-item label="规则名称" required :error="errors.name">
+                  <el-input
+                    ref="nameInputRef"
+                    v-model="form.name"
+                    maxlength="128"
+                    show-word-limit
+                    @input="errors.name = ''"
+                  />
                 </el-form-item>
               </el-col>
               <el-col :span="10">
@@ -981,9 +1107,14 @@ function testStatusType(code) {
                 </el-form-item>
               </el-col>
             </el-row>
-            <el-form-item label="路径" required>
-              <el-input v-model="form.path" placeholder="/api/users/1 或 /api/users/**" />
-              <div class="muted">支持 * 单段、** 多段、{id} 占位；示例：{{ exampleMockUrl(project?.code, form.path) }}</div>
+            <el-form-item label="路径" required :error="errors.path">
+              <el-input
+                ref="pathInputRef"
+                v-model="form.path"
+                placeholder="/api/users/1 或 /api/users/**"
+                @input="errors.path = ''"
+              />
+              <div class="muted field-hint">支持 * 单段、** 多段、{id} 占位；示例：{{ exampleMockUrl(project?.code, form.path) }}</div>
             </el-form-item>
             <el-row :gutter="10">
               <el-col :span="8">
@@ -1004,8 +1135,13 @@ function testStatusType(code) {
             </el-row>
             <el-row :gutter="10">
               <el-col :span="14">
-                <el-form-item label="环境" required>
-                  <el-select v-model="form.environmentId" placeholder="选择环境" style="width: 100%">
+                <el-form-item label="环境" required :error="errors.environmentId">
+                  <el-select
+                    v-model="form.environmentId"
+                    placeholder="选择环境"
+                    style="width: 100%"
+                    @change="errors.environmentId = ''"
+                  >
                     <el-option v-for="env in environments" :key="env.id" :label="`${env.name} (${env.code})`" :value="env.id" />
                   </el-select>
                 </el-form-item>
@@ -1030,13 +1166,11 @@ function testStatusType(code) {
                 </el-form-item>
               </el-col>
             </el-row>
-            <el-alert
-              type="info"
-              :closable="false"
-              title="HTTP 规则停用或到期后，命中该路径的请求返回 404 NO_RULE，不会回落真实接口；删除后进入回收站保留 30 天。"
-              style="margin-bottom: 12px"
-            />
+          </el-form>
+        </div>
 
+        <div v-show="activeTab === 'rules'" class="tab-panel">
+          <el-form label-position="top" @submit.prevent>
             <el-form-item label="Headers 匹配（键值行）">
               <div class="kv-editor">
                 <div v-for="(row, index) in headerRows" :key="`h-${index}`" class="kv-row">
@@ -1067,7 +1201,7 @@ function testStatusType(code) {
                 <el-option label="JSON 子集（JSON）" value="JSON" />
               </el-select>
             </el-form-item>
-            <el-form-item :error="bodyMatchError()">
+            <el-form-item :error="errors.bodyMatchValue || bodyMatchError()">
               <el-input
                 v-model="form.bodyMatchValue"
                 type="textarea"
@@ -1075,14 +1209,21 @@ function testStatusType(code) {
                 class="mono"
                 :disabled="form.bodyMatchType === 'NONE'"
                 placeholder='EXACT / CONTAINS 填文本；JSON 填子集对象，如 {"user":{"name":"alice"}}'
+                @input="errors.bodyMatchValue = ''"
               />
             </el-form-item>
 
             <el-form-item label="Content-Type">
               <el-input v-model="form.contentType" />
             </el-form-item>
-            <el-form-item label="响应体" :error="responseJsonError">
-              <el-input v-model="form.responseBody" type="textarea" :rows="6" class="mono" />
+            <el-form-item label="响应体" :error="errors.responseBody || responseJsonError">
+              <el-input
+                v-model="form.responseBody"
+                type="textarea"
+                :rows="8"
+                class="mono"
+                @input="errors.responseBody = ''"
+              />
             </el-form-item>
             <el-form-item label="响应头">
               <div style="width: 100%">
@@ -1097,14 +1238,20 @@ function testStatusType(code) {
           </el-form>
         </div>
 
-        <div class="editor-test">
+        <div v-show="activeTab === 'try'" class="tab-panel">
+          <el-alert
+            type="info"
+            :closable="false"
+            title="停用或到期后，命中该路径的请求返回 404 NO_RULE，不会回落真实接口；删除后进入回收站保留 30 天。"
+            style="margin-bottom: 16px"
+          />
           <el-card shadow="never">
             <div class="test-head">
               <b>试跑请求</b>
               <el-tag v-if="currentEnvironment" size="small" type="success">{{ currentEnvironment.code }}</el-tag>
             </div>
             <div class="muted" style="margin-bottom: 8px">
-              {{ form.method }} {{ concreteMockPath(form.path) }}，自动带 X-Mock-Env。
+              {{ form.method }} {{ concreteMockPath(form.path) }}，自动带 X-Mock-Env。试跑前请先保存规则。
             </div>
             <el-form label-position="top">
               <el-form-item label="测试请求体" :error="testBodyError">
@@ -1128,15 +1275,14 @@ function testStatusType(code) {
             </div>
           </el-card>
         </div>
-      </div>
 
       <template #footer>
-        <span v-if="dirty" class="muted" style="margin-right: auto">有未保存修改</span>
-        <el-button @click="requestClose(() => (drawerVisible = false))">关闭</el-button>
+        <span v-if="dirty" class="muted footer-dirty">有未保存修改</span>
+        <el-button @click="drawerVisible = false">关闭</el-button>
         <el-button @click="resetEditor">重置</el-button>
         <el-button :loading="saving" type="primary" @click="save(false)">保存</el-button>
       </template>
-    </el-drawer>
+    </DrawerForm>
 
     <RuleTemplateManager
       v-model="templateManagerVisible"
@@ -1206,28 +1352,35 @@ function testStatusType(code) {
   vertical-align: bottom;
 }
 
-.batch-bar {
+.state-cell {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 10px;
+  gap: var(--mp-space-1);
 }
 
-.editor-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  gap: 18px;
-  align-items: start;
+.column-setting {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mp-space-1);
 }
 
-.editor-form {
-  min-width: 0;
+.column-setting-title {
+  margin-bottom: var(--mp-space-1);
+  font-size: var(--mp-font-xs);
+  color: var(--mp-text-secondary);
 }
 
-.editor-test {
-  position: sticky;
-  top: 0;
+.tab-panel {
+  max-width: 100%;
+}
+
+.field-hint {
+  margin-top: var(--mp-space-1);
+  line-height: var(--mp-line-xs);
+}
+
+.footer-dirty {
+  margin-right: auto;
 }
 
 .kv-editor {
@@ -1282,8 +1435,8 @@ function testStatusType(code) {
   flex-wrap: wrap;
   padding: 10px 12px;
   margin-bottom: 14px;
-  border: 1px dashed #c6e2ff;
-  border-radius: 6px;
-  background: #f4f9ff;
+  border: 1px dashed var(--mp-border);
+  border-radius: var(--mp-radius);
+  background: var(--mp-surface-hover);
 }
 </style>
