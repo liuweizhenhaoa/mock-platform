@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { useProjectStore } from '../store/project'
@@ -18,6 +18,12 @@ import { agentCommand } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
 import RuleHistoryDrawer from '../components/RuleHistoryDrawer.vue'
 import RuleTemplateManager from '../components/RuleTemplateManager.vue'
+import PageHeader from '../components/ui/PageHeader.vue'
+import TableToolbar from '../components/ui/TableToolbar.vue'
+import EmptyState from '../components/ui/EmptyState.vue'
+import ErrorState from '../components/ui/ErrorState.vue'
+import StatusTag from '../components/ui/StatusTag.vue'
+import DrawerForm from '../components/ui/DrawerForm.vue'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -40,6 +46,30 @@ const templates = ref([])
 const templateId = ref(null)
 const templateSaving = ref(false)
 const templateManagerVisible = ref(false)
+const activeTab = ref('basic')
+const classInputRef = ref(null)
+const methodInputRef = ref(null)
+const loadError = ref('')
+const errors = reactive({
+  className: '',
+  methodName: '',
+  environmentId: '',
+  argMatchValue: '',
+  returnJson: ''
+})
+const extraColumns = reactive({
+  env: false,
+  source: false,
+  owner: false,
+  expiry: false,
+  argMatch: false,
+  returnJson: false,
+  priority: false
+})
+const editorTabs = [
+  { name: 'basic', label: '基本信息' },
+  { name: 'content', label: '返回内容' }
+]
 let liveTimer = null
 let handledFromLogId = null
 
@@ -56,6 +86,21 @@ const form = reactive({
 
 const project = computed(() => store.currentProject)
 const currentEnvironment = computed(() => store.currentEnvironment)
+const returnTo = computed(() => {
+  const value = route.query.returnTo
+  return typeof value === 'string' && value.startsWith('/') ? value : ''
+})
+
+const editorTitle = computed(() => {
+  if (!editingId.value) return '新建方法规则'
+  return isAnnotation(editingRule.value) ? '确认 / 编辑方法规则' : '编辑方法规则'
+})
+const editorSubtitle = computed(() => {
+  const parts = []
+  if (currentEnvironment.value) parts.push(`${currentEnvironment.value.name} (${currentEnvironment.value.code})`)
+  parts.push(hasAgents.value ? `${onlineAgents.value.length} 个 Agent 在线` : '当前环境未接入 Agent')
+  return parts.join(' · ')
+})
 const agentExample = computed(() =>
   agentCommand({
     projectCode: project.value?.code,
@@ -347,9 +392,13 @@ async function refreshLive(projectId) {
 async function loadRules() {
   if (!store.currentId) return
   loading.value = true
+  loadError.value = ''
   try {
     const { data } = await listMethodRules(store.currentId)
     rules.value = data
+  } catch (error) {
+    loadError.value = error.response?.data?.message || error.message || '规则加载失败'
+    rules.value = []
   } finally {
     loading.value = false
   }
@@ -469,6 +518,8 @@ function openCreate() {
   })
   expiryMode.value = '24h'
   templateId.value = null
+  activeTab.value = 'basic'
+  clearErrors()
   dialogVisible.value = true
 }
 
@@ -486,6 +537,8 @@ function openEdit(rule) {
   })
   expiryMode.value = 'keep'
   templateId.value = null
+  activeTab.value = 'basic'
+  clearErrors()
   dialogVisible.value = true
 }
 
@@ -504,30 +557,49 @@ function payloadFromRule(rule, overrides = {}) {
   }
 }
 
-async function save(confirmAnnotation = false, force = false) {
+function clearErrors() {
+  errors.className = ''
+  errors.methodName = ''
+  errors.environmentId = ''
+  errors.argMatchValue = ''
+  errors.returnJson = ''
+}
+
+async function validate() {
+  clearErrors()
   const editing = editingRule.value
-  if (!form.className || !form.methodName) {
-    ElMessage.warning('请填写类名和方法名')
-    return
-  }
+  if (!form.className.trim()) errors.className = '请填写类名'
+  if (!form.methodName.trim()) errors.methodName = '请填写方法名'
+  if (!form.environmentId) errors.environmentId = '请选择环境'
   if (form.argMatchType !== 'NONE' && !form.argMatchValue) {
-    ElMessage.warning('匹配方式不是 NONE 时必须填写匹配值')
-    return
-  }
-  if (!form.environmentId) {
-    ElMessage.warning('请选择环境；规则必须且只能属于一个环境')
-    return
+    errors.argMatchValue = '匹配方式不是 NONE 时必须填写匹配值'
   }
   if (editing && isAnnotation(editing) && editing.annotationState === 'ORPHANED' && form.enabled) {
-    ElMessage.warning('注解已从代码移除，孤立规则不能启用；请停用或删除')
-    return
+    errors.className = '注解已从代码移除，孤立规则不能启用；请停用或删除'
   }
   try {
     JSON.parse(form.returnJson)
   } catch (error) {
-    ElMessage.error('返回 JSON 不合法；返回字符串时需写成 "Hello"（带双引号）')
-    return
+    errors.returnJson = '返回 JSON 不合法；返回字符串时需写成 "Hello"（带双引号）'
   }
+
+  const basicError =
+    errors.className || errors.methodName || errors.environmentId || errors.argMatchValue
+  if (basicError || errors.returnJson) {
+    activeTab.value = basicError ? 'basic' : 'content'
+    if (basicError) {
+      await nextTick()
+      if (errors.className) classInputRef.value?.focus()
+      else if (errors.methodName) methodInputRef.value?.focus()
+    }
+    ElMessage.warning(basicError || errors.returnJson)
+    return false
+  }
+  return true
+}
+
+async function save(confirmAnnotation = false, force = false) {
+  if (!(await validate())) return
   const enabled = confirmAnnotation ? true : form.enabled
   const payload = {
     ...form,
@@ -588,6 +660,12 @@ async function onRolledBack() {
     const rule = rules.value.find((item) => item.id === editingId.value)
     if (rule) openEdit(rule)
   }
+}
+
+function onRowCommand(command, rule) {
+  if (command === 'disable') disable(rule)
+  else if (command === 'history') openHistory(rule)
+  else if (command === 'delete') remove(rule)
 }
 
 async function disable(rule) {
@@ -732,153 +810,173 @@ async function batchDelete() {
 
 <template>
   <div class="page">
-    <div class="page-head">
-      <h2 class="page-title">
-        方法 Mock
-        <small v-if="project">
-          {{ project.name }} ({{ project.code }})
-          <template v-if="currentEnvironment">/ {{ currentEnvironment.name }} ({{ currentEnvironment.code }})</template>
-          · Java Agent 按类名 + 方法名 + 参数匹配
-        </small>
-      </h2>
-      <div class="toolbar">
-        <el-input v-model="searchKeyword" placeholder="搜索类 / 方法 / 匹配值" clearable style="width: 210px" />
-        <el-button @click="Promise.all([loadRules(), loadAgents()])">刷新</el-button>
-        <el-button type="primary" :disabled="!project" @click="openCreate">新建规则</el-button>
-      </div>
-    </div>
-
-    <el-alert
-      v-if="!project"
-      type="info"
-      :closable="false"
-      title="请先在「项目 / 环境」中选择或创建项目"
-      style="margin-bottom: 16px"
-    />
-    <el-alert
-      v-else
-      type="info"
-      :closable="false"
-      :title="`Agent 启动参数示例：${agentExample}；environment 省略时使用项目默认环境（Token 在「项目 / 环境」页查看）`"
-      style="margin-bottom: 16px"
-    />
-    <el-alert
-      v-if="project"
-      type="info"
-      :closable="false"
-      title="保存只做格式校验；类/方法是否存在由在线 Agent 校验。Agent 未接入或离线时显示“无法校验”，不会显示为已加载。"
-      style="margin-bottom: 16px"
-    />
-    <el-alert
-      v-if="project"
-      type="success"
-      :closable="false"
-      title="@Mock 注解：Agent 启动扫描后生成未启用的草稿规则；请填写返回值并点击“确认并启用”，草稿不会自动命中。"
-      style="margin-bottom: 16px"
-    />
-
-    <div v-if="project" class="batch-bar">
-      <span class="muted">已选 {{ selectedRules.length }} 条</span>
-      <el-button size="small" :disabled="!selectedRules.length" @click="batchSetEnabled(true)">批量启用</el-button>
-      <el-button size="small" :disabled="!selectedRules.length" @click="batchSetEnabled(false)">批量停用</el-button>
-      <el-button size="small" type="danger" plain :disabled="!selectedRules.length" @click="batchDelete">批量删除</el-button>
-      <span class="muted">未确认草稿与孤立规则不会被批量启用。</span>
-    </div>
-
-    <el-table v-if="project" :data="filteredRules" v-loading="loading" border @selection-change="onSelectionChange">
-      <el-table-column type="selection" width="44" fixed="left" />
-      <el-table-column label="规则 ID" width="90" fixed="left">
-        <template #default="{ row }"><span class="mono">#{{ row.id }}</span></template>
-      </el-table-column>
-      <el-table-column label="环境" width="130">
-        <template #default="{ row }">
-          <el-tag size="small" type="info">{{ envName(row.environmentId) }}</el-tag>
-          <div class="muted mono">{{ envCode(row.environmentId) }}</div>
-        </template>
-      </el-table-column>
-      <el-table-column label="来源" width="130">
-        <template #default="{ row }">
-          <el-tag size="small" :type="isAnnotation(row) ? 'warning' : 'info'">{{ sourceLabel(row) }}</el-tag>
-          <div v-if="row.annotationState">
-            <el-tag size="small" :type="annotationStateType(row.annotationState)" style="margin-top: 4px">
-              {{ annotationStateLabel(row.annotationState) }}
-            </el-tag>
-          </div>
-        </template>
-      </el-table-column>
-      <el-table-column label="Owner" width="100">
-        <template #default="{ row }">
-          <el-tag v-if="row.createdBy" size="small" type="info">{{ actorLabel(row.createdBy) }}</el-tag>
-          <span v-else class="muted">-</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="有效期至" width="170">
-        <template #default="{ row }">
-          <span v-if="row.expiresAt" class="mono">{{ formatExpiry(row.expiresAt) }}</span>
-          <el-tag v-else size="small" type="success">永久</el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column label="类名" min-width="220">
-        <template #default="{ row }"><span class="mono">{{ row.className }}</span></template>
-      </el-table-column>
-      <el-table-column label="方法名" min-width="150">
-        <template #default="{ row }">
-          <span class="mono">{{ row.methodName }}</span>
-          <div v-if="row.paramTypes" class="muted mono">({{ row.paramTypes }})</div>
-        </template>
-      </el-table-column>
-      <el-table-column label="参数匹配" width="180">
-        <template #default="{ row }">
-          <el-tag size="small" :type="row.argMatchType === 'NONE' ? 'info' : 'warning'">{{ row.argMatchType }}</el-tag>
-          <span v-if="row.argMatchValue" class="mono" style="margin-left: 6px">{{ row.argMatchValue }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="状态" width="170">
-        <template #default="{ row }">
-          <el-tooltip :content="validationDescriptor(row).detail" placement="top">
-            <el-tag :type="validationDescriptor(row).type" size="small">
-              {{ validationDescriptor(row).label }}
-            </el-tag>
-          </el-tooltip>
-          <div class="muted mono">{{ validationDescriptor(row).code }}</div>
-        </template>
-      </el-table-column>
-      <el-table-column label="返回 JSON" min-width="240">
-        <template #default="{ row }">
-          <span class="mono" style="display: block; max-height: 44px; overflow: hidden">{{ row.returnJson }}</span>
-          <div v-if="isDraft(row)" class="muted">未确认，禁止直接启用</div>
-        </template>
-      </el-table-column>
-      <el-table-column prop="priority" label="优先级" width="80" />
-      <el-table-column label="启用" width="80">
-        <template #default="{ row }">
-          <el-switch
-            v-model="row.enabled"
-            size="small"
-            :disabled="isDraft(row) || row.annotationState === 'ORPHANED'"
-            @change="toggleEnabled(row)"
-          />
-        </template>
-      </el-table-column>
-      <el-table-column label="操作" width="320" fixed="right">
-        <template #default="{ row }">
-          <el-button size="small" type="primary" plain @click="openEdit(row)">
-            {{ isAnnotation(row) ? '确认/编辑' : '编辑' }}
-          </el-button>
-          <el-button v-if="row.enabled" size="small" @click="disable(row)">停用</el-button>
-          <el-button size="small" plain @click="openHistory(row)">版本</el-button>
-          <el-button size="small" type="danger" plain @click="remove(row)">删除</el-button>
-        </template>
-      </el-table-column>
-    </el-table>
-
-    <el-dialog
-      v-model="dialogVisible"
-      :title="`${editingId ? '编辑' : '新建'}方法规则 · ${project?.name || ''} / ${currentEnvironment?.name || ''} (${currentEnvironment?.code || '-'})`"
-      width="760px"
-      top="5vh"
-      class="rule-dialog"
+    <PageHeader
+      title="方法 Mock"
+      :subtitle="project
+        ? `Java Agent 按类名 + 方法名 + 参数匹配 · ${hasAgents ? (onlineAgents.length ? `${onlineAgents.length} 个 Agent 在线` : 'Agent 离线') : '当前环境未接入 Agent'}`
+        : '通过 Java Agent 拦截方法调用并返回固定结果'"
     >
+      <template #actions>
+        <el-button v-if="returnTo" @click="router.push(returnTo)">返回来源</el-button>
+        <el-button type="primary" :disabled="!project" @click="openCreate">新建规则</el-button>
+      </template>
+    </PageHeader>
+
+    <EmptyState
+      v-if="!project"
+      title="还没有可用的项目"
+      description="先创建项目与环境，再配置文件方法 Mock 规则。"
+    >
+      <template #actions>
+        <el-button type="primary" @click="router.push('/projects')">前往项目与成员</el-button>
+      </template>
+    </EmptyState>
+
+    <template v-else>
+      <TableToolbar>
+        <template #left>
+          <el-input
+            v-model="searchKeyword"
+            placeholder="搜索类 / 方法 / 匹配值"
+            clearable
+            style="width: 240px"
+          />
+          <template v-if="selectedRules.length">
+            <span class="muted">已选 {{ selectedRules.length }} 条</span>
+            <el-button size="small" @click="batchSetEnabled(true)">批量启用</el-button>
+            <el-button size="small" @click="batchSetEnabled(false)">批量停用</el-button>
+            <el-button size="small" type="danger" plain @click="batchDelete">批量删除</el-button>
+          </template>
+        </template>
+        <template #right>
+          <el-popover placement="bottom-end" :width="180" trigger="click">
+            <template #reference>
+              <el-button size="small">列设置</el-button>
+            </template>
+            <div class="column-setting">
+              <div class="column-setting-title">显示低频列</div>
+              <el-checkbox v-model="extraColumns.env">环境</el-checkbox>
+              <el-checkbox v-model="extraColumns.owner">Owner</el-checkbox>
+              <el-checkbox v-model="extraColumns.expiry">有效期至</el-checkbox>
+              <el-checkbox v-model="extraColumns.argMatch">参数匹配</el-checkbox>
+              <el-checkbox v-model="extraColumns.returnJson">返回 JSON</el-checkbox>
+              <el-checkbox v-model="extraColumns.priority">优先级</el-checkbox>
+            </div>
+          </el-popover>
+          <el-button size="small" @click="Promise.all([loadRules(), loadAgents()])">刷新</el-button>
+        </template>
+      </TableToolbar>
+
+      <ErrorState
+        v-if="loadError"
+        title="方法规则加载失败"
+        :message="loadError"
+        @retry="loadRules"
+      />
+
+      <el-table
+        v-else
+        :data="filteredRules"
+        v-loading="loading"
+        border
+        @selection-change="onSelectionChange"
+      >
+        <el-table-column type="selection" width="44" fixed="left" />
+        <el-table-column label="类 / 方法" min-width="280" fixed="left">
+          <template #default="{ row }">
+            <div class="rule-main">
+              <span class="mono">{{ row.className }}</span>
+              <StatusTag v-if="isAnnotation(row)" status="warning" label="注解" />
+            </div>
+            <div class="mono muted">
+              #{{ row.methodName }}<template v-if="row.paramTypes">({{ row.paramTypes }})</template>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="190">
+          <template #default="{ row }">
+            <template v-if="!row.enabled && !isAnnotation(row)">
+              <StatusTag status="disabled" label="停用" />
+            </template>
+            <el-tooltip v-else :content="validationDescriptor(row).detail" placement="top">
+              <StatusTag
+                :status="validationDescriptor(row).type"
+                :label="validationDescriptor(row).label"
+              />
+            </el-tooltip>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="extraColumns.env" label="环境" width="130">
+          <template #default="{ row }">
+            <span class="mono muted">{{ envCode(row.environmentId) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="extraColumns.owner" label="Owner" width="100">
+          <template #default="{ row }">
+            <span v-if="row.createdBy">{{ actorLabel(row.createdBy) }}</span>
+            <span v-else class="muted">-</span>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="extraColumns.expiry" label="有效期至" width="170">
+          <template #default="{ row }">
+            <span v-if="row.expiresAt" class="mono">{{ formatExpiry(row.expiresAt) }}</span>
+            <el-tag v-else size="small" type="success">永久</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="extraColumns.argMatch" label="参数匹配" width="180">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.argMatchType === 'NONE' ? 'info' : 'warning'">{{ row.argMatchType }}</el-tag>
+            <span v-if="row.argMatchValue" class="mono match-value">{{ row.argMatchValue }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="extraColumns.returnJson" label="返回 JSON" min-width="240">
+          <template #default="{ row }">
+            <span class="mono return-preview">{{ row.returnJson }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="extraColumns.priority" prop="priority" label="优先级" width="80" />
+        <el-table-column label="操作" width="160" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="openEdit(row)">
+              {{ isAnnotation(row) ? '确认/编辑' : '编辑' }}
+            </el-button>
+            <el-dropdown trigger="click" @command="(command) => onRowCommand(command, row)">
+              <el-button link type="primary" size="small">更多</el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-if="row.enabled" command="disable">停用</el-dropdown-item>
+                  <el-dropdown-item command="history">版本</el-dropdown-item>
+                  <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <EmptyState
+            :title="rules.length ? '没有匹配的规则' : '还没有方法 Mock 规则'"
+            :description="rules.length
+              ? '换个关键词，或清空搜索查看当前环境的全部规则。'
+              : '新建规则后由在线 Agent 校验类与方法；未接入 Agent 时标记为未接入，不会停在待验证。'"
+          >
+            <template #actions>
+              <el-button v-if="!rules.length" type="primary" @click="openCreate">新建规则</el-button>
+              <el-button v-else @click="searchKeyword = ''">清除搜索</el-button>
+            </template>
+          </EmptyState>
+        </template>
+      </el-table>
+    </template>
+
+    <DrawerForm
+      v-model="dialogVisible"
+      :title="editorTitle"
+      :subtitle="editorSubtitle"
+      :tabs="editorTabs"
+      :active-tab="activeTab"
+      @update:active-tab="activeTab = $event"
+    >
+      <div v-show="activeTab === 'basic'" class="tab-panel">
       <el-alert
         v-if="editingValidation"
         :type="editingValidation.type"
@@ -934,10 +1032,11 @@ async function batchDelete() {
         </el-button>
         <span class="muted">模板为项目共享，不包含环境与有效期</span>
       </div>
-      <el-form label-width="110px">
-        <el-form-item label="环境" required>
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item label="环境" required :error="errors.environmentId">
           <el-select v-model="form.environmentId" placeholder="选择环境" style="width: 100%"
-                     :disabled="editingRule?.source === 'ANNOTATION'">
+                     :disabled="editingRule?.source === 'ANNOTATION'"
+                     @change="errors.environmentId = ''">
             <el-option
               v-for="environment in environments"
               :key="environment.id"
@@ -945,19 +1044,29 @@ async function batchDelete() {
               :value="environment.id"
             />
           </el-select>
-          <div class="muted">Agent 只加载其 environment 参数对应环境的规则；未传时使用默认环境。</div>
+          <div class="field-hint muted">Agent 只加载其 environment 参数对应环境的规则；未传时使用默认环境。</div>
         </el-form-item>
-        <el-form-item label="类名" required>
-          <el-input v-model="form.className" placeholder="com.example.demo.UserService"
-                    :disabled="editingRule?.source === 'ANNOTATION'" />
+        <el-form-item label="类名" required :error="errors.className">
+          <el-input
+            ref="classInputRef"
+            v-model="form.className"
+            placeholder="com.example.demo.UserService"
+            :disabled="editingRule?.source === 'ANNOTATION'"
+            @input="errors.className = ''"
+          />
         </el-form-item>
-        <el-form-item label="方法名" required>
-          <el-input v-model="form.methodName" placeholder="getUser"
-                    :disabled="editingRule?.source === 'ANNOTATION'" />
-          <div v-if="editingRule?.source === 'ANNOTATION'" class="muted">
+        <el-form-item label="方法名" required :error="errors.methodName">
+          <el-input
+            ref="methodInputRef"
+            v-model="form.methodName"
+            placeholder="getUser"
+            :disabled="editingRule?.source === 'ANNOTATION'"
+            @input="errors.methodName = ''"
+          />
+          <div v-if="editingRule?.source === 'ANNOTATION'" class="field-hint muted">
             类名/方法名/重载参数由注解与扫描结果决定，不能在平台修改。
           </div>
-          <div v-else class="muted">同一方法的所有重载都会被拦截，再按参数匹配筛选。新增类名后需重启被测应用。</div>
+          <div v-else class="field-hint muted">同一方法的所有重载都会被拦截，再按参数匹配筛选。新增类名后需重启被测应用。</div>
         </el-form-item>
         <el-row :gutter="12">
           <el-col :span="10">
@@ -972,22 +1081,16 @@ async function batchDelete() {
             </el-form-item>
           </el-col>
           <el-col :span="14">
-            <el-form-item label="匹配值">
-              <el-input v-model="form.argMatchValue" :disabled="form.argMatchType === 'NONE' || editingRule?.source === 'ANNOTATION'" placeholder="单个参数比较其字符串值，多参数比较 JSON 数组" />
+            <el-form-item label="匹配值" :error="errors.argMatchValue">
+              <el-input
+                v-model="form.argMatchValue"
+                :disabled="form.argMatchType === 'NONE' || editingRule?.source === 'ANNOTATION'"
+                placeholder="单个参数比较其字符串值，多参数比较 JSON 数组"
+                @input="errors.argMatchValue = ''"
+              />
             </el-form-item>
           </el-col>
         </el-row>
-        <el-form-item label="返回 JSON" required>
-          <el-input v-model="form.returnJson" type="textarea" :rows="7" class="mono" />
-          <div class="muted">Agent 用 Jackson 转为方法返回类型；返回字符串时必须带双引号，例如 "Hello"。</div>
-          <el-alert
-            v-if="editingRule && isDraft(editingRule)"
-            type="warning"
-            :closable="false"
-            style="margin-top: 8px"
-            title="这是未确认草稿：当前值可能是按返回类型生成的占位值，不能直接启用。请填写业务返回值后点击“确认并启用”。"
-          />
-        </el-form-item>
         <el-row :gutter="12">
           <el-col :span="12">
             <el-form-item label="优先级">
@@ -1012,13 +1115,36 @@ async function batchDelete() {
             />
           </el-select>
         </el-form-item>
-        <el-alert
-          type="info"
-          :closable="false"
-          title="方法规则停用或到期后，Agent 会放行真实方法；没有规则时同样调用真实方法。删除后进入回收站保留 30 天。"
-          style="margin-bottom: 8px"
-        />
       </el-form>
+      </div>
+
+      <div v-show="activeTab === 'content'" class="tab-panel">
+        <el-form label-position="top" @submit.prevent>
+          <el-form-item label="返回 JSON" required :error="errors.returnJson">
+            <el-input
+              v-model="form.returnJson"
+              type="textarea"
+              :rows="12"
+              class="mono"
+              @input="errors.returnJson = ''"
+            />
+            <div class="field-hint muted">Agent 用 Jackson 转为方法返回类型；返回字符串时必须带双引号，例如 "Hello"。</div>
+            <el-alert
+              v-if="editingRule && isDraft(editingRule)"
+              type="warning"
+              :closable="false"
+              style="margin-top: 8px"
+              title="这是未确认草稿：当前值可能是按返回类型生成的占位值，不能直接启用。请填写业务返回值后点击“确认并启用”。"
+            />
+          </el-form-item>
+          <el-alert
+            type="info"
+            :closable="false"
+            title="方法规则停用或到期后，Agent 会放行真实方法；没有规则时同样调用真实方法。删除后进入回收站保留 30 天。"
+          />
+        </el-form>
+      </div>
+
       <template #footer>
         <template v-if="editingRule?.source === 'ANNOTATION' && isDraft(editingRule) && editingRule.annotationState !== 'ORPHANED'">
           <el-button @click="dialogVisible = false">取消</el-button>
@@ -1030,7 +1156,7 @@ async function batchDelete() {
           <el-button type="primary" @click="save(false)">保存</el-button>
         </template>
       </template>
-    </el-dialog>
+    </DrawerForm>
 
     <RuleTemplateManager
       v-model="templateManagerVisible"
@@ -1091,16 +1217,47 @@ async function batchDelete() {
 </template>
 
 <style scoped>
-.batch-bar {
+.rule-main {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-bottom: 10px;
+  gap: var(--mp-space-2);
+  min-width: 0;
 }
 
-:global(.rule-dialog .el-dialog__body) {
-  max-height: calc(85vh - 140px);
-  overflow-y: auto;
+.match-value {
+  margin-left: var(--mp-space-1);
+  display: inline-block;
+  max-width: 100px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.return-preview {
+  display: block;
+  max-height: 40px;
+  overflow: hidden;
+}
+
+.column-setting {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mp-space-1);
+}
+
+.column-setting-title {
+  margin-bottom: var(--mp-space-1);
+  font-size: var(--mp-font-xs);
+  color: var(--mp-text-secondary);
+}
+
+.tab-panel {
+  max-width: 100%;
+}
+
+.field-hint {
+  margin-top: var(--mp-space-1);
+  line-height: var(--mp-line-xs);
 }
 </style>
