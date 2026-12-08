@@ -27,6 +27,7 @@ defineProps({
   justify-content: space-between;
   gap: var(--mp-space-4);
   margin-bottom: var(--mp-space-4);
+  flex-wrap: wrap;
 }
 
 .ui-page-head-text {
@@ -57,5 +58,17 @@ defineProps({
   gap: var(--mp-space-2);
   flex-wrap: wrap;
   flex: none;
+}
+
+@media (max-width: 960px) {
+  .ui-page-head {
+    align-items: flex-start;
+  }
+  .ui-page-subtitle {
+    white-space: normal;
+  }
+  .ui-page-actions {
+    width: 100%;
+  }
 }
 </style>

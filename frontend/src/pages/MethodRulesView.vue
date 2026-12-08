@@ -72,6 +72,7 @@ const editorTabs = [
 ]
 let liveTimer = null
 let handledFromLogId = null
+let handlingNewQuery = false
 
 const form = reactive({
   className: '',
@@ -295,6 +296,11 @@ watch(
 )
 
 watch(
+  () => route.query.new,
+  () => openDeepLink()
+)
+
+watch(
   () => route.query.fromLogId,
   (value) => {
     const id = Number(value)
@@ -304,6 +310,17 @@ watch(
 )
 
 function openDeepLink() {
+  if (route.query.new === '1') {
+    if (handlingNewQuery) return
+    handlingNewQuery = true
+    openCreate()
+    const query = { ...route.query }
+    delete query.new
+    router.replace({ query }).finally(() => {
+      handlingNewQuery = false
+    })
+    return
+  }
   const fromLogId = Number(route.query.fromLogId)
   if (fromLogId) {
     openFromLog(fromLogId)

@@ -1,12 +1,13 @@
 <script setup>
 defineProps({
   title: { type: String, default: '暂无数据' },
-  description: { type: String, default: '' }
+  description: { type: String, default: '' },
+  plain: { type: Boolean, default: false }
 })
 </script>
 
 <template>
-  <div class="ui-empty">
+  <div class="ui-empty" :class="{ 'is-plain': plain }">
     <el-empty :description="title" :image-size="72">
       <p v-if="description" class="ui-empty-desc">{{ description }}</p>
       <div v-if="$slots.actions" class="ui-empty-actions">
@@ -22,6 +23,11 @@ defineProps({
   border: 1px dashed var(--mp-border);
   border-radius: var(--mp-radius);
   background: var(--mp-surface);
+}
+
+.ui-empty.is-plain {
+  border: none;
+  background: transparent;
 }
 
 .ui-empty-desc {

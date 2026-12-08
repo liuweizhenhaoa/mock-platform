@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import {
@@ -27,6 +28,8 @@ import StatusTag from '../components/ui/StatusTag.vue'
 import DrawerForm from '../components/ui/DrawerForm.vue'
 
 const store = useProjectStore()
+const route = useRoute()
+const router = useRouter()
 const project = computed(() => store.currentProject)
 const currentEnvironment = computed(() => store.currentEnvironment)
 const envLabel = computed(() =>
@@ -193,6 +196,18 @@ function openCreateTopic() {
   topicErrors.name = ''
   topicDialog.value = true
 }
+
+watch(
+  () => route.query.newTopic,
+  (value) => {
+    if (value !== '1' || !store.currentId) return
+    openCreateTopic()
+    const query = { ...route.query }
+    delete query.newTopic
+    router.replace({ query })
+  },
+  { immediate: true }
+)
 
 async function saveTopic() {
   topicErrors.name = topicForm.name ? '' : '请填写 Topic 名称'

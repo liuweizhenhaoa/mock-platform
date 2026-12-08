@@ -30,6 +30,33 @@ a {
   outline-offset: 2px;
 }
 
+.skip-link {
+  position: fixed;
+  top: -48px;
+  left: var(--mp-space-4);
+  z-index: 100;
+  padding: var(--mp-space-2) var(--mp-space-4);
+  border-radius: 0 0 var(--mp-radius) var(--mp-radius);
+  background: var(--mp-surface);
+  color: var(--mp-primary);
+  font-size: var(--mp-font-sm);
+  font-weight: 600;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18);
+  transition: top 0.15s ease;
+}
+
+.skip-link:focus {
+  top: 0;
+}
+
+/* Account / management popover (teleported) */
+.account-popover.el-popover.el-popper {
+  padding: 0;
+  border: 1px solid var(--mp-border-light);
+  border-radius: var(--mp-radius-lg);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+}
+
 /* App shell */
 .app-shell {
   height: 100%;
@@ -139,15 +166,23 @@ a {
 
 /* Sidebar */
 .app-aside {
+  display: flex;
+  flex-direction: column;
   background: var(--mp-surface);
   border-right: 1px solid var(--mp-border-light);
+  overflow: hidden;
+}
+
+.app-nav {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
 }
 
 .side-menu {
   background: var(--mp-surface);
   border-right: none;
-  padding: var(--mp-space-2) var(--mp-space-2) var(--mp-space-6);
+  padding: var(--mp-space-2) var(--mp-space-2) var(--mp-space-4);
 }
 
 .menu-group-title {
@@ -262,6 +297,36 @@ a {
   font-size: var(--mp-font-sm);
 }
 
+/* Shared table / list surface */
+.data-panel {
+  background: var(--mp-surface);
+  border: 1px solid var(--mp-border-light);
+  border-radius: var(--mp-radius-lg);
+  overflow: hidden;
+}
+
+.data-panel > .panel-toolbar {
+  padding: var(--mp-space-2) var(--mp-space-3);
+  border-bottom: 1px solid var(--mp-border-light);
+}
+
+.data-panel > .panel-body {
+  padding: var(--mp-space-3);
+}
+
+.data-panel .el-table__inner-wrapper::before {
+  display: none;
+}
+
+.data-panel .pager {
+  padding: var(--mp-space-2) var(--mp-space-4);
+  border-top: 1px solid var(--mp-border-light);
+}
+
+.data-panel .el-empty {
+  padding: var(--mp-space-6) 0;
+}
+
 .json-box {
   margin: 0;
   padding: var(--mp-space-3);
@@ -373,6 +438,25 @@ a {
 .el-form-item__label {
   color: var(--mp-text-secondary);
   font-weight: 500;
+}
+
+.el-descriptions.is-bordered .el-descriptions__cell.is-bordered-label {
+  background: var(--mp-surface-hover);
+  color: var(--mp-text-secondary);
+  font-weight: 500;
+}
+
+@media (max-width: 960px) {
+  .page {
+    padding: var(--mp-space-4);
+  }
+  .page-head {
+    align-items: flex-start;
+  }
+  .page-title small {
+    display: block;
+    margin: var(--mp-space-1) 0 0;
+  }
 }
 
 .el-dialog {
