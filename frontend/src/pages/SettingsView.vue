@@ -68,7 +68,6 @@ const scopeText = computed(() => {
       </p>
       <div class="settings-actions">
         <el-button @click="router.push('/projects')">管理项目与成员</el-button>
-        <el-button @click="router.push('/tokens')">查看 Token</el-button>
       </div>
     </el-card>
 

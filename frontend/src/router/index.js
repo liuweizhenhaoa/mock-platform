@@ -14,7 +14,6 @@ import ActiveRulesView from '../pages/ActiveRulesView.vue'
 import ActivityView from '../pages/ActivityView.vue'
 import RecycleView from '../pages/RecycleView.vue'
 import SettingsView from '../pages/SettingsView.vue'
-import TokensView from '../pages/TokensView.vue'
 import { useAuthStore } from '../store/auth'
 import { useProjectStore } from '../store/project'
 
@@ -26,7 +25,6 @@ const router = createRouter({
     // Global management pages.
     { path: '/projects', name: 'projects', component: ProjectsView },
     { path: '/settings', name: 'settings', component: SettingsView },
-    { path: '/tokens', name: 'tokens', component: TokensView },
     // '/' is resolved to the current project/environment overview by the guard.
     { path: '/', name: 'root', component: OverviewView },
     // Legacy flat routes stay available for old bookmarks and existing automation.

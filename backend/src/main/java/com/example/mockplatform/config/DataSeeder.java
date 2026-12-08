@@ -94,8 +94,6 @@ public class DataSeeder implements ApplicationRunner {
             }
             backfillOwnership(actor);
             backfillMemberships();
-            // Environment credentials are generated for legacy rows here; new rows get them at creation.
-            projectService.backfillEnvironmentTokens();
             backfillAudit(actor);
         } finally {
             SecurityContextHolder.setContext(previous);
@@ -107,14 +105,6 @@ public class DataSeeder implements ApplicationRunner {
             boolean changed = false;
             if (project.getOwner() == null || project.getOwner().isBlank()) {
                 project.setOwner(actor);
-                changed = true;
-            }
-            if (project.getAgentToken() == null || project.getAgentToken().isBlank()) {
-                project.setAgentToken(ProjectService.newAgentToken());
-                changed = true;
-            }
-            if (project.getMockToken() == null || project.getMockToken().isBlank()) {
-                project.setMockToken(ProjectService.newMockToken());
                 changed = true;
             }
             if (project.getCreatedBy() == null || project.getCreatedBy().isBlank()) {

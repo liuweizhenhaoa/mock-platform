@@ -58,6 +58,11 @@ public final class AgentStatusReporter {
         }
     }
 
+    /** Package-private for tests: verifies a disabled agent never starts reporting. */
+    static boolean isStarted() {
+        return started;
+    }
+
     public static void recordRefresh(List<MethodRule> rules, List<RuleValidator.RuleStatus> statuses) {
         loadedRules = rules == null ? 0 : rules.size();
         ruleStatuses = statuses == null ? List.of() : List.copyOf(statuses);
@@ -141,9 +146,6 @@ public final class AgentStatusReporter {
                             URI.create(current.getServer() + "/api/agent/heartbeat"))
                     .timeout(Duration.ofSeconds(3))
                     .header("Content-Type", "application/json");
-            if (current.getToken() != null && !current.getToken().isBlank()) {
-                builder.header("X-Agent-Token", current.getToken());
-            }
             HttpRequest request = builder
                     .POST(HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(payload)))
                     .build();

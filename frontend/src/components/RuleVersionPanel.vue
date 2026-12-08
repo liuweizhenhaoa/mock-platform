@@ -112,7 +112,7 @@ function display(value) {
     <div class="version-head">
       <div>
         <h3>版本历史{{ ruleLabel ? ` · ${ruleLabel}` : '' }}</h3>
-        <p>每次保存都会生成一个版本；回滚本身也会生成新版本，快照不包含 Token、密码等凭据。</p>
+        <p>每次保存都会生成一个版本；回滚本身也会生成新版本，快照不包含密码等敏感信息。</p>
       </div>
       <el-button size="small" :loading="loading" @click="load">刷新</el-button>
     </div>

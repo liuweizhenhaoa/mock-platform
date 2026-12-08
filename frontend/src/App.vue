@@ -32,7 +32,6 @@ const LEGACY_PATHS = {
 
 const GLOBAL_PATHS = {
   projects: '/projects',
-  tokens: '/tokens',
   settings: '/settings'
 }
 
@@ -107,7 +106,6 @@ const menuGroups = computed(() => [
     title: '管理',
     items: [
       { key: 'projects', label: '项目与成员', path: GLOBAL_PATHS.projects },
-      { key: 'tokens', label: 'Token', path: GLOBAL_PATHS.tokens },
       { key: 'recycle', label: '回收站' },
       { key: 'settings', label: '设置', path: GLOBAL_PATHS.settings }
     ]
@@ -115,7 +113,7 @@ const menuGroups = computed(() => [
 ])
 
 const activeMenu = computed(() => {
-  if (route.path === '/projects' || route.path === '/settings' || route.path === '/tokens') {
+  if (route.path === '/projects' || route.path === '/settings') {
     return route.path
   }
   if (route.meta.scoped || route.path === '/') return route.path

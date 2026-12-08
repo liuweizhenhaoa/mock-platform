@@ -4,13 +4,13 @@ import com.example.mockplatform.dto.AgentAnnotationReport;
 import com.example.mockplatform.dto.AgentHeartbeatRequest;
 import com.example.mockplatform.dto.AgentHitRequest;
 import com.example.mockplatform.dto.AgentRule;
+import com.example.mockplatform.common.NotFoundException;
 import com.example.mockplatform.dto.AnnotationReportResult;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.MethodMockRule;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.repository.MethodMockRuleRepository;
 import com.example.mockplatform.repository.ProjectRepository;
-import com.example.mockplatform.security.AgentTokenAuth;
 import com.example.mockplatform.service.AgentStatusService;
 import com.example.mockplatform.service.AnnotationRuleService;
 import com.example.mockplatform.service.JsonSupport;
@@ -18,10 +18,10 @@ import com.example.mockplatform.service.LogSanitizer;
 import com.example.mockplatform.service.LogService;
 import com.example.mockplatform.service.MethodRuleService;
 import com.example.mockplatform.service.ProjectService;
-import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -39,7 +39,6 @@ public class AgentController {
     private final MethodRuleService methodRuleService;
     private final ProjectRepository projectRepository;
     private final LogService logService;
-    private final AgentTokenAuth agentTokenAuth;
     private final AgentStatusService agentStatusService;
     private final ProjectService projectService;
     private final AnnotationRuleService annotationRuleService;
@@ -49,7 +48,6 @@ public class AgentController {
     public AgentController(MethodRuleService methodRuleService,
                            ProjectRepository projectRepository,
                            LogService logService,
-                           AgentTokenAuth agentTokenAuth,
                            AgentStatusService agentStatusService,
                            ProjectService projectService,
                            AnnotationRuleService annotationRuleService,
@@ -58,7 +56,6 @@ public class AgentController {
         this.methodRuleService = methodRuleService;
         this.projectRepository = projectRepository;
         this.logService = logService;
-        this.agentTokenAuth = agentTokenAuth;
         this.agentStatusService = agentStatusService;
         this.projectService = projectService;
         this.annotationRuleService = annotationRuleService;
@@ -68,52 +65,38 @@ public class AgentController {
 
     @GetMapping("/rules")
     public List<AgentRule> rules(@RequestParam String projectCode,
-                                 @RequestParam(required = false) String environment,
-                                 @RequestHeader(value = "X-Agent-Token", required = false) String headerToken,
-                                 @RequestParam(value = "token", required = false) String paramToken,
-                                 HttpServletResponse response) {
-        Project project = agentTokenAuth.requireProject(projectCode);
-        Environment target = projectService.resolveEnvironment(project.getId(), environment);
-        markTokenMode(response, agentTokenAuth.verify(project, target, token(headerToken, paramToken)));
+                                 @RequestParam(required = false) String environment) {
+        Project project = requireProject(projectCode);
+        // Resolve first so an unknown environment still fails with 404 instead of silently
+        // falling back to the default environment.
+        projectService.resolveEnvironment(project.getId(), environment);
         return methodRuleService.rulesForAgent(projectCode, environment);
     }
 
     @PostMapping("/heartbeat")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public void heartbeat(@Valid @RequestBody AgentHeartbeatRequest request,
-                          @RequestHeader(value = "X-Agent-Token", required = false) String headerToken,
-                          @RequestParam(value = "token", required = false) String paramToken,
-                          HttpServletResponse response) {
-        Project project = agentTokenAuth.requireProject(request.projectCode());
-        Environment target = projectService.resolveEnvironment(project.getId(), request.environment());
-        markTokenMode(response, agentTokenAuth.verify(project, target, token(headerToken, paramToken)));
+    public void heartbeat(@Valid @RequestBody AgentHeartbeatRequest request) {
+        Project project = requireProject(request.projectCode());
+        projectService.resolveEnvironment(project.getId(), request.environment());
         agentStatusService.heartbeat(project, request);
     }
 
     @PostMapping("/annotations")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public AnnotationReportResult annotations(@Valid @RequestBody AgentAnnotationReport request,
-                                              @RequestHeader(value = "X-Agent-Token", required = false) String headerToken,
-                                              @RequestParam(value = "token", required = false) String paramToken,
-                                              HttpServletResponse response) {
-        Project project = agentTokenAuth.requireProject(request.projectCode());
-        Environment target = projectService.resolveEnvironment(project.getId(), request.environment());
-        markTokenMode(response, agentTokenAuth.verify(project, target, token(headerToken, paramToken)));
+    public AnnotationReportResult annotations(@Valid @RequestBody AgentAnnotationReport request) {
+        Project project = requireProject(request.projectCode());
+        projectService.resolveEnvironment(project.getId(), request.environment());
         return annotationRuleService.report(project, request);
     }
 
     @PostMapping("/hits")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public void hit(@RequestBody AgentHitRequest request,
-                    @RequestHeader(value = "X-Agent-Token", required = false) String headerToken,
-                    @RequestParam(value = "token", required = false) String paramToken,
-                    HttpServletResponse response) {
+    public void hit(@RequestBody AgentHitRequest request) {
         if (request.projectCode() == null) {
             return;
         }
-        Project project = agentTokenAuth.requireProject(request.projectCode());
+        Project project = requireProject(request.projectCode());
         Environment environment = projectService.resolveEnvironment(project.getId(), request.environment());
-        markTokenMode(response, agentTokenAuth.verify(project, environment, token(headerToken, paramToken)));
 
         boolean matched = request.matched() != null ? request.matched() : request.ruleId() != null;
         String safeArgs = LogSanitizer.text(request.args());
@@ -131,12 +114,17 @@ public class AgentController {
                 null, null, null, diagnostics);
     }
 
-    /** Mirrors the mock token headers so clients can spot deprecated credentials. */
-    private void markTokenMode(HttpServletResponse response, AgentTokenAuth.Verification verification) {
-        response.setHeader("X-Agent-Token-Mode", verification.mode());
-        if (verification.legacyProjectToken()) {
-            response.setHeader("X-Agent-Token-Deprecated", "true");
+    /**
+     * Registration is configured, not credentialed: the agent declares projectCode and the
+     * platform resolves it. A missing code is a client error; an unknown code is a 404.
+     */
+    private Project requireProject(String projectCode) {
+        if (projectCode == null || projectCode.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing project code");
         }
+        return projectRepository.findByCode(projectCode)
+                .orElseThrow(() -> new NotFoundException(
+                        "Project code '" + projectCode + "' not found"));
     }
 
     /**
@@ -242,7 +230,4 @@ public class AgentController {
                 ? value : value.substring(0, DIAGNOSTIC_VALUE_LIMIT) + "...";
     }
 
-    private static String token(String headerToken, String paramToken) {
-        return headerToken != null && !headerToken.isBlank() ? headerToken : paramToken;
-    }
 }

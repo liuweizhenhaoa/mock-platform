@@ -6,11 +6,9 @@ import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.dto.MethodRuleRequest;
 import com.example.mockplatform.dto.ProjectRequest;
 import com.example.mockplatform.entity.ActivityEvent;
-import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.entity.MethodMockRule;
 import com.example.mockplatform.entity.Project;
-import com.example.mockplatform.repository.EnvironmentRepository;
 import jakarta.servlet.ReadListener;
 import jakarta.servlet.ServletInputStream;
 import org.junit.jupiter.api.Test;
@@ -64,34 +62,7 @@ class CollaborationRegressionTest {
     @Autowired
     private ActivityService activityService;
     @Autowired
-    private EnvironmentRepository environmentRepository;
-    @Autowired
     private MockMvc mockMvc;
-
-    @Test
-    void startupBackfillIssuesEnvironmentTokensIdempotently() {
-        Project project = project("TOKENBACKFILL");
-        Environment environment = projectService.ensureDefaultEnvironment(project.getId());
-        environment.setMockToken(null);
-        environment.setMockTokenDisabled(true);
-        environment.setAgentToken(null);
-        environment.setAgentTokenDisabled(true);
-        environmentRepository.save(environment);
-
-        projectService.backfillEnvironmentTokens();
-        Environment migrated = environmentRepository.findById(environment.getId()).orElseThrow();
-        assertThat(migrated.getMockToken()).isNotBlank().hasSize(64);
-        assertThat(migrated.isMockTokenEnabled()).isTrue();
-        assertThat(migrated.getAgentToken()).isNotBlank().hasSize(64);
-        assertThat(migrated.isAgentTokenEnabled()).isTrue();
-        String firstMockToken = migrated.getMockToken();
-        String firstAgentToken = migrated.getAgentToken();
-
-        projectService.backfillEnvironmentTokens();
-        Environment unchanged = environmentRepository.findById(environment.getId()).orElseThrow();
-        assertThat(unchanged.getMockToken()).isEqualTo(firstMockToken);
-        assertThat(unchanged.getAgentToken()).isEqualTo(firstAgentToken);
-    }
 
     @Test
     void requestsWithoutBodyRulesOnlyConsumeTheLogPreview() {
