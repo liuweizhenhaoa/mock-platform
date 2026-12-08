@@ -303,6 +303,69 @@ if (applied['路径'] !== `/tpl/${runTag}`) {
 result.template = { name: templateName, appliedPath: applied['路径'] }
 await shot('03b-template-applied')
 
+console.error('step: edit template and review versions')
+const renamedTemplate = `${templateName} v2`
+if (!(await evaluate(`(() => {
+  const dialog = [...document.querySelectorAll('.el-dialog')].find((d) => d.offsetParent)
+  const row = dialog && [...dialog.querySelectorAll('tbody tr')].find((tr) => tr.innerText.includes(${JSON.stringify(templateName)}))
+  const button = row && [...row.querySelectorAll('button')].find((b) => b.innerText.trim() === '编辑')
+  if (!button) return false
+  button.click()
+  return true
+})()`))) throw new Error('template edit button missing')
+await waitFor(`[...document.querySelectorAll('.el-dialog')].some((d) => d.offsetParent && (d.querySelector('.el-dialog__title')?.innerText || '').includes('编辑模板'))`, 10000, 'template edit dialog')
+await evaluate(`(() => {
+  const dialog = [...document.querySelectorAll('.el-dialog')].find((d) => d.offsetParent && (d.querySelector('.el-dialog__title')?.innerText || '').includes('编辑模板'))
+  const input = dialog.querySelector('input')
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+  setter.call(input, ${JSON.stringify(renamedTemplate)})
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  return true
+})()`)
+if (!(await evaluate(`(() => {
+  const dialog = [...document.querySelectorAll('.el-dialog')].find((d) => d.offsetParent && (d.querySelector('.el-dialog__title')?.innerText || '').includes('编辑模板'))
+  const button = [...dialog.querySelectorAll('button')].find((b) => b.innerText.trim() === '保存')
+  if (!button) return false
+  button.click()
+  return true
+})()`))) throw new Error('template edit save button missing')
+await waitFor(`document.body.innerText.includes('模板已更新')`, 15000, 'template updated notice')
+await waitFor(`![...document.querySelectorAll('.el-dialog')].some((d) => d.offsetParent && (d.querySelector('.el-dialog__title')?.innerText || '').includes('编辑模板'))`, 10000, 'edit dialog closed')
+await waitFor(`Boolean([...document.querySelectorAll('.el-dialog')].find((d) => d.offsetParent)?.innerText.includes(${JSON.stringify(renamedTemplate)}))`, 15000, 'renamed template row')
+if (!(await evaluate(`(() => {
+  const dialog = [...document.querySelectorAll('.el-dialog')].find((d) => d.offsetParent)
+  const row = dialog && [...dialog.querySelectorAll('tbody tr')].find((tr) => tr.innerText.includes(${JSON.stringify(renamedTemplate)}))
+  const button = row && [...row.querySelectorAll('button')].find((b) => b.innerText.trim() === '版本')
+  if (!button) return false
+  button.click()
+  return true
+})()`))) throw new Error('template versions button missing')
+await waitFor(`[...document.querySelectorAll('.el-dialog')].some((d) => d.offsetParent && (d.querySelector('.el-dialog__title')?.innerText || '').includes('版本历史'))`, 10000, 'template versions dialog')
+await new Promise((resolve) => setTimeout(resolve, 500))
+result.templateVersions = await evaluate(`(() => {
+  const dialog = [...document.querySelectorAll('.el-dialog')].find((d) => d.offsetParent && (d.querySelector('.el-dialog__title')?.innerText || '').includes('版本历史'))
+  const rows = [...dialog.querySelectorAll('tbody tr')].map((tr) => tr.innerText)
+  return { count: rows.length, rows }
+})()`)
+if (result.templateVersions.count !== 2) {
+  throw new Error(`expected 2 template versions: ${JSON.stringify(result.templateVersions)}`)
+}
+if (!result.templateVersions.rows.some((row) => row.includes('创建模板'))
+  || !result.templateVersions.rows.some((row) => row.includes('更新模板'))) {
+  throw new Error(`template version summaries missing: ${JSON.stringify(result.templateVersions)}`)
+}
+await shot('03c-template-versions')
+await evaluate(`(() => {
+  const dialog = [...document.querySelectorAll('.el-dialog')].find((d) => d.offsetParent && (d.querySelector('.el-dialog__title')?.innerText || '').includes('版本历史'))
+  dialog.querySelector('.el-dialog__headerbtn')?.click()
+  return true
+})()`)
+await waitFor(`![...document.querySelectorAll('.el-dialog')].some((d) => d.offsetParent && (d.querySelector('.el-dialog__title')?.innerText || '').includes('版本历史'))`, 10000, 'versions dialog closed')
+const allTemplates = await api(`/api/projects/${projectId}/rule-templates`)
+const renamedRow = (allTemplates.data || []).find((item) => item.name === renamedTemplate)
+if (!renamedRow) throw new Error('renamed template missing in API')
+result.templateVersions.api = (await api(`/api/projects/${projectId}/rule-templates/${renamedRow.id}/versions`)).data
+
 console.error('step: METHOD log -> rule')
 await goto(`${scoped}/logs`)
 await waitFor(`document.body.innerText.includes(${JSON.stringify(methodClass)})`, 20000, 'method log row')

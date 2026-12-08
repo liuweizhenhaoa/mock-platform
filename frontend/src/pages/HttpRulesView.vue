@@ -18,6 +18,7 @@ import { restoreRecycleItem } from '../api/collaboration'
 import { createRuleTemplate, deleteRuleTemplate, listRuleTemplates } from '../api/templates'
 import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry } from '../utils/expiry'
 import RuleHistoryDrawer from '../components/RuleHistoryDrawer.vue'
+import RuleTemplateManager from '../components/RuleTemplateManager.vue'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -1137,30 +1138,17 @@ function testStatusType(code) {
       </template>
     </el-drawer>
 
-    <el-dialog v-model="templateManagerVisible" title="规则模板" width="640px">
-      <el-alert
-        type="info"
-        :closable="false"
-        title="模板保存规则的路径、方法、匹配条件、响应与优先级；应用后仍需选择环境并保存，有效期按新建默认 24 小时。"
-        style="margin-bottom: 12px"
-      />
-      <el-table :data="httpTemplates" border size="small" max-height="360">
-        <el-table-column prop="name" label="模板名称" min-width="180" show-overflow-tooltip />
-        <el-table-column prop="createdBy" label="创建人" width="110">
-          <template #default="{ row }">{{ actorLabel(row.createdBy) }}</template>
-        </el-table-column>
-        <el-table-column label="创建时间" width="170">
-          <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="120">
-          <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="templateId = row.id; applyTemplate(row.id)">应用</el-button>
-            <el-button link type="danger" size="small" @click="removeTemplate(row)">删除</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-      <el-empty v-if="!httpTemplates.length" description="还没有模板，可在新建规则时点“存为模板”" :image-size="60" />
-    </el-dialog>
+    <RuleTemplateManager
+      v-model="templateManagerVisible"
+      :project-id="store.currentId"
+      :templates="httpTemplates"
+      resource-type="HTTP"
+      title="规则模板"
+      hint="模板保存规则的路径、方法、匹配条件、响应与优先级；应用后仍需选择环境并保存。每次修改都会保留历史版本，可导出/导入模板包。"
+      @apply="(row) => { templateId = row.id; applyTemplate(row.id) }"
+      @delete="removeTemplate"
+      @changed="loadTemplates"
+    />
 
     <el-dialog v-model="conflictVisible" title="与已有规则冲突" width="640px">
       <el-alert

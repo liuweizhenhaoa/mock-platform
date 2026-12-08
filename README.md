@@ -72,6 +72,7 @@ mock-platform/
 │   ├── verify-observability.sh # 命中原因/规则 ID/耗时/脱敏 验收（自动识别模式）
 │   ├── verify-environments.sh  # 环境隔离验收（自动识别模式）
 │   ├── verify-import-export.sh # 导入导出验收（需认证实例 + 普通用户）
+│   ├── verify-rule-templates.sh # 规则模板版本/导出导入验收（自动识别模式）
 │   ├── verify-agent-status.sh  # 心跳/在线离线/规则校验验收（临时 8083）
 │   ├── verify-annotation-mock.sh # @Mock 注解自动发现验收（临时 8086 + 可选 UI 冒烟）
 │   └── verify-annotation-ui.mjs  # @Mock 草稿确认的 1280x800 UI 冒烟（CDP）
@@ -839,9 +840,11 @@ curl -b cookie.txt "http://127.0.0.1:8081/api/projects/1/logs?type=HTTP&matched=
 
 **规则模板（项目共享）**
 
-- HTTP / 方法 Mock 的新建或编辑弹窗均可「存为模板」「从模板填充」，并通过「管理模板」应用或删除。
+- HTTP / 方法 Mock 的新建或编辑弹窗均可「存为模板」「从模板填充」，并通过「管理模板」应用、编辑、查看版本或删除。
 - 模板保存规则字段（HTTP：路径、方法、匹配条件、响应、优先级；方法：类名、方法名、参数匹配、返回 JSON、优先级），不含环境、有效期与凭据；应用后仍需选择环境并保存。
-- 模板为项目级共享，删除项目时一并清理；同名模板返回 409。
+- 模板为项目级共享，删除项目时一并清理；同名模板返回 409；模板类型创建后不可修改，需要时新建。
+- 每次创建、编辑或导入覆盖都会生成不可变版本（摘要、操作人、时间），可在「版本」中回看历史内容。
+- 模板包导出/导入（管理员）：`GET /rule-templates/export`、`POST /rule-templates/import/dry-run`、`POST /rule-templates/import/execute`。导入先 dry-run 预览新增/覆盖数量与同名冲突；execute 支持 `merge`（覆盖同名并生成新版本）和 `copy`（同名自动改名「(副本)」）；非法包整包校验失败、不写入任何模板。
 
 **版本与回收站**
 
@@ -1105,6 +1108,7 @@ cd /path/to/mock-platform
 ./scripts/verify-annotation-mock.sh # @Mock 注解自动发现验收（临时 8086）
 RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh # 含 1280x800 UI 冒烟
 BASE_URL=http://127.0.0.1:8084 ./scripts/verify-import-export.sh # 导入导出验收（隔离实例）
+./scripts/verify-rule-templates.sh # 规则模板版本 + 导入导出验收
 ./scripts/demo-method.sh        # 方法 Mock 演示（自动读取 agent token）
 
 curl http://localhost:8081/api/health
