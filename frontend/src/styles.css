@@ -435,6 +435,11 @@ a {
   min-height: 160px;
 }
 
+/* 窄窗口下表格横向滚动时，用阴影把右侧固定操作列与滚动内容分开 */
+.el-table--scrollable-x .el-table__cell.el-table-fixed-column--right.is-first-column {
+  box-shadow: -12px 0 16px -12px rgba(15, 23, 42, 0.32);
+}
+
 .el-form-item__label {
   color: var(--mp-text-secondary);
   font-weight: 500;
