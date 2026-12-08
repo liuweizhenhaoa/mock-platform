@@ -67,6 +67,8 @@ if [[ "$mode" != "local" ]]; then
     echo "Login failed with HTTP $login_code" >&2
     exit 1
   fi
+  # Re-read /me with the session cookie so actor assertions use the logged-in username.
+  me_json="$(api "$BASE/api/auth/me")"
   ok "login"
 else
   echo "  local single-user mode"
