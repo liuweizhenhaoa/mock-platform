@@ -56,35 +56,40 @@ public class Environment {
     private String access;
 
     /**
-     * Token bound to this environment. /mock requests may use it only with a matching
-     * {@code X-Mock-Env} (or no header when this is the default environment). Full values are
-     * never listed; only the explicit owner-only token endpoint reveals them.
+     * Deprecated compatibility column. Token-based /mock access was removed; the environment is
+     * selected solely by {@code X-Mock-Env}. Retained read-only so existing databases stay
+     * rollback-safe and historical values are not destroyed.
      */
+    @Deprecated
     @JsonIgnore
     @Column(name = "mock_token", length = 128)
     private String mockToken;
 
-    /** Revoked environment tokens fail immediately; rotating issues a new token and re-enables. */
+    /** Deprecated alongside {@link #mockToken}; no code reads or writes it any more. */
+    @Deprecated
     @JsonIgnore
     @Column(name = "mock_token_disabled", nullable = false, columnDefinition = "boolean default false")
     private boolean mockTokenDisabled = false;
 
+    @Deprecated
     @Column(name = "mock_token_updated_at")
     private Instant mockTokenUpdatedAt;
 
     /**
-     * Token bound to this environment for the Java agent. Reports are accepted only for the
-     * environment owning the token; the legacy project token keeps working for every environment
-     * during the compatibility window (see {@code mock.legacy-agent-token-compat}).
+     * Deprecated compatibility column for the former environment agent token. Agent reports are
+     * now identified by the configured project/environment without any credential.
      */
+    @Deprecated
     @JsonIgnore
     @Column(name = "agent_token", length = 128)
     private String agentToken;
 
+    @Deprecated
     @JsonIgnore
     @Column(name = "agent_token_disabled", nullable = false, columnDefinition = "boolean default false")
     private boolean agentTokenDisabled = false;
 
+    @Deprecated
     @Column(name = "agent_token_updated_at")
     private Instant agentTokenUpdatedAt;
 
@@ -103,38 +108,6 @@ public class Environment {
     @JsonProperty("isDefault")
     public boolean isDefault() {
         return isDefault;
-    }
-
-    @JsonProperty("mockTokenMasked")
-    public String getMockTokenMasked() {
-        if (mockToken == null || mockToken.isBlank()) {
-            return null;
-        }
-        if (mockToken.length() <= 4) {
-            return "****";
-        }
-        return "****" + mockToken.substring(mockToken.length() - 4);
-    }
-
-    @JsonProperty("mockTokenEnabled")
-    public boolean isMockTokenEnabled() {
-        return mockToken != null && !mockToken.isBlank() && !mockTokenDisabled;
-    }
-
-    @JsonProperty("agentTokenMasked")
-    public String getAgentTokenMasked() {
-        if (agentToken == null || agentToken.isBlank()) {
-            return null;
-        }
-        if (agentToken.length() <= 4) {
-            return "****";
-        }
-        return "****" + agentToken.substring(agentToken.length() - 4);
-    }
-
-    @JsonProperty("agentTokenEnabled")
-    public boolean isAgentTokenEnabled() {
-        return agentToken != null && !agentToken.isBlank() && !agentTokenDisabled;
     }
 
     @Column(nullable = false, updatable = false)

@@ -217,13 +217,8 @@ public class PortabilityService {
             notes.add(defaultNote);
         }
         Map<String, ImportPreview.CategoryCounts> counts = apply(parsed, simulation, target);
-        // Every import invalidates previously handed-out agent credentials, so the new token
-        // must be fetched again and the Java agent restarted with it.
-        if (merge) {
-            projectService.rotateAgentToken(target.getId());
-        }
         return new ImportResult(target.getId(), target.getCode(), target.getName(),
-                mode.name().toLowerCase(Locale.ROOT), counts, notes, true, true);
+                mode.name().toLowerCase(Locale.ROOT), counts, notes);
     }
 
     private Project resolveTarget(ParsedProject parsed, Project existing, Mode mode) {

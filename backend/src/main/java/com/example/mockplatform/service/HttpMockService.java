@@ -5,7 +5,6 @@ import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.repository.HttpMockRuleRepository;
 import com.example.mockplatform.repository.ProjectRepository;
-import com.example.mockplatform.security.MockTokenAuth;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
@@ -18,7 +17,6 @@ import org.springframework.web.util.UriUtils;
 
 import java.io.IOException;
 import java.net.URLDecoder;
-import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -28,8 +26,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 @Slf4j
 @Service
@@ -48,26 +44,22 @@ public class HttpMockService {
     /** Diagnostics keep at most this many rules; enough to explain a miss without huge logs. */
     private static final int CANDIDATE_LIMIT = 10;
     private static final int DIAGNOSTIC_VALUE_LIMIT = 200;
-    private static final Pattern CHARSET = Pattern.compile("(?i)charset\\s*=\\s*\"?([A-Za-z0-9._-]+)");
 
     private final ProjectRepository projectRepository;
     private final HttpMockRuleRepository ruleRepository;
     private final LogService logService;
     private final JsonSupport jsonSupport;
-    private final MockTokenAuth mockTokenAuth;
     private final ProjectService projectService;
 
     public HttpMockService(ProjectRepository projectRepository,
                            HttpMockRuleRepository ruleRepository,
                            LogService logService,
                            JsonSupport jsonSupport,
-                           MockTokenAuth mockTokenAuth,
                            ProjectService projectService) {
         this.projectRepository = projectRepository;
         this.ruleRepository = ruleRepository;
         this.logService = logService;
         this.jsonSupport = jsonSupport;
-        this.mockTokenAuth = mockTokenAuth;
         this.projectService = projectService;
     }
 
@@ -79,14 +71,7 @@ public class HttpMockService {
         String method = request.getMethod();
         String target = method + " " + path + (safeQuery == null || safeQuery.isBlank() ? "" : "?" + safeQuery);
 
-        String headerToken = request.getHeader("X-Mock-Token");
-        String paramToken = queryParameter(queryString, "token");
-        // A form-encoded token can appear anywhere in the body, so keep the old full read for
-        // that rare credential path. Everything else starts with the 4KB log preview.
-        boolean formTokenPossible = headerToken == null && paramToken == null
-                && mockTokenAuth.isRequired() && isFormContentType(request.getContentType());
-        byte[] rawBody = readBody(request,
-                formTokenPossible ? MAX_BODY_BYTES + 1 : LOG_BODY_PROBE_BYTES);
+        byte[] rawBody = readBody(request, LOG_BODY_PROBE_BYTES);
         BodyContext requestBody = new BodyContext(rawBody, jsonSupport);
         String headers = LogSanitizer.headers(request);
         String body = LogSanitizer.body(request.getContentType(), rawBody);
@@ -105,8 +90,7 @@ public class HttpMockService {
         }
 
         // X-Mock-Env only accepts the immutable environment code. A present but unknown code is
-        // a hard 404 and must never silently fall back to the default environment. Resolve the
-        // environment before the token gate so the token can be checked against its binding.
+        // a hard 404 and must never silently fall back to the default environment.
         String requestedEnvironment = trimToNull(request.getHeader("X-Mock-Env"));
         Environment environment;
         if (requestedEnvironment == null) {
@@ -132,30 +116,6 @@ public class HttpMockService {
         }
         String environmentCode = environment.getCode();
 
-        if (paramToken == null) {
-            paramToken = formParameter(rawBody, request.getContentType(), "token");
-        }
-        MockTokenAuth.Verification verification = mockTokenAuth.verify(
-                project, environment, headerToken, paramToken);
-        if (!verification.valid()) {
-            String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
-                    requestBody, List.of(), null);
-            String traceId = logService.recordDetailed(project.getId(), environmentCode, "HTTP", target,
-                    false, null, null, "MOCK_TOKEN_INVALID",
-                    requestSummary(method, path, queryString), headers, body,
-                    "401 invalid or missing X-Mock-Token for environment '" + environmentCode + "'",
-                    elapsedMsCeil(startedAt), method, path, safeQuery, diagnostics);
-            return error(HttpStatus.UNAUTHORIZED, Map.of(
-                    "matched", false,
-                    "message", "Invalid or missing X-Mock-Token"), traceId);
-        }
-        String tokenMode = mockTokenAuth.isRequired() ? verification.mode() : null;
-        if (verification.legacyProjectToken()) {
-            log.warn("Deprecated project-level mock token used for project {}; it is accepted only "
-                            + "for default environment '{}'. Migrate to the environment token.",
-                    project.getCode(), environmentCode);
-        }
-
         List<HttpMockRule> rules = ruleRepository
                 .findByProjectIdAndEnabledTrueAndEnvironmentIdOrderByPriorityDescIdAsc(
                         project.getId(), environment.getId());
@@ -179,9 +139,9 @@ public class HttpMockService {
         for (HttpMockRule rule : rules) {
             if (matches(rule, request, path, requestBody)) {
                 String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
-                        requestBody, rules, rule, tokenMode);
+                        requestBody, rules, rule);
                 return respond(project, environmentCode, rule, request, method, path, queryString,
-                        headers, body, startedAt, diagnostics, tokenMode);
+                        headers, body, startedAt, diagnostics);
             }
             String reason = missReasonFor(rule, request, path, requestBody);
             if ("NO_RULE".equals(missReason) && reason != null) {
@@ -190,7 +150,7 @@ public class HttpMockService {
         }
 
         String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
-                requestBody, rules, null, tokenMode);
+                requestBody, rules, null);
         String traceId = logService.recordDetailed(project.getId(), environmentCode, "HTTP", target, false,
                 null, null, missReason,
                 requestSummary(method, path, queryString), headers, body,
@@ -206,14 +166,14 @@ public class HttpMockService {
         payload.put("method", method);
         payload.put("path", path);
         payload.put("traceId", traceId);
-        return error(HttpStatus.NOT_FOUND, payload, traceId, tokenMode);
+        return error(HttpStatus.NOT_FOUND, payload, traceId);
     }
 
     private ResponseEntity<byte[]> respond(Project project, String environmentCode, HttpMockRule rule,
                                            HttpServletRequest request,
                                            String method, String path, String queryString,
                                            String headers, String body, long startedAt,
-                                           String diagnostics, String tokenMode) {
+                                           String diagnostics) {
         try {
             if (rule.getDelayMs() > 0) {
                 Thread.sleep(rule.getDelayMs());
@@ -226,7 +186,7 @@ public class HttpMockService {
                     "500 mock delay interrupted", elapsedMsCeil(startedAt),
                     method, path, sanitizeQuery(queryString), diagnostics);
             return error(HttpStatus.INTERNAL_SERVER_ERROR,
-                    Map.of("matched", false, "message", "Mock delay interrupted"), traceId, tokenMode);
+                    Map.of("matched", false, "message", "Mock delay interrupted"), traceId);
         }
 
         String responseBody = rule.getResponseBody() == null ? "" : rule.getResponseBody();
@@ -240,7 +200,6 @@ public class HttpMockService {
         }
         responseHeaders.set("X-Mock-Rule-Id", String.valueOf(rule.getId()));
         responseHeaders.set("X-Mock-Delay-Ms", String.valueOf(rule.getDelayMs()));
-        applyTokenHeaders(responseHeaders, tokenMode);
 
         String traceId = logService.recordDetailed(project.getId(), environmentCode, "HTTP",
                 method + " " + path, true, rule.getId(), rule.getName(), null,
@@ -612,59 +571,12 @@ public class HttpMockService {
                 || normalized.equals("apikey");
     }
 
-    private String queryParameter(String queryString, String name) {
-        if (queryString == null || queryString.isBlank()) {
-            return null;
-        }
-        for (String pair : queryString.split("&")) {
-            int eq = pair.indexOf('=');
-            String key = eq < 0 ? pair : pair.substring(0, eq);
-            if (name.equals(decode(key))) {
-                return eq < 0 ? "" : decode(pair.substring(eq + 1));
-            }
-        }
-        return null;
-    }
-
-    private String formParameter(byte[] body, String contentType, String name) {
-        if (body.length == 0 || !isFormContentType(contentType)) {
-            return null;
-        }
-        String text = new String(body, charsetOf(contentType));
-        for (String pair : text.split("&")) {
-            int eq = pair.indexOf('=');
-            String key = eq < 0 ? pair : pair.substring(0, eq);
-            if (name.equals(decode(key))) {
-                return eq < 0 ? "" : decode(pair.substring(eq + 1));
-            }
-        }
-        return null;
-    }
-
-    private boolean isFormContentType(String contentType) {
-        return contentType != null
-                && contentType.toLowerCase(Locale.ROOT)
-                .startsWith("application/x-www-form-urlencoded");
-    }
-
     private String decode(String value) {
         try {
             return URLDecoder.decode(value, StandardCharsets.UTF_8);
         } catch (IllegalArgumentException e) {
             return value;
         }
-    }
-
-    private Charset charsetOf(String contentType) {
-        Matcher matcher = CHARSET.matcher(contentType);
-        if (matcher.find()) {
-            try {
-                return Charset.forName(matcher.group(1));
-            } catch (Exception ignored) {
-                // fall through
-            }
-        }
-        return StandardCharsets.UTF_8;
     }
 
     private String trimToNull(String value) {
@@ -694,24 +606,11 @@ public class HttpMockService {
     private String buildDiagnostics(String method, String path, String sanitizedQuery,
                                     HttpServletRequest request, BodyContext body,
                                     List<HttpMockRule> rules, HttpMockRule matchedRule) {
-        return buildDiagnostics(method, path, sanitizedQuery, request, body, rules, matchedRule, null);
-    }
-
-    private String buildDiagnostics(String method, String path, String sanitizedQuery,
-                                    HttpServletRequest request, BodyContext body,
-                                    List<HttpMockRule> rules, HttpMockRule matchedRule,
-                                    String tokenMode) {
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("method", method);
         root.put("path", path);
         if (sanitizedQuery != null && !sanitizedQuery.isBlank()) {
             root.put("query", sanitizedQuery);
-        }
-        if (tokenMode != null) {
-            root.put("tokenMode", tokenMode);
-            if ("LEGACY_PROJECT_DEFAULT_ENV".equals(tokenMode)) {
-                root.put("tokenDeprecated", true);
-            }
         }
         root.put("totalRules", rules.size());
         List<Map<String, Object>> candidates = new ArrayList<>();
@@ -807,11 +706,6 @@ public class HttpMockService {
     }
 
     private ResponseEntity<byte[]> error(HttpStatus status, Map<String, Object> payload, String traceId) {
-        return error(status, payload, traceId, null);
-    }
-
-    private ResponseEntity<byte[]> error(HttpStatus status, Map<String, Object> payload, String traceId,
-                                         String tokenMode) {
         byte[] body;
         try {
             body = jsonSupport.write(payload).getBytes(StandardCharsets.UTF_8);
@@ -824,24 +718,8 @@ public class HttpMockService {
         if (traceId != null) {
             headers.set("X-Mock-Trace-Id", traceId);
         }
-        applyTokenHeaders(headers, tokenMode);
         return ResponseEntity.status(status)
                 .headers(headers)
                 .body(body);
-    }
-
-    /**
-     * Makes the accepted credential visible to callers. Legacy project tokens still work for the
-     * default environment during the compatibility period, but every response marks them so
-     * clients can migrate before the cutoff.
-     */
-    private void applyTokenHeaders(HttpHeaders headers, String tokenMode) {
-        if (tokenMode == null) {
-            return;
-        }
-        headers.set("X-Mock-Token-Mode", tokenMode);
-        if ("LEGACY_PROJECT_DEFAULT_ENV".equals(tokenMode)) {
-            headers.set("X-Mock-Token-Deprecated", "project token is accepted only for the default environment");
-        }
     }
 }

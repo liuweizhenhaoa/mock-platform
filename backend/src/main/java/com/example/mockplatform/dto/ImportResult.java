@@ -9,8 +9,6 @@ public record ImportResult(
         String projectName,
         String mode,
         Map<String, ImportPreview.CategoryCounts> counts,
-        List<String> notes,
-        boolean agentTokenRegenerated,
-        boolean requiresAgentReattach
+        List<String> notes
 ) {
 }

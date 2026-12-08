@@ -15,8 +15,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.security.SecureRandom;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -24,8 +22,6 @@ import java.util.stream.Collectors;
 
 @Service
 public class ProjectService {
-
-    private static final SecureRandom TOKEN_RANDOM = new SecureRandom();
 
     private final ProjectRepository projectRepository;
     private final EnvironmentRepository environmentRepository;
@@ -129,8 +125,6 @@ public class ProjectService {
         project.setName(request.name());
         project.setDescription(request.description());
         project.setOwner(owner);
-        project.setAgentToken(newAgentToken());
-        project.setMockToken(newMockToken());
         Project saved = projectRepository.save(project);
         // The owner row makes membership management a single canonical list; Project.owner stays
         // authoritative for ownership transfer.
@@ -143,38 +137,6 @@ public class ProjectService {
         // when a request omits X-Mock-Env and it cannot be deleted.
         createDefaultEnvironment(saved.getId());
         return saved;
-    }
-
-    public static String newAgentToken() {
-        byte[] bytes = new byte[32];
-        TOKEN_RANDOM.nextBytes(bytes);
-        return HexFormat.of().formatHex(bytes);
-    }
-
-    public static String newMockToken() {
-        return newAgentToken();
-    }
-
-    @Transactional
-    public Project rotateAgentToken(Long id) {
-        Project project = get(id);
-        project.setAgentToken(newAgentToken());
-        project.setAgentTokenDisabled(false);
-        return projectRepository.save(project);
-    }
-
-    @Transactional
-    public Project disableAgentToken(Long id) {
-        Project project = get(id);
-        project.setAgentTokenDisabled(true);
-        return projectRepository.save(project);
-    }
-
-    @Transactional
-    public Project enableAgentToken(Long id) {
-        Project project = get(id);
-        project.setAgentTokenDisabled(false);
-        return projectRepository.save(project);
     }
 
     @Transactional
@@ -252,8 +214,7 @@ public class ProjectService {
         List<Environment> environments = environmentRepository.findByProjectIdOrderByIdAsc(projectId);
         for (Environment environment : environments) {
             if (environment.isDefault()) {
-                return ensureEnvironmentTokens(environment)
-                        ? environmentRepository.save(environment) : environment;
+                return environment;
             }
         }
         if (environments.isEmpty()) {
@@ -265,74 +226,6 @@ public class ProjectService {
         if (environment.getUpdatedAt() == null) {
             environment.setUpdatedAt(java.time.Instant.now());
         }
-        ensureEnvironmentTokens(environment);
-        return environmentRepository.save(environment);
-    }
-
-    /**
-     * One-time (and idempotent) migration for environments created before per-environment tokens.
-     * Runs at startup so a legacy database never exposes a token-less environment.
-     */
-    @Transactional
-    public void backfillEnvironmentTokens() {
-        for (Environment environment : environmentRepository.findAll()) {
-            if (ensureEnvironmentTokens(environment)) {
-                environmentRepository.save(environment);
-            }
-        }
-    }
-
-    /** Fills any missing environment credential; returns true when the row must be saved. */
-    private boolean ensureEnvironmentTokens(Environment environment) {
-        boolean changed = false;
-        if (environment.getMockToken() == null || environment.getMockToken().isBlank()) {
-            environment.setMockToken(newMockToken());
-            environment.setMockTokenDisabled(false);
-            environment.setMockTokenUpdatedAt(java.time.Instant.now());
-            changed = true;
-        }
-        if (environment.getAgentToken() == null || environment.getAgentToken().isBlank()) {
-            environment.setAgentToken(newAgentToken());
-            environment.setAgentTokenDisabled(false);
-            environment.setAgentTokenUpdatedAt(java.time.Instant.now());
-            changed = true;
-        }
-        return changed;
-    }
-
-    @Transactional
-    public Environment rotateEnvironmentMockToken(Environment environment) {
-        environment.setMockToken(newMockToken());
-        environment.setMockTokenDisabled(false);
-        environment.setMockTokenUpdatedAt(java.time.Instant.now());
-        return environmentRepository.save(environment);
-    }
-
-    @Transactional
-    public Environment revokeEnvironmentMockToken(Environment environment) {
-        if (environment.getMockToken() == null || environment.getMockToken().isBlank()) {
-            environment.setMockToken(newMockToken());
-        }
-        environment.setMockTokenDisabled(true);
-        environment.setMockTokenUpdatedAt(java.time.Instant.now());
-        return environmentRepository.save(environment);
-    }
-
-    @Transactional
-    public Environment rotateEnvironmentAgentToken(Environment environment) {
-        environment.setAgentToken(newAgentToken());
-        environment.setAgentTokenDisabled(false);
-        environment.setAgentTokenUpdatedAt(java.time.Instant.now());
-        return environmentRepository.save(environment);
-    }
-
-    @Transactional
-    public Environment revokeEnvironmentAgentToken(Environment environment) {
-        if (environment.getAgentToken() == null || environment.getAgentToken().isBlank()) {
-            environment.setAgentToken(newAgentToken());
-        }
-        environment.setAgentTokenDisabled(true);
-        environment.setAgentTokenUpdatedAt(java.time.Instant.now());
         return environmentRepository.save(environment);
     }
 
@@ -405,7 +298,6 @@ public class ProjectService {
                     environment.setDefault(false);
                     environment.setOwner(username);
                     environment.setVisibility(AccessControlService.VISIBILITY_PRIVATE);
-                    ensureEnvironmentTokens(environment);
                     return environmentRepository.save(environment);
                 });
     }
@@ -433,7 +325,6 @@ public class ProjectService {
         environment.setDefault(false);
         environment.setOwner(AuditSupport.currentActor());
         environment.setVisibility(AccessControlService.VISIBILITY_SHARED);
-        ensureEnvironmentTokens(environment);
         return environmentRepository.save(environment);
     }
 
@@ -502,7 +393,6 @@ public class ProjectService {
         environment.setDefault(true);
         environment.setVisibility(AccessControlService.VISIBILITY_SHARED);
         environment.setOwner(projectRepository.findById(projectId).map(Project::getOwner).orElse(null));
-        ensureEnvironmentTokens(environment);
         return environmentRepository.save(environment);
     }
 }

@@ -47,12 +47,8 @@ mock:
     allowed-origins: ${MOCK_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
   # Test-only escape hatch for temporary verification instances.
   skip-password-change: ${MOCK_SKIP_PASSWORD_CHANGE:false}
-  # Compatibility window for the old project-level mock token. When true it is accepted only for
-  # the default environment and every use is marked deprecated. Set false after migrating clients.
-  legacy-project-token-compat: ${MOCK_LEGACY_PROJECT_TOKEN_COMPAT:true}
-  # Compatibility window for the old project-level agent token. When true it is accepted for
-  # every environment and each use is marked deprecated. Set false after migrating agents.
-  legacy-agent-token-compat: ${MOCK_LEGACY_AGENT_TOKEN_COMPAT:true}
+  # Access tokens were removed. Agents and mock clients are identified by the configured
+  # project/environment; no credential is generated or validated.
   agent:
     # 0 means derive TTL from the heartbeatSeconds reported by each agent (3 periods).
     # Set a positive value to override TTL, mainly for offline-state verification.

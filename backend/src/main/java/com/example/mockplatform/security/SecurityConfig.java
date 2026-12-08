@@ -119,8 +119,8 @@ public class SecurityConfig {
                             .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                             .requestMatchers("/api/health", "/api/auth/login", "/api/auth/me").permitAll()
                             .requestMatchers("/mock/**").permitAll()
-                            // Agent endpoints are not session based; they require a project agent token
-                            // which is enforced inside AgentController.
+                            // Agent endpoints are registration-based, not session based: they declare
+                            // project/environment and no credential is required.
                             .requestMatchers("/api/agent/**").permitAll()
                             .anyRequest().authenticated());
         } else {

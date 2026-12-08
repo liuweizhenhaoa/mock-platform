@@ -19,12 +19,11 @@ import java.time.Instant;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * HTTP-level access matrix for /api/agent/** in local no-login mode. MockMvc requests originate
- * from 127.0.0.1, which is exactly the trusted loopback path used by a locally running agent.
+ * HTTP-level access matrix for /api/agent/**. Registration is configuration based: no token
+ * header or query parameter is required, and the declared environment selects where data lands.
  */
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:agentcfg-local;DB_CLOSE_DELAY=-1",
@@ -35,8 +34,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class AgentAccessIntegrationTest {
 
     private static final String PROJECT = "AGENTCFG";
-    private static final String DEFAULT_TOKEN = "d".repeat(64);
-    private static final String DEV_TOKEN = "v".repeat(64);
 
     @Autowired
     private MockMvc mockMvc;
@@ -63,29 +60,31 @@ class AgentAccessIntegrationTest {
         });
         projectId = project.getId();
 
-        environment("default", DEFAULT_TOKEN, true);
-        environment("dev", DEV_TOKEN, false);
+        environment("default", true);
+        environment("dev", false);
     }
 
     @Test
-    void tokenlessLoopbackHeartbeatIsAcceptedInLocalMode() throws Exception {
+    void tokenlessHeartbeatIsAcceptedAndLandsInTheDefaultEnvironment() throws Exception {
         mockMvc.perform(post("/api/agent/heartbeat")
                         .header("Host", "localhost")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(heartbeat("agent-local", "default")))
-                .andExpect(status().isAccepted())
-                .andExpect(header().string("X-Agent-Token-Mode", "LOCAL_LOOPBACK"));
+                        .content(heartbeat("agent-local", null)))
+                .andExpect(status().isAccepted());
+
+        AgentStatus status = agentStatusRepository
+                .findByProjectIdAndAgentId(projectId, "agent-local")
+                .orElseThrow();
+        assertThat(status.getEnvironment()).isEqualTo("default");
     }
 
     @Test
-    void explicitEnvironmentTokenIsValidatedAndTargetsItsEnvironment() throws Exception {
+    void configuredEnvironmentIsUsedWithoutAnyToken() throws Exception {
         mockMvc.perform(post("/api/agent/heartbeat")
                         .header("Host", "localhost")
-                        .header("X-Agent-Token", DEV_TOKEN)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(heartbeat("agent-dev", "dev")))
-                .andExpect(status().isAccepted())
-                .andExpect(header().string("X-Agent-Token-Mode", "ENVIRONMENT"));
+                .andExpect(status().isAccepted());
 
         AgentStatus status = agentStatusRepository
                 .findByProjectIdAndAgentId(projectId, "agent-dev")
@@ -94,42 +93,54 @@ class AgentAccessIntegrationTest {
     }
 
     @Test
-    void wrongTokenIsRejectedEvenOnLoopback() throws Exception {
+    void leftoverTokensAreIgnoredAndDoNotChangeTheDeclaredEnvironment() throws Exception {
         mockMvc.perform(post("/api/agent/heartbeat")
                         .header("Host", "localhost")
-                        .header("X-Agent-Token", "wrong")
+                        .header("X-Agent-Token", "obsolete-token")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(heartbeat("agent-wrong", "default")))
-                .andExpect(status().isUnauthorized());
+                        .content(heartbeat("agent-legacy", "dev")))
+                .andExpect(status().isAccepted());
+
+        AgentStatus status = agentStatusRepository
+                .findByProjectIdAndAgentId(projectId, "agent-legacy")
+                .orElseThrow();
+        assertThat(status.getEnvironment()).isEqualTo("dev");
     }
 
     @Test
-    void rulesFetchUsesTheRequestedEnvironment() throws Exception {
+    void rulesFetchUsesTheRequestedEnvironmentWithoutAToken() throws Exception {
         mockMvc.perform(get("/api/agent/rules")
                         .header("Host", "localhost")
                         .param("projectCode", PROJECT)
-                        .param("environment", "dev")
-                        .header("X-Agent-Token", DEV_TOKEN))
-                .andExpect(status().isOk())
-                .andExpect(header().string("X-Agent-Token-Mode", "ENVIRONMENT"));
+                        .param("environment", "dev"))
+                .andExpect(status().isOk());
     }
 
-    private Environment environment(String code, String agentToken, boolean isDefault) {
+    @Test
+    void unknownEnvironmentStillFailsClearly() throws Exception {
+        mockMvc.perform(get("/api/agent/rules")
+                        .header("Host", "localhost")
+                        .param("projectCode", PROJECT)
+                        .param("environment", "missing"))
+                .andExpect(status().isNotFound());
+    }
+
+    private Environment environment(String code, boolean isDefault) {
         return environmentRepository.findByProjectIdAndCode(projectId, code).orElseGet(() -> {
             Environment environment = new Environment();
             environment.setProjectId(projectId);
             environment.setCode(code);
             environment.setName(code);
             environment.setDefault(isDefault);
-            environment.setAgentToken(agentToken);
             return environmentRepository.save(environment);
         });
     }
 
     private String heartbeat(String agentId, String environment) {
+        String env = environment == null ? "" : ",\"environment\":\"" + environment + "\"";
         return """
-                {"projectCode":"%s","agentId":"%s","environment":"%s",
+                {"projectCode":"%s","agentId":"%s"%s,
                  "hostname":"localhost","heartbeatSeconds":10,"loadedRules":0}
-                """.formatted(PROJECT, agentId, environment);
+                """.formatted(PROJECT, agentId, env);
     }
 }

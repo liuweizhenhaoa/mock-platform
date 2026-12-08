@@ -1,7 +1,6 @@
 package com.example.mockplatform.entity;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
-import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -40,21 +39,27 @@ public class Project extends Auditable {
     private String access;
 
     /**
-     * Per-project token used by the Java agent (X-Agent-Token header or ?token=).
+     * Deprecated compatibility column. Token-based access was removed: the platform identifies
+     * agents by project/environment configuration. The column is retained read-only so existing
+     * databases remain rollback-safe and no historical value is destroyed.
      */
+    @Deprecated
+    @JsonIgnore
     @Column(name = "agent_token", length = 128, unique = true)
     private String agentToken;
 
-    /**
-     * When true the agent token is revoked (/api/agent/** returns 401) until rotated or re-enabled.
-     */
+    /** Deprecated alongside {@link #agentToken}; no code reads or writes it any more. */
+    @Deprecated
+    @JsonIgnore
     @Column(name = "agent_token_disabled", nullable = false, columnDefinition = "boolean default false")
     private boolean agentTokenDisabled = false;
 
     /**
-     * Per-project token required by /mock/** when the platform is exposed beyond loopback
-     * (or when mock.require-token=true). Sent as X-Mock-Token header or ?token=.
+     * Deprecated compatibility column for the former project-level mock token. Retained
+     * read-only for rollback safety; /mock/** no longer validates any token.
      */
+    @Deprecated
+    @JsonIgnore
     @Column(name = "mock_token", length = 128, unique = true)
     private String mockToken;
 
@@ -66,72 +71,6 @@ public class Project extends Auditable {
     private Instant createdAt;
 
     private Instant updatedAt;
-
-    /**
-     * Full token values are never serialized. Use GET /api/projects/{id}/tokens.
-     */
-    @JsonIgnore
-    public String getAgentToken() {
-        return agentToken;
-    }
-
-    @JsonIgnore
-    public String getMockToken() {
-        return mockToken;
-    }
-
-    @JsonProperty("agentTokenMasked")
-    public String getAgentTokenMasked() {
-        return maskToken(agentToken);
-    }
-
-    @JsonProperty("mockTokenMasked")
-    public String getMockTokenMasked() {
-        return maskToken(mockToken);
-    }
-
-    @JsonProperty("agentTokenEnabled")
-    public boolean isAgentTokenEnabled() {
-        return !agentTokenDisabled;
-    }
-
-    /**
-     * Project-level mock tokens are kept during the compatibility period only. They are accepted
-     * exclusively for the default environment; new integrations must use the environment token.
-     */
-    @JsonProperty("mockTokenDeprecated")
-    public boolean isMockTokenDeprecated() {
-        return mockToken != null && !mockToken.isBlank();
-    }
-
-    @JsonProperty("mockTokenScope")
-    public String getMockTokenScope() {
-        return "default";
-    }
-
-    /**
-     * Project-level agent tokens are kept during the compatibility period only. They are still
-     * accepted for every environment, so new integrations should use the environment token.
-     */
-    @JsonProperty("agentTokenDeprecated")
-    public boolean isAgentTokenDeprecated() {
-        return agentToken != null && !agentToken.isBlank();
-    }
-
-    @JsonProperty("agentTokenScope")
-    public String getAgentTokenScope() {
-        return "all";
-    }
-
-    private static String maskToken(String token) {
-        if (token == null || token.isBlank()) {
-            return null;
-        }
-        if (token.length() <= 4) {
-            return "****";
-        }
-        return "****" + token.substring(token.length() - 4);
-    }
 
     @PrePersist
     void onCreate() {
