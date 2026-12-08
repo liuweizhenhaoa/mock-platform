@@ -69,6 +69,7 @@ mock-platform/
 │   ├── verify-security.sh      # 鉴权/隔离/CORS/监听地址/Agent Token 验收（认证模式）
 │   ├── verify-local-noauth.sh  # 本机免登录模式 + 认证门禁验收（临时多端口实例）
 │   ├── verify-auth-mode-policy.sh # 历史账号不触发认证 / 显式认证 / 非 loopback 拒绝验收
+│   ├── verify-legacy-upgrade.sh # 旧库缺 environment_id 的补列/回填/收紧验收（临时 18086）
 │   ├── verify-hardening.sh     # 强制改密 + Token 脱敏/显式获取验收（临时 8083）
 │   ├── verify-http-completeness.sh # Body 匹配 + 多值响应头 + 规则排序验收（自动识别模式）
 │   ├── verify-observability.sh # 命中原因/规则 ID/耗时/脱敏 验收（自动识别模式）
@@ -1017,6 +1018,14 @@ cd /path/to/mock-platform
 ```
 
 脚本使用独立临时端口（默认 18091）与临时 H2，验证：配置密码后账号落库 → 停止后**不带任何认证配置重启同一库**，实例回到 `local`、`/api/auth/login` 返回 400 `AUTH_DISABLED`、数据仍可读写；再加 `MOCK_AUTH_ENABLED=true` 重启，历史账号仍可登录；非 loopback 且无认证配置时启动仍被拒绝。历史账号不会被删除或重置。
+
+### 11.2.3 旧库升级验收
+
+```bash
+./scripts/verify-legacy-upgrade.sh
+```
+
+脚本使用独立临时端口（默认 18086）与临时 H2：先正常建库并写入种子数据，停库后删掉 `mock_http_rules` / `mock_method_rules` / `mq_rules` / `cache_entries` 的 `environment_id` 列，模拟“有数据但缺列”的旧库；再次启动后校验四列被重新添加、行数不变、全部回填到默认环境并收紧为 `NOT NULL`。常驻 8081/5173 不受影响。
 
 `verify-all.sh`、`verify-environments.sh`、`verify-http-completeness.sh`、`verify-observability.sh` 会读取 `/api/auth/me` 自动选择身份，两种模式均可直接运行；`verify-security.sh` 与 `verify-import-export.sh` 依赖多用户边界，只适用于认证实例。
 
