@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import { disableRule, emergencyRestore, emergencyStop, enableRule, getActiveRules } from '../api/collaboration'
+import { describeApiError } from '../api/client'
 import { remainingText } from '../utils/expiry'
 import { actorLabel } from '../utils/actor'
 import PageHeader from '../components/ui/PageHeader.vue'
@@ -66,7 +67,12 @@ async function load() {
     const { data } = await getActiveRules(store.currentId, store.currentEnvironmentCode || undefined)
     payload.value = data
   } catch (error) {
-    loadError.value = error?.response?.data?.message || error?.message || '生效中的 Mock 加载失败'
+    // Do not leave stale counts on screen: a failed load is not "0 active rules",
+    // and the header must not offer emergency-stop against data we could not read.
+    payload.value = {
+      rules: [], activeCount: 0, notMineCount: 0, expiringSoonCount: 0, lastEmergencyStop: null
+    }
+    loadError.value = describeApiError(error, '生效中的 Mock 加载失败')
   } finally {
     loading.value = false
   }
@@ -163,7 +169,9 @@ function formatTime(value) {
   <div class="page">
     <PageHeader
       title="生效中的 Mock"
-      :subtitle="`${envLabel} · 共 ${payload.activeCount} 条生效${payload.notMineCount ? `，其中 ${payload.notMineCount} 条不是你创建的` : ''}`"
+      :subtitle="loadError
+        ? `${envLabel} · 列表加载失败（不代表没有生效规则）`
+        : `${envLabel} · 共 ${payload.activeCount} 条生效${payload.notMineCount ? `，其中 ${payload.notMineCount} 条不是你创建的` : ''}`"
     >
       <template #actions>
         <el-button @click="load">刷新</el-button>

@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useProjectStore } from '../store/project'
 import { getLog, listLogs } from '../api/logs'
+import { describeApiError } from '../api/client'
 import { disableRule as apiDisableRule, enableRule, requestDisable } from '../api/collaboration'
 import { backendBaseUrl } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
@@ -69,7 +70,7 @@ async function load() {
     logs.value = data.content
     total.value = data.totalElements
   } catch (error) {
-    loadError.value = error?.response?.data?.message || error?.message || '调用日志加载失败'
+    loadError.value = describeApiError(error, '调用日志加载失败')
   } finally {
     loading.value = false
   }

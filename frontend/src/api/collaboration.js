@@ -1,7 +1,10 @@
-import api from './client'
+import api, { READ_TIMEOUT_MS } from './client'
+
+// Pages render inline error states for these reads, so skip the global toast.
+const readOptions = { timeout: READ_TIMEOUT_MS, skipGlobalError: true }
 
 export const getActiveRules = (projectId, environment) =>
-  api.get(`/projects/${projectId}/active-rules`, { params: { environment } })
+  api.get(`/projects/${projectId}/active-rules`, { params: { environment }, ...readOptions })
 
 export const emergencyStop = (projectId, environment) =>
   api.post(`/projects/${projectId}/emergency-stop`, null, { params: { environment } })
@@ -20,7 +23,7 @@ export const disableRule = (projectId, resourceType, ruleId, reason) =>
   api.post(`/projects/${projectId}/rules/${resourceType}/${ruleId}/disable`, null, { params: { reason } })
 
 export const listActivity = (projectId, params) =>
-  api.get(`/projects/${projectId}/activity`, { params })
+  api.get(`/projects/${projectId}/activity`, { params, ...readOptions })
 
 export const listRecycle = (projectId) => api.get(`/projects/${projectId}/recycle`)
 export const restoreRecycleItem = (projectId, itemId) =>

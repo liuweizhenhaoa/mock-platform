@@ -1,11 +1,16 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
 import { listActivity } from '../api/collaboration'
+import { describeApiError } from '../api/client'
 import { useProjectStore } from '../store/project'
 import { actorLabel } from '../utils/actor'
+import EmptyState from '../components/ui/EmptyState.vue'
+import ErrorState from '../components/ui/ErrorState.vue'
+import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
 
 const store = useProjectStore()
 const loading = ref(false)
+const loadError = ref('')
 const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
@@ -47,6 +52,7 @@ watch(
 async function load() {
   if (!store.currentId) return
   loading.value = true
+  loadError.value = ''
   try {
     const { data } = await listActivity(store.currentId, {
       environment: filters.environment || undefined,
@@ -58,6 +64,10 @@ async function load() {
     })
     rows.value = data.content || []
     total.value = data.totalElements || 0
+  } catch (error) {
+    rows.value = []
+    total.value = 0
+    loadError.value = describeApiError(error, '活动流加载失败')
   } finally {
     loading.value = false
   }
@@ -121,7 +131,18 @@ function formatTime(value) {
       <el-button @click="resetFilters">重置</el-button>
     </div>
 
-    <el-table :data="rows" v-loading="loading" border>
+    <ErrorState v-if="loadError" title="活动流加载失败" :message="loadError" @retry="load" />
+    <LoadingSkeleton v-else-if="loading && !rows.length" :rows="6" />
+    <EmptyState
+      v-else-if="!rows.length"
+      title="当前筛选条件下没有活动记录"
+      description="修改 Mock 规则后这里会记录操作人、动作与变更摘要；也可以清空筛选条件后重试。"
+    >
+      <template #actions>
+        <el-button @click="resetFilters">清空筛选</el-button>
+      </template>
+    </EmptyState>
+    <el-table v-else :data="rows" v-loading="loading" border>
       <el-table-column label="时间" width="160">
         <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
       </el-table-column>
@@ -145,7 +166,7 @@ function formatTime(value) {
       <el-table-column prop="summary" label="变更摘要" min-width="260" show-overflow-tooltip />
     </el-table>
 
-    <div class="pager">
+    <div v-if="!loadError && rows.length" class="pager">
       <el-pagination
         v-model:current-page="page"
         v-model:page-size="pageSize"

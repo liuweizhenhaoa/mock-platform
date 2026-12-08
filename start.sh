@@ -47,7 +47,30 @@ fi
 
 if curl -sf "http://127.0.0.1:${BACKEND_PORT}/api/health" | grep -q mock-platform; then
   echo "[start] backend already running on port ${BACKEND_PORT}"
+  # Spring Boot loads classes lazily from nested jars; replacing the jar under a
+  # running JVM makes later loads fail (NoClassDefFoundError) and silently kills
+  # request threads. Restart whenever the artifact is newer than this process.
+  BACKEND_STARTED_MARKER="logs/backend.started"
+  if [ -f "$BACKEND_STARTED_MARKER" ] \
+    && [ backend/target/mock-platform-backend.jar -nt "$BACKEND_STARTED_MARKER" ]; then
+    echo "[start] backend jar is newer than the running process; restarting"
+    if [ -f logs/backend.pid ]; then
+      kill "$(cat logs/backend.pid)" 2>/dev/null || true
+    fi
+    for _ in $(seq 1 20); do
+      sleep 0.5
+      lsof -nP -iTCP:"${BACKEND_PORT}" -sTCP:LISTEN >/dev/null 2>&1 || break
+    done
+    BACKEND_RESTART=1
+  else
+    [ -f "$BACKEND_STARTED_MARKER" ] || touch "$BACKEND_STARTED_MARKER"
+    BACKEND_RESTART=0
+  fi
 else
+  BACKEND_RESTART=1
+fi
+
+if [ "$BACKEND_RESTART" = "1" ]; then
   echo "[start] starting backend on port ${BACKEND_PORT} (127.0.0.1)..."
   nohup java -jar backend/target/mock-platform-backend.jar \
     --server.port="${BACKEND_PORT}" --server.address=127.0.0.1 > logs/backend.log 2>&1 &
@@ -65,6 +88,7 @@ else
     tail -40 logs/backend.log
     exit 1
   fi
+  touch logs/backend.started
 fi
 
 if curl -sf "http://127.0.0.1:${FRONTEND_PORT}/" >/dev/null; then
