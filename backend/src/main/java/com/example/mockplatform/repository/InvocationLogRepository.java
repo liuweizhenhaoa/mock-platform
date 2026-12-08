@@ -23,6 +23,18 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
                                @Param("environment") String environment,
                                @Param("traceId") String traceId,
                                Pageable pageable);
+
+    @Query("select l from InvocationLog l where l.projectId = :projectId "
+            + "and (:type is null or l.type = :type) "
+            + "and (:matched is null or l.matched = :matched) "
+            + "and l.environment in :environments "
+            + "and (:traceId is null or l.traceId = :traceId)")
+    Page<InvocationLog> searchScoped(@Param("projectId") Long projectId,
+                                     @Param("type") String type,
+                                     @Param("matched") Boolean matched,
+                                     @Param("environments") List<String> environments,
+                                     @Param("traceId") String traceId,
+                                     Pageable pageable);
     Page<InvocationLog> findByProjectId(Long projectId, Pageable pageable);
 
     Page<InvocationLog> findByProjectIdAndType(Long projectId, String type, Pageable pageable);

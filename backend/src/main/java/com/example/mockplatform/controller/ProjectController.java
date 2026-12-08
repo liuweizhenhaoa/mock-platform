@@ -8,6 +8,7 @@ import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.security.AuthMode;
 import com.example.mockplatform.security.CurrentUser;
 import com.example.mockplatform.security.ProjectGuard;
+import com.example.mockplatform.security.ProjectRole;
 import com.example.mockplatform.service.ProjectService;
 import com.example.mockplatform.service.StatsService;
 import jakarta.validation.Valid;
@@ -62,7 +63,7 @@ public class ProjectController {
      */
     @GetMapping("/{id}/tokens")
     public ProjectTokens tokens(@PathVariable Long id) {
-        Project project = projectGuard.requireProject(id);
+        Project project = projectGuard.requireProjectOwner(id);
         return new ProjectTokens(project.getId(), project.getCode(),
                 project.getAgentToken(), project.getMockToken(),
                 !project.isAgentTokenDisabled());
@@ -90,33 +91,49 @@ public class ProjectController {
 
     @GetMapping("/{id}/environments")
     public List<Environment> environments(@PathVariable Long id) {
-        projectGuard.requireProject(id);
-        return projectService.listEnvironments(id);
+        Project project = projectGuard.requireProject(id);
+        ensurePersonalEnvironmentForMember(project);
+        return projectGuard.listAccessibleEnvironments(id).stream()
+                .map(this::annotateEnvironment)
+                .toList();
+    }
+
+    /**
+     * Idempotently creates the caller's personal {@code dev-{user}} environment. Visible to the
+     * owner of the environment and the project owner only; it is never exported or grantable.
+     */
+    @PostMapping("/{id}/environments/personal")
+    public Environment personalEnvironment(@PathVariable Long id) {
+        Project project = projectGuard.requireProject(id);
+        if (authMode.isLocalMode()) {
+            throw new IllegalStateException("本机免登录模式下没有个人环境");
+        }
+        return annotateEnvironment(projectService.ensurePersonalEnvironment(project, CurrentUser.username()));
     }
 
     @PostMapping("/{id}/environments")
     @ResponseStatus(HttpStatus.CREATED)
     public Environment createEnvironment(@PathVariable Long id,
                                          @Valid @RequestBody EnvironmentRequest request) {
-        projectGuard.requireProject(id);
-        return projectService.createEnvironment(id, request);
+        projectGuard.requireProjectOwner(id);
+        return annotateEnvironment(projectService.createEnvironment(id, request));
     }
 
     @PostMapping("/{id}/agent-token/rotate")
     public Project rotateAgentToken(@PathVariable Long id) {
-        projectGuard.requireProject(id);
+        projectGuard.requireProjectOwner(id);
         return projectService.rotateAgentToken(id);
     }
 
     @PostMapping("/{id}/agent-token/disable")
     public Project disableAgentToken(@PathVariable Long id) {
-        projectGuard.requireProject(id);
+        projectGuard.requireProjectOwner(id);
         return projectService.disableAgentToken(id);
     }
 
     @PostMapping("/{id}/agent-token/enable")
     public Project enableAgentToken(@PathVariable Long id) {
-        projectGuard.requireProject(id);
+        projectGuard.requireProjectOwner(id);
         return projectService.enableAgentToken(id);
     }
 
@@ -124,7 +141,32 @@ public class ProjectController {
     public Map<String, Object> stats(@PathVariable Long id,
                                      @RequestParam(required = false) String environment) {
         projectGuard.requireProject(id);
-        return statsService.stats(id, environment);
+        if (environment != null && !environment.isBlank()) {
+            projectGuard.requireEnvironmentByCodeForRead(id, environment);
+            return statsService.stats(id, environment);
+        }
+        if (!projectGuard.hasFullEnvironmentAccess(id)) {
+            return statsService.statsScoped(id, projectGuard.listAccessibleEnvironments(id));
+        }
+        return statsService.stats(id, null);
+    }
+
+    private void ensurePersonalEnvironmentForMember(Project project) {
+        if (authMode.isLocalMode()) {
+            return;
+        }
+        // Owners/ADMIN keep their existing environment list unchanged; only non-owner members get
+        // a lazily created personal workspace. Creation stays explicit for owners.
+        ProjectRole role = projectGuard.access().roleOnProject(project);
+        if (role == ProjectRole.EDITOR || role == ProjectRole.VIEWER) {
+            projectService.ensurePersonalEnvironment(project, CurrentUser.username());
+        }
+    }
+
+    private Environment annotateEnvironment(Environment environment) {
+        Project project = projectGuard.requireProject(environment.getProjectId());
+        environment.setAccess(projectGuard.access().accessOn(project, environment).label());
+        return environment;
     }
 
     private Project annotate(Project project) {

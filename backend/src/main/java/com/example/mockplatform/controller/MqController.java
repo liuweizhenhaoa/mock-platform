@@ -7,6 +7,7 @@ import com.example.mockplatform.dto.PublishResponse;
 import com.example.mockplatform.entity.MqMessage;
 import com.example.mockplatform.entity.MqRule;
 import com.example.mockplatform.entity.MqTopic;
+import com.example.mockplatform.security.AccessLevel;
 import com.example.mockplatform.security.ProjectGuard;
 import com.example.mockplatform.service.MqService;
 import jakarta.validation.Valid;
@@ -37,28 +38,35 @@ public class MqController {
     @PostMapping("/projects/{projectId}/mq/topics")
     @ResponseStatus(HttpStatus.CREATED)
     public MqTopic createTopic(@PathVariable Long projectId, @Valid @RequestBody MqTopicRequest request) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireProjectEditor(projectId);
         return mqService.createTopic(projectId, request);
     }
 
     @DeleteMapping("/mq/topics/{topicId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteTopic(@PathVariable Long topicId) {
-        projectGuard.requireMqTopic(topicId);
+        MqTopic topic = projectGuard.requireMqTopic(topicId);
+        projectGuard.requireProjectEditor(topic.getProjectId());
         mqService.deleteTopic(topicId);
     }
 
     @GetMapping("/mq/topics/{topicId}/rules")
     public List<MqRule> rules(@PathVariable Long topicId,
                               @RequestParam(required = false) String environment) {
-        projectGuard.requireMqTopic(topicId);
-        return mqService.listRules(topicId, environment);
+        MqTopic topic = projectGuard.requireMqTopic(topicId);
+        if (environment != null && !environment.isBlank()) {
+            projectGuard.requireEnvironmentByCodeForRead(topic.getProjectId(), environment);
+            return mqService.listRules(topicId, environment);
+        }
+        return projectGuard.filterByAccessibleEnvironment(topic.getProjectId(),
+                mqService.listRules(topicId, null), MqRule::getEnvironmentId);
     }
 
     @PostMapping("/mq/topics/{topicId}/rules")
     @ResponseStatus(HttpStatus.CREATED)
     public MqRule createRule(@PathVariable Long topicId, @Valid @RequestBody MqRuleRequest request) {
-        projectGuard.requireMqTopic(topicId);
+        MqTopic topic = projectGuard.requireMqTopic(topicId);
+        projectGuard.requireRequestedEnvironment(topic.getProjectId(), request.environmentId(), AccessLevel.EDIT);
         return mqService.createRule(topicId, request);
     }
 
@@ -78,20 +86,27 @@ public class MqController {
     public PublishResponse publish(@PathVariable Long topicId,
                                    @RequestParam(required = false) String environment,
                                    @Valid @RequestBody PublishRequest request) {
-        projectGuard.requireMqTopic(topicId);
+        MqTopic topic = projectGuard.requireMqTopic(topicId);
+        projectGuard.requireEnvironmentByCodeForWrite(topic.getProjectId(), environment);
         return mqService.publish(topicId, request, environment);
     }
 
+    /**
+     * Messages carry no environment column, so consume/messages stay project-editor-only to avoid
+     * exposing payloads that may have been produced against another user's personal environment.
+     */
     @PostMapping("/mq/topics/{topicId}/consume")
     public List<MqMessage> consume(@PathVariable Long topicId) {
-        projectGuard.requireMqTopic(topicId);
+        MqTopic topic = projectGuard.requireMqTopic(topicId);
+        projectGuard.requireProjectEditor(topic.getProjectId());
         return mqService.consume(topicId);
     }
 
     @GetMapping("/mq/topics/{topicId}/messages")
     public List<MqMessage> messages(@PathVariable Long topicId,
                                     @RequestParam(defaultValue = "100") int limit) {
-        projectGuard.requireMqTopic(topicId);
+        MqTopic topic = projectGuard.requireMqTopic(topicId);
+        projectGuard.requireProjectEditor(topic.getProjectId());
         return mqService.messages(topicId, limit);
     }
 }

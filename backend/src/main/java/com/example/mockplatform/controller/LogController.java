@@ -1,5 +1,6 @@
 package com.example.mockplatform.controller;
 
+import com.example.mockplatform.common.NotFoundException;
 import com.example.mockplatform.entity.InvocationLog;
 import com.example.mockplatform.security.ProjectGuard;
 import com.example.mockplatform.service.LogService;
@@ -30,13 +31,30 @@ public class LogController {
                                     @RequestParam(required = false) String traceId,
                                     @RequestParam(defaultValue = "0") int page,
                                     @RequestParam(defaultValue = "20") int size) {
-        projectGuard.requireProject(projectId);
-        return logService.query(projectId, type, matched, environment, traceId, page, size);
+        if (environment != null && !environment.isBlank()) {
+            // Historical filters must keep accepting unknown codes: ENV_NOT_FOUND diagnostics are
+            // stored under the requested code. Existing private environments stay hidden.
+            projectGuard.requireExistingEnvironmentCodeForRead(projectId, environment);
+            return logService.query(projectId, type, matched, environment, traceId, page, size);
+        }
+        if (!projectGuard.hasFullEnvironmentAccess(projectId)) {
+            return logService.queryScoped(projectId, type, matched,
+                    projectGuard.accessibleEnvironmentCodes(projectId), traceId, page, size);
+        }
+        return logService.query(projectId, type, matched, null, traceId, page, size);
     }
 
     @GetMapping("/{logId}")
     public InvocationLog detail(@PathVariable Long projectId, @PathVariable Long logId) {
         projectGuard.requireProject(projectId);
-        return logService.get(projectId, logId);
+        InvocationLog entry = logService.get(projectId, logId);
+        if (!projectGuard.hasFullEnvironmentAccess(projectId)) {
+            boolean visible = entry.getEnvironment() != null
+                    && projectGuard.accessibleEnvironmentCodes(projectId).contains(entry.getEnvironment());
+            if (!visible) {
+                throw new NotFoundException("Invocation log " + logId + " not found");
+            }
+        }
+        return entry;
     }
 }

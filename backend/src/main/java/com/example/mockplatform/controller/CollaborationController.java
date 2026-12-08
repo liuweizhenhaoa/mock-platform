@@ -1,6 +1,7 @@
 package com.example.mockplatform.controller;
 
 import com.example.mockplatform.entity.ActivityEvent;
+import com.example.mockplatform.security.AccessLevel;
 import com.example.mockplatform.security.ProjectGuard;
 import com.example.mockplatform.service.ActivityService;
 import com.example.mockplatform.service.CollaborationService;
@@ -41,21 +42,21 @@ public class CollaborationController {
     @GetMapping("/active-rules")
     public Map<String, Object> activeRules(@PathVariable Long projectId,
                                            @RequestParam(required = false) String environment) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireEnvironmentByCodeForRead(projectId, environment);
         return collaborationService.activeRules(projectId, environment);
     }
 
     @PostMapping("/emergency-stop")
     public Map<String, Object> emergencyStop(@PathVariable Long projectId,
                                              @RequestParam(required = false) String environment) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireEnvironmentByCodeForWrite(projectId, environment);
         return collaborationService.emergencyStop(projectId, environment);
     }
 
     @PostMapping("/emergency-restore")
     public Map<String, Object> emergencyRestore(@PathVariable Long projectId,
                                                 @RequestParam(required = false) String environment) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireEnvironmentByCodeForWrite(projectId, environment);
         return collaborationService.emergencyRestore(projectId, environment);
     }
 
@@ -64,7 +65,7 @@ public class CollaborationController {
                                         @PathVariable String resourceType,
                                         @PathVariable Long ruleId,
                                         @RequestBody(required = false) Map<String, String> body) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireRuleAccess(projectId, resourceType, ruleId, AccessLevel.VIEW);
         return collaborationService.requestDisable(projectId, resourceType, ruleId,
                 body == null ? null : body.get("reason"));
     }
@@ -75,7 +76,7 @@ public class CollaborationController {
                                       @PathVariable Long ruleId,
                                       @RequestParam(required = false) Integer minutes,
                                       @RequestParam(defaultValue = "false") boolean permanent) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireRuleAccess(projectId, resourceType, ruleId, AccessLevel.EDIT);
         return collaborationService.setRuleState(projectId, resourceType, ruleId, true, minutes, null, permanent);
     }
 
@@ -84,7 +85,7 @@ public class CollaborationController {
                                        @PathVariable String resourceType,
                                        @PathVariable Long ruleId,
                                        @RequestParam(required = false) String reason) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireRuleAccess(projectId, resourceType, ruleId, AccessLevel.EDIT);
         return collaborationService.setRuleState(projectId, resourceType, ruleId, false, null, reason, false);
     }
 
@@ -96,25 +97,33 @@ public class CollaborationController {
                                         @RequestParam(required = false) String resourceType,
                                         @RequestParam(defaultValue = "0") int page,
                                         @RequestParam(defaultValue = "20") int size) {
-        projectGuard.requireProject(projectId);
-        return activityService.list(projectId, environment, actor, action, resourceType, page, size);
+        if (environment != null && !environment.isBlank()) {
+            projectGuard.requireEnvironmentByCodeForRead(projectId, environment);
+            return activityService.list(projectId, environment, actor, action, resourceType, page, size);
+        }
+        if (!projectGuard.hasFullEnvironmentAccess(projectId)) {
+            return activityService.listScoped(projectId, projectGuard.accessibleEnvironmentIds(projectId),
+                    actor, action, resourceType, page, size);
+        }
+        return activityService.list(projectId, null, actor, action, resourceType, page, size);
     }
 
     @GetMapping("/recycle")
     public List<Map<String, Object>> recycle(@PathVariable Long projectId) {
-        projectGuard.requireProject(projectId);
-        return recycleService.list(projectId);
+        List<Map<String, Object>> items = recycleService.list(projectId);
+        return projectGuard.filterByAccessibleEnvironment(projectId, items,
+                item -> (Long) item.get("environmentId"));
     }
 
     @PostMapping("/recycle/{itemId}/restore")
     public Map<String, Object> restore(@PathVariable Long projectId, @PathVariable Long itemId) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireRecycleItem(projectId, itemId, AccessLevel.EDIT);
         return recycleService.restore(projectId, itemId);
     }
 
     @DeleteMapping("/recycle/{itemId}")
     public void purge(@PathVariable Long projectId, @PathVariable Long itemId) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireRecycleItem(projectId, itemId, AccessLevel.EDIT);
         recycleService.purge(projectId, itemId);
     }
 
@@ -122,7 +131,7 @@ public class CollaborationController {
     public List<Map<String, Object>> versions(@PathVariable Long projectId,
                                               @PathVariable String resourceType,
                                               @PathVariable Long ruleId) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireRuleAccess(projectId, resourceType, ruleId, AccessLevel.VIEW);
         return historyService.list(projectId, resourceType, ruleId);
     }
 
@@ -131,7 +140,7 @@ public class CollaborationController {
                                        @PathVariable String resourceType,
                                        @PathVariable Long ruleId,
                                        @PathVariable Long versionId) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireRuleAccess(projectId, resourceType, ruleId, AccessLevel.VIEW);
         return historyService.detail(projectId, resourceType, ruleId, versionId);
     }
 
@@ -141,7 +150,7 @@ public class CollaborationController {
                                     @PathVariable Long ruleId,
                                     @PathVariable Long versionId,
                                     @RequestParam(required = false) Long against) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireRuleAccess(projectId, resourceType, ruleId, AccessLevel.VIEW);
         return historyService.diff(projectId, resourceType, ruleId, versionId, against);
     }
 
@@ -150,7 +159,7 @@ public class CollaborationController {
                                         @PathVariable String resourceType,
                                         @PathVariable Long ruleId,
                                         @PathVariable Long versionId) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireRuleAccess(projectId, resourceType, ruleId, AccessLevel.EDIT);
         return historyService.rollback(projectId, resourceType, ruleId, versionId);
     }
 }

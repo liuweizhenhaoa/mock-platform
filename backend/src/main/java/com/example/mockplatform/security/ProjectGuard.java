@@ -19,6 +19,9 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Resolves a requested resource back to its project and environment, then enforces the
@@ -196,6 +199,25 @@ public class ProjectGuard {
         return listAccessibleEnvironments(projectId).stream().map(Environment::getId).toList();
     }
 
+    /**
+     * Drops rows bound to environments the caller cannot see. Used by project-wide lists that do
+     * not take an explicit environment filter, so a member never observes another user's personal
+     * environment through a rule name or count.
+     */
+    public <T> List<T> filterByAccessibleEnvironment(Long projectId, List<T> items,
+                                                     Function<T, Long> environmentId) {
+        Project project = requireProject(projectId);
+        if (accessControl.hasFullEnvironmentAccess(project)) {
+            return items;
+        }
+        Set<Long> visible = accessControl.listAccessibleEnvironments(project).stream()
+                .map(Environment::getId)
+                .collect(Collectors.toSet());
+        return items.stream()
+                .filter(item -> visible.contains(environmentId.apply(item)))
+                .toList();
+    }
+
     /** Unknown environments stay 404 even for project owners. */
     public Environment requireEnvironmentByCodeForRead(Long projectId, String environmentCode) {
         return requireEnvironmentCode(projectId, environmentCode, AccessLevel.VIEW);
@@ -203,6 +225,21 @@ public class ProjectGuard {
 
     public Environment requireEnvironmentByCodeForWrite(Long projectId, String environmentCode) {
         return requireEnvironmentCode(projectId, environmentCode, AccessLevel.EDIT);
+    }
+
+    /**
+     * Observability filters may legitimately reference a code that does not exist: the invocation
+     * log records the requested code for ENV_NOT_FOUND diagnostics. Existing environments still
+     * require VIEW, so a private environment of another user stays hidden.
+     */
+    public void requireExistingEnvironmentCodeForRead(Long projectId, String environmentCode) {
+        Project project = requireProject(projectId);
+        if (accessControl.hasFullEnvironmentAccess(project)) {
+            return;
+        }
+        environmentRepository.findByProjectIdAndCode(projectId, environmentCode)
+                .ifPresent(environment ->
+                        accessControl.requireEnvironmentAccess(project, environment, AccessLevel.VIEW));
     }
 
     private Environment environmentById(Long environmentId) {

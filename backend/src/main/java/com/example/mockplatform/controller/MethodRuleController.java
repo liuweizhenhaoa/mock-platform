@@ -2,6 +2,7 @@ package com.example.mockplatform.controller;
 
 import com.example.mockplatform.dto.MethodRuleRequest;
 import com.example.mockplatform.entity.MethodMockRule;
+import com.example.mockplatform.security.AccessLevel;
 import com.example.mockplatform.security.ProjectGuard;
 import com.example.mockplatform.service.MethodRuleService;
 import jakarta.validation.Valid;
@@ -26,15 +27,19 @@ public class MethodRuleController {
     @GetMapping("/projects/{projectId}/method-rules")
     public List<MethodMockRule> list(@PathVariable Long projectId,
                                      @RequestParam(required = false) String environment) {
-        projectGuard.requireProject(projectId);
-        return ruleService.list(projectId, environment);
+        if (environment != null && !environment.isBlank()) {
+            projectGuard.requireEnvironmentByCodeForRead(projectId, environment);
+            return ruleService.list(projectId, environment);
+        }
+        return projectGuard.filterByAccessibleEnvironment(projectId,
+                ruleService.list(projectId, null), MethodMockRule::getEnvironmentId);
     }
 
     @PostMapping("/projects/{projectId}/method-rules")
     @ResponseStatus(HttpStatus.CREATED)
     public MethodMockRule create(@PathVariable Long projectId, @Valid @RequestBody MethodRuleRequest request,
                                  @RequestParam(defaultValue = "false") boolean force) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireRequestedEnvironment(projectId, request.environmentId(), AccessLevel.EDIT);
         return ruleService.create(projectId, request, force, null);
     }
 

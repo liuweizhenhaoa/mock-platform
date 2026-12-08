@@ -111,13 +111,19 @@ public class PortabilityService {
     public ExportBundle export(Long projectId) {
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new NotFoundException("Project " + projectId + " not found"));
-        List<Environment> environments = environmentRepository.findByProjectIdOrderByIdAsc(projectId);
+        List<Environment> environments = environmentRepository.findByProjectIdOrderByIdAsc(projectId)
+                .stream()
+                // Personal workspaces are never exported: they are user-specific scratch space.
+                .filter(environment -> !"PRIVATE".equalsIgnoreCase(environment.getVisibility()))
+                .toList();
         Map<Long, String> environmentCodes = new LinkedHashMap<>();
         for (Environment environment : environments) {
             environmentCodes.put(environment.getId(), environment.getCode());
         }
         List<ExportBundle.HttpRuleData> httpRules =
                 httpRuleRepository.findByProjectIdOrderByPriorityDescIdAsc(projectId).stream()
+                        .filter(rule -> rule.getEnvironmentId() == null
+                                || environmentCodes.containsKey(rule.getEnvironmentId()))
                         .map(rule -> new ExportBundle.HttpRuleData(
                                 environmentCodes.get(rule.getEnvironmentId()),
                                 rule.getName(), rule.getPath(), rule.getMethod(),
@@ -130,6 +136,8 @@ public class PortabilityService {
                         .toList();
         List<ExportBundle.MethodRuleData> methodRules =
                 methodRuleRepository.findByProjectIdOrderByPriorityDescIdAsc(projectId).stream()
+                        .filter(rule -> rule.getEnvironmentId() == null
+                                || environmentCodes.containsKey(rule.getEnvironmentId()))
                         .map(rule -> new ExportBundle.MethodRuleData(
                                 environmentCodes.get(rule.getEnvironmentId()),
                                 rule.getClassName(), rule.getMethodName(),
@@ -140,6 +148,8 @@ public class PortabilityService {
         for (MqTopic topic : mqTopicRepository.findByProjectIdOrderByIdAsc(projectId)) {
             List<ExportBundle.MqRuleData> rules = mqRuleRepository.findByTopicIdOrderByIdAsc(topic.getId())
                     .stream()
+                    .filter(rule -> rule.getEnvironmentId() == null
+                            || environmentCodes.containsKey(rule.getEnvironmentId()))
                     .map(rule -> new ExportBundle.MqRuleData(
                             rule.getName(), rule.getMatchType(), rule.getMatchValue(),
                             rule.getReplyBody(), rule.getDelayMs(), rule.isEnabled(),

@@ -30,15 +30,19 @@ public class CacheController {
     @GetMapping
     public List<CacheEntry> list(@PathVariable Long projectId,
                                  @RequestParam(required = false) String environment) {
-        projectGuard.requireProject(projectId);
-        return cacheService.list(projectId, environment);
+        if (environment != null && !environment.isBlank()) {
+            projectGuard.requireEnvironmentByCodeForRead(projectId, environment);
+            return cacheService.list(projectId, environment);
+        }
+        return projectGuard.filterByAccessibleEnvironment(projectId,
+                cacheService.list(projectId, null), CacheEntry::getEnvironmentId);
     }
 
     @GetMapping("/item")
     public CacheGetResponse get(@PathVariable Long projectId,
                                 @RequestParam String key,
                                 @RequestParam(required = false) String environment) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireEnvironmentByCodeForRead(projectId, environment);
         if (key.isBlank()) {
             throw new IllegalArgumentException("key must not be blank");
         }
@@ -49,7 +53,7 @@ public class CacheController {
     public CacheEntry set(@PathVariable Long projectId,
                           @Valid @RequestBody CacheSetRequest request,
                           @RequestParam(required = false) String environment) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireEnvironmentByCodeForWrite(projectId, environment);
         return cacheService.set(projectId, request, environment);
     }
 
@@ -57,7 +61,7 @@ public class CacheController {
     public Map<String, Object> delete(@PathVariable Long projectId,
                                       @RequestParam String key,
                                       @RequestParam(required = false) String environment) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireEnvironmentByCodeForWrite(projectId, environment);
         if (key.isBlank()) {
             throw new IllegalArgumentException("key must not be blank");
         }
@@ -67,7 +71,7 @@ public class CacheController {
     @DeleteMapping
     public Map<String, Object> flush(@PathVariable Long projectId,
                                      @RequestParam(required = false) String environment) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireEnvironmentByCodeForWrite(projectId, environment);
         return Map.of("deleted", cacheService.flush(projectId, environment));
     }
 }

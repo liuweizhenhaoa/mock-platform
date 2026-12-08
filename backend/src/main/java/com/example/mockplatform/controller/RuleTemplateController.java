@@ -54,14 +54,14 @@ public class RuleTemplateController {
     @ResponseStatus(HttpStatus.CREATED)
     public RuleTemplate create(@PathVariable Long projectId,
                                @Valid @RequestBody RuleTemplateRequest request) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireProjectEditor(projectId);
         return templateService.create(projectId, request);
     }
 
     @PutMapping("/{templateId}")
     public RuleTemplate update(@PathVariable Long projectId, @PathVariable Long templateId,
                                @Valid @RequestBody RuleTemplateRequest request) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireProjectEditor(projectId);
         return templateService.update(projectId, templateId, request);
     }
 
@@ -75,7 +75,7 @@ public class RuleTemplateController {
     @DeleteMapping("/{templateId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable Long projectId, @PathVariable Long templateId) {
-        projectGuard.requireProject(projectId);
+        projectGuard.requireProjectEditor(projectId);
         templateService.delete(projectId, templateId);
     }
 

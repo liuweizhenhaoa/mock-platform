@@ -16,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -60,6 +61,22 @@ public class ActivityService {
                                     String action, String resourceType, int page, int size) {
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)));
         return eventRepository.search(projectId, blankToNull(environment), normalizeActor(actor),
+                blankToNull(action), normalizeResourceType(resourceType), pageable);
+    }
+
+    /**
+     * Feed restricted to the environments the caller can see. System events without an environment
+     * are not part of a member's scoped feed.
+     */
+    @Transactional(readOnly = true)
+    public Page<ActivityEvent> listScoped(Long projectId, List<Long> environmentIds,
+                                          String actor, String action, String resourceType,
+                                          int page, int size) {
+        Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)));
+        if (environmentIds == null || environmentIds.isEmpty()) {
+            return Page.empty(pageable);
+        }
+        return eventRepository.searchScoped(projectId, environmentIds, normalizeActor(actor),
                 blankToNull(action), normalizeResourceType(resourceType), pageable);
     }
 

@@ -16,4 +16,6 @@ public interface EnvironmentMemberRepository extends JpaRepository<EnvironmentMe
     void deleteByEnvironmentId(Long environmentId);
 
     void deleteByEnvironmentIdIn(Collection<Long> environmentIds);
+
+    void deleteByEnvironmentIdInAndUsername(Collection<Long> environmentIds, String username);
 }

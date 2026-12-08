@@ -22,6 +22,19 @@ public interface ActivityEventRepository extends JpaRepository<ActivityEvent, Lo
                                @Param("resourceType") String resourceType,
                                Pageable pageable);
 
+    @Query("select e from ActivityEvent e where e.projectId = :projectId "
+            + "and e.environmentId in :environmentIds "
+            + "and (:actor is null or e.actor = :actor) "
+            + "and (:action is null or e.action = :action) "
+            + "and (:resourceType is null or e.resourceType = :resourceType) "
+            + "order by e.id desc")
+    Page<ActivityEvent> searchScoped(@Param("projectId") Long projectId,
+                                     @Param("environmentIds") java.util.List<Long> environmentIds,
+                                     @Param("actor") String actor,
+                                     @Param("action") String action,
+                                     @Param("resourceType") String resourceType,
+                                     Pageable pageable);
+
     void deleteByProjectId(Long projectId);
 
     java.util.Optional<ActivityEvent> findFirstByProjectIdAndEnvironmentIdAndActionOrderByIdDesc(

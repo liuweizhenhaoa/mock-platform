@@ -16,6 +16,8 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.List;
+
 /**
  * Writes and reads invocation logs.
  *
@@ -64,6 +66,27 @@ public class LogService {
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
         Page<InvocationLog> result = logRepository.search(projectId, normalizedType, matched,
                 normalizedEnvironment, normalizedTrace, pageable);
+        result.getContent().forEach(this::enrichOwner);
+        return result;
+    }
+
+    /**
+     * Project-wide log query restricted to a set of visible environment codes. Used for project
+     * members without MANAGE so another user's personal environment logs never appear.
+     */
+    @Transactional(readOnly = true)
+    public Page<InvocationLog> queryScoped(Long projectId, String type, Boolean matched,
+                                           List<String> environments, String traceId, int page, int size) {
+        projectService.get(projectId);
+        Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)),
+                Sort.by(Sort.Direction.DESC, "id"));
+        if (environments == null || environments.isEmpty()) {
+            return Page.empty(pageable);
+        }
+        String normalizedType = type == null || type.isBlank() ? null : type.trim().toUpperCase();
+        String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
+        Page<InvocationLog> result = logRepository.searchScoped(projectId, normalizedType, matched,
+                environments, normalizedTrace, pageable);
         result.getContent().forEach(this::enrichOwner);
         return result;
     }
