@@ -146,6 +146,13 @@ public class SchemaMigrations implements ApplicationRunner {
      */
     private void migrateMqAndCacheEnvironments() {
         try {
+            // ddl-auto=update cannot add a NOT NULL column to a table that already has rows, so
+            // legacy databases keep missing environment_id. Add it as nullable first; the
+            // backfill below fills every row and enforceNotNull() tightens it afterwards.
+            jdbcTemplate.execute(
+                    "ALTER TABLE mq_rules ADD COLUMN IF NOT EXISTS environment_id BIGINT");
+            jdbcTemplate.execute(
+                    "ALTER TABLE cache_entries ADD COLUMN IF NOT EXISTS environment_id BIGINT");
             int mqRules = jdbcTemplate.update(
                     "UPDATE mq_rules r SET environment_id = "
                             + "(SELECT e.id FROM mq_topics t JOIN mock_environments e "
