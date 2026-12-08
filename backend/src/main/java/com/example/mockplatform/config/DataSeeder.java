@@ -236,8 +236,9 @@ public class DataSeeder implements ApplicationRunner {
                 0,
                 true,
                 null,
-                true));
+                true,
+                env.getId()));
 
-        cacheService.set(project.getId(), new CacheSetRequest("demo:key", "hello-cache", 0));
+        cacheService.set(project.getId(), new CacheSetRequest("demo:key", "hello-cache", 0), env.getCode());
     }
 }

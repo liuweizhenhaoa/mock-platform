@@ -121,6 +121,7 @@ public class RuleHistoryService {
                     MqRule saved = mqService.updateRule(version.getResourceId(), request, summary);
                     ruleId = saved.getId();
                     ruleName = saved.getName();
+                    environmentId = saved.getEnvironmentId();
                 }
                 default -> throw new IllegalArgumentException("不支持的规则类型: " + version.getResourceType());
             }

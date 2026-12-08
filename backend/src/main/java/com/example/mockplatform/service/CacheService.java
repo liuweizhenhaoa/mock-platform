@@ -3,6 +3,7 @@ package com.example.mockplatform.service;
 import com.example.mockplatform.dto.CacheGetResponse;
 import com.example.mockplatform.dto.CacheSetRequest;
 import com.example.mockplatform.entity.CacheEntry;
+import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.repository.CacheEntryRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -11,6 +12,10 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * Cache entries are environment-scoped: the same key can hold different values per environment.
+ * Omitting the environment uses the project default; an unknown code is a 404, never a fallback.
+ */
 @Service
 public class CacheService {
 
@@ -27,11 +32,18 @@ public class CacheService {
     }
 
     @Transactional(readOnly = true)
-    public List<CacheEntry> list(Long projectId) {
+    public List<CacheEntry> list(Long projectId, String environmentCode) {
         projectService.get(projectId);
+        List<CacheEntry> source;
+        if (environmentCode == null || environmentCode.isBlank()) {
+            source = cacheRepository.findByProjectIdOrderByIdAsc(projectId);
+        } else {
+            Long environmentId = projectService.resolveEnvironment(projectId, environmentCode).getId();
+            source = cacheRepository.findByProjectIdAndEnvironmentIdOrderByIdAsc(projectId, environmentId);
+        }
         List<CacheEntry> result = new ArrayList<>();
         Instant now = Instant.now();
-        for (CacheEntry entry : cacheRepository.findByProjectIdOrderByIdAsc(projectId)) {
+        for (CacheEntry entry : source) {
             if (entry.getExpireAt() == null || entry.getExpireAt().isAfter(now)) {
                 result.add(entry);
             }
@@ -40,22 +52,26 @@ public class CacheService {
     }
 
     @Transactional
-    public CacheEntry set(Long projectId, CacheSetRequest request) {
+    public CacheEntry set(Long projectId, CacheSetRequest request, String environmentCode) {
         long startedAt = System.nanoTime();
         projectService.get(projectId);
+        Environment environment = projectService.resolveEnvironment(projectId, environmentCode);
         String key = request.key().trim();
-        CacheEntry entry = cacheRepository.findByProjectIdAndCacheKey(projectId, key).orElseGet(() -> {
-            CacheEntry created = new CacheEntry();
-            created.setProjectId(projectId);
-            created.setCacheKey(key);
-            return created;
-        });
+        CacheEntry entry = cacheRepository
+                .findByProjectIdAndEnvironmentIdAndCacheKey(projectId, environment.getId(), key)
+                .orElseGet(() -> {
+                    CacheEntry created = new CacheEntry();
+                    created.setProjectId(projectId);
+                    created.setEnvironmentId(environment.getId());
+                    created.setCacheKey(key);
+                    return created;
+                });
         entry.setValue(request.value());
         entry.setExpireAt(request.ttlSeconds() == null || request.ttlSeconds() <= 0
                 ? null : Instant.now().plusSeconds(request.ttlSeconds()));
         CacheEntry saved = cacheRepository.save(entry);
         String safeValue = LogSanitizer.isSensitiveName(key) ? "***" : LogSanitizer.text(request.value());
-        logService.record(projectId, "CACHE", "set " + key, true,
+        logService.record(projectId, environment.getCode(), "CACHE", "set " + key, true,
                 null, null, null,
                 "set key=" + key, null, "value=" + safeValue + ", ttl=" + request.ttlSeconds(),
                 "ok", elapsedMsCeil(startedAt));
@@ -63,13 +79,16 @@ public class CacheService {
     }
 
     @Transactional
-    public CacheGetResponse get(Long projectId, String key) {
+    public CacheGetResponse get(Long projectId, String key, String environmentCode) {
         long startedAt = System.nanoTime();
         projectService.get(projectId);
+        Environment environment = projectService.resolveEnvironment(projectId, environmentCode);
         String normalizedKey = key.trim();
-        CacheEntry entry = cacheRepository.findByProjectIdAndCacheKey(projectId, normalizedKey).orElse(null);
+        CacheEntry entry = cacheRepository
+                .findByProjectIdAndEnvironmentIdAndCacheKey(projectId, environment.getId(), normalizedKey)
+                .orElse(null);
         if (entry == null) {
-            logService.record(projectId, "CACHE", "get " + normalizedKey, false,
+            logService.record(projectId, environment.getCode(), "CACHE", "get " + normalizedKey, false,
                     null, null, "KEY_NOT_FOUND",
                     "get key=" + normalizedKey, null, null,
                     "MISS", elapsedMsCeil(startedAt));
@@ -77,13 +96,13 @@ public class CacheService {
         }
         if (entry.getExpireAt() != null && !entry.getExpireAt().isAfter(Instant.now())) {
             cacheRepository.delete(entry);
-            logService.record(projectId, "CACHE", "get " + normalizedKey, false,
+            logService.record(projectId, environment.getCode(), "CACHE", "get " + normalizedKey, false,
                     null, null, "EXPIRED",
                     "get key=" + normalizedKey, null, null,
                     "MISS(expired)", elapsedMsCeil(startedAt));
             return new CacheGetResponse(false, normalizedKey, null, entry.getExpireAt());
         }
-        logService.record(projectId, "CACHE", "get " + normalizedKey, true,
+        logService.record(projectId, environment.getCode(), "CACHE", "get " + normalizedKey, true,
                 null, null, null,
                 "get key=" + normalizedKey, null, null,
                 "HIT", elapsedMsCeil(startedAt));
@@ -91,20 +110,23 @@ public class CacheService {
     }
 
     @Transactional
-    public boolean delete(Long projectId, String key) {
+    public boolean delete(Long projectId, String key, String environmentCode) {
         long startedAt = System.nanoTime();
         projectService.get(projectId);
+        Environment environment = projectService.resolveEnvironment(projectId, environmentCode);
         String normalizedKey = key.trim();
-        CacheEntry entry = cacheRepository.findByProjectIdAndCacheKey(projectId, normalizedKey).orElse(null);
+        CacheEntry entry = cacheRepository
+                .findByProjectIdAndEnvironmentIdAndCacheKey(projectId, environment.getId(), normalizedKey)
+                .orElse(null);
         if (entry == null) {
-            logService.record(projectId, "CACHE", "delete " + normalizedKey, false,
+            logService.record(projectId, environment.getCode(), "CACHE", "delete " + normalizedKey, false,
                     null, null, "KEY_NOT_FOUND",
                     "delete key=" + normalizedKey, null, null,
                     "0", elapsedMsCeil(startedAt));
             return false;
         }
         cacheRepository.delete(entry);
-        logService.record(projectId, "CACHE", "delete " + normalizedKey, true,
+        logService.record(projectId, environment.getCode(), "CACHE", "delete " + normalizedKey, true,
                 null, null, null,
                 "delete key=" + normalizedKey, null, null,
                 "1", elapsedMsCeil(startedAt));
@@ -112,16 +134,24 @@ public class CacheService {
     }
 
     @Transactional
-    public long flush(Long projectId) {
+    public long flush(Long projectId, String environmentCode) {
         long startedAt = System.nanoTime();
         projectService.get(projectId);
-        long count = cacheRepository.countByProjectId(projectId);
-        cacheRepository.deleteByProjectId(projectId);
-        logService.record(projectId, "CACHE", "flush", true,
+        Environment environment = projectService.resolveEnvironment(projectId, environmentCode);
+        long count = cacheRepository.countByProjectIdAndEnvironmentId(projectId, environment.getId());
+        cacheRepository.deleteByProjectIdAndEnvironmentId(projectId, environment.getId());
+        logService.record(projectId, environment.getCode(), "CACHE", "flush", true,
                 null, null, null,
-                "flush project cache", null, null,
+                "flush environment cache", null, null,
                 "deleted=" + count, elapsedMsCeil(startedAt));
         return count;
+    }
+
+    // Compatibility overloads for internal callers (seed data, legacy clients) that predate
+    // environment scoping: they act on the project default environment.
+
+    public CacheEntry set(Long projectId, CacheSetRequest request) {
+        return set(projectId, request, null);
     }
 
     private long elapsedMsCeil(long startedAt) {

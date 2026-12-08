@@ -9,7 +9,8 @@ import java.time.Instant;
 
 @Entity
 @Table(name = "cache_entries",
-        uniqueConstraints = @UniqueConstraint(name = "uk_cache_project_key", columnNames = {"project_id", "cache_key"}))
+        uniqueConstraints = @UniqueConstraint(name = "uk_cache_project_env_key",
+                columnNames = {"project_id", "environment_id", "cache_key"}))
 @Getter
 @Setter
 @NoArgsConstructor
@@ -21,6 +22,10 @@ public class CacheEntry extends Auditable {
 
     @Column(name = "project_id", nullable = false)
     private Long projectId;
+
+    /** Cache keys are isolated per environment; never null after migration. */
+    @Column(name = "environment_id", nullable = false)
+    private Long environmentId;
 
     @Column(name = "cache_key", nullable = false, length = 512)
     private String cacheKey;

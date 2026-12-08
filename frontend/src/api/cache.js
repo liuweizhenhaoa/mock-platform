@@ -1,9 +1,14 @@
 import api from './client'
 
-export const listCache = (projectId) => api.get(`/projects/${projectId}/cache`)
-export const setCache = (projectId, payload) => api.put(`/projects/${projectId}/cache`, payload)
-export const getCache = (projectId, key) =>
-  api.get(`/projects/${projectId}/cache/item`, { params: { key } })
-export const deleteCache = (projectId, key) =>
-  api.delete(`/projects/${projectId}/cache/item`, { params: { key } })
-export const flushCache = (projectId) => api.delete(`/projects/${projectId}/cache`)
+const envParams = (environment) => (environment ? { environment } : {})
+
+export const listCache = (projectId, environment) =>
+  api.get(`/projects/${projectId}/cache`, { params: envParams(environment) })
+export const setCache = (projectId, payload, environment) =>
+  api.put(`/projects/${projectId}/cache`, payload, { params: envParams(environment) })
+export const getCache = (projectId, key, environment) =>
+  api.get(`/projects/${projectId}/cache/item`, { params: { key, ...envParams(environment) } })
+export const deleteCache = (projectId, key, environment) =>
+  api.delete(`/projects/${projectId}/cache/item`, { params: { key, ...envParams(environment) } })
+export const flushCache = (projectId, environment) =>
+  api.delete(`/projects/${projectId}/cache`, { params: envParams(environment) })

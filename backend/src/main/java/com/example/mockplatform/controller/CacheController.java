@@ -11,6 +11,10 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * Cache routes are environment-scoped. Omitting {@code environment} uses the project default;
+ * an unknown code is a 404 (same strict semantics as HTTP/Method rules).
+ */
 @RestController
 @RequestMapping("/api/projects/{projectId}/cache")
 public class CacheController {
@@ -24,38 +28,46 @@ public class CacheController {
     }
 
     @GetMapping
-    public List<CacheEntry> list(@PathVariable Long projectId) {
+    public List<CacheEntry> list(@PathVariable Long projectId,
+                                 @RequestParam(required = false) String environment) {
         projectGuard.requireProject(projectId);
-        return cacheService.list(projectId);
+        return cacheService.list(projectId, environment);
     }
 
     @GetMapping("/item")
-    public CacheGetResponse get(@PathVariable Long projectId, @RequestParam String key) {
+    public CacheGetResponse get(@PathVariable Long projectId,
+                                @RequestParam String key,
+                                @RequestParam(required = false) String environment) {
         projectGuard.requireProject(projectId);
         if (key.isBlank()) {
             throw new IllegalArgumentException("key must not be blank");
         }
-        return cacheService.get(projectId, key);
+        return cacheService.get(projectId, key, environment);
     }
 
     @PutMapping
-    public CacheEntry set(@PathVariable Long projectId, @Valid @RequestBody CacheSetRequest request) {
+    public CacheEntry set(@PathVariable Long projectId,
+                          @Valid @RequestBody CacheSetRequest request,
+                          @RequestParam(required = false) String environment) {
         projectGuard.requireProject(projectId);
-        return cacheService.set(projectId, request);
+        return cacheService.set(projectId, request, environment);
     }
 
     @DeleteMapping("/item")
-    public Map<String, Object> delete(@PathVariable Long projectId, @RequestParam String key) {
+    public Map<String, Object> delete(@PathVariable Long projectId,
+                                      @RequestParam String key,
+                                      @RequestParam(required = false) String environment) {
         projectGuard.requireProject(projectId);
         if (key.isBlank()) {
             throw new IllegalArgumentException("key must not be blank");
         }
-        return Map.of("deleted", cacheService.delete(projectId, key));
+        return Map.of("deleted", cacheService.delete(projectId, key, environment));
     }
 
     @DeleteMapping
-    public Map<String, Object> flush(@PathVariable Long projectId) {
+    public Map<String, Object> flush(@PathVariable Long projectId,
+                                     @RequestParam(required = false) String environment) {
         projectGuard.requireProject(projectId);
-        return Map.of("deleted", cacheService.flush(projectId));
+        return Map.of("deleted", cacheService.flush(projectId, environment));
     }
 }

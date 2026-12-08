@@ -15,6 +15,8 @@ public record MqRuleRequest(
         @Min(0) Integer delayMs,
         Boolean enabled,
         Instant expiresAt,
-        Boolean permanent
+        Boolean permanent,
+        /** Optional; omitted selects the project default (updates keep the current one). */
+        Long environmentId
 ) {
 }

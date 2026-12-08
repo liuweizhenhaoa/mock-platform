@@ -6,6 +6,8 @@ import { deleteCache, flushCache, getCache, listCache, setCache } from '../api/c
 
 const store = useProjectStore()
 const project = computed(() => store.currentProject)
+const currentEnvironment = computed(() => store.currentEnvironment)
+const environmentCode = computed(() => store.currentEnvironmentCode || undefined)
 
 const entries = ref([])
 const loading = ref(false)
@@ -13,8 +15,8 @@ const result = ref(null)
 const form = reactive({ key: 'demo:key', value: 'hello-cache', ttlSeconds: 0 })
 
 watch(
-  () => store.currentId,
-  async (id) => {
+  () => [store.currentId, store.currentEnvironmentId],
+  async ([id]) => {
     entries.value = []
     result.value = null
     if (id) await loadEntries()
@@ -26,7 +28,7 @@ async function loadEntries() {
   if (!store.currentId) return
   loading.value = true
   try {
-    const { data } = await listCache(store.currentId)
+    const { data } = await listCache(store.currentId, environmentCode.value)
     entries.value = data
   } finally {
     loading.value = false
@@ -42,7 +44,7 @@ async function save() {
     key: form.key,
     value: form.value,
     ttlSeconds: form.ttlSeconds
-  })
+  }, environmentCode.value)
   result.value = { found: true, key: data.cacheKey, value: data.value, expireAt: data.expireAt }
   await loadEntries()
   ElMessage.success('已写入缓存')
@@ -53,7 +55,7 @@ async function load() {
     ElMessage.warning('请填写 Key')
     return
   }
-  const { data } = await getCache(store.currentId, form.key)
+  const { data } = await getCache(store.currentId, form.key, environmentCode.value)
   result.value = data
   if (!data.found) {
     ElMessage.info('Key 不存在或已过期')
@@ -62,21 +64,23 @@ async function load() {
 
 async function removeKey(key) {
   await ElMessageBox.confirm(`确定删除缓存 Key「${key}」吗？`, '删除缓存', { type: 'warning' })
-  await deleteCache(store.currentId, key)
+  await deleteCache(store.currentId, key, environmentCode.value)
   await loadEntries()
   ElMessage.success('已删除')
 }
 
 async function flushAll() {
-  const name = project.value ? `${project.value.name} (${project.value.code})` : '当前项目'
+  const envLabel = currentEnvironment.value
+    ? `${currentEnvironment.value.name} (${currentEnvironment.value.code})`
+    : '默认环境'
   await ElMessageBox.confirm(
-    `将清空项目「${name}」的全部缓存，当前列表共 ${entries.value.length} 个 Key；此操作不可恢复。`,
+    `将清空环境「${envLabel}」的全部缓存，当前列表共 ${entries.value.length} 个 Key；其他环境不受影响，此操作不可恢复。`,
     '清空缓存',
-    { type: 'warning', confirmButtonText: '清空全部缓存', cancelButtonText: '取消' }
+    { type: 'warning', confirmButtonText: '清空当前环境缓存', cancelButtonText: '取消' }
   )
-  const { data } = await flushCache(store.currentId)
+  const { data } = await flushCache(store.currentId, environmentCode.value)
   await loadEntries()
-  ElMessage.success(`已清空 ${data.deleted} 个 Key`)
+  ElMessage.success(`已清空 ${data.deleted} 个 Key（${envLabel}）`)
 }
 
 function formatTime(value) {
@@ -90,7 +94,7 @@ function formatTime(value) {
       <h2 class="page-title">
         缓存 Mock
         <small v-if="project">
-          {{ project.name }} ({{ project.code }}) · 项目级 · 模拟 Redis key/value 与 TTL
+          {{ project.name }} ({{ project.code }}) · {{ currentEnvironment ? currentEnvironment.name + ' (' + currentEnvironment.code + ')' : '默认环境' }} · 模拟 Redis key/value 与 TTL
         </small>
         <small v-else>模拟 Redis key/value 与 TTL</small>
       </h2>
@@ -111,7 +115,7 @@ function formatTime(value) {
       v-if="project"
       type="warning"
       :closable="false"
-      title="缓存 Mock 为项目级能力，环境不生效：顶部环境切换对本页无效，缓存 Key 不按环境隔离。"
+      title="缓存 Key 按环境隔离：同名 Key 可在不同环境保存不同值，读写与清空只作用于当前环境。"
       style="margin-bottom: 16px"
     />
 
@@ -140,7 +144,7 @@ function formatTime(value) {
       </el-col>
       <el-col :span="15">
         <el-card shadow="never">
-          <h4 style="margin-top: 0">当前项目缓存</h4>
+          <h4 style="margin-top: 0">当前环境缓存</h4>
           <el-table :data="entries" v-loading="loading" border size="small">
             <el-table-column prop="cacheKey" label="Key" min-width="160" />
             <el-table-column prop="value" label="Value" min-width="180" show-overflow-tooltip />

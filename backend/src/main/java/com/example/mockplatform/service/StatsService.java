@@ -33,7 +33,7 @@ public class StatsService {
 
     /**
      * Counts for the whole project, or for one environment when {@code environmentCode} is set.
-     * MQ topics and cache entries stay project-level by design and are never environment-filtered.
+     * MQ topics stay project-level (topics are containers); cache keys are environment-scoped.
      */
     @Transactional(readOnly = true)
     public Map<String, Object> stats(Long projectId, String environmentCode) {
@@ -53,9 +53,11 @@ public class StatsService {
         stats.put("methodRules", environmentId == null
                 ? methodMockRuleRepository.countByProjectId(projectId)
                 : methodMockRuleRepository.countByProjectIdAndEnvironmentId(projectId, environmentId));
-        // MQ and cache are project-level and deliberately not environment-scoped.
+        // MQ topics are project-level containers; cache keys follow the environment.
         stats.put("mqTopics", mqTopicRepository.countByProjectId(projectId));
-        stats.put("cacheEntries", cacheEntryRepository.countByProjectId(projectId));
+        stats.put("cacheEntries", environmentId == null
+                ? cacheEntryRepository.countByProjectId(projectId)
+                : cacheEntryRepository.countByProjectIdAndEnvironmentId(projectId, environmentId));
         stats.put("logs", normalizedCode == null
                 ? invocationLogRepository.countByProjectId(projectId)
                 : invocationLogRepository.countByProjectIdAndEnvironment(projectId, normalizedCode));

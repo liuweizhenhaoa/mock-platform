@@ -142,7 +142,8 @@ public class PortabilityService {
                     .stream()
                     .map(rule -> new ExportBundle.MqRuleData(
                             rule.getName(), rule.getMatchType(), rule.getMatchValue(),
-                            rule.getReplyBody(), rule.getDelayMs(), rule.isEnabled()))
+                            rule.getReplyBody(), rule.getDelayMs(), rule.isEnabled(),
+                            environmentCodes.get(rule.getEnvironmentId())))
                     .toList();
             topics.add(new ExportBundle.MqTopicData(topic.getName(), topic.getDescription(), rules));
         }
@@ -337,9 +338,14 @@ public class PortabilityService {
                 throw new IllegalStateException("MQ topic was not created for rule " + action.entry().name());
             }
             MqRuleEntry entry = action.entry();
+            Environment environment = environments.get(entry.environment());
+            if (environment == null) {
+                throw new IllegalStateException("MQ rule " + entry.name()
+                        + " references unknown environment " + entry.environment());
+            }
             MqRuleRequest request = new MqRuleRequest(
                     entry.name(), entry.matchType(), entry.matchValue(), entry.replyBody(),
-                    entry.delayMs(), entry.enabled(), null, true);
+                    entry.delayMs(), entry.enabled(), null, true, environment.getId());
             if (action.kind() == Kind.CREATE) {
                 mqService.createRule(topic.getId(), request);
             } else {
@@ -357,8 +363,8 @@ public class PortabilityService {
         Map<String, MethodMockRule> methodByKey = new LinkedHashMap<>();
         Map<String, MqTopic> topicsByName = new LinkedHashMap<>();
         Map<Long, Map<String, MqRule>> mqRulesByTopicAndName = new LinkedHashMap<>();
+        Map<Long, String> environmentCodes = new LinkedHashMap<>();
         if (target != null) {
-            Map<Long, String> environmentCodes = new LinkedHashMap<>();
             for (Environment environment : environmentRepository.findByProjectIdOrderByIdAsc(target.getId())) {
                 environments.put(environment.getCode(), environment);
                 environmentCodes.put(environment.getId(), environment.getCode());
@@ -375,7 +381,7 @@ public class PortabilityService {
                 topicsByName.put(topic.getName(), topic);
                 Map<String, MqRule> rules = new LinkedHashMap<>();
                 for (MqRule rule : mqRuleRepository.findByTopicIdOrderByIdAsc(topic.getId())) {
-                    rules.put(rule.getName(), rule);
+                    rules.put(mqRuleKey(environmentCodes.get(rule.getEnvironmentId()), rule.getName()), rule);
                 }
                 mqRulesByTopicAndName.put(topic.getId(), rules);
             }
@@ -469,9 +475,10 @@ public class PortabilityService {
                     : mqRulesByTopicAndName.getOrDefault(existingTopic.getId(), Map.of());
             Set<String> seenRules = new LinkedHashSet<>();
             for (MqRuleEntry entry : topic.rules()) {
-                MqRule existing = existingRules.get(entry.name());
+                String key = mqRuleKey(entry.environment(), entry.name());
+                MqRule existing = existingRules.get(key);
                 Kind kind;
-                if (!seenRules.add(entry.name())) {
+                if (!seenRules.add(key)) {
                     kind = Kind.SKIP;
                 } else if (existing == null) {
                     kind = Kind.CREATE;
@@ -645,7 +652,8 @@ public class PortabilityService {
                 errors.add(new ImportError("project.mqTopics", null, "mqTopics", "必须是数组"));
             } else {
                 for (int i = 0; i < topicsNode.size(); i++) {
-                    TopicEntry entry = parseTopic(topicsNode.get(i), "project.mqTopics[" + i + "]", errors);
+                    TopicEntry entry = parseTopic(topicsNode.get(i), "project.mqTopics[" + i + "]",
+                            environmentCodes, errors);
                     if (entry != null) {
                         topics.add(entry);
                     }
@@ -758,7 +766,8 @@ public class PortabilityService {
                 argMatchValue, returnJson, priority, enabled);
     }
 
-    private TopicEntry parseTopic(JsonNode node, String file, List<ImportError> errors) {
+    private TopicEntry parseTopic(JsonNode node, String file, Set<String> environmentCodes,
+                                  List<ImportError> errors) {
         if (node == null || !node.isObject()) {
             errors.add(new ImportError(file, null, "mqTopic", "必须是对象"));
             return null;
@@ -772,7 +781,8 @@ public class PortabilityService {
                 errors.add(new ImportError(file + ".rules", name, "rules", "必须是数组"));
             } else {
                 for (int i = 0; i < rulesNode.size(); i++) {
-                    MqRuleEntry entry = parseMqRule(rulesNode.get(i), file + ".rules[" + i + "]", name, errors);
+                    MqRuleEntry entry = parseMqRule(rulesNode.get(i), file + ".rules[" + i + "]", name,
+                            environmentCodes, errors);
                     if (entry != null) {
                         rules.add(entry);
                     }
@@ -783,12 +793,23 @@ public class PortabilityService {
     }
 
     private MqRuleEntry parseMqRule(JsonNode node, String file, String topicName,
-                                    List<ImportError> errors) {
+                                    Set<String> environmentCodes, List<ImportError> errors) {
         if (node == null || !node.isObject()) {
             errors.add(new ImportError(file, topicName, "mqRule", "必须是对象"));
             return null;
         }
         String name = requiredText(node, "name", file, topicName, 128, errors);
+        String environment = optionalText(node, "environment", file, name, 128, errors);
+        if (environment == null || environment.isBlank()) {
+            // Packs written before environment scoping have no environment: default environment.
+            environment = DEFAULT_ENV_CODE;
+        } else {
+            environment = environment.trim();
+            if (!environmentCodes.contains(environment)) {
+                errors.add(new ImportError(file, name, "environment",
+                        "环境未在 project.environments 中声明：" + environment));
+            }
+        }
         String matchType = optionalText(node, "matchType", file, name, 16, errors);
         matchType = matchType == null || matchType.isBlank()
                 ? "ANY" : matchType.trim().toUpperCase(Locale.ROOT);
@@ -814,7 +835,7 @@ public class PortabilityService {
         String replyBody = requiredText(node, "replyBody", file, name, Integer.MAX_VALUE, errors);
         int delayMs = intValue(node, "delayMs", 0, 0, 60000, file, name, errors);
         boolean enabled = boolValue(node, "enabled", true, file, name, errors);
-        return new MqRuleEntry(file, name, matchType, matchValue, replyBody, delayMs, enabled);
+        return new MqRuleEntry(file, environment, name, matchType, matchValue, replyBody, delayMs, enabled);
     }
 
     private String requiredEnvironment(JsonNode node, String file, String rule,
@@ -980,6 +1001,10 @@ public class PortabilityService {
                 + String.valueOf(argMatchValue);
     }
 
+    private String mqRuleKey(String environment, String name) {
+        return String.valueOf(environment) + "|" + String.valueOf(name);
+    }
+
     private String normalizePath(String path) {
         if (path == null || path.isBlank()) {
             return "/";
@@ -1090,7 +1115,7 @@ public class PortabilityService {
                        int priority, boolean enabled) {
     }
 
-    record MqRuleEntry(String file, String name, String matchType, String matchValue,
+    record MqRuleEntry(String file, String environment, String name, String matchType, String matchValue,
                        String replyBody, int delayMs, boolean enabled) {
     }
 

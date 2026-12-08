@@ -166,7 +166,7 @@ public class RuleRecycleService {
     private MqRuleRequest withEnabled(MqRuleRequest request, boolean enabled) {
         return new MqRuleRequest(request.name(), request.matchType(), request.matchValue(),
                 request.replyBody(), request.delayMs(), enabled, request.expiresAt(),
-                request.permanent());
+                request.permanent(), request.environmentId());
     }
 
     @Transactional

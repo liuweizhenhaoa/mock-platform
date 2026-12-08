@@ -21,6 +21,7 @@ import RuleHistoryDrawer from '../components/RuleHistoryDrawer.vue'
 
 const store = useProjectStore()
 const project = computed(() => store.currentProject)
+const currentEnvironment = computed(() => store.currentEnvironment)
 
 const topics = ref([])
 const selectedTopicId = ref(null)
@@ -58,6 +59,16 @@ watch(
   { immediate: true }
 )
 
+watch(
+  () => store.currentEnvironmentId,
+  async () => {
+    publishResult.value = null
+    if (selectedTopicId.value) {
+      await loadRules()
+    }
+  }
+)
+
 watch(selectedTopicId, async (id) => {
   rules.value = []
   messages.value = []
@@ -80,7 +91,7 @@ async function loadTopics() {
 
 async function loadRules() {
   if (!selectedTopicId.value) return
-  const { data } = await listMqRules(selectedTopicId.value)
+  const { data } = await listMqRules(selectedTopicId.value, store.currentEnvironmentCode || undefined)
   rules.value = data
 }
 
@@ -150,7 +161,7 @@ async function publish() {
   const { data } = await publishMessage(selectedTopicId.value, {
     content: publishForm.content,
     headers
-  })
+  }, store.currentEnvironmentCode || undefined)
   publishResult.value = data
   await loadMessages()
   ElMessage.success(data.replies?.length ? '已发送，触发自动回复' : '已发送，无自动回复规则命中')
@@ -208,7 +219,10 @@ async function saveRule() {
   if (editingRuleId.value) {
     await updateMqRule(editingRuleId.value, payload)
   } else {
-    await createMqRule(selectedTopicId.value, payload)
+    await createMqRule(selectedTopicId.value, {
+      ...payload,
+      environmentId: store.currentEnvironmentId ?? undefined
+    })
   }
   ruleDialog.value = false
   await loadRules()
@@ -290,7 +304,7 @@ function pretty(value) {
       v-if="project"
       type="warning"
       :closable="false"
-      title="消息 Mock 为项目级能力，环境不生效：顶部环境切换对本页无效，MQ Topic / 规则 / 消息不按环境隔离。"
+      title="Topic 与消息记录为项目级；自动回复规则按环境隔离，发送时只命中当前环境的规则。"
       style="margin-bottom: 16px"
     />
 
@@ -340,6 +354,9 @@ function pretty(value) {
           <div class="toolbar" style="margin-bottom: 12px">
             <el-button type="primary" size="small" @click="openCreateRule">新增规则</el-button>
             <el-button size="small" @click="loadRules">刷新</el-button>
+            <el-tag v-if="currentEnvironment" size="small" type="success">
+              当前环境 {{ currentEnvironment.name }} ({{ currentEnvironment.code }})
+            </el-tag>
           </div>
           <el-table :data="rules" border size="small">
             <el-table-column prop="name" label="名称" min-width="140" />
@@ -424,7 +441,11 @@ function pretty(value) {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="ruleDialog" :title="editingRuleId ? '编辑自动回复规则' : '新建自动回复规则'" width="620px">
+    <el-dialog
+      v-model="ruleDialog"
+      :title="`${editingRuleId ? '编辑' : '新建'}自动回复规则 · ${currentEnvironment ? currentEnvironment.name + ' (' + currentEnvironment.code + ')' : ''}`"
+      width="620px"
+    >
       <el-form label-width="90px">
         <el-form-item label="名称" required>
           <el-input v-model="ruleForm.name" />
@@ -469,7 +490,7 @@ function pretty(value) {
               :value="option.value"
             />
           </el-select>
-          <div class="muted">消息 Mock 为项目级；到期后自动停用，消息不再命中该规则。</div>
+          <div class="muted">规则仅在当前环境生效；到期后自动停用，消息不再命中该规则。</div>
         </el-form-item>
       </el-form>
       <template #footer>

@@ -21,6 +21,10 @@ public class MqRule extends Auditable {
     @Column(name = "topic_id", nullable = false)
     private Long topicId;
 
+    /** Rules only apply to publishes in this environment; never null after migration. */
+    @Column(name = "environment_id", nullable = false)
+    private Long environmentId;
+
     @Column(nullable = false, length = 128)
     private String name;
 

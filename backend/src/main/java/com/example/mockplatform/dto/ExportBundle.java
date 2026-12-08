@@ -78,7 +78,9 @@ public record ExportBundle(
             String matchValue,
             String replyBody,
             int delayMs,
-            boolean enabled
+            boolean enabled,
+            /** Environment code; older packs omit it and import into the default environment. */
+            String environment
     ) {
     }
 }

@@ -73,6 +73,7 @@ mock-platform/
 │   ├── verify-environments.sh  # 环境隔离验收（自动识别模式）
 │   ├── verify-import-export.sh # 导入导出验收（需认证实例 + 普通用户）
 │   ├── verify-rule-templates.sh # 规则模板版本/导出导入验收（自动识别模式）
+│   ├── verify-mq-cache-environments.sh # MQ 规则/缓存环境隔离验收（自动识别模式）
 │   ├── verify-agent-status.sh  # 心跳/在线离线/规则校验验收（临时 8083）
 │   ├── verify-annotation-mock.sh # @Mock 注解自动发现验收（临时 8086 + 可选 UI 冒烟）
 │   └── verify-annotation-ui.mjs  # @Mock 草稿确认的 1280x800 UI 冒烟（CDP）
@@ -332,11 +333,11 @@ curl -s -b "$COOKIE" -X POST "$BASE/api/projects/1/agent-token/enable"
 - **编码（code）不可变**：创建后不可修改、项目内唯一，`X-Mock-Env` 只接受编码，不接受显示名；显示名可随时修改，改名不影响已有引用。
 - **默认环境**：每个项目自动创建且仅有一个默认环境（`code=default`）。请求未携带 `X-Mock-Env` 时使用默认环境。
 - **未知环境不回落**：携带 `X-Mock-Env` 但环境不存在时返回 HTTP 404，响应体 `matched=false`、`missReason=ENV_NOT_FOUND`，并记录带请求环境名的调用日志；绝不静默使用默认环境。
-- **严格隔离**：请求环境 A 只匹配 `environmentId=A` 的 HTTP / 方法规则，不做默认环境兜底，也没有“所有环境生效”的全局规则。新建规则默认归属当前环境，`environmentId` 必须属于当前项目且非空。
-- **存量数据**：启动时自动把 `environmentId` 为空或不属于本项目的规则迁移到项目默认环境，并补齐缺失的默认环境。
-- **删除保护**：默认环境不可删除；删除其他环境前检查 HTTP / 方法规则引用，存在引用返回 409 并给出数量，无引用才允许删除，不会留下悬空 `environmentId`。
+- **严格隔离**：请求环境 A 只匹配 `environmentId=A` 的 HTTP / 方法 / MQ 规则与缓存 key，不做默认环境兜底，也没有“所有环境生效”的全局规则。新建规则默认归属当前环境，`environmentId` 必须属于当前项目且非空。
+- **存量数据**：启动时自动把 `environmentId` 为空或不属于本项目的规则（含 MQ 规则、缓存 key）迁移到项目默认环境，并补齐缺失的默认环境。
+- **删除保护**：默认环境不可删除；删除其他环境前检查 HTTP / 方法 / MQ 规则与缓存 key 引用，存在引用返回 409 并给出数量，无引用才允许删除，不会留下悬空 `environmentId`。
 - **Agent**：方法规则只加载 Agent 参数 `environment` 对应环境的规则；未传时使用默认环境，环境不存在时规则拉取/心跳返回明确错误。
-- **MQ / 缓存仍为项目级**：本轮不做环境隔离，顶部环境切换只影响 HTTP / 方法 Mock、统计与日志筛选。
+- **MQ / 缓存**：Topic 与消息记录仍为项目级容器；自动回复规则与缓存 key 随环境隔离，同名规则/key 可在不同环境共存，未知环境 404 不回落。缓存条目唯一约束为 `(project_id, environment_id, cache_key)`。
 
 ---
 
@@ -688,60 +689,77 @@ public class UserFacade {
 
 内置模拟，不依赖真实 MQ。种子 Topic：`demo-topic`（任意消息自动回复 `{"ack":true,"source":"mock-mq"}`）。以下接口均需登录。
 
+Topic 与消息记录是项目级容器；**自动回复规则按环境隔离**，遵循与 HTTP / 方法规则相同的 P0-6 严格语义：请求不带 `environment` 时使用项目默认环境，未知环境返回 404，不做回落。
+
 ```bash
-# 1) 查看/创建 Topic
+# 1) 查看/创建 Topic（项目级）
 curl -b "$COOKIE" http://localhost:8081/api/projects/1/mq/topics
 TOPIC_ID=$(curl -s -b "$COOKIE" -X POST http://localhost:8081/api/projects/1/mq/topics \
   -H 'Content-Type: application/json' \
   -d '{"name":"order-topic","description":"demo"}' | jq -r '.id')
 
-# 2) 创建自动回复规则（CONTAINS ping）
+# 2) 创建自动回复规则（CONTAINS ping），environmentId 省略则归属默认环境
 curl -b "$COOKIE" -X POST http://localhost:8081/api/mq/topics/$TOPIC_ID/rules \
   -H 'Content-Type: application/json' \
   -d '{"name":"ping reply","matchType":"CONTAINS","matchValue":"ping","replyBody":"{\"pong\":true}","delayMs":0,"enabled":true}'
 
-# 3) 投递消息：返回 produced + replies
-curl -b "$COOKIE" -X POST http://localhost:8081/api/mq/topics/$TOPIC_ID/publish \
+# 2b) 在 dev 环境创建同名规则（允许，按环境互不影响）
+curl -b "$COOKIE" -X POST http://localhost:8081/api/mq/topics/$TOPIC_ID/rules \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"ping reply","matchType":"CONTAINS","matchValue":"ping","replyBody":"{\"pong\":true,\"env\":\"dev\"}","delayMs":0,"enabled":true,"environmentId":2}'
+
+# 3) 按环境查看规则；不带 environment 时返回全部环境
+curl -b "$COOKIE" "http://localhost:8081/api/mq/topics/$TOPIC_ID/rules?environment=dev"
+
+# 4) 投递消息：只匹配当前环境的规则
+curl -b "$COOKIE" -X POST "http://localhost:8081/api/mq/topics/$TOPIC_ID/publish?environment=dev" \
   -H 'Content-Type: application/json' \
   -d '{"content":"ping","headers":{"traceId":"t-1"}}'
 
-# 4) 消费尚未消费的生产消息
+# 5) 消费尚未消费的生产消息（项目级）
 curl -b "$COOKIE" -X POST http://localhost:8081/api/mq/topics/$TOPIC_ID/consume
 
-# 5) 消息记录（最近 200 条，含自动回复）
+# 6) 消息记录（项目级，最近 200 条，含自动回复）
 curl -b "$COOKIE" http://localhost:8081/api/mq/topics/$TOPIC_ID/messages
 ```
 
 语义：
 
 - 每条投递保存一条 `PRODUCED` 记录；命中第一条启用规则后生成一条 `CONSUMED` 自动回复记录（按规则 id 升序匹配）。
+- 投递只匹配目标环境的启用规则；同名规则可以同时存在于多个环境。
+- 未知 `environment`（查询、投递、规则引用）一律 404；非本项目 `environmentId` 返回 400。
 - `consume` 将尚未消费的 `PRODUCED` 消息标记为已消费并返回。
-- 投递与消费均写入 `MQ` 类型调用日志。
+- 投递与消费均写入 `MQ` 类型调用日志，日志环境列记录实际使用的环境编码。
 
 ---
 
 ## 9. 缓存 Mock
 
 ```bash
-# SET（ttlSeconds=0 表示不过期）
+# SET（ttlSeconds=0 表示不过期），省略 environment 使用默认环境
 curl -b "$COOKIE" -X PUT http://localhost:8081/api/projects/1/cache \
   -H 'Content-Type: application/json' \
   -d '{"key":"demo:key","value":"hello-cache","ttlSeconds":0}'
 
+# 在 dev 环境写同名 key（允许，值与默认环境互不影响）
+curl -b "$COOKIE" -X PUT "http://localhost:8081/api/projects/1/cache?environment=dev" \
+  -H 'Content-Type: application/json' \
+  -d '{"key":"demo:key","value":"hello-dev","ttlSeconds":0}'
+
 # GET（不存在或已过期返回 found=false）
-curl -b "$COOKIE" 'http://localhost:8081/api/projects/1/cache/item?key=demo:key'
+curl -b "$COOKIE" 'http://localhost:8081/api/projects/1/cache/item?key=demo:key&environment=dev'
 
-# 列出当前项目的缓存条目（过期项会自动清理）
-curl -b "$COOKIE" http://localhost:8081/api/projects/1/cache
+# 列出当前环境的缓存条目（过期项会自动清理）；不带 environment 返回全部环境
+curl -b "$COOKIE" 'http://localhost:8081/api/projects/1/cache?environment=dev'
 
-# DELETE 单个 key
-curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache/item?key=demo:key'
+# DELETE 单个 key（当前环境）
+curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache/item?key=demo:key&environment=dev'
 
-# 清空项目缓存
-curl -b "$COOKIE" -X DELETE http://localhost:8081/api/projects/1/cache
+# 清空当前环境缓存（其他环境不受影响）
+curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache?environment=dev'
 ```
 
-TTL 到期后读取会返回 `found=false`，并清理数据库记录；读写/删除均记录 `CACHE` 日志。
+缓存 key 按环境隔离：同名 key 可在不同环境保存不同值；省略 `environment` 使用默认环境，未知环境返回 404。TTL 到期后读取会返回 `found=false`，并清理数据库记录；读写/删除均记录 `CACHE` 日志。
 
 ---
 
@@ -770,7 +788,7 @@ TTL 到期后读取会返回 `found=false`，并清理数据库记录；读写/�
 - 顶部切换当前项目与环境，状态存 localStorage；项目只能看到自己的。环境下拉展示名称、编码与默认标记。
 - 项目支持新增/编辑/删除；项目行的「环境」按钮打开环境管理：编码不可改、显示名/描述可编辑、可切换默认、默认环境禁删、被规则引用的环境删除返回 409。项目列表仅展示掩码 Token 与有效性。点击 `Token` → 「查看 / 复制」时才请求完整 Token，复制后 30 秒自动隐藏，关闭弹窗立即清空；不写入 localStorage 或状态仓库。
 - HTTP/方法/MQ Topic/MQ 规则/缓存均可直接在页面操作。HTTP/方法规则列表展示并可筛选环境，新建规则默认当前环境；HTTP 规则编辑支持 Body 匹配类型/值、可重复响应头条目；列表展示 Body 匹配方式与响应头数量。
-- 「在线调试」自动带上当前环境的 `X-Mock-Env`（编码）；MQ / 缓存页明确标注为项目级，不随环境隔离。
+- 「在线调试」自动带上当前环境的 `X-Mock-Env`（编码）；MQ / 缓存页跟随当前环境，规则与 key 会自动按环境筛选。
 - “在线调试”支持从规则回填 method/path/query/body，手工填写任意请求体并查看真实响应头与响应体。
 - “调用日志”支持按类型（HTTP/METHOD/MQ/CACHE）、命中情况（命中/未命中）与环境过滤、分页，列表展示环境、规则 ID、未命中原因与耗时；“详情”抽屉可查看请求头、请求体、请求/响应摘要。
 - “在线调试”可直接向 `/mock/{projectCode}/...` 发请求并查看状态码、耗时、响应头、响应体。
@@ -816,7 +834,7 @@ curl -b cookie.txt "http://127.0.0.1:8081/api/projects/1/logs?type=HTTP&matched=
 
 **有效期与语义**
 
-- HTTP / 方法规则支持 `expiresAt`、`permanent`。共享环境（当前所有环境）新建 HTTP/方法规则默认 24 小时，可改为 1 小时 / 1 天 / 7 天 / 永久；编辑默认“保持当前有效期”。MQ 规则保持项目级，默认永久，也可显式设置。
+- HTTP / 方法规则支持 `expiresAt`、`permanent`。共享环境（当前所有环境）新建 HTTP/方法规则默认 24 小时，可改为 1 小时 / 1 天 / 7 天 / 永久；编辑默认“保持当前有效期”。MQ 规则同样按环境生效，默认永久，也可显式设置。
 - 到期由后台每分钟扫描一次自动停用并写活动流；同时规则匹配前会过滤已过期规则，不存在“过期后最多再服务 60 秒”的窗口。
 - 剩余 10 分钟内到期的规则在「生效中的 Mock」和概览上提示续期。
 - **HTTP 停用/到期**：命中该路径返回 `404 NO_RULE`，**不会回落真实接口**；恢复默认同样是无规则，不代理。
@@ -1007,6 +1025,23 @@ BASE_URL=http://127.0.0.1:8085 ./scripts/verify-environments.sh
 - 日志按环境筛选并记录 `ENV_NOT_FOUND`；统计带环境且 MQ 保持项目级；
 - 所有 HTTP / 方法规则 `environmentId` 非空。
 
+### 11.7.1 MQ / 缓存环境隔离验收
+
+```bash
+BASE_URL=http://127.0.0.1:8085 ./scripts/verify-mq-cache-environments.sh
+```
+
+脚本执行 67 项检查（默认不指向常驻 8081），覆盖：
+
+- MQ 规则省略 `environmentId` 归属默认环境；同名规则可在默认/dev 并存；
+- 规则列表不带环境返回全部、带环境只返回该环境；未知环境 404，非本项目 `environmentId` 400；
+- 投递只匹配目标环境规则（同名规则按环境返回不同回复），未知环境 404；默认环境不会命中 dev 规则；
+- 缓存同名 key 在默认/dev 保存不同值，读取、列表、删除、清空均按环境作用；未知环境 404，清空 dev 不影响默认环境；
+- 统计 `cacheEntries` 随环境计数，`mqTopics` 保持项目级；
+- 被 MQ 规则或缓存 key 引用的环境删除返回 409 并带数量；
+- 导出 MQ 规则携带环境 code；旧导出包（无 `environment` 字段）可导入并归入默认环境；包内未知环境整包 400 不落库；
+- 存量数据迁移：启动时把 `environment_id` 为空的 MQ 规则/缓存 key 回填到默认环境并恢复非空约束。
+
 ### 11.8 构建验证
 
 ```bash
@@ -1082,7 +1117,7 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - 请求体日志上限 4KB；HTTP 请求体最多读取 1MB + 1 字节用于 body 匹配与超限判断，日志只保留脱敏后的前 4KB。
 - 不存在的项目代码会以 `project_id=null` 记录 `PROJECT_NOT_FOUND`，该记录不在任何项目的日志页展示（项目本身不存在），只用于本地排障。
 - MySQL profile 已提供但未在真实 MySQL 实例上验证；H2 文件库不支持多进程同时写。
-- 环境隔离只覆盖 HTTP 与方法 Mock；MQ 与缓存仍为项目级，不随 `X-Mock-Env` 切换（P0-6 范围）。
+- 环境隔离覆盖 HTTP / 方法 / MQ 规则与缓存 key；MQ Topic 与消息记录仍为项目级容器。缓存按 `(project, environment, key)` 唯一，切换环境互不影响。
 - **历史应急全停无法批量解除**：升级前记录的 `EMERGENCY_STOP` 只保存了停用条数，没有保存规则 id，因此「解除全停」按钮会显示 0 并在旁提示原因，需要到规则列表中逐条手动启用；升级后新发起的应急全停会保存规则明细，可正常一键解除。
 - 环境编码创建后不可改；如需更换编码请新建环境并迁移规则（当前不提供一键迁移）。
 - 导入只支持 `schemaVersion: 1` 的 JSON；导出/导入不含 Agent/Mock Token、owner/审计字段、缓存值、MQ 消息与调用日志，导入后必须用新 Token 重新接入 Agent。

@@ -324,10 +324,13 @@ public class ProjectService {
         }
         long httpRules = httpMockRuleRepository.countByEnvironmentId(environmentId);
         long methodRules = methodMockRuleRepository.countByEnvironmentId(environmentId);
-        if (httpRules > 0 || methodRules > 0) {
+        long mqRules = mqRuleRepository.countByEnvironmentId(environmentId);
+        long cacheEntries = cacheEntryRepository.countByEnvironmentId(environmentId);
+        if (httpRules > 0 || methodRules > 0 || mqRules > 0 || cacheEntries > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Environment '" + environment.getCode() + "' is referenced by "
-                            + httpRules + " HTTP rule(s) and " + methodRules + " method rule(s); "
+                            + httpRules + " HTTP rule(s) and " + methodRules + " method rule(s), "
+                            + mqRules + " MQ rule(s) and " + cacheEntries + " cache key(s); "
                             + "move or delete them first");
         }
         environmentRepository.delete(environment);

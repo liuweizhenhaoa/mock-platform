@@ -464,7 +464,7 @@ public class CollaborationService {
         return switch (type) {
             case HttpRuleService.RESOURCE_TYPE -> ((HttpMockRule) rule).getEnvironmentId();
             case MethodRuleService.RESOURCE_TYPE -> ((MethodMockRule) rule).getEnvironmentId();
-            default -> null;
+            default -> ((MqRule) rule).getEnvironmentId();
         };
     }
 

@@ -5,6 +5,7 @@ import com.example.mockplatform.dto.MqRuleRequest;
 import com.example.mockplatform.dto.MqTopicRequest;
 import com.example.mockplatform.dto.PublishRequest;
 import com.example.mockplatform.dto.PublishResponse;
+import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.MqMessage;
 import com.example.mockplatform.entity.MqRule;
 import com.example.mockplatform.entity.MqTopic;
@@ -88,9 +89,14 @@ public class MqService {
     }
 
     @Transactional(readOnly = true)
-    public List<MqRule> listRules(Long topicId) {
-        getTopic(topicId);
-        return ruleRepository.findByTopicIdOrderByIdAsc(topicId);
+    public List<MqRule> listRules(Long topicId, String environmentCode) {
+        MqTopic topic = getTopic(topicId);
+        if (environmentCode == null || environmentCode.isBlank()) {
+            return ruleRepository.findByTopicIdOrderByIdAsc(topicId);
+        }
+        Long environmentId = projectService.resolveEnvironment(
+                topic.getProjectId(), environmentCode).getId();
+        return ruleRepository.findByTopicIdAndEnvironmentIdOrderByIdAsc(topicId, environmentId);
     }
 
     @Transactional
@@ -111,10 +117,10 @@ public class MqService {
 
     private MqRule createRuleInternal(Long topicId, MqRuleRequest request, String versionSummary,
                                       String action) {
-        getTopic(topicId);
+        MqTopic topic = getTopic(topicId);
         MqRule rule = new MqRule();
         rule.setTopicId(topicId);
-        apply(rule, request);
+        apply(rule, request, topic.getProjectId(), null);
         ruleRepository.save(rule);
         recordChange(rule, action, versionSummary, null);
         return rule;
@@ -129,7 +135,8 @@ public class MqService {
     public MqRule updateRule(Long ruleId, MqRuleRequest request, String versionSummary) {
         MqRule rule = ruleRepository.findById(ruleId)
                 .orElseThrow(() -> new NotFoundException("MQ rule " + ruleId + " not found"));
-        apply(rule, request);
+        MqTopic topic = getTopic(rule.getTopicId());
+        apply(rule, request, topic.getProjectId(), rule.getEnvironmentId());
         ruleRepository.save(rule);
         recordChange(rule, ActivityService.ACTION_UPDATED, versionSummary, null);
         return rule;
@@ -172,6 +179,7 @@ public class MqService {
         item.setResourceType(RESOURCE_TYPE);
         item.setResourceId(rule.getId());
         item.setContainerId(topic.getId());
+        item.setEnvironmentId(rule.getEnvironmentId());
         item.setResourceName(rule.getName());
         item.setSnapshot(versionService.snapshotJson(toRequest(rule)));
         item.setDeletedBy(AuditSupport.currentActor());
@@ -180,7 +188,8 @@ public class MqService {
         detail.put("topicId", topic.getId());
         detail.put("topicName", topic.getName());
         detail.put("recycleItemId", item.getId());
-        activityService.record(topic.getProjectId(), null, ActivityService.ACTION_DELETED,
+        activityService.record(topic.getProjectId(), rule.getEnvironmentId(),
+                ActivityService.ACTION_DELETED,
                 RESOURCE_TYPE, rule.getId(), rule.getName(),
                 "删除 MQ 规则「" + rule.getName() + "」（Topic " + topic.getName() + "）", detail);
         ruleRepository.delete(rule);
@@ -188,8 +197,9 @@ public class MqService {
     }
 
     @Transactional
-    public PublishResponse publish(Long topicId, PublishRequest request) {
+    public PublishResponse publish(Long topicId, PublishRequest request, String environmentCode) {
         MqTopic topic = getTopic(topicId);
+        Environment environment = projectService.resolveEnvironment(topic.getProjectId(), environmentCode);
         long startedAt = System.nanoTime();
 
         MqMessage produced = new MqMessage();
@@ -200,7 +210,8 @@ public class MqService {
                 ? null : jsonSupport.write(request.headers()));
         produced = messageRepository.save(produced);
 
-        List<MqRule> enabledRules = ruleRepository.findByTopicIdAndEnabledTrueOrderByIdAsc(topicId);
+        List<MqRule> enabledRules = ruleRepository
+                .findByTopicIdAndEnabledTrueAndEnvironmentIdOrderByIdAsc(topicId, environment.getId());
         Instant now = Instant.now();
         List<MqMessage> replies = new ArrayList<>();
         MqRule matchedRule = null;
@@ -228,7 +239,8 @@ public class MqService {
         String headers = request.headers() == null || request.headers().isEmpty()
                 ? null : LogSanitizer.text(jsonSupport.write(request.headers()));
         long elapsedMs = elapsedMsCeil(startedAt);
-        logService.record(topic.getProjectId(), "MQ", "publish " + topic.getName(), matchedRule != null,
+        logService.record(topic.getProjectId(), environment.getCode(), "MQ", "publish " + topic.getName(),
+                matchedRule != null,
                 matchedRule == null ? null : matchedRule.getId(),
                 matchedRule == null ? null : matchedRule.getName(),
                 missReason,
@@ -265,7 +277,7 @@ public class MqService {
                 .orElseThrow(() -> new NotFoundException("MQ topic " + topicId + " not found"));
     }
 
-    private void apply(MqRule rule, MqRuleRequest request) {
+    private void apply(MqRule rule, MqRuleRequest request, Long projectId, Long existingEnvironmentId) {
         String matchType = request.matchType().trim().toUpperCase();
         String matchValue = request.matchValue();
         if (!"ANY".equals(matchType)) {
@@ -293,17 +305,29 @@ public class MqService {
         } else if (request.expiresAt() != null) {
             rule.setExpiresAt(request.expiresAt());
         }
-        // MQ rules are project-level (not environment-scoped): an omitted expiry stays permanent.
+        // Rules are always bound to exactly one environment. Omitting environmentId selects the
+        // project default on create and keeps the current environment on update.
+        Long environmentId;
+        if (request.environmentId() != null) {
+            environmentId = projectService.requireProjectEnvironment(
+                    projectId, request.environmentId()).getId();
+        } else if (existingEnvironmentId != null) {
+            environmentId = existingEnvironmentId;
+        } else {
+            environmentId = projectService.ensureDefaultEnvironment(projectId).getId();
+        }
+        rule.setEnvironmentId(environmentId);
     }
 
     private void recordChange(MqRule rule, String action, String versionSummary,
                               Map<String, Object> extra) {
         MqTopic topic = getTopic(rule.getTopicId());
-        var version = versionService.record(topic.getProjectId(), null, RESOURCE_TYPE, rule.getId(),
-                toRequest(rule), versionSummary, null);
+        var version = versionService.record(topic.getProjectId(), rule.getEnvironmentId(),
+                RESOURCE_TYPE, rule.getId(), toRequest(rule), versionSummary, null);
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("topicId", topic.getId());
         detail.put("topicName", topic.getName());
+        detail.put("environmentId", rule.getEnvironmentId());
         detail.put("enabled", rule.isEnabled());
         detail.put("expiresAt", rule.getExpiresAt());
         detail.put("version", version.getVersionNumber());
@@ -320,15 +344,16 @@ public class MqService {
             case ActivityService.ACTION_RESTORED -> "恢复";
             default -> "变更";
         };
-        activityService.record(topic.getProjectId(), null, action, RESOURCE_TYPE, rule.getId(),
-                rule.getName(), verb + " MQ 规则「" + rule.getName() + "」（Topic " + topic.getName() + "）",
+        activityService.record(topic.getProjectId(), rule.getEnvironmentId(), action,
+                RESOURCE_TYPE, rule.getId(), rule.getName(),
+                verb + " MQ 规则「" + rule.getName() + "」（Topic " + topic.getName() + "）",
                 detail);
     }
 
     private MqRuleRequest toRequest(MqRule rule) {
         return new MqRuleRequest(rule.getName(), rule.getMatchType(), rule.getMatchValue(),
                 rule.getReplyBody(), rule.getDelayMs(), rule.isEnabled(), rule.getExpiresAt(),
-                rule.getExpiresAt() == null);
+                rule.getExpiresAt() == null, rule.getEnvironmentId());
     }
 
     private boolean ruleMatches(MqRule rule, String content) {

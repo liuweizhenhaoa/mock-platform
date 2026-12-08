@@ -49,9 +49,10 @@ public class MqController {
     }
 
     @GetMapping("/mq/topics/{topicId}/rules")
-    public List<MqRule> rules(@PathVariable Long topicId) {
+    public List<MqRule> rules(@PathVariable Long topicId,
+                              @RequestParam(required = false) String environment) {
         projectGuard.requireMqTopic(topicId);
-        return mqService.listRules(topicId);
+        return mqService.listRules(topicId, environment);
     }
 
     @PostMapping("/mq/topics/{topicId}/rules")
@@ -74,9 +75,11 @@ public class MqController {
     }
 
     @PostMapping("/mq/topics/{topicId}/publish")
-    public PublishResponse publish(@PathVariable Long topicId, @Valid @RequestBody PublishRequest request) {
+    public PublishResponse publish(@PathVariable Long topicId,
+                                   @RequestParam(required = false) String environment,
+                                   @Valid @RequestBody PublishRequest request) {
         projectGuard.requireMqTopic(topicId);
-        return mqService.publish(topicId, request);
+        return mqService.publish(topicId, request, environment);
     }
 
     @PostMapping("/mq/topics/{topicId}/consume")

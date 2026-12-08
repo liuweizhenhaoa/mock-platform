@@ -83,6 +83,52 @@ public class SchemaMigrations implements ApplicationRunner {
         }
 
         migrateEnvironments();
+        migrateMqAndCacheEnvironments();
+    }
+
+    /**
+     * MQ rules and cache entries become environment-scoped after P0-6. Existing rows move to the
+     * project default environment; the legacy project-wide cache unique index is replaced by
+     * (project_id, environment_id, cache_key) so the same key can exist per environment.
+     */
+    private void migrateMqAndCacheEnvironments() {
+        try {
+            int mqRules = jdbcTemplate.update(
+                    "UPDATE mq_rules r SET environment_id = "
+                            + "(SELECT e.id FROM mq_topics t JOIN mock_environments e "
+                            + " ON e.project_id = t.project_id AND e.is_default = TRUE "
+                            + " WHERE t.id = r.topic_id) "
+                            + "WHERE NOT EXISTS (SELECT 1 FROM mock_environments e2 "
+                            + " WHERE e2.id = r.environment_id AND e2.project_id = "
+                            + " (SELECT t2.project_id FROM mq_topics t2 WHERE t2.id = r.topic_id))");
+            int cacheEntries = jdbcTemplate.update(
+                    "UPDATE cache_entries c SET environment_id = "
+                            + "(SELECT e.id FROM mock_environments e "
+                            + " WHERE e.project_id = c.project_id AND e.is_default = TRUE) "
+                            + "WHERE NOT EXISTS (SELECT 1 FROM mock_environments e2 "
+                            + " WHERE e2.id = c.environment_id AND e2.project_id = c.project_id)");
+            if (mqRules > 0 || cacheEntries > 0) {
+                log.info("Migrated {} MQ rules and {} cache entries to their default environment",
+                        mqRules, cacheEntries);
+            }
+        } catch (RuntimeException e) {
+            log.warn("MQ/cache environment backfill failed: {}", e.getMessage(), e);
+        }
+        try {
+            jdbcTemplate.execute("ALTER TABLE cache_entries DROP CONSTRAINT IF EXISTS uk_cache_project_key");
+        } catch (RuntimeException e) {
+            log.debug("cache_entries legacy unique constraint already removed: {}", e.getMessage());
+        }
+        try {
+            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_cache_environment "
+                    + "ON cache_entries(environment_id)");
+            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_mq_rule_environment "
+                    + "ON mq_rules(environment_id)");
+        } catch (RuntimeException e) {
+            log.debug("MQ/cache environment indexes skipped: {}", e.getMessage());
+        }
+        enforceNotNull("mq_rules");
+        enforceNotNull("cache_entries");
     }
 
     /**
