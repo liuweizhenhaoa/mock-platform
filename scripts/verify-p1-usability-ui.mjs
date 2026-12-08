@@ -223,12 +223,26 @@ const savedRule = (result.rules.data || []).find((rule) => rule.path === httpPat
 if (!savedRule) throw new Error('saved HTTP rule missing in API')
 if (savedRule.bodyMatchType !== 'JSON') throw new Error(`body match type: ${savedRule.bodyMatchType}`)
 if (!String(savedRule.matchQuery || '').includes('abc')) throw new Error('query match missing on saved rule')
-result.curlButton = await evaluate(`(() => {
+result.curlButton = await evaluate(`(async () => {
   const row = [...document.querySelectorAll('.el-table__body-wrapper tbody tr')]
     .find((tr) => tr.innerText.includes(${JSON.stringify(httpPath)}))
-  return Boolean(row && [...row.querySelectorAll('button')].some((b) => b.innerText.trim() === '复制 curl'))
+  if (!row) return false
+  const more = [...row.querySelectorAll('button')].find((b) => b.innerText.trim() === '更多')
+  if (!more) return false
+  more.click()
+  const started = Date.now()
+  while (Date.now() - started < 5000) {
+    const item = [...document.querySelectorAll('.el-dropdown-menu .el-dropdown-menu__item')]
+      .find((i) => i.offsetParent && i.innerText.includes('复制 curl'))
+    if (item) {
+      document.body.click()
+      return true
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  return false
 })()`)
-if (!result.curlButton) throw new Error('rule-level curl button missing')
+if (!result.curlButton) throw new Error('rule-level curl action missing')
 await shot('03-saved-rule')
 
 console.error('step: save and reuse a rule template')

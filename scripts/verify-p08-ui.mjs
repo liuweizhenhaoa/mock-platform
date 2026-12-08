@@ -93,7 +93,8 @@ if (result.emptyProject.status !== 200 && result.emptyProject.status !== 201) {
 await goto(`/p/${emptyCode}/e/default/overview`)
 await waitFor(`document.body.innerText.includes('新手 4 步')`, 20000, 'overview loaded')
 result.overview = await evaluate(`(() => ({
-  title: document.querySelector('.page-title')?.innerText || '',
+  title: document.querySelector('.ui-page-title')?.innerText || '',
+  scope: document.querySelector('.scope-project')?.innerText || '',
   steps: document.querySelectorAll('.step-item').length,
   templates: document.querySelectorAll('.template-item').length,
   emptyAddress: document.body.innerText.includes('当前环境还没有 HTTP 规则'),
@@ -102,8 +103,10 @@ result.overview = await evaluate(`(() => ({
 }))()`)
 if (result.overview.steps !== 4) throw new Error(`expected 4 steps, got ${result.overview.steps}`)
 if (result.overview.templates < 3) throw new Error(`expected templates, got ${result.overview.templates}`)
-if (!result.overview.title.includes(emptyCode)) throw new Error(`overview title missing project: ${result.overview.title}`)
-if (!result.overview.navGroups.includes('Mock 配置') || !result.overview.navGroups.includes('观测与接入')) {
+if (!result.overview.title.includes('概览')) throw new Error(`overview title missing: ${result.overview.title}`)
+if (!result.overview.scope.includes(emptyCode)) throw new Error(`scope picker missing project: ${result.overview.scope}`)
+const requiredGroups = ['运行态', '规则配置', '接入调试', '管理']
+if (!requiredGroups.every((group) => result.overview.navGroups.includes(group))) {
   throw new Error(`nav grouping missing: ${JSON.stringify(result.overview.navGroups)}`)
 }
 await shot('01-overview-empty')
@@ -152,23 +155,57 @@ result.editor = await evaluate(`(() => {
   const drawer = document.querySelector('.el-drawer')
   const rect = drawer?.getBoundingClientRect()
   const footer = drawer?.querySelector('.el-drawer__footer')?.getBoundingClientRect()
-  const text = drawer?.innerText || ''
   return {
     width: Math.round(rect?.width || 0),
     footerVisible: footer ? footer.bottom <= 800 : false,
-    kvHeader: text.includes('Headers 匹配（键值行）'),
-    kvQuery: text.includes('Query 匹配（键值行）'),
-    saveAndTest: [...drawer.querySelectorAll('button')].some((b) => b.innerText.includes('保存并试跑')),
-    testPanel: text.includes('试跑请求'),
-    dirty: text.includes('有未保存修改'),
+    tabs: [...drawer.querySelectorAll('.el-tabs__item')].map((el) => el.innerText.trim()),
+    basicName: drawer.innerText.includes('规则名称') && drawer.innerText.includes('路径'),
+    dirty: drawer.innerText.includes('有未保存修改'),
     noHorizontalScroll: drawer.scrollWidth <= drawer.clientWidth
   }
 })()`)
 if (result.editor.width !== 900) throw new Error(`drawer width expected 900, got ${result.editor.width}`)
 if (!result.editor.footerVisible) throw new Error('drawer footer below 800px viewport')
-if (!result.editor.kvHeader || !result.editor.kvQuery || !result.editor.testPanel) throw new Error('editor layout incomplete')
+if (!['基本信息', '规则内容', '试跑'].every((tab) => result.editor.tabs.includes(tab))) {
+  throw new Error(`editor tabs missing: ${JSON.stringify(result.editor.tabs)}`)
+}
+if (!result.editor.basicName) throw new Error('editor basic fields missing')
 if (!result.editor.noHorizontalScroll) throw new Error('editor has horizontal scroll')
+
+async function openEditorTab(label) {
+  await evaluate(`(() => {
+    const drawer = document.querySelector('.el-drawer')
+    const tab = [...drawer.querySelectorAll('.el-tabs__item')].find((el) => el.innerText.trim() === ${JSON.stringify(label)})
+    tab?.click()
+    return Boolean(tab)
+  })()`)
+  await new Promise((r) => setTimeout(r, 300))
+}
+
+await openEditorTab('规则内容')
+result.editor.rulesTab = await evaluate(`(() => {
+  const drawer = document.querySelector('.el-drawer')
+  return {
+    kvHeader: drawer.innerText.includes('Headers 匹配（键值行）'),
+    kvQuery: drawer.innerText.includes('Query 匹配（键值行）')
+  }
+})()`)
+if (!result.editor.rulesTab.kvHeader || !result.editor.rulesTab.kvQuery) {
+  throw new Error('rules tab KV rows missing')
+}
 await shot('03-rule-editor')
+
+await openEditorTab('试跑')
+result.editor.tryTab = await evaluate(`(() => {
+  const drawer = document.querySelector('.el-drawer')
+  return {
+    testPanel: drawer.innerText.includes('试跑请求'),
+    saveAndTest: [...drawer.querySelectorAll('button')].some((b) => b.innerText.includes('保存并试跑'))
+  }
+})()`)
+if (!result.editor.tryTab.testPanel || !result.editor.tryTab.saveAndTest) {
+  throw new Error('try tab incomplete')
+}
 
 // Dirty check message appears after editing the name.
 await evaluate(`(() => {
@@ -268,25 +305,54 @@ result.methodRules = await evaluate(`(() => ({
 }))()`)
 if (!result.methodRules.hasSearch) throw new Error('method rules search missing')
 
-// 6. Settings page + project delete confirmation counts/typing.
-await goto(`/p/${emptyCode}/e/default/settings`)
-await waitFor(`document.body.innerText.includes('项目 / 环境')`, 20000, 'settings')
+// 6. Settings is standalone; project and token management live in their own pages.
+await goto('/settings')
+await waitFor(`document.body.innerText.includes('设置')`, 20000, 'settings')
 result.settings = await evaluate(`(() => ({
-  hasToken: document.body.innerText.includes('Agent Token'),
-  hasDelete: document.body.innerText.includes('删除')
+  title: document.querySelector('.ui-page-title')?.innerText || '',
+  hasScope: document.body.innerText.includes('当前项目 / 环境'),
+  hasProjectLink: [...document.querySelectorAll('button, a')].some((el) => el.innerText.includes('项目与成员'))
 }))()`)
-if (!result.settings.hasToken) throw new Error('settings token section missing')
+if (!result.settings.title.includes('设置')) throw new Error(`settings title missing: ${result.settings.title}`)
+if (!result.settings.hasScope) throw new Error('settings scope summary missing')
+
+await goto('/tokens')
+await waitFor(`document.body.innerText.includes('Agent Token')`, 20000, 'tokens')
+result.tokens = await evaluate(`(() => ({
+  title: document.querySelector('.ui-page-title')?.innerText || '',
+  hasEnvToken: document.body.innerText.includes('环境凭证') || document.body.innerText.includes('环境 Token')
+}))()`)
+if (!result.tokens.title.includes('Token')) throw new Error(`token page title missing: ${result.tokens.title}`)
+
+// 7. Projects page: delete flow stays behind the row's 更多 menu.
+await goto('/projects')
+await waitFor(`document.body.innerText.includes('项目与成员')`, 20000, 'projects')
+result.projects = await evaluate(`(() => ({
+  title: document.querySelector('.ui-page-title')?.innerText || '',
+  hasRow: [...document.querySelectorAll('.el-table__body-wrapper tbody tr')].some((tr) => tr.innerText.includes('${emptyCode}')),
+  hasSearch: Boolean(document.querySelector('input[placeholder*="搜索"]')),
+  hasMore: [...document.querySelectorAll('.el-table__body-wrapper tbody tr')]
+    .some((tr) => tr.innerText.includes('${emptyCode}') && [...tr.querySelectorAll('button')].some((b) => b.innerText.trim() === '更多'))
+}))()`)
+if (!result.projects.title.includes('项目与成员')) throw new Error(`projects title missing: ${result.projects.title}`)
+if (!result.projects.hasRow || !result.projects.hasMore) throw new Error(`smoke project row missing: ${JSON.stringify(result.projects)}`)
 
 // Trigger the delete prompt for the smoke project and verify it demands the code.
 result.deletePrompt = await evaluate(`(() => {
   const row = [...document.querySelectorAll('.el-table__body-wrapper tbody tr')].find((tr) => tr.innerText.includes('${emptyCode}'))
   if (!row) return { found: false }
-  const button = [...row.querySelectorAll('button')].find((b) => b.innerText.trim() === '删除')
+  const button = [...row.querySelectorAll('button')].find((b) => b.innerText.trim() === '更多')
   if (!button) return { found: false, noButton: true }
   button.click()
   return { found: true }
 })()`)
-if (!result.deletePrompt.found) throw new Error(`delete button not found: ${JSON.stringify(result.deletePrompt)}`)
+if (!result.deletePrompt.found) throw new Error(`more button not found: ${JSON.stringify(result.deletePrompt)}`)
+await waitFor(`[...document.querySelectorAll('.el-dropdown-menu .el-dropdown-menu__item')].some((i) => i.innerText.includes('删除项目') && i.offsetParent)`, 10000, 'delete menu item')
+await evaluate(`(() => {
+  const item = [...document.querySelectorAll('.el-dropdown-menu .el-dropdown-menu__item')].find((i) => i.innerText.includes('删除项目') && i.offsetParent)
+  item.click()
+  return true
+})()`)
 await waitFor(`Boolean(document.querySelector('.el-message-box'))`, 10000, 'delete prompt')
 await new Promise((r) => setTimeout(r, 600))
 result.deletePrompt.text = await evaluate(`document.querySelector('.el-message-box')?.innerText || ''`)

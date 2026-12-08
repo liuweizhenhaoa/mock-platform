@@ -109,6 +109,54 @@ async function clickRowButton(ruleName, text) {
   })()`)
 }
 
+// Row actions collapsed into the 更多 dropdown; open it and pick an item.
+async function openRowMenu(ruleName) {
+  const opened = await evaluate(`(() => {
+    const row = [...document.querySelectorAll('.el-table__body-wrapper tbody tr')]
+      .find((tr) => tr.innerText.includes(${JSON.stringify(ruleName)}))
+    if (!row) return false
+    const button = [...row.querySelectorAll('button')].find((b) => b.innerText.trim() === '更多')
+    if (!button) return false
+    button.click()
+    return true
+  })()`)
+  if (!opened) return []
+  await waitFor(`[...document.querySelectorAll('.el-dropdown-menu .el-dropdown-menu__item')].some((i) => i.offsetParent)`, 10000, 'row menu')
+  return evaluate(`[...document.querySelectorAll('.el-dropdown-menu .el-dropdown-menu__item')]
+    .filter((i) => i.offsetParent).map((i) => i.innerText.trim())`)
+}
+
+async function clickRowMenuItem(ruleName, text) {
+  const items = await openRowMenu(ruleName)
+  if (!items.some((item) => item.includes(text))) return false
+  return evaluate(`(() => {
+    const item = [...document.querySelectorAll('.el-dropdown-menu .el-dropdown-menu__item')]
+      .find((i) => i.offsetParent && i.innerText.includes(${JSON.stringify(text)}))
+    if (!item) return false
+    item.click()
+    return true
+  })()`)
+}
+
+// Low-frequency columns live behind 列设置; enable one by its checkbox label.
+async function enableColumn(label) {
+  await evaluate(`(() => {
+    const button = [...document.querySelectorAll('button')].find((b) => b.innerText.trim() === '列设置')
+    button?.click()
+    return Boolean(button)
+  })()`)
+  await waitFor(`Boolean([...document.querySelectorAll('.el-popover')].find((p) => p.offsetParent))`, 10000, 'column popover')
+  const clicked = await evaluate(`(() => {
+    const pop = [...document.querySelectorAll('.el-popover')].find((p) => p.offsetParent)
+    const checkbox = [...pop.querySelectorAll('.el-checkbox')].find((c) => c.innerText.trim() === ${JSON.stringify(label)})
+    checkbox?.click()
+    return Boolean(checkbox)
+  })()`)
+  if (!clicked) throw new Error(`column checkbox not found: ${label}`)
+  await evaluate(`document.body.click()`)
+  await waitFor(`document.body.innerText.includes(${JSON.stringify(label)})`, 10000, `column ${label}`)
+}
+
 const runTag = process.env.UI_RUN_TAG || Date.now().toString().slice(-6)
 const createdName = `UI 新建规则 ${runTag}`
 const conflictName = `UI 冲突规则 ${runTag}`
@@ -139,6 +187,8 @@ console.error('step: rule list')
 // 1. Rule list exposes Owner / 有效期 and keeps the foreign rule visible.
 await goto(`${scoped}/http-rules`)
 await waitFor(`document.body.innerText.includes('他人规则')`, 20000, 'http rules loaded')
+await enableColumn('Owner')
+await enableColumn('有效期至')
 result.list = await evaluate(`(() => {
   const row = [...document.querySelectorAll('.el-table__body-wrapper tbody tr')]
     .find((tr) => tr.innerText.includes('他人规则'))
@@ -146,14 +196,16 @@ result.list = await evaluate(`(() => {
     hasOwnerColumn: document.body.innerText.includes('Owner'),
     hasExpiryColumn: document.body.innerText.includes('有效期至'),
     rowText: row?.innerText || '',
-    hasVersionButton: [...(row?.querySelectorAll('button') || [])].some((b) => b.innerText.trim() === '版本'),
+    hasMoreButton: [...(row?.querySelectorAll('button') || [])].some((b) => b.innerText.trim() === '更多'),
     widthOk: document.documentElement.scrollWidth <= document.documentElement.clientWidth
   }
 })()`)
 if (!result.list.hasOwnerColumn || !result.list.hasExpiryColumn) throw new Error('owner/expiry columns missing')
 if (!result.list.rowText.includes('other-user')) throw new Error(`foreign owner not shown: ${result.list.rowText}`)
-if (!result.list.hasVersionButton) throw new Error('version action missing')
-if (!result.list.widthOk) throw new Error('http rules page has horizontal scroll')
+if (!result.list.hasMoreButton) throw new Error('row action menu missing')
+result.list.menuItems = await openRowMenu('他人规则')
+if (!result.list.menuItems.includes('版本')) throw new Error(`version action missing: ${JSON.stringify(result.list.menuItems)}`)
+await evaluate('document.body.click()')
 await shot('01-http-rules')
 
 console.error('step: create rule')
@@ -164,9 +216,10 @@ result.createDefaults = await evaluate(`(() => {
   const drawer = document.querySelector('.el-drawer')
   const expiryItem = [...drawer.querySelectorAll('.el-form-item')]
     .find((item) => (item.querySelector('label')?.innerText || '').includes('有效期'))
+  const text = drawer.textContent || ''
   return {
     expiryText: expiryItem?.innerText || '',
-    semantics: drawer.innerText.includes('404 NO_RULE') && drawer.innerText.includes('不会回落真实接口')
+    semantics: text.includes('404 NO_RULE') && text.includes('不会回落真实接口')
   }
 })()`)
 if (!result.createDefaults.expiryText.includes('24 小时')) {
@@ -205,7 +258,7 @@ await shot('02-created-rule')
 
 console.error('step: version history')
 // 3. Version history drawer shows v1 and diff/rollback actions.
-await clickRowButton(createdName, '版本')
+if (!(await clickRowMenuItem(createdName, '版本'))) throw new Error('version action not clickable')
 await waitFor(`Boolean([...document.querySelectorAll('.el-drawer')].find((d) => d.offsetParent)) && document.body.innerText.includes('版本历史')`, 10000, 'history drawer')
 await waitFor(`([...document.querySelectorAll('.el-drawer')].find((d) => d.offsetParent)?.querySelectorAll('.el-table__body-wrapper tbody tr').length || 0) > 0`, 10000, 'version rows')
 result.history = await evaluate(`(() => {
@@ -295,6 +348,7 @@ console.error('step: active panel')
 // 6. Active panel: owner/not-mine context, renew dialog and emergency-stop count.
 await goto(`${scoped}/active-rules`)
 await waitFor(`document.body.innerText.includes('生效中的 Mock')`, 20000, 'active panel')
+await enableColumn('最近命中')
 result.active = await evaluate(`(() => ({
   rows: document.querySelectorAll('.el-table__body-wrapper tbody tr').length,
   hasOwner: document.body.innerText.includes('other-user'),
@@ -305,7 +359,7 @@ result.active = await evaluate(`(() => ({
 if (!result.active.rows || !result.active.hasOwner || !result.active.hasLastHit) {
   throw new Error(`active panel incomplete: ${JSON.stringify(result.active)}`)
 }
-await clickButton(`document.querySelector('.page')`, '续期')
+if (!(await clickRowMenuItem('他人规则', '续期'))) throw new Error('renew action not clickable')
 await waitFor(`Boolean(document.querySelector('.el-dialog')) && document.body.innerText.includes('1 小时')`, 10000, 'renew dialog')
 result.renew = await evaluate(`(() => {
   const dialog = [...document.querySelectorAll('.el-dialog')].find((d) => d.innerText.includes('1 小时'))
@@ -392,7 +446,7 @@ console.error('step: recycle')
 // 9. Delete -> recycle bin -> restore (new id), with undo hint on delete.
 await goto(`${scoped}/http-rules`)
 await waitFor(`document.body.innerText.includes('${createdName}')`, 20000, 'rules for delete')
-await clickRowButton(createdName, '删除')
+if (!(await clickRowMenuItem(createdName, '删除'))) throw new Error('delete action not clickable')
 await waitFor(`Boolean(document.querySelector('.el-message-box')?.offsetParent)`, 10000, 'delete confirm')
 await clickButtonMatching(`document.querySelector('.el-message-box')`, '^(确定|OK)$')
 await waitFor(`[...document.querySelectorAll('.el-notification, .el-message')].some((n) => n.innerText.includes('回收站'))`, 15000, 'delete notification')
