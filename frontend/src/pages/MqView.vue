@@ -514,44 +514,51 @@ function pretty(value) {
         </el-tab-pane>
 
         <el-tab-pane label="自动回复规则" name="rules">
-          <TableToolbar>
-            <template #left>
-              <el-input
-                v-model="ruleKeyword"
-                placeholder="搜索规则名称、匹配值"
-                clearable
-                class="filter-input"
-              />
-            </template>
-            <template #right>
-              <el-popover placement="bottom-end" :width="180" trigger="click">
-                <template #reference>
-                  <el-button>列设置</el-button>
+          <div class="data-panel">
+            <div class="panel-toolbar">
+              <TableToolbar dense>
+                <template #left>
+                  <el-input
+                    v-model="ruleKeyword"
+                    placeholder="搜索规则名称、匹配值"
+                    clearable
+                    class="filter-input"
+                  />
                 </template>
-                <div class="column-setting">
-                  <el-checkbox v-model="extraColumns.owner">Owner</el-checkbox>
-                  <el-checkbox v-model="extraColumns.expiry">有效期至</el-checkbox>
-                  <el-checkbox v-model="extraColumns.delay">延迟(ms)</el-checkbox>
-                </div>
-              </el-popover>
-              <el-button @click="loadRules">刷新</el-button>
-              <el-button type="primary" :disabled="!selectedTopicId" @click="openCreateRule">新增规则</el-button>
-            </template>
-          </TableToolbar>
+                <template #right>
+                  <el-popover placement="bottom-end" :width="180" trigger="click">
+                    <template #reference>
+                      <el-button size="small">列设置</el-button>
+                    </template>
+                    <div class="column-setting">
+                      <el-checkbox v-model="extraColumns.owner">创建人</el-checkbox>
+                      <el-checkbox v-model="extraColumns.expiry">有效期至</el-checkbox>
+                      <el-checkbox v-model="extraColumns.delay">延迟(ms)</el-checkbox>
+                    </div>
+                  </el-popover>
+                  <el-button size="small" @click="loadRules">刷新</el-button>
+                  <el-button size="small" type="primary" :disabled="!selectedTopicId" @click="openCreateRule">新增规则</el-button>
+                </template>
+              </TableToolbar>
+            </div>
 
-          <ErrorState v-if="rulesError" title="规则加载失败" :message="rulesError" @retry="loadRules" />
-          <LoadingSkeleton v-else-if="rulesLoading" :rows="5" />
-          <EmptyState
-            v-else-if="!rules.length"
-            title="当前环境还没有自动回复规则"
-            description="规则只在本环境生效，发送消息时按匹配方式命中并延迟回复。"
-          >
-            <template #actions>
-              <el-button type="primary" @click="openCreateRule">新增规则</el-button>
-            </template>
-          </EmptyState>
-          <template v-else>
-            <el-table :data="filteredRules" row-key="id">
+            <div v-if="rulesError" class="panel-body">
+              <ErrorState title="规则加载失败" :message="rulesError" @retry="loadRules" />
+            </div>
+            <div v-else-if="rulesLoading" class="panel-body">
+              <LoadingSkeleton :rows="5" />
+            </div>
+            <EmptyState
+              v-else-if="!rules.length"
+              plain
+              title="当前环境还没有自动回复规则"
+              description="规则只在本环境生效，发送消息时按匹配方式命中并延迟回复。"
+            >
+              <template #actions>
+                <el-button type="primary" @click="openCreateRule">新增规则</el-button>
+              </template>
+            </EmptyState>
+            <el-table v-else :data="filteredRules" row-key="id">
               <el-table-column prop="name" label="名称" min-width="180" fixed="left">
                 <template #default="{ row }">
                   <div class="rule-name">{{ row.name }}</div>
@@ -574,7 +581,7 @@ function pretty(value) {
                   <StatusTag :status="row.enabled ? 'enabled' : 'disabled'" />
                 </template>
               </el-table-column>
-              <el-table-column v-if="extraColumns.owner" label="Owner" width="110">
+              <el-table-column v-if="extraColumns.owner" label="创建人" width="110">
                 <template #default="{ row }">
                   <el-tag v-if="row.createdBy" size="small" type="info">{{ actorLabel(row.createdBy) }}</el-tag>
                   <span v-else class="muted">-</span>
@@ -603,44 +610,52 @@ function pretty(value) {
                 </template>
               </el-table-column>
               <template #empty>
-                <EmptyState title="没有匹配的规则" description="换个关键词，或清空搜索条件。" />
+                <EmptyState plain title="没有匹配的规则" description="换个关键词，或清空搜索条件。" />
               </template>
             </el-table>
-          </template>
+          </div>
         </el-tab-pane>
 
         <el-tab-pane label="消息记录" name="messages">
-          <TableToolbar>
-            <template #left>
-              <el-input
-                v-model="messageKeyword"
-                placeholder="搜索消息内容、Headers"
-                clearable
-                class="filter-input"
-              />
-            </template>
-            <template #right>
-              <el-popover placement="bottom-end" :width="180" trigger="click">
-                <template #reference>
-                  <el-button>列设置</el-button>
+          <div class="data-panel">
+            <div class="panel-toolbar">
+              <TableToolbar dense>
+                <template #left>
+                  <el-input
+                    v-model="messageKeyword"
+                    placeholder="搜索消息内容、Headers"
+                    clearable
+                    class="filter-input"
+                  />
                 </template>
-                <div class="column-setting">
-                  <el-checkbox v-model="messageExtra.headers">Headers</el-checkbox>
-                  <el-checkbox v-model="messageExtra.ruleId">规则 ID</el-checkbox>
-                </div>
-              </el-popover>
-              <el-button @click="loadMessages">刷新</el-button>
-            </template>
-          </TableToolbar>
+                <template #right>
+                  <el-popover placement="bottom-end" :width="180" trigger="click">
+                    <template #reference>
+                      <el-button size="small">列设置</el-button>
+                    </template>
+                    <div class="column-setting">
+                      <el-checkbox v-model="messageExtra.headers">Headers</el-checkbox>
+                      <el-checkbox v-model="messageExtra.ruleId">规则 ID</el-checkbox>
+                    </div>
+                  </el-popover>
+                  <el-button size="small" @click="loadMessages">刷新</el-button>
+                </template>
+              </TableToolbar>
+            </div>
 
-          <ErrorState v-if="messagesError" title="消息记录加载失败" :message="messagesError" @retry="loadMessages" />
-          <LoadingSkeleton v-else-if="messagesLoading" :rows="5" />
-          <EmptyState
-            v-else-if="!messages.length"
-            title="还没有消息记录"
-            description="在「发送 / 消费」中发一条消息，记录会出现在这里。"
-          />
-          <el-table v-else :data="filteredMessages" row-key="id">
+            <div v-if="messagesError" class="panel-body">
+              <ErrorState title="消息记录加载失败" :message="messagesError" @retry="loadMessages" />
+            </div>
+            <div v-else-if="messagesLoading" class="panel-body">
+              <LoadingSkeleton :rows="5" />
+            </div>
+            <EmptyState
+              v-else-if="!messages.length"
+              plain
+              title="还没有消息记录"
+              description="在「发送 / 消费」中发一条消息，记录会出现在这里。"
+            />
+            <el-table v-else :data="filteredMessages" row-key="id">
             <el-table-column prop="id" label="ID" width="80" fixed="left" />
             <el-table-column label="方向" width="120">
               <template #default="{ row }">
@@ -666,13 +681,14 @@ function pretty(value) {
                 <StatusTag :status="row.consumed ? 'success' : 'neutral'" :label="row.consumed ? '已消费' : '未消费'" />
               </template>
             </el-table-column>
-            <el-table-column label="时间" width="180">
-              <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
+            <el-table-column label="时间" width="168">
+              <template #default="{ row }"><span class="time-cell">{{ formatTime(row.createdAt) }}</span></template>
             </el-table-column>
             <template #empty>
-              <EmptyState title="没有匹配的消息" description="换个关键词，或清空搜索条件。" />
+              <EmptyState plain title="没有匹配的消息" description="换个关键词，或清空搜索条件。" />
             </template>
           </el-table>
+          </div>
         </el-tab-pane>
       </el-tabs>
     </template>
@@ -886,6 +902,11 @@ function pretty(value) {
   display: flex;
   flex-direction: column;
   gap: var(--mp-space-1);
+}
+
+.time-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .rule-form :deep(.el-form-item) {

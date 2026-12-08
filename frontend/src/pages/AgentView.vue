@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useProjectStore } from '../store/project'
@@ -9,7 +9,12 @@ import {
   revalidateAgents
 } from '../api/projects'
 import { listMethodRules } from '../api/methodRules'
+import { describeApiError } from '../api/client'
 import { agentCommand, backendBaseUrl } from '../utils/endpoint'
+import PageHeader from '../components/ui/PageHeader.vue'
+import EmptyState from '../components/ui/EmptyState.vue'
+import ErrorState from '../components/ui/ErrorState.vue'
+import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -18,6 +23,7 @@ const router = useRouter()
 const agents = ref([])
 const rules = ref([])
 const loading = ref(false)
+const loadError = ref('')
 const revalidating = ref(false)
 
 const project = computed(() => store.currentProject)
@@ -59,6 +65,7 @@ const jarLink = computed(() => (store.currentId ? agentJarUrl(store.currentId) :
 async function load() {
   if (!store.currentId) return
   loading.value = true
+  loadError.value = ''
   try {
     const [agentResponse, ruleResponse] = await Promise.all([
       listAgents(store.currentId),
@@ -66,13 +73,16 @@ async function load() {
     ])
     agents.value = agentResponse.data || []
     rules.value = ruleResponse.data || []
+  } catch (error) {
+    agents.value = []
+    rules.value = []
+    loadError.value = describeApiError(error, 'Agent 状态加载失败')
   } finally {
     loading.value = false
   }
 }
 
 watch(() => [store.currentId, store.currentEnvironmentId], load, { immediate: true })
-onMounted(load)
 
 async function copyCommand() {
   try {
@@ -112,20 +122,28 @@ function formatTime(value) {
 
 <template>
   <div class="page">
-    <div class="page-head">
-      <h2 class="page-title">
-        Agent 接入
-        <small v-if="project">
-          {{ project.name }} ({{ project.code }})
-          <template v-if="environment">/ {{ environment.name }} ({{ environment.code }})</template>
-        </small>
-      </h2>
-      <div class="toolbar">
-        <el-button size="small" :loading="loading" @click="load">刷新</el-button>
-        <el-button size="small" type="primary" :loading="revalidating" @click="revalidate">重新校验规则</el-button>
-      </div>
-    </div>
+    <PageHeader
+      title="Agent 接入"
+      :subtitle="project
+        ? `${project.name} (${project.code})${environment ? ` / ${environment.name} (${environment.code})` : ''}`
+        : '通过 javaagent 上报心跳并校验方法规则'"
+    >
+      <template #actions>
+        <el-button :loading="loading" @click="load">刷新</el-button>
+        <el-button type="primary" :loading="revalidating" @click="revalidate">重新校验规则</el-button>
+      </template>
+    </PageHeader>
 
+    <ErrorState
+      v-if="loadError"
+      title="Agent 状态加载失败"
+      :message="loadError"
+      @retry="load"
+      style="margin-bottom: 16px"
+    />
+    <LoadingSkeleton v-else-if="loading && !agents.length && !rules.length" :rows="4" style="margin-bottom: 16px" />
+
+    <template v-else>
     <el-alert
       v-if="!hasAgent"
       type="info"
@@ -146,7 +164,7 @@ function formatTime(value) {
     />
 
     <el-row :gutter="16">
-      <el-col :span="14">
+      <el-col :xs="24" :md="14">
         <el-card shadow="never" class="section-card">
           <template #header>
             <div class="card-head">
@@ -165,12 +183,12 @@ function formatTime(value) {
           </div>
         </el-card>
       </el-col>
-      <el-col :span="10">
+      <el-col :xs="24" :md="10">
         <el-card shadow="never" class="section-card">
           <template #header>
             <div class="card-head"><b>当前环境 Agent</b></div>
           </template>
-          <el-empty v-if="!environmentAgents.length" description="暂无 Agent 上报（未接入）" :image-size="60" />
+          <EmptyState v-if="!environmentAgents.length" plain title="暂无 Agent 上报" description="启动启动命令中的 javaagent 后，这里会出现心跳信息。" />
           <div v-for="agent in environmentAgents" :key="agent.id" class="agent-row">
             <div class="agent-row-head">
               <b class="mono">{{ agent.agentId }}</b>
@@ -196,7 +214,7 @@ function formatTime(value) {
           </span>
         </div>
       </template>
-      <el-empty v-if="!invalidRules.length" description="当前环境没有校验失败的规则" :image-size="60" />
+      <EmptyState v-if="!invalidRules.length" plain title="当前环境没有校验失败的规则" />
       <el-table v-else :data="invalidRules" size="small">
         <el-table-column label="类 / 方法" min-width="260">
           <template #default="{ row }">
@@ -213,6 +231,7 @@ function formatTime(value) {
         </el-table-column>
       </el-table>
     </el-card>
+    </template>
   </div>
 </template>
 

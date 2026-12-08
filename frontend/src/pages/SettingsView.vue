@@ -10,6 +10,10 @@ const auth = useAuthStore()
 const store = useProjectStore()
 const router = useRouter()
 
+function openSwagger() {
+  window.open('/swagger-ui.html', '_blank', 'noopener')
+}
+
 const roles = computed(() => auth.user?.roles || [])
 const isAdmin = computed(() => roles.value.includes('ROLE_ADMIN'))
 const scopeText = computed(() => {
@@ -55,35 +59,39 @@ const scopeText = computed(() => {
       </p>
     </el-card>
 
-    <el-card shadow="never" style="margin-top: 16px">
-      <template #header>
-        <b>默认范围</b>
-      </template>
-      <p class="settings-row">
-        <span class="muted">当前项目 / 环境</span>
-        <span>{{ scopeText }}</span>
-      </p>
-      <p class="muted settings-note">
-        顶部选择器最后一次使用的项目与环境会被记住，下次打开直接进入对应概览。
-      </p>
-      <div class="settings-actions">
-        <el-button @click="router.push('/projects')">管理项目与成员</el-button>
-      </div>
-    </el-card>
+    <div class="settings-grid">
+      <el-card shadow="never">
+        <template #header>
+          <b>默认范围</b>
+        </template>
+        <p class="settings-row">
+          <span class="muted">当前项目 / 环境</span>
+          <span>{{ scopeText }}</span>
+        </p>
+        <p class="muted settings-note">
+          顶部选择器最后一次使用的项目与环境会被记住，下次打开直接进入对应概览。
+        </p>
+        <div class="settings-actions">
+          <el-button @click="router.push('/projects')">管理项目与成员</el-button>
+        </div>
+      </el-card>
 
-    <el-card shadow="never" style="margin-top: 16px">
-      <template #header>
-        <b>接入与帮助</b>
-      </template>
-      <el-descriptions :column="1" border>
-        <el-descriptions-item label="接口文档">
-          <a href="/swagger-ui.html" target="_blank" rel="noopener">Swagger UI</a>
-        </el-descriptions-item>
-        <el-descriptions-item label="Agent 接入">
-          <el-button link type="primary" @click="router.push('/agent')">打开 Agent 接入说明</el-button>
-        </el-descriptions-item>
-      </el-descriptions>
-    </el-card>
+      <el-card shadow="never">
+        <template #header>
+          <b>接入与帮助</b>
+        </template>
+        <div class="settings-links">
+          <button type="button" class="settings-link" @click="openSwagger">
+            <span>接口文档</span>
+            <small>Swagger UI</small>
+          </button>
+          <button type="button" class="settings-link" @click="router.push('/agent')">
+            <span>Agent 接入</span>
+            <small>启动 javaagent 并查看心跳</small>
+          </button>
+        </div>
+      </el-card>
+    </div>
   </div>
 </template>
 
@@ -94,10 +102,54 @@ const scopeText = computed(() => {
   gap: var(--mp-space-2);
 }
 
+.settings-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: var(--mp-space-4);
+  margin-top: var(--mp-space-4);
+}
+
 .settings-actions {
   display: flex;
   gap: var(--mp-space-2);
   margin-top: var(--mp-space-4);
+}
+
+.settings-links {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mp-space-2);
+}
+
+.settings-link {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  padding: var(--mp-space-2) var(--mp-space-3);
+  border: 1px solid var(--mp-border-light);
+  border-radius: var(--mp-radius);
+  background: var(--mp-surface);
+  text-align: left;
+  color: var(--mp-text);
+  font-size: var(--mp-font-sm);
+  cursor: pointer;
+}
+
+.settings-link:hover {
+  border-color: var(--mp-border);
+  background: var(--mp-surface-hover);
+}
+
+.settings-link small {
+  color: var(--mp-text-secondary);
+  font-size: var(--mp-font-xs);
+}
+
+@media (max-width: 900px) {
+  .settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .settings-note {
