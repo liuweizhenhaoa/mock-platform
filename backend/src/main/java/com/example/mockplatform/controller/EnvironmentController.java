@@ -2,6 +2,7 @@ package com.example.mockplatform.controller;
 
 import com.example.mockplatform.dto.EnvironmentUpdateRequest;
 import com.example.mockplatform.entity.Environment;
+import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.security.ProjectGuard;
 import com.example.mockplatform.service.ProjectService;
 import jakarta.validation.Valid;
@@ -26,20 +27,27 @@ public class EnvironmentController {
     @PutMapping("/{environmentId}")
     public Environment update(@PathVariable Long environmentId,
                               @Valid @RequestBody EnvironmentUpdateRequest request) {
-        projectGuard.requireEnvironment(environmentId);
-        return projectService.updateEnvironment(environmentId, request);
+        projectGuard.requireEnvironmentManage(environmentId);
+        return annotate(projectService.updateEnvironment(environmentId, request));
     }
 
     @PostMapping("/{environmentId}/default")
     public Environment setDefault(@PathVariable Long environmentId) {
-        projectGuard.requireEnvironment(environmentId);
-        return projectService.setDefaultEnvironment(environmentId);
+        Environment environment = projectGuard.requireEnvironmentManage(environmentId);
+        projectGuard.requireProjectOwner(environment.getProjectId());
+        return annotate(projectService.setDefaultEnvironment(environmentId));
     }
 
     @DeleteMapping("/{environmentId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable Long environmentId) {
-        projectGuard.requireEnvironment(environmentId);
+        projectGuard.requireEnvironmentManage(environmentId);
         projectService.deleteEnvironment(environmentId);
+    }
+
+    private Environment annotate(Environment environment) {
+        Project project = projectGuard.requireProject(environment.getProjectId());
+        environment.setAccess(projectGuard.access().accessOn(project, environment).label());
+        return environment;
     }
 }

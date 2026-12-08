@@ -6,7 +6,9 @@ import com.example.mockplatform.dto.EnvironmentUpdateRequest;
 import com.example.mockplatform.dto.ProjectRequest;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.Project;
+import com.example.mockplatform.entity.ProjectMember;
 import com.example.mockplatform.repository.*;
+import com.example.mockplatform.security.AccessControlService;
 import com.example.mockplatform.security.AuditSupport;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -16,6 +18,9 @@ import org.springframework.web.server.ResponseStatusException;
 import java.security.SecureRandom;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 public class ProjectService {
@@ -37,6 +42,8 @@ public class ProjectService {
     private final RecycleBinItemRepository recycleBinItemRepository;
     private final RuleTemplateRepository ruleTemplateRepository;
     private final RuleTemplateVersionRepository ruleTemplateVersionRepository;
+    private final ProjectMemberRepository projectMemberRepository;
+    private final EnvironmentMemberRepository environmentMemberRepository;
 
     public ProjectService(ProjectRepository projectRepository,
                           EnvironmentRepository environmentRepository,
@@ -52,7 +59,9 @@ public class ProjectService {
                           RuleVersionRepository ruleVersionRepository,
                           RecycleBinItemRepository recycleBinItemRepository,
                           RuleTemplateRepository ruleTemplateRepository,
-                          RuleTemplateVersionRepository ruleTemplateVersionRepository) {
+                          RuleTemplateVersionRepository ruleTemplateVersionRepository,
+                          ProjectMemberRepository projectMemberRepository,
+                          EnvironmentMemberRepository environmentMemberRepository) {
         this.projectRepository = projectRepository;
         this.environmentRepository = environmentRepository;
         this.httpMockRuleRepository = httpMockRuleRepository;
@@ -68,6 +77,8 @@ public class ProjectService {
         this.recycleBinItemRepository = recycleBinItemRepository;
         this.ruleTemplateRepository = ruleTemplateRepository;
         this.ruleTemplateVersionRepository = ruleTemplateVersionRepository;
+        this.projectMemberRepository = projectMemberRepository;
+        this.environmentMemberRepository = environmentMemberRepository;
     }
 
     @Transactional(readOnly = true)
@@ -78,6 +89,23 @@ public class ProjectService {
     @Transactional(readOnly = true)
     public List<Project> listByOwner(String owner) {
         return projectRepository.findByOwnerOrderByIdAsc(owner);
+    }
+
+    /**
+     * Projects the user can see: owned plus explicitly shared. The caller decides whether an
+     * ADMIN should bypass this (cross-project read/write is an ADMIN decision, not ownership).
+     */
+    @Transactional(readOnly = true)
+    public List<Project> listByOwnerOrMember(String username) {
+        Set<Long> memberProjectIds = projectMemberRepository.findByUsernameOrderByProjectIdAsc(username)
+                .stream()
+                .map(ProjectMember::getProjectId)
+                .collect(Collectors.toSet());
+        return projectRepository.findAll().stream()
+                .filter(project -> username.equals(project.getOwner())
+                        || memberProjectIds.contains(project.getId()))
+                .sorted((left, right) -> left.getId().compareTo(right.getId()))
+                .toList();
     }
 
     @Transactional(readOnly = true)
@@ -104,6 +132,13 @@ public class ProjectService {
         project.setAgentToken(newAgentToken());
         project.setMockToken(newMockToken());
         Project saved = projectRepository.save(project);
+        // The owner row makes membership management a single canonical list; Project.owner stays
+        // authoritative for ownership transfer.
+        ProjectMember ownerMember = new ProjectMember();
+        ownerMember.setProjectId(saved.getId());
+        ownerMember.setUsername(owner);
+        ownerMember.setRole(ProjectMember.ROLE_OWNER);
+        projectMemberRepository.save(ownerMember);
         // Every project always has exactly one default environment. It is the resolution target
         // when a request omits X-Mock-Env and it cannot be deleted.
         createDefaultEnvironment(saved.getId());
@@ -164,6 +199,12 @@ public class ProjectService {
             mqMessageRepository.deleteByTopicId(topicId);
         });
         mqTopicRepository.deleteByProjectId(id);
+        List<Long> environmentIds = environmentRepository.findByProjectIdOrderByIdAsc(id).stream()
+                .map(Environment::getId).toList();
+        if (!environmentIds.isEmpty()) {
+            environmentMemberRepository.deleteByEnvironmentIdIn(environmentIds);
+        }
+        projectMemberRepository.deleteByProjectId(id);
         environmentRepository.deleteByProjectId(id);
         httpMockRuleRepository.deleteByProjectId(id);
         methodMockRuleRepository.deleteByProjectId(id);
@@ -270,9 +311,46 @@ public class ProjectService {
         return environmentRepository.findByProjectIdAndCode(projectId, code);
     }
 
+    /**
+     * Idempotently ensures the caller's personal {@code dev-{user}} environment exists. It is
+     * PRIVATE: visible to its owner and the project owner, never grantable to other members.
+     */
     @Transactional
-    public Environment createEnvironment(Long projectId, EnvironmentRequest request) {
-        get(projectId);
+    public Environment ensurePersonalEnvironment(Project project, String username) {
+        return environmentRepository
+                .findFirstByProjectIdAndOwnerAndVisibility(project.getId(), username,
+                        AccessControlService.VISIBILITY_PRIVATE)
+                .orElseGet(() -> {
+                    String base = "dev-" + slug(username);
+                    String code = base;
+                    int suffix = 2;
+                    while (environmentRepository.existsByProjectIdAndCode(project.getId(), code)) {
+                        code = base + "-" + suffix;
+                        suffix++;
+                    }
+                    Environment environment = new Environment();
+                    environment.setProjectId(project.getId());
+                    environment.setCode(code);
+                    environment.setName("个人环境 · " + username);
+                    environment.setDescription("仅本人与项目 owner 可见；不可授权给其他成员");
+                    environment.setDefault(false);
+                    environment.setOwner(username);
+                    environment.setVisibility(AccessControlService.VISIBILITY_PRIVATE);
+                    return environmentRepository.save(environment);
+                });
+    }
+
+    static String slug(String username) {
+        String value = username == null ? "" : username.trim().toLowerCase(Locale.ROOT);
+        value = value.replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
+        if (value.isEmpty()) {
+            value = "user";
+        }
+        return value.length() > 40 ? value.substring(0, 40) : value;
+    }
+
+    @Transactional
+    public Environment createEnvironment(Long projectId, EnvironmentRequest request) {        get(projectId);
         String code = request.code().trim();
         if (environmentRepository.existsByProjectIdAndCode(projectId, code)) {
             throw new IllegalArgumentException("Environment code '" + code + "' already exists in project");
@@ -283,6 +361,8 @@ public class ProjectService {
         environment.setName(request.name().trim());
         environment.setDescription(request.description());
         environment.setDefault(false);
+        environment.setOwner(AuditSupport.currentActor());
+        environment.setVisibility(AccessControlService.VISIBILITY_SHARED);
         return environmentRepository.save(environment);
     }
 
@@ -333,6 +413,7 @@ public class ProjectService {
                             + mqRules + " MQ rule(s) and " + cacheEntries + " cache key(s); "
                             + "move or delete them first");
         }
+        environmentMemberRepository.deleteByEnvironmentId(environmentId);
         environmentRepository.delete(environment);
     }
 
@@ -348,6 +429,8 @@ public class ProjectService {
         environment.setName("默认环境");
         environment.setDescription("未指定 X-Mock-Env 时使用；不可删除");
         environment.setDefault(true);
+        environment.setVisibility(AccessControlService.VISIBILITY_SHARED);
+        environment.setOwner(projectRepository.findById(projectId).map(Project::getOwner).orElse(null));
         return environmentRepository.save(environment);
     }
 }

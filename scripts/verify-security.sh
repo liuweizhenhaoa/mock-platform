@@ -134,9 +134,11 @@ user2_project="$(echo "$user2_json" | jq -r '.id // empty')"
 if [[ -n "$user2_project" && "$user2_project" != "null" ]]; then
   CLEANUP+=("$USER2_JAR|$BASE/api/projects/$user2_project")
   code="$(command curl -sS -o /dev/null -w '%{http_code}' -b "$ADMIN_JAR" "$BASE/api/projects/$user2_project/http-rules")"
-  check_code "admin cannot read another owner's project" "$code" 403 404
+  check_code "admin can read another owner's project (cross-project ADMIN)" "$code" 200
   code="$(command curl -sS -o /dev/null -w '%{http_code}' -b "$ADMIN_JAR" "$BASE/api/projects/$user2_project/stats")"
-  check_code "admin cannot read another owner's stats" "$code" 403 404
+  check_code "admin can read another owner's stats (cross-project ADMIN)" "$code" 200
+  check_eq "admin sees the project with access=ADMIN" \
+    "$(command curl -sS -b "$ADMIN_JAR" "$BASE/api/projects/$user2_project" | jq -r '.access')" "ADMIN"
 
   echo "== Audit columns =="
   check_eq "project createdBy is user1" "$(echo "$user2_json" | jq -r '.createdBy')" "$USER2_USER"

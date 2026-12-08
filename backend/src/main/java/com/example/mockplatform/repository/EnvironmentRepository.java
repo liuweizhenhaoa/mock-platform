@@ -16,4 +16,6 @@ public interface EnvironmentRepository extends JpaRepository<Environment, Long> 
     Optional<Environment> findByProjectIdAndCode(Long projectId, String code);
 
     List<Environment> findByProjectIdAndIsDefaultTrue(Long projectId);
+
+    Optional<Environment> findFirstByProjectIdAndOwnerAndVisibility(Long projectId, String owner, String visibility);
 }

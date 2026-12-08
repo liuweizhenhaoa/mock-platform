@@ -5,11 +5,13 @@ import com.example.mockplatform.entity.Auditable;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.MqTopic;
 import com.example.mockplatform.entity.Project;
+import com.example.mockplatform.entity.ProjectMember;
 import com.example.mockplatform.repository.CacheEntryRepository;
 import com.example.mockplatform.repository.HttpMockRuleRepository;
 import com.example.mockplatform.repository.MethodMockRuleRepository;
 import com.example.mockplatform.repository.MqRuleRepository;
 import com.example.mockplatform.repository.MqTopicRepository;
+import com.example.mockplatform.repository.ProjectMemberRepository;
 import com.example.mockplatform.repository.ProjectRepository;
 import com.example.mockplatform.security.AuthMode;
 import com.example.mockplatform.service.*;
@@ -31,6 +33,7 @@ import java.util.function.Consumer;
 public class DataSeeder implements ApplicationRunner {
 
     private final ProjectRepository projectRepository;
+    private final ProjectMemberRepository projectMemberRepository;
     private final ProjectService projectService;
     private final HttpRuleService httpRuleService;
     private final MethodRuleService methodRuleService;
@@ -45,6 +48,7 @@ public class DataSeeder implements ApplicationRunner {
     private final String adminUsername;
 
     public DataSeeder(ProjectRepository projectRepository,
+                      ProjectMemberRepository projectMemberRepository,
                       ProjectService projectService,
                       HttpRuleService httpRuleService,
                       MethodRuleService methodRuleService,
@@ -58,6 +62,7 @@ public class DataSeeder implements ApplicationRunner {
                       AuthMode authMode,
                       @Value("${MOCK_ADMIN_USER:admin}") String adminUsername) {
         this.projectRepository = projectRepository;
+        this.projectMemberRepository = projectMemberRepository;
         this.projectService = projectService;
         this.httpRuleService = httpRuleService;
         this.methodRuleService = methodRuleService;
@@ -88,6 +93,7 @@ public class DataSeeder implements ApplicationRunner {
                 seedDemoProject(actor);
             }
             backfillOwnership(actor);
+            backfillMemberships();
             backfillAudit(actor);
         } finally {
             SecurityContextHolder.setContext(previous);
@@ -120,6 +126,21 @@ public class DataSeeder implements ApplicationRunner {
             if (changed) {
                 projectRepository.save(project);
             }
+        }
+    }
+
+    private void backfillMemberships() {
+        for (Project project : projectRepository.findAll()) {
+            String owner = project.getOwner();
+            if (owner == null || owner.isBlank()
+                    || projectMemberRepository.existsByProjectIdAndUsername(project.getId(), owner)) {
+                continue;
+            }
+            ProjectMember member = new ProjectMember();
+            member.setProjectId(project.getId());
+            member.setUsername(owner);
+            member.setRole(ProjectMember.ROLE_OWNER);
+            projectMemberRepository.save(member);
         }
     }
 

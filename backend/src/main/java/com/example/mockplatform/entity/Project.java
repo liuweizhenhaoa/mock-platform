@@ -35,6 +35,10 @@ public class Project extends Auditable {
     @Column(length = 128)
     private String owner;
 
+    /** Effective project role of the current user (ADMIN/OWNER/EDITOR/VIEWER). */
+    @Transient
+    private String access;
+
     /**
      * Per-project token used by the Java agent (X-Agent-Token header or ?token=).
      */

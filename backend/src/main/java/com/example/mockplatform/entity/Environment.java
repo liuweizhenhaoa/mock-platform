@@ -37,6 +37,29 @@ public class Environment {
     private String description;
 
     /**
+     * Login name responsible for this environment. Null means "the project owner" so legacy rows
+     * keep working after the column is added.
+     */
+    @Column(length = 128)
+    private String owner;
+
+    /**
+     * SHARED environments are visible to project members; PRIVATE is the personal
+     * {@code dev-{user}} environment and is only visible to its owner and the project owner.
+     */
+    @Column(nullable = false, length = 16, columnDefinition = "varchar(16) default 'SHARED'")
+    private String visibility = "SHARED";
+
+    /** Effective permission of the current user, filled by the controller for API responses. */
+    @Transient
+    private String access;
+
+    @JsonProperty("personal")
+    public boolean isPersonal() {
+        return "PRIVATE".equals(visibility);
+    }
+
+    /**
      * Exactly one environment per project is the default. It is created automatically, cannot
      * be deleted, and is used when a request omits {@code X-Mock-Env}.
      */

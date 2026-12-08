@@ -36,23 +36,24 @@ public class ProjectController {
 
     @GetMapping
     public List<Project> list() {
-        // Local mode is single-user: there is no owner filter to apply.
-        if (authMode.isLocalMode()) {
-            return projectService.list();
+        // Local mode is single-user and ADMIN is a cross-project platform role.
+        if (authMode.isLocalMode() || CurrentUser.isAdmin()) {
+            return projectService.list().stream().map(this::annotate).toList();
         }
-        return projectService.listByOwner(CurrentUser.username());
+        return projectService.listByOwnerOrMember(CurrentUser.username()).stream()
+                .map(this::annotate)
+                .toList();
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public Project create(@Valid @RequestBody ProjectRequest request) {
-        return projectService.create(request, CurrentUser.username());
+        return annotate(projectService.create(request, CurrentUser.username()));
     }
 
     @GetMapping("/{id}")
     public Project get(@PathVariable Long id) {
-        projectGuard.requireProject(id);
-        return projectService.get(id);
+        return annotate(projectGuard.requireProject(id));
     }
 
     /**
@@ -69,21 +70,21 @@ public class ProjectController {
 
     @PutMapping("/{id}")
     public Project update(@PathVariable Long id, @Valid @RequestBody ProjectRequest request) {
-        projectGuard.requireProject(id);
-        return projectService.update(id, request);
+        projectGuard.requireProjectOwner(id);
+        return annotate(projectService.update(id, request));
     }
 
     /** Collaboration webhook; an empty url disables delivery. */
     @PutMapping("/{id}/webhook")
     public Project updateWebhook(@PathVariable Long id, @RequestBody Map<String, String> body) {
-        projectGuard.requireProject(id);
-        return projectService.updateWebhook(id, body == null ? null : body.get("url"));
+        projectGuard.requireProjectOwner(id);
+        return annotate(projectService.updateWebhook(id, body == null ? null : body.get("url")));
     }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable Long id) {
-        projectGuard.requireProject(id);
+        projectGuard.requireProjectOwner(id);
         projectService.delete(id);
     }
 
@@ -124,5 +125,10 @@ public class ProjectController {
                                      @RequestParam(required = false) String environment) {
         projectGuard.requireProject(id);
         return statsService.stats(id, environment);
+    }
+
+    private Project annotate(Project project) {
+        project.setAccess(projectGuard.access().roleOnProject(project).label());
+        return project;
     }
 }

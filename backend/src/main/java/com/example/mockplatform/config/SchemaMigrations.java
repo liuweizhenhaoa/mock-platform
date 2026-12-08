@@ -84,6 +84,59 @@ public class SchemaMigrations implements ApplicationRunner {
 
         migrateEnvironments();
         migrateMqAndCacheEnvironments();
+        migrateRbac();
+    }
+
+    /**
+     * P1: project membership and environment ownership. Existing projects become owned only by
+     * their current owner; existing environments become SHARED and inherit that owner. Personal
+     * {@code dev-{user}} environments are created lazily, never in this migration.
+     */
+    private void migrateRbac() {
+        try {
+            List<Map<String, Object>> projects = jdbcTemplate.queryForList("SELECT id, owner FROM projects");
+            int members = 0;
+            int environments = 0;
+            for (Map<String, Object> row : projects) {
+                Number idValue = (Number) (row.get("ID") != null ? row.get("ID") : row.get("id"));
+                Object ownerValue = row.get("OWNER") != null ? row.get("OWNER") : row.get("owner");
+                if (idValue == null || ownerValue == null || ownerValue.toString().isBlank()) {
+                    continue;
+                }
+                long projectId = idValue.longValue();
+                String owner = ownerValue.toString();
+                Integer existing = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM project_members WHERE project_id = ? AND username = ?",
+                        Integer.class, projectId, owner);
+                if (existing == null || existing == 0) {
+                    jdbcTemplate.update(
+                            "INSERT INTO project_members "
+                                    + "(project_id, username, role, created_at, updated_at) "
+                                    + "VALUES (?, ?, 'OWNER', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                            projectId, owner);
+                    members++;
+                }
+                environments += jdbcTemplate.update(
+                        "UPDATE mock_environments SET owner = ? WHERE project_id = ? "
+                                + "AND (owner IS NULL OR owner = '')",
+                        owner, projectId);
+            }
+            if (members > 0 || environments > 0) {
+                log.info("RBAC backfill: {} project owner memberships, {} environment owners", members, environments);
+            }
+            jdbcTemplate.update("UPDATE mock_environments SET visibility = 'SHARED' "
+                    + "WHERE visibility IS NULL OR visibility = ''");
+        } catch (RuntimeException e) {
+            log.warn("RBAC backfill failed: {}", e.getMessage(), e);
+        }
+        try {
+            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_project_member_user "
+                    + "ON project_members(username)");
+            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_environment_member_user "
+                    + "ON environment_members(username)");
+        } catch (RuntimeException e) {
+            log.debug("RBAC indexes skipped: {}", e.getMessage());
+        }
     }
 
     /**
