@@ -48,7 +48,7 @@
 - 会话 cookie：`HttpOnly`、`SameSite=Lax`；CORS 只允许 `MOCK_CORS_ALLOWED_ORIGINS`（默认 `http://localhost:5173,http://127.0.0.1:5173`），不允许 `*`，允许 credentials。所有改变状态的 `/api/**`、`/mock/**` 请求还会校验 `Origin` / `Referer`（跨站来源返回 403 `CSRF_ORIGIN_REJECTED`），两种模式都生效。
 - **项目归属与成员**：认证模式下项目有 `owner`，并可通过 `project_members` 共享给 `EDITOR` / `VIEWER`；平台 `ADMIN` 可跨项目读写。单项目配置（改名、删除、Webhook）与 Token 仍仅项目 owner（或 ADMIN）。本机免登录模式下不校验归属，所有项目均可见可改。
 - **审计字段**：Project、HTTP/方法规则、MQ Topic/MQ Rule、缓存条目均带只读的 `createdBy` / `updatedBy`，创建/更新时自动记录当前身份（`local` 或真实登录用户）；字段结构在两种模式下保持一致。
-- Java Agent：每个环境有独立 `agentToken`，Agent 请求 `/api/agent/**` 必须带目标环境的 `X-Agent-Token`（或 `token` 参数），否则 401；上报的 `environment` 必须与 token 所属环境一致。项目级旧 Token 在兼容期内仍可写全部环境（详见 5.3）。
+- Java Agent：每个环境有独立 `agentToken`，Agent 请求 `/api/agent/**` 必须带目标环境的 `X-Agent-Token`（或 `token` 参数），否则 401；唯一例外是本机免登录模式下来自回环的请求（可省略 token，响应头 `X-Agent-Token-Mode: LOCAL_LOOPBACK`）。上报的 `environment` 必须与 token 所属环境一致。项目级旧 Token 在兼容期内仍可写全部环境（详见 5.3）。
 - Token 脱敏：项目/环境列表与所有普通响应只返回 `agentTokenMasked` / `mockTokenMasked`（`****` + 后四位）和启用状态。完整项目 Agent Token 通过 `GET /api/projects/{id}/tokens`，完整环境 Mock/Agent Token 通过 `GET /api/projects/{id}/environments/{envId}/mock-token` / `.../agent-token` 显式获取（认证模式均要求项目 owner 或 ADMIN）；日志、错误信息和列表响应都不包含完整 Token。免登录模式不放松该策略。
 - `/mock/**`：默认仅在 `127.0.0.1` 监听时公开；一旦监听非 loopback 地址（或设置 `mock.require-token=true`），必须携带目标环境的独立 `mockToken`（`X-Mock-Token` 或 `?token=`），否则 401。旧项目级 token 仅在兼容期内、且只对默认环境有效（详见 5.3）。
 
@@ -393,7 +393,7 @@ curl -s -b "$COOKIE" -X POST "$BASE/api/projects/1/environments/<envId>/mock-tok
 ### 5.3.2 环境 Agent Token
 
 - **生成**：每个环境都有独立的 64 字符 `agentToken`；新建环境与启动回填行为与 Mock Token 一致。环境列表只返回 `agentTokenMasked` / `agentTokenEnabled`，完整值仅项目 owner（或 ADMIN）通过 `GET /api/projects/{id}/environments/{envId}/agent-token` 获取；“环境管理”表新增 `Agent Token` 列，同一 `Token` 弹窗可查看/复制/轮换/吊销两类 Token。
-- **绑定**：Agent 的规则拉取、心跳、注解上报、命中上报都先解析 `environment`（缺省为默认环境），再用 token 校验。环境 token 只接受**本环境**的上报；跨环境返回 401；未知环境编码先返回 404，不会回落到默认环境。请求头 `X-Agent-Token` 或 `?token=` 均可。
+- **绑定**：Agent 的规则拉取、心跳、注解上报、命中上报都先解析 `environment`（缺省为默认环境），再用 token 校验。环境 token 只接受**本环境**的上报；跨环境返回 401；未知环境编码先返回 404，不会回落到默认环境。请求头 `X-Agent-Token` 或 `?token=` 均可。本机免登录模式下，来自回环且未带 token 的 Agent 请求按本机信任放行（`X-Agent-Token-Mode: LOCAL_LOOPBACK`）；认证/共享实例仍必须携带 token。
 - **轮换 / 吊销**：`GET|POST .../agent-token[...]` 与 Mock Token 同构，仅项目 owner（或 ADMIN）；轮换后旧值立即 401，吊销后需再次轮换恢复。吊销项目级旧 Token 不会影响环境 token，反之亦然。
 - **旧项目 Agent Token 兼容期**：`GET /api/projects/{id}/tokens` 仍返回项目级 `agentToken`，响应带 `agentTokenDeprecated=true`、`agentTokenScope="all"`。兼容期内该 token **仍可写本项目全部环境**（这是已确认的 A 方案）；新接入必须使用环境 Agent Token。
 - **Deprecated 标记**：使用旧项目 token 时，`/api/agent/**` 响应头带 `X-Agent-Token-Mode: LEGACY_PROJECT_ALL_ENV` 和 `X-Agent-Token-Deprecated: true`，后端同时写 WARN 日志；使用环境 token 时响应头为 `X-Agent-Token-Mode: ENVIRONMENT`。
@@ -583,16 +583,57 @@ java -javaagent:mock-agent/target/mock-agent.jar=server=http://localhost:8081,pr
   -cp demo-app/target/classes com.example.demo.DemoMain
 ```
 
-Agent 参数：
+Agent 参数（`-javaagent:...=` 后以逗号分隔）：
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `server` | `http://localhost:8081` | 平台地址，规则拉取与命中上报都走它 |
-| `projectCode` | `DEMO` | 拉取哪个项目的规则 |
-| `token` / `agentToken` | 无 | **目标环境**的 Agent Token，必填；心跳、规则拉取与命中上报都复用它（请求头 `X-Agent-Token`）。兼容期内旧项目 Agent Token 仍可用且可写全部环境（详见 5.3） |
+| `enabled` | `true` | `false` 时 Agent 完全 no-op：不拉规则、不织入、不上报心跳/注解/命中 |
+| `base_url` / `server` | `http://localhost:8081` | 平台地址；规则拉取、心跳、注解与命中上报都走它 |
+| `config` / `configFile` | `MOCK_AGENT_CONFIG` | Java `.properties` 配置文件路径；文件键名与下表一致（也可写 `base_url`/`project`） |
+| `project` / `projectCode` | `DEMO` | 拉取哪个项目的规则 |
+| `token` / `agentToken` | 无 | **目标环境**的 Agent Token（请求头 `X-Agent-Token`）。回环 + 本机免登录模式可省略；非 loopback 必填。兼容期内旧项目 Agent Token 仍可用且可写全部环境（详见 5.3） |
 | `environment` / `env` | 默认环境 | 只加载该项目指定环境的方法规则；必须与 token 所属环境一致，编码不存在时拉取/心跳明确报错 |
 | `refreshSeconds` | `3` | 规则刷新周期；`0` 表示只在启动时拉取一次 |
 | `heartbeatSeconds` | `10` | 心跳周期，范围 1–3600 秒；启动立即上报一次，之后按周期上报 |
+
+配置文件示例（token 从环境变量引用，不要求明文）：
+
+```properties
+enabled=true
+base_url=http://127.0.0.1:8081
+project=PAY
+environment=staging
+token=${MOCK_TOKEN}
+refreshSeconds=3
+heartbeatSeconds=10
+```
+
+```bash
+MOCK_TOKEN=<目标环境 agentToken> \
+  java -javaagent:mock-agent/target/mock-agent.jar=config=/etc/mock-agent.properties \
+  -cp demo-app/target/classes com.example.demo.DemoMain
+```
+
+**配置优先级（低 → 高）**：内置默认值 < 配置文件 < 环境变量 < `-javaagent` 启动参数。显式启动参数始终覆盖同名环境变量与文件键。支持的环境变量：`MOCK_AGENT_CONFIG`、`MOCK_AGENT_ENABLED`、`MOCK_AGENT_BASE_URL`（或 `MOCK_AGENT_SERVER`）、`MOCK_AGENT_PROJECT`、`MOCK_AGENT_ENVIRONMENT`（或 `MOCK_AGENT_ENV`）、`MOCK_AGENT_TOKEN`、`MOCK_AGENT_AGENT_ID`、`MOCK_AGENT_REFRESH_SECONDS`、`MOCK_AGENT_HEARTBEAT_SECONDS`。
+
+**访问行为矩阵**：
+
+| 场景 | 结果 |
+| --- | --- |
+| `enabled=false` | 不启动任何线程、不拉规则、不上报；即使 `base_url` 不可用也不报错 |
+| `base_url` 为 loopback（`localhost` / `127.0.0.1` / `::1`）且 token 为空 | 允许；本机免登录模式的服务端只信任回环请求，响应头 `X-Agent-Token-Mode: LOCAL_LOOPBACK` |
+| `base_url` 非 loopback 且 token 为空 | Agent 启动即抛 `IllegalStateException` 退出，绝不静默上报 |
+| 显式配置 token | 按现有 `X-Agent-Token` 校验；`environment` 必须与 token 所属环境一致，否则 401/404 |
+| 本机免登录 + 回环 + 显式 token | 仍按 token 校验，错误 token 一样 401，不会因来自本机而降级 |
+| 认证/共享实例 + 无 token | 服务端 401（即使请求来自回环也不放行） |
+
+**从旧 `token=...` 迁移**：
+
+1. 旧写法继续兼容，无需立即改：`server=...,projectCode=...,token=<agentToken>,environment=...`。
+2. 推荐先把 token 放到环境变量（或密钥注入），配置文件中写 `token=${MOCK_TOKEN}`，避免明文进入仓库/进程参数。
+3. `server=` 可继续使用，也可替换为等价的 `base_url=`；`projectCode=` 可替换为 `project=`。
+4. 删除启动参数里的 `token=` 前，先确认 `MOCK_AGENT_TOKEN` 或 `token=${MOCK_TOKEN}` 已生效（启动日志只打印 `token=<set>`）。
+5. 共享/认证环境必须保留 token；只有本机免登录模式且 `base_url` 为 loopback 时才允许省略。
 
 Demo 预期输出（节选）：
 
@@ -612,7 +653,7 @@ Demo 预期输出（节选）：
 - Agent 启动时按规则中的类名/方法名织入；修改已有方法的匹配条件或返回值可按 `refreshSeconds` 热更新；新增类或给已织入类新增方法需要重启业务 JVM。
 - 命中会上报 `METHOD` 类型调用日志，可在“调用日志”页查看。
 
-Agent 相关 API（Token 必填）：
+Agent 相关 API（Token 必填；本机免登录 + 回环请求除外）：
 
 ```bash
 curl -H "X-Agent-Token: $AGENT_TOKEN" \
@@ -623,11 +664,11 @@ curl -X POST http://localhost:8081/api/agent/hits \
   -d '{"projectCode":"DEMO","className":"com.example.demo.UserService","methodName":"getUser","args":"1","ruleId":1,"returned":"{...}"}'
 ```
 
-也支持 `?token=<agentToken>` 查询参数；缺失或错误返回 401。环境 token 只能访问其所属环境；使用旧项目 token 时响应头带 `X-Agent-Token-Mode: LEGACY_PROJECT_ALL_ENV` 与 `X-Agent-Token-Deprecated: true`。
+也支持 `?token=<agentToken>` 查询参数；缺失或错误返回 401（本机免登录模式下来自回环的请求可不带 token）。环境 token 只能访问其所属环境；使用旧项目 token 时响应头带 `X-Agent-Token-Mode: LEGACY_PROJECT_ALL_ENV` 与 `X-Agent-Token-Deprecated: true`。
 
 ### 7.3 Agent 心跳与规则校验（P0-5）
 
-Agent 启动后立即向 `POST /api/agent/heartbeat` 上报，之后按 `heartbeatSeconds` 周期上报；请求同样使用目标环境的 `X-Agent-Token`（旧项目 Token 兼容期内可用）。心跳失败（网络错误、401、超时等）只写本地日志，不抛出异常、不影响业务方法返回，也不会阻断启动；心跳线程是 daemon 线程。
+Agent 启动后立即向 `POST /api/agent/heartbeat` 上报，之后按 `heartbeatSeconds` 周期上报；请求同样使用目标环境的 `X-Agent-Token`（旧项目 Token 兼容期内可用；本机免登录 + 回环可不带）。心跳失败（网络错误、401、超时等）只写本地日志，不抛出异常、不影响业务方法返回，也不会阻断启动；心跳线程是 daemon 线程。
 
 心跳字段：`projectCode`、`agentId`（每个 JVM 一个 UUID）、`pid`、`hostname`、`startedAt`、`lastRefreshAt`、`heartbeatSeconds`、`loadedRules`、`instrumentedClasses`、`version`、`environment`、`ruleStatuses[]`（`ruleId` / `status` / `message`）。
 
