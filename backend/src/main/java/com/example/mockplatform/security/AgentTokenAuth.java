@@ -28,12 +28,15 @@ public class AgentTokenAuth {
 
     private final ProjectRepository projectRepository;
     private final boolean legacyProjectTokenCompatibility;
+    private final AuthMode authMode;
 
     public AgentTokenAuth(ProjectRepository projectRepository,
                           @Value("${mock.legacy-agent-token-compat:true}")
-                          boolean legacyProjectTokenCompatibility) {
+                          boolean legacyProjectTokenCompatibility,
+                          AuthMode authMode) {
         this.projectRepository = projectRepository;
         this.legacyProjectTokenCompatibility = legacyProjectTokenCompatibility;
+        this.authMode = authMode;
     }
 
     public Project requireProject(String projectCode) {
@@ -49,7 +52,22 @@ public class AgentTokenAuth {
      *                    fails with 404 before token validation)
      */
     public Verification verify(Project project, Environment environment, String token) {
+        return verify(project, environment, token, false);
+    }
+
+    /**
+     * @param loopbackRequest true when the HTTP request originates from this machine. A missing
+     *                        token is accepted only for such requests while the platform runs in
+     *                        local no-login mode, which keeps the current local experience while
+     *                        shared/authenticated deployments still require a token.
+     */
+    public Verification verify(Project project, Environment environment, String token,
+                               boolean loopbackRequest) {
         if (token == null || token.isBlank()) {
+            if (loopbackRequest && authMode != null
+                    && authMode.isLocalMode() && authMode.isLoopbackBinding()) {
+                return Verification.LOCAL_LOOPBACK;
+            }
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Missing agent token");
         }
         if (!environment.isAgentTokenDisabled()
@@ -79,12 +97,16 @@ public class AgentTokenAuth {
     }
 
     /** Result of token validation, including whether the deprecated project token was used. */
-    public record Verification(boolean legacyProjectToken) {
+    public record Verification(boolean legacyProjectToken, boolean localLoopback) {
 
-        public static final Verification ENVIRONMENT = new Verification(false);
-        public static final Verification LEGACY_PROJECT_ALL_ENV = new Verification(true);
+        public static final Verification ENVIRONMENT = new Verification(false, false);
+        public static final Verification LEGACY_PROJECT_ALL_ENV = new Verification(true, false);
+        public static final Verification LOCAL_LOOPBACK = new Verification(false, true);
 
         public String mode() {
+            if (localLoopback) {
+                return "LOCAL_LOOPBACK";
+            }
             return legacyProjectToken ? "LEGACY_PROJECT_ALL_ENV" : "ENVIRONMENT";
         }
     }

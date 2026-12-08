@@ -83,8 +83,46 @@ class AgentTokenAuthTest {
         assertThat(auth.verify(project, devEnvironment, DEV_ENV_TOKEN).legacyProjectToken()).isFalse();
     }
 
+    @Test
+    void localLoopbackRequestMayOmitTheTokenInLocalMode() {
+        AgentTokenAuth auth = auth(true);
+
+        AgentTokenAuth.Verification missing = auth.verify(project, defaultEnvironment, null, true);
+        assertThat(missing.localLoopback()).isTrue();
+        assertThat(missing.mode()).isEqualTo("LOCAL_LOOPBACK");
+
+        assertThat(auth.verify(project, devEnvironment, " ", true).mode()).isEqualTo("LOCAL_LOOPBACK");
+    }
+
+    @Test
+    void loopbackTrustRequiresLocalModeAndALoopbackRequest() {
+        AgentTokenAuth local = auth(true);
+
+        assertUnauthorized(() -> local.verify(project, defaultEnvironment, null, false));
+
+        AgentTokenAuth authenticated = new AgentTokenAuth(null, true, authenticatedAuthMode());
+        assertUnauthorized(() -> authenticated.verify(project, defaultEnvironment, null, true));
+    }
+
+    @Test
+    void explicitTokenIsStillVerifiedOnLoopback() {
+        AgentTokenAuth auth = auth(true);
+
+        assertThat(auth.verify(project, defaultEnvironment, DEFAULT_ENV_TOKEN, true).mode())
+                .isEqualTo("ENVIRONMENT");
+        assertUnauthorized(() -> auth.verify(project, defaultEnvironment, "wrong", true));
+    }
+
     private AgentTokenAuth auth(boolean legacyCompatibility) {
-        return new AgentTokenAuth(null, legacyCompatibility);
+        return new AgentTokenAuth(null, legacyCompatibility, localAuthMode());
+    }
+
+    private AuthMode localAuthMode() {
+        return new AuthMode("", "127.0.0.1", "admin", "", "", "");
+    }
+
+    private AuthMode authenticatedAuthMode() {
+        return new AuthMode("true", "127.0.0.1", "admin", "", "", "");
     }
 
     private Project project() {

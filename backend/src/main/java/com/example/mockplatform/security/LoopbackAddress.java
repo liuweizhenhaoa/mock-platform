@@ -1,7 +1,7 @@
 package com.example.mockplatform.security;
 
 /**
- * Shared loopback detection for server bind addresses and HTTP Host headers.
+ * Shared loopback detection for server bind addresses, HTTP Host headers and client addresses.
  * Only loopback values are accepted; everything else must go through authentication.
  */
 public final class LoopbackAddress {
@@ -19,6 +19,27 @@ public final class LoopbackAddress {
                 || "::1".equals(normalized)
                 || "[::1]".equals(normalized)
                 || "0:0:0:0:0:0:0:1".equals(normalized);
+    }
+
+    /**
+     * Accepts a servlet remote address such as "127.0.0.1", "127.0.0.2" or "0:0:0:0:0:0:0:1".
+     * Used to decide whether a tokenless agent request really originates from this machine.
+     */
+    public static boolean isRemoteAddress(String remoteAddress) {
+        if (remoteAddress == null || remoteAddress.isBlank()) {
+            return false;
+        }
+        String value = remoteAddress.trim().toLowerCase();
+        if ("localhost".equals(value) || "::1".equals(value)
+                || "0:0:0:0:0:0:0:1".equals(value)
+                || value.startsWith("127.") || value.startsWith("::ffff:127.")) {
+            return true;
+        }
+        try {
+            return java.net.InetAddress.getByName(value).isLoopbackAddress();
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /**

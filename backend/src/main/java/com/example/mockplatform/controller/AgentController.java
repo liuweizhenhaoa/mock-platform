@@ -11,6 +11,7 @@ import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.repository.MethodMockRuleRepository;
 import com.example.mockplatform.repository.ProjectRepository;
 import com.example.mockplatform.security.AgentTokenAuth;
+import com.example.mockplatform.security.LoopbackAddress;
 import com.example.mockplatform.service.AgentStatusService;
 import com.example.mockplatform.service.AnnotationRuleService;
 import com.example.mockplatform.service.JsonSupport;
@@ -18,6 +19,7 @@ import com.example.mockplatform.service.LogSanitizer;
 import com.example.mockplatform.service.LogService;
 import com.example.mockplatform.service.MethodRuleService;
 import com.example.mockplatform.service.ProjectService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -71,10 +73,11 @@ public class AgentController {
                                  @RequestParam(required = false) String environment,
                                  @RequestHeader(value = "X-Agent-Token", required = false) String headerToken,
                                  @RequestParam(value = "token", required = false) String paramToken,
+                                 HttpServletRequest httpRequest,
                                  HttpServletResponse response) {
         Project project = agentTokenAuth.requireProject(projectCode);
         Environment target = projectService.resolveEnvironment(project.getId(), environment);
-        markTokenMode(response, agentTokenAuth.verify(project, target, token(headerToken, paramToken)));
+        markTokenMode(response, verify(project, target, headerToken, paramToken, httpRequest));
         return methodRuleService.rulesForAgent(projectCode, environment);
     }
 
@@ -83,10 +86,11 @@ public class AgentController {
     public void heartbeat(@Valid @RequestBody AgentHeartbeatRequest request,
                           @RequestHeader(value = "X-Agent-Token", required = false) String headerToken,
                           @RequestParam(value = "token", required = false) String paramToken,
+                          HttpServletRequest httpRequest,
                           HttpServletResponse response) {
         Project project = agentTokenAuth.requireProject(request.projectCode());
         Environment target = projectService.resolveEnvironment(project.getId(), request.environment());
-        markTokenMode(response, agentTokenAuth.verify(project, target, token(headerToken, paramToken)));
+        markTokenMode(response, verify(project, target, headerToken, paramToken, httpRequest));
         agentStatusService.heartbeat(project, request);
     }
 
@@ -95,10 +99,11 @@ public class AgentController {
     public AnnotationReportResult annotations(@Valid @RequestBody AgentAnnotationReport request,
                                               @RequestHeader(value = "X-Agent-Token", required = false) String headerToken,
                                               @RequestParam(value = "token", required = false) String paramToken,
+                                              HttpServletRequest httpRequest,
                                               HttpServletResponse response) {
         Project project = agentTokenAuth.requireProject(request.projectCode());
         Environment target = projectService.resolveEnvironment(project.getId(), request.environment());
-        markTokenMode(response, agentTokenAuth.verify(project, target, token(headerToken, paramToken)));
+        markTokenMode(response, verify(project, target, headerToken, paramToken, httpRequest));
         return annotationRuleService.report(project, request);
     }
 
@@ -107,13 +112,14 @@ public class AgentController {
     public void hit(@RequestBody AgentHitRequest request,
                     @RequestHeader(value = "X-Agent-Token", required = false) String headerToken,
                     @RequestParam(value = "token", required = false) String paramToken,
+                    HttpServletRequest httpRequest,
                     HttpServletResponse response) {
         if (request.projectCode() == null) {
             return;
         }
         Project project = agentTokenAuth.requireProject(request.projectCode());
         Environment environment = projectService.resolveEnvironment(project.getId(), request.environment());
-        markTokenMode(response, agentTokenAuth.verify(project, environment, token(headerToken, paramToken)));
+        markTokenMode(response, verify(project, environment, headerToken, paramToken, httpRequest));
 
         boolean matched = request.matched() != null ? request.matched() : request.ruleId() != null;
         String safeArgs = LogSanitizer.text(request.args());
@@ -129,6 +135,17 @@ public class AgentController {
                 request.ruleId(), request.ruleName(), request.missReason(),
                 safeArgs, null, safeArgs, summary, durationMs,
                 null, null, null, diagnostics);
+    }
+
+    /**
+     * Validates the agent credential, allowing an omitted token only when the request comes from
+     * loopback while the platform runs in local no-login mode.
+     */
+    private AgentTokenAuth.Verification verify(Project project, Environment environment,
+                                               String headerToken, String paramToken,
+                                               HttpServletRequest httpRequest) {
+        boolean loopbackRequest = LoopbackAddress.isRemoteAddress(httpRequest.getRemoteAddr());
+        return agentTokenAuth.verify(project, environment, token(headerToken, paramToken), loopbackRequest);
     }
 
     /** Mirrors the mock token headers so clients can spot deprecated credentials. */
