@@ -109,6 +109,20 @@ public class Project extends Auditable {
         return "default";
     }
 
+    /**
+     * Project-level agent tokens are kept during the compatibility period only. They are still
+     * accepted for every environment, so new integrations should use the environment token.
+     */
+    @JsonProperty("agentTokenDeprecated")
+    public boolean isAgentTokenDeprecated() {
+        return agentToken != null && !agentToken.isBlank();
+    }
+
+    @JsonProperty("agentTokenScope")
+    public String getAgentTokenScope() {
+        return "all";
+    }
+
     private static String maskToken(String token) {
         if (token == null || token.isBlank()) {
             return null;

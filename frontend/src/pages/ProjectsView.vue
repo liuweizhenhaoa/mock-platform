@@ -16,6 +16,7 @@ import {
   disableAgentToken,
   enableAgentToken,
   ensurePersonalEnvironment,
+  getEnvironmentAgentToken,
   getEnvironmentMockToken,
   getProjectTokens,
   getStats,
@@ -25,8 +26,10 @@ import {
   listProjectMembers,
   removeEnvironmentMember,
   removeProjectMember,
+  revokeEnvironmentAgentToken,
   revokeEnvironmentMockToken,
   rotateAgentToken,
+  rotateEnvironmentAgentToken,
   rotateEnvironmentMockToken,
   setDefaultEnvironment,
   updateEnvironment,
@@ -93,6 +96,9 @@ const envTokenSecret = ref(null)
 const envTokenLoading = ref(false)
 const envTokenRemaining = ref(0)
 let envTokenTimer = null
+const envAgentTokenSecret = ref(null)
+const envAgentTokenLoading = ref(false)
+const envAgentTokenRemaining = ref(0)
 
 const importDialog = ref(false)
 const importStep = ref(0)
@@ -176,14 +182,18 @@ function hideEnvTokenSecret() {
   clearEnvTokenTimer()
   envTokenSecret.value = null
   envTokenRemaining.value = 0
+  envAgentTokenSecret.value = null
+  envAgentTokenRemaining.value = 0
 }
 
 function scheduleEnvTokenHide() {
   clearEnvTokenTimer()
   envTokenRemaining.value = 30
+  envAgentTokenRemaining.value = 30
   envTokenTimer = setInterval(() => {
     envTokenRemaining.value -= 1
-    if (envTokenRemaining.value <= 0) {
+    envAgentTokenRemaining.value -= 1
+    if (envTokenRemaining.value <= 0 && envAgentTokenRemaining.value <= 0) {
       hideEnvTokenSecret()
     }
   }, 1000)
@@ -194,7 +204,7 @@ async function openEnvironmentToken(environment) {
   envTokenProject.value = envProject.value
   envTokenEnvironment.value = environment
   envTokenDialog.value = true
-  await loadEnvironmentToken()
+  await Promise.all([loadEnvironmentToken(), loadEnvironmentAgentToken()])
 }
 
 async function loadEnvironmentToken() {
@@ -212,6 +222,76 @@ async function loadEnvironmentToken() {
     ElMessage.error(error.response?.data?.message || '获取环境 Token 失败')
   } finally {
     envTokenLoading.value = false
+  }
+}
+
+async function loadEnvironmentAgentToken() {
+  if (!envTokenProject.value || !envTokenEnvironment.value) return
+  envAgentTokenLoading.value = true
+  try {
+    const { data } = await getEnvironmentAgentToken(
+      envTokenProject.value.id,
+      envTokenEnvironment.value.id
+    )
+    envAgentTokenSecret.value = data
+    scheduleEnvTokenHide()
+  } catch (error) {
+    envAgentTokenSecret.value = null
+    ElMessage.error(error.response?.data?.message || '获取环境 Agent Token 失败')
+  } finally {
+    envAgentTokenLoading.value = false
+  }
+}
+
+async function rotateEnvAgentToken() {
+  if (!envTokenProject.value || !envTokenEnvironment.value) return
+  try {
+    await ElMessageBox.confirm(
+      `轮换后环境 ${envTokenEnvironment.value.code} 的旧 Agent Token 立即失效；请同步更新该环境的 Agent 配置。确定轮换吗？`,
+      '轮换环境 Agent Token',
+      { type: 'warning', confirmButtonText: '轮换', cancelButtonText: '取消' }
+    )
+  } catch (error) {
+    return
+  }
+  try {
+    const { data } = await rotateEnvironmentAgentToken(
+      envTokenProject.value.id,
+      envTokenEnvironment.value.id
+    )
+    envAgentTokenSecret.value = data
+    scheduleEnvTokenHide()
+    await loadEnvironments()
+    syncEnvTokenEnvironment()
+    ElMessage.success('环境 Agent Token 已轮换，旧值立即失效')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '轮换环境 Agent Token 失败')
+  }
+}
+
+async function revokeEnvAgentToken() {
+  if (!envTokenProject.value || !envTokenEnvironment.value) return
+  try {
+    await ElMessageBox.confirm(
+      `吊销后环境 ${envTokenEnvironment.value.code} 的 Agent Token 立即失效；需要恢复时请轮换出新 Token。确定吊销吗？`,
+      '吊销环境 Agent Token',
+      { type: 'warning', confirmButtonText: '吊销', cancelButtonText: '取消' }
+    )
+  } catch (error) {
+    return
+  }
+  try {
+    const { data } = await revokeEnvironmentAgentToken(
+      envTokenProject.value.id,
+      envTokenEnvironment.value.id
+    )
+    envAgentTokenSecret.value = data
+    scheduleEnvTokenHide()
+    await loadEnvironments()
+    syncEnvTokenEnvironment()
+    ElMessage.success('环境 Agent Token 已吊销')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '吊销环境 Agent Token 失败')
   }
 }
 
@@ -275,6 +355,11 @@ function syncEnvTokenEnvironment() {
 
 async function copyEnvToken() {
   const ok = await copyText(envTokenSecret.value?.token, '环境 Token ')
+  if (ok) scheduleEnvTokenHide()
+}
+
+async function copyEnvAgentToken() {
+  const ok = await copyText(envAgentTokenSecret.value?.token, '环境 Agent Token ')
   if (ok) scheduleEnvTokenHide()
 }
 
@@ -1071,6 +1156,7 @@ async function handleTokenCommand(command, project) {
           <template v-if="canManageProject(row)">
             <span class="mono muted">{{ row.agentTokenMasked || '未生成' }}</span>
             <el-tag v-if="!row.agentTokenEnabled" size="small" type="danger" style="margin-left: 6px">已吊销</el-tag>
+            <el-tag v-else-if="row.agentTokenDeprecated" size="small" type="warning" style="margin-left: 6px">兼容期</el-tag>
           </template>
           <span v-else class="muted">仅项目 owner 可见</span>
         </template>
@@ -1127,7 +1213,7 @@ async function handleTokenCommand(command, project) {
     <el-dialog
       v-model="envDialog"
       :title="`环境管理 - ${envProject?.name || ''}`"
-      width="min(1120px, 94vw)"
+      width="min(1320px, 96vw)"
     >
       <el-alert
         type="info"
@@ -1196,6 +1282,16 @@ async function handleTokenCommand(command, project) {
               <span class="mono muted">{{ row.mockTokenMasked || '未生成' }}</span>
               <el-tag v-if="row.mockTokenEnabled" size="small" type="success" style="margin-left: 6px">有效</el-tag>
               <el-tag v-else-if="row.mockTokenMasked" size="small" type="danger" style="margin-left: 6px">已吊销</el-tag>
+            </template>
+            <span v-else class="muted">仅项目 owner 可见</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="Agent Token" width="170">
+          <template #default="{ row }">
+            <template v-if="canManageProject(envProject)">
+              <span class="mono muted">{{ row.agentTokenMasked || '未生成' }}</span>
+              <el-tag v-if="row.agentTokenEnabled" size="small" type="success" style="margin-left: 6px">有效</el-tag>
+              <el-tag v-else-if="row.agentTokenMasked" size="small" type="danger" style="margin-left: 6px">已吊销</el-tag>
             </template>
             <span v-else class="muted">仅项目 owner 可见</span>
           </template>
@@ -1377,7 +1473,7 @@ async function handleTokenCommand(command, project) {
         v-if="envTokenEnvironment?.isDefault"
         type="warning"
         :closable="false"
-        title="默认环境在兼容期内仍接受旧项目 Token，但只映射到本环境。新接入请使用下面的环境 Token。"
+        title="兼容期内旧项目 Token 仍可使用：Mock 旧 Token 只映射默认环境，Agent 旧 Token 可写全部环境。新接入请使用下面的环境 Token。"
         style="margin-bottom: 12px"
       />
       <el-descriptions :column="2" border size="small" style="margin-bottom: 12px">
@@ -1391,9 +1487,14 @@ async function handleTokenCommand(command, project) {
         <el-descriptions-item label="类型">
           {{ isPersonalEnvironment(envTokenEnvironment) ? '个人环境' : '共享环境' }}
         </el-descriptions-item>
-        <el-descriptions-item label="状态">
+        <el-descriptions-item label="Mock Token 状态">
           <el-tag v-if="envTokenSecret?.enabled" size="small" type="success">有效</el-tag>
           <el-tag v-else-if="envTokenSecret" size="small" type="danger">已吊销</el-tag>
+          <span v-else class="muted">加载中</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="Agent Token 状态">
+          <el-tag v-if="envAgentTokenSecret?.enabled" size="small" type="success">有效</el-tag>
+          <el-tag v-else-if="envAgentTokenSecret" size="small" type="danger">已吊销</el-tag>
           <span v-else class="muted">加载中</span>
         </el-descriptions-item>
       </el-descriptions>
@@ -1431,8 +1532,41 @@ async function handleTokenCommand(command, project) {
           >吊销</el-button>
         </div>
       </div>
+
+      <div class="token-block" style="margin-top: 16px">
+        <div class="token-title">
+          <span>环境 Agent Token</span>
+          <span v-if="envAgentTokenSecret && envAgentTokenRemaining > 0" class="muted">
+            完整 Token {{ envAgentTokenRemaining }} 秒后隐藏
+          </span>
+        </div>
+        <p class="muted">
+          Java Agent 用该环境的 Token 上报：<span class="mono">X-Agent-Token</span> 或 <span class="mono">?token=</span>，
+          上报体/查询参数中的 <span class="mono">environment</span> 必须指向本环境，跨环境上报返回 401。
+        </p>
+        <div class="token-row">
+          <el-input
+            :model-value="envAgentTokenSecret?.token || ''"
+            :placeholder="envAgentTokenLoading ? '正在获取...' : '已隐藏，点击重新获取'"
+            readonly
+            class="mono"
+          />
+          <el-button :disabled="!envAgentTokenSecret" @click="copyEnvAgentToken">复制</el-button>
+          <el-button :loading="envAgentTokenLoading" @click="loadEnvironmentAgentToken">重新获取</el-button>
+        </div>
+        <div class="token-actions">
+          <el-button size="small" type="warning" plain @click="rotateEnvAgentToken">轮换</el-button>
+          <el-button
+            size="small"
+            type="danger"
+            plain
+            :disabled="!envAgentTokenSecret?.enabled"
+            @click="revokeEnvAgentToken"
+          >吊销</el-button>
+        </div>
+      </div>
       <p class="muted" style="margin-top: 12px">
-        轮换后旧值立即失效并生成新 Token；吊销后该环境必须轮换才能恢复访问。
+        轮换后旧值立即失效并生成新 Token；吊销后该环境必须轮换才能恢复访问。Agent 旧项目 Token 兼容至 2027-06-30（可写全部环境）。
       </p>
       <template #footer>
         <el-button @click="envTokenDialog = false">关闭</el-button>
@@ -1442,7 +1576,8 @@ async function handleTokenCommand(command, project) {
     <el-dialog v-model="tokenDialog" :title="`Token 管理 - ${tokenProject?.name || ''}`" width="680px">
       <div class="token-block">
         <div class="token-title">
-          <span>Agent Token</span>
+          <span>项目 Agent Token</span>
+          <el-tag v-if="tokenSecrets?.agentTokenDeprecated" size="small" type="warning">Deprecated · 兼容期</el-tag>
           <el-tag v-if="tokenProject" :type="tokenProject.agentTokenEnabled ? 'success' : 'danger'" size="small">
             {{ tokenProject.agentTokenEnabled ? '有效' : '已吊销' }}
           </el-tag>
@@ -1452,6 +1587,9 @@ async function handleTokenCommand(command, project) {
         </div>
         <p class="muted">
           Java Agent 通过参数 <span class="mono">token=...</span> 传入，请求头 <span class="mono">X-Agent-Token</span>。
+          兼容期内该旧 Token 仍可写本项目的全部环境；新接入请使用「环境管理」中各环境的独立 Agent Token。
+          使用旧 Token 时响应带 <span class="mono">X-Agent-Token-Mode: LEGACY_PROJECT_ALL_ENV</span> 和
+          <span class="mono">X-Agent-Token-Deprecated: true</span>。
         </p>
         <div class="token-row">
           <el-input

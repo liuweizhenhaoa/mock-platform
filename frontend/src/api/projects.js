@@ -31,6 +31,12 @@ export const rotateEnvironmentMockToken = (projectId, environmentId) =>
   api.post(`/projects/${projectId}/environments/${environmentId}/mock-token/rotate`)
 export const revokeEnvironmentMockToken = (projectId, environmentId) =>
   api.post(`/projects/${projectId}/environments/${environmentId}/mock-token/revoke`)
+export const getEnvironmentAgentToken = (projectId, environmentId) =>
+  api.get(`/projects/${projectId}/environments/${environmentId}/agent-token`)
+export const rotateEnvironmentAgentToken = (projectId, environmentId) =>
+  api.post(`/projects/${projectId}/environments/${environmentId}/agent-token/rotate`)
+export const revokeEnvironmentAgentToken = (projectId, environmentId) =>
+  api.post(`/projects/${projectId}/environments/${environmentId}/agent-token/revoke`)
 
 export const listProjectMembers = (projectId) => api.get(`/projects/${projectId}/members`)
 export const addProjectMember = (projectId, payload) =>

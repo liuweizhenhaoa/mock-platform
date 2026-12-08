@@ -162,7 +162,7 @@ visibility  VARCHAR(16) NOT NULL DEFAULT 'SHARED'
 
 | 风险 | 影响 | 处理 |
 | --- | --- | --- |
-| 项目令牌是项目级 | 能取到 Agent/Mock Token 的成员可绕过环境授权，读写任意环境 | 已收紧 `GET /tokens` 为项目 owner（+ADMIN）；Mock Token 已改为每环境独立并按 `X-Mock-Env` 校验，旧项目 token 仅兼容期映射默认环境；Agent Token 仍为项目级 |
+| 项目令牌是项目级 | 能取到 Agent/Mock Token 的成员可绕过环境授权，读写任意环境 | 已收紧 `GET /tokens` 为项目 owner（+ADMIN）；Mock 与 Agent Token 均已改为每环境独立并按目标环境校验；旧 Mock token 兼容期只映射默认环境，旧 Agent token 兼容期可写全部环境（已确认 A 方案），两者均计划 2027-06-30 前关闭 |
 | 日志/活动含他环境请求体 | 只按 UI 过滤会泄露 | 服务端按可见环境集合过滤；无环境参数时对非项目 owner 只返回可见环境；项目 owner 全量 |
 | 个人环境命名冲突 | 两个用户 slug 相同 | 以 `owner` 判定归属，编码冲突追加序号；编码不可改，避免日志漂移 |
 | 迁移半完成（只加表不收紧） | 一段时间内仍无隔离 | 分两阶段发布：先 schema+回填（行为不变），再启用校验；回填脚本幂等可重跑 |
@@ -192,6 +192,9 @@ POST   /api/projects/{id}/environments/personal   幂等确保 dev-{user} 存在
 GET    /api/projects/{id}/environments/{envId}/mock-token        仅项目 owner，返回完整环境 token
 POST   /api/projects/{id}/environments/{envId}/mock-token/rotate 轮换并重新启用
 POST   /api/projects/{id}/environments/{envId}/mock-token/revoke 立即吊销
+GET    /api/projects/{id}/environments/{envId}/agent-token        仅项目 owner，返回完整环境 Agent Token
+POST   /api/projects/{id}/environments/{envId}/agent-token/rotate 轮换并重新启用
+POST   /api/projects/{id}/environments/{envId}/agent-token/revoke 立即吊销
 ```
 
 调整：

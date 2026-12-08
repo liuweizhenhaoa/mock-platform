@@ -74,17 +74,23 @@ class CollaborationRegressionTest {
         Environment environment = projectService.ensureDefaultEnvironment(project.getId());
         environment.setMockToken(null);
         environment.setMockTokenDisabled(true);
+        environment.setAgentToken(null);
+        environment.setAgentTokenDisabled(true);
         environmentRepository.save(environment);
 
-        projectService.backfillEnvironmentMockTokens();
+        projectService.backfillEnvironmentTokens();
         Environment migrated = environmentRepository.findById(environment.getId()).orElseThrow();
         assertThat(migrated.getMockToken()).isNotBlank().hasSize(64);
         assertThat(migrated.isMockTokenEnabled()).isTrue();
-        String firstToken = migrated.getMockToken();
+        assertThat(migrated.getAgentToken()).isNotBlank().hasSize(64);
+        assertThat(migrated.isAgentTokenEnabled()).isTrue();
+        String firstMockToken = migrated.getMockToken();
+        String firstAgentToken = migrated.getAgentToken();
 
-        projectService.backfillEnvironmentMockTokens();
+        projectService.backfillEnvironmentTokens();
         Environment unchanged = environmentRepository.findById(environment.getId()).orElseThrow();
-        assertThat(unchanged.getMockToken()).isEqualTo(firstToken);
+        assertThat(unchanged.getMockToken()).isEqualTo(firstMockToken);
+        assertThat(unchanged.getAgentToken()).isEqualTo(firstAgentToken);
     }
 
     @Test

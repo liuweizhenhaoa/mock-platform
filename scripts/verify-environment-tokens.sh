@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Environment-bound mock tokens: generation/reveal/rotation/revocation, cross-environment
-# rejection, the default-environment-only legacy project token, and owner-only management.
+# Environment-bound mock and agent tokens: generation/reveal/rotation/revocation,
+# cross-environment rejection, compatibility project tokens, and owner-only management.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -258,6 +258,111 @@ check_code "revoked default environment token is rejected" "$code" 401
 code="$(command curl -sS -o /dev/null -w '%{http_code}' -H "X-Mock-Token: $PROJECT_TOKEN" \
   "$BASE/mock/DEMO/api/users/1")"
 check_code "legacy project token still works while compatibility is enabled" "$code" 200
+
+echo "== Environment agent tokens =="
+AGENT_PROJECT_TOKEN="$(echo "$PROJECT_TOKENS" | jq -r '.agentToken // empty')"
+check_eq "legacy project agent token is 64 chars" "${#AGENT_PROJECT_TOKEN}" "64"
+check_eq "legacy project agent token is marked deprecated" \
+  "$(echo "$PROJECT_TOKENS" | jq -r '.agentTokenDeprecated')" "true"
+check_eq "legacy project agent token is scoped to all environments" \
+  "$(echo "$PROJECT_TOKENS" | jq -r '.agentTokenScope')" "all"
+check_eq "new environment has an enabled agent token" \
+  "$(echo "$ENV_JSON" | jq -r '.agentTokenEnabled')" "true"
+check_eq "new environment agent token is masked" \
+  "$(echo "$ENV_JSON" | jq -r '.agentTokenMasked | test("^\\*{4}[0-9a-fA-F]{4}$")')" "true"
+check_absent "environment list does not expose the full agent token" "$ENVIRONMENTS" '"agentToken":'
+
+DEFAULT_AGENT_JSON="$(api "$BASE/api/projects/$PROJECT_ID/environments/$DEFAULT_ENV_ID/agent-token")"
+DEFAULT_AGENT_TOKEN="$(echo "$DEFAULT_AGENT_JSON" | jq -r '.token // empty')"
+AGENT_TOKEN_JSON="$(api "$BASE/api/projects/$PROJECT_ID/environments/$ENV_ID/agent-token")"
+ENV_AGENT_TOKEN="$(echo "$AGENT_TOKEN_JSON" | jq -r '.token // empty')"
+check_eq "default environment agent token is 64 chars" "${#DEFAULT_AGENT_TOKEN}" "64"
+check_eq "secondary environment agent token is 64 chars" "${#ENV_AGENT_TOKEN}" "64"
+check_eq "environment agent token reveal reports its environment" \
+  "$(echo "$AGENT_TOKEN_JSON" | jq -r '.environmentCode')" "$ENV_CODE"
+code="$(command curl -sS -o /dev/null -w '%{http_code}' -b "$SECONDARY_JAR" \
+  "$BASE/api/projects/$PROJECT_ID/environments/$ENV_ID/agent-token")"
+check_code "non-owner cannot reveal an environment agent token" "$code" 403
+code="$(command curl -sS -o /dev/null -w '%{http_code}' -b "$SECONDARY_JAR" -X POST \
+  "$BASE/api/projects/$PROJECT_ID/environments/$ENV_ID/agent-token/rotate")"
+check_code "non-owner cannot rotate an environment agent token" "$code" 403
+code="$(command curl -sS -o /dev/null -w '%{http_code}' -b "$SECONDARY_JAR" -X POST \
+  "$BASE/api/projects/$PROJECT_ID/environments/$ENV_ID/agent-token/revoke")"
+check_code "non-owner cannot revoke an environment agent token" "$code" 403
+code="$(api -o /dev/null -w '%{http_code}' \
+  "$BASE/api/projects/$PROJECT_ID/environments/999999999/agent-token")"
+check_code "unknown environment id returns 404 for agent token" "$code" 404
+
+echo "== Agent token binding =="
+code="$(command curl -sS -o /dev/null -w '%{http_code}' -H "X-Agent-Token: $ENV_AGENT_TOKEN" \
+  "$BASE/api/agent/rules?projectCode=DEMO&environment=$ENV_CODE")"
+check_code "environment agent token reads rules for its own environment" "$code" 200
+code="$(command curl -sS -o /dev/null -w '%{http_code}' -H "X-Agent-Token: $DEFAULT_AGENT_TOKEN" \
+  "$BASE/api/agent/rules?projectCode=DEMO&environment=$ENV_CODE")"
+check_code "default environment agent token is rejected for another environment" "$code" 401
+code="$(command curl -sS -o /dev/null -w '%{http_code}' -H "X-Agent-Token: $ENV_AGENT_TOKEN" \
+  "$BASE/api/agent/rules?projectCode=DEMO&environment=$DEFAULT_ENV_CODE")"
+check_code "secondary environment agent token is rejected for the default environment" "$code" 401
+code="$(command curl -sS -o /dev/null -w '%{http_code}' -H "X-Agent-Token: wrong-token" \
+  "$BASE/api/agent/rules?projectCode=DEMO&environment=$ENV_CODE")"
+check_code "wrong agent token is rejected" "$code" 401
+code="$(command curl -sS -o /dev/null -w '%{http_code}' -H "X-Agent-Token: $ENV_AGENT_TOKEN" \
+  "$BASE/api/agent/rules?projectCode=DEMO&environment=missing-$SUFFIX")"
+check_code "unknown agent environment returns 404 even with a valid token" "$code" 404
+
+REPORT_BODY="{\"projectCode\":\"DEMO\",\"agentId\":\"token-check\",\"environment\":\"$ENV_CODE\",\"annotations\":[{\"className\":\"com.example.TokenProbe\",\"methodName\":\"own-$SUFFIX\",\"signature\":\"com.example.TokenProbe#own-$SUFFIX()\",\"paramTypes\":[],\"returnType\":\"java.lang.String\",\"returnJson\":\"\\\"own\\\"\"}]}"
+code="$(command curl -sS -o /dev/null -w '%{http_code}' -H "X-Agent-Token: $ENV_AGENT_TOKEN" \
+  -H 'Content-Type: application/json' -d "$REPORT_BODY" "$BASE/api/agent/annotations")"
+check_code "environment agent token reports rules for its own environment" "$code" 202
+CROSS_BODY="${REPORT_BODY/$ENV_CODE/$DEFAULT_ENV_CODE}"
+code="$(command curl -sS -o /dev/null -w '%{http_code}' -H "X-Agent-Token: $ENV_AGENT_TOKEN" \
+  -H 'Content-Type: application/json' -d "$CROSS_BODY" "$BASE/api/agent/annotations")"
+check_code "environment agent token cannot report into another environment" "$code" 401
+
+ENV_AGENT_HEADERS="$(command curl -sS -D - -o /dev/null -H "X-Agent-Token: $ENV_AGENT_TOKEN" \
+  "$BASE/api/agent/rules?projectCode=DEMO&environment=$ENV_CODE")"
+check_contains "environment agent token responses expose the token mode" \
+  "$ENV_AGENT_HEADERS" "X-Agent-Token-Mode: ENVIRONMENT"
+
+echo "== Legacy project agent token compatibility =="
+LEGACY_AGENT_HEADERS="$(command curl -sS -D - -o /dev/null -H "X-Agent-Token: $AGENT_PROJECT_TOKEN" \
+  "$BASE/api/agent/rules?projectCode=DEMO&environment=$ENV_CODE")"
+check_contains "legacy project agent token still works for a non-default environment" \
+  "$LEGACY_AGENT_HEADERS" "HTTP/1.1 200"
+check_contains "legacy agent use is marked deprecated in the response" \
+  "$LEGACY_AGENT_HEADERS" "X-Agent-Token-Deprecated: true"
+check_contains "legacy agent use reports its compatibility scope" \
+  "$LEGACY_AGENT_HEADERS" "X-Agent-Token-Mode: LEGACY_PROJECT_ALL_ENV"
+code="$(command curl -sS -o /dev/null -w '%{http_code}' -H "X-Agent-Token: $AGENT_PROJECT_TOKEN" \
+  -H 'Content-Type: application/json' -d "$REPORT_BODY" "$BASE/api/agent/annotations")"
+check_code "legacy project agent token can still report into a non-default environment" "$code" 202
+
+echo "== Agent token rotation and revocation =="
+AGENT_ROTATED="$(api_post "$BASE/api/projects/$PROJECT_ID/environments/$ENV_ID/agent-token/rotate")"
+AGENT_ROTATED_TOKEN="$(echo "$AGENT_ROTATED" | jq -r '.token // empty')"
+check_eq "agent rotation returns a new 64-char token" "${#AGENT_ROTATED_TOKEN}" "64"
+if [[ -n "$AGENT_ROTATED_TOKEN" && "$AGENT_ROTATED_TOKEN" != "$ENV_AGENT_TOKEN" ]]; then
+  ok "agent rotation changes the token value"
+else
+  bad "agent rotation did not change the token"
+fi
+code="$(command curl -sS -o /dev/null -w '%{http_code}' -H "X-Agent-Token: $ENV_AGENT_TOKEN" \
+  "$BASE/api/agent/rules?projectCode=DEMO&environment=$ENV_CODE")"
+check_code "old environment agent token fails after rotation" "$code" 401
+code="$(command curl -sS -o /dev/null -w '%{http_code}' -H "X-Agent-Token: $AGENT_ROTATED_TOKEN" \
+  "$BASE/api/agent/rules?projectCode=DEMO&environment=$ENV_CODE")"
+check_code "new environment agent token works after rotation" "$code" 200
+
+AGENT_REVOKED="$(api_post "$BASE/api/projects/$PROJECT_ID/environments/$ENV_ID/agent-token/revoke")"
+check_eq "agent revoke reports the disabled status" "$(echo "$AGENT_REVOKED" | jq -r '.enabled')" "false"
+check_eq "agent revoke keeps the masked value for display" \
+  "$(echo "$AGENT_REVOKED" | jq -r '.tokenMasked | test("^\\*{4}[0-9a-fA-F]{4}$")')" "true"
+code="$(command curl -sS -o /dev/null -w '%{http_code}' -H "X-Agent-Token: $AGENT_ROTATED_TOKEN" \
+  "$BASE/api/agent/rules?projectCode=DEMO&environment=$ENV_CODE")"
+check_code "revoked environment agent token is rejected" "$code" 401
+code="$(command curl -sS -o /dev/null -w '%{http_code}' -H "X-Agent-Token: $AGENT_PROJECT_TOKEN" \
+  "$BASE/api/agent/rules?projectCode=DEMO&environment=$ENV_CODE")"
+check_code "legacy project agent token still works while compatibility is enabled" "$code" 200
 
 echo
 echo "RESULT: PASS=$PASS FAIL=$FAIL"

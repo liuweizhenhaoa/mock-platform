@@ -1,5 +1,6 @@
 package com.example.mockplatform.controller;
 
+import com.example.mockplatform.dto.EnvironmentAgentToken;
 import com.example.mockplatform.dto.EnvironmentMockToken;
 import com.example.mockplatform.dto.EnvironmentRequest;
 import com.example.mockplatform.dto.ProjectRequest;
@@ -67,7 +68,8 @@ public class ProjectController {
         Project project = projectGuard.requireProjectOwner(id);
         return new ProjectTokens(project.getId(), project.getCode(),
                 project.getAgentToken(), project.getMockToken(),
-                !project.isAgentTokenDisabled(), project.isMockTokenDeprecated(),
+                !project.isAgentTokenDisabled(), project.isAgentTokenDeprecated(),
+                project.getAgentTokenScope(), project.isMockTokenDeprecated(),
                 project.getMockTokenScope());
     }
 
@@ -117,6 +119,54 @@ public class ProjectController {
                 environment.getMockToken(),
                 environment.getMockTokenMasked(),
                 environment.getMockTokenUpdatedAt());
+    }
+
+    /**
+     * Reveals the agent token bound to one environment. The project-level agent token is
+     * deprecated; environment tokens are the only credential scoped to a single environment.
+     */
+    @GetMapping("/{id}/environments/{environmentId}/agent-token")
+    public EnvironmentAgentToken environmentAgentToken(@PathVariable Long id,
+                                                       @PathVariable Long environmentId) {
+        Project project = projectGuard.requireProjectOwner(id);
+        Environment environment = projectService.requireProjectEnvironment(id, environmentId);
+        if (environment.getAgentToken() == null || environment.getAgentToken().isBlank()) {
+            environment = projectService.rotateEnvironmentAgentToken(environment);
+        }
+        return environmentAgentToken(project, environment);
+    }
+
+    @PostMapping("/{id}/environments/{environmentId}/agent-token/rotate")
+    public EnvironmentAgentToken rotateEnvironmentAgentToken(@PathVariable Long id,
+                                                             @PathVariable Long environmentId) {
+        Project project = projectGuard.requireProjectOwner(id);
+        Environment environment = projectService.requireProjectEnvironment(id, environmentId);
+        return environmentAgentToken(project, projectService.rotateEnvironmentAgentToken(environment));
+    }
+
+    /** Revocation is immediate; rotating the token is the way to re-enable agent access. */
+    @PostMapping("/{id}/environments/{environmentId}/agent-token/revoke")
+    public EnvironmentAgentToken revokeEnvironmentAgentToken(@PathVariable Long id,
+                                                             @PathVariable Long environmentId) {
+        Project project = projectGuard.requireProjectOwner(id);
+        Environment environment = projectService.requireProjectEnvironment(id, environmentId);
+        return environmentAgentToken(project, projectService.revokeEnvironmentAgentToken(environment));
+    }
+
+    private EnvironmentAgentToken environmentAgentToken(Project project, Environment environment) {
+        return new EnvironmentAgentToken(
+                project.getId(),
+                environment.getId(),
+                environment.getCode(),
+                environment.getName(),
+                projectGuard.access().environmentOwner(project, environment),
+                environment.isPersonal(),
+                environment.isDefault(),
+                environment.isAgentTokenEnabled(),
+                false,
+                environment.getAgentToken(),
+                environment.getAgentTokenMasked(),
+                environment.getAgentTokenUpdatedAt());
     }
 
     @PutMapping("/{id}")

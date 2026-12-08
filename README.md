@@ -47,8 +47,8 @@
 - 会话 cookie：`HttpOnly`、`SameSite=Lax`；CORS 只允许 `MOCK_CORS_ALLOWED_ORIGINS`（默认 `http://localhost:5173,http://127.0.0.1:5173`），不允许 `*`，允许 credentials。所有改变状态的 `/api/**`、`/mock/**` 请求还会校验 `Origin` / `Referer`（跨站来源返回 403 `CSRF_ORIGIN_REJECTED`），两种模式都生效。
 - **项目归属与成员**：认证模式下项目有 `owner`，并可通过 `project_members` 共享给 `EDITOR` / `VIEWER`；平台 `ADMIN` 可跨项目读写。单项目配置（改名、删除、Webhook）与 Token 仍仅项目 owner（或 ADMIN）。本机免登录模式下不校验归属，所有项目均可见可改。
 - **审计字段**：Project、HTTP/方法规则、MQ Topic/MQ Rule、缓存条目均带只读的 `createdBy` / `updatedBy`，创建/更新时自动记录当前身份（`local` 或真实登录用户）；字段结构在两种模式下保持一致。
-- Java Agent：每个项目有独立 `agentToken`，Agent 请求 `/api/agent/**` 必须带 `X-Agent-Token` 或 `token` 参数，否则 401。可轮换或吊销，旧 Token 立即失效。
-- Token 脱敏：项目/环境列表与所有普通响应只返回 `agentTokenMasked` / `mockTokenMasked`（`****` + 后四位）和启用状态。完整 Agent Token 通过 `GET /api/projects/{id}/tokens`、完整环境 Mock Token 通过 `GET /api/projects/{id}/environments/{envId}/mock-token` 显式获取（认证模式均要求项目 owner 或 ADMIN）；日志、错误信息和列表响应都不包含完整 Token。免登录模式不放松该策略。
+- Java Agent：每个环境有独立 `agentToken`，Agent 请求 `/api/agent/**` 必须带目标环境的 `X-Agent-Token`（或 `token` 参数），否则 401；上报的 `environment` 必须与 token 所属环境一致。项目级旧 Token 在兼容期内仍可写全部环境（详见 5.3）。
+- Token 脱敏：项目/环境列表与所有普通响应只返回 `agentTokenMasked` / `mockTokenMasked`（`****` + 后四位）和启用状态。完整项目 Agent Token 通过 `GET /api/projects/{id}/tokens`，完整环境 Mock/Agent Token 通过 `GET /api/projects/{id}/environments/{envId}/mock-token` / `.../agent-token` 显式获取（认证模式均要求项目 owner 或 ADMIN）；日志、错误信息和列表响应都不包含完整 Token。免登录模式不放松该策略。
 - `/mock/**`：默认仅在 `127.0.0.1` 监听时公开；一旦监听非 loopback 地址（或设置 `mock.require-token=true`），必须携带目标环境的独立 `mockToken`（`X-Mock-Token` 或 `?token=`），否则 401。旧项目级 token 仅在兼容期内、且只对默认环境有效（详见 5.3）。
 
 > 本机实际运行时 JDK 为 21，`pom.xml` 以 `release=17` 编译，因此产物可在 Java 17+ 运行。
@@ -274,9 +274,13 @@ curl -s -b "$COOKIE" "$BASE/api/projects/1/environments/<envId>/mock-token" | jq
 Token 管理（认证模式需登录且为项目 owner；本机免登录模式直接可操作）：
 
 ```bash
-# 轮换 Agent Token：旧 Token 立即 401；响应仍只含掩码，新 Token 从 /tokens 获取
+# 项目级旧 Agent Token（兼容期）：轮换后旧值立即 401；新接入请用环境 Agent Token
 curl -s -b "$COOKIE" -X POST "$BASE/api/projects/1/agent-token/rotate" | jq '{agentTokenMasked,agentTokenEnabled,updatedBy,updatedAt}'
-curl -s -b "$COOKIE" "$BASE/api/projects/1/tokens" | jq '{agentToken,mockToken,agentTokenEnabled,mockTokenDeprecated,mockTokenScope}'
+curl -s -b "$COOKIE" "$BASE/api/projects/1/tokens" | jq '{agentToken,agentTokenDeprecated,agentTokenScope,mockToken,mockTokenDeprecated,mockTokenScope}'
+
+# 环境级 Token：reveal / rotate / revoke（Mock 与 Agent 同构）
+curl -s -b "$COOKIE" "$BASE/api/projects/1/environments/2/agent-token" | jq '{environmentCode,enabled,token}'
+curl -s -b "$COOKIE" -X POST "$BASE/api/projects/1/environments/2/agent-token/rotate" | jq '{environmentCode,enabled,token}'
 
 # 吊销 / 启用 Agent Token
 curl -s -b "$COOKIE" -X POST "$BASE/api/projects/1/agent-token/disable"
@@ -363,15 +367,17 @@ curl -s -b "$COOKIE" -X POST "$BASE/api/projects/1/environments/<envId>/mock-tok
 - **个人环境**：编码 `dev-{username}`，`visibility=PRIVATE`。项目编辑者首次列环境时懒创建；项目 owner 通过 `POST /api/projects/{id}/environments/personal` 显式创建（幂等）。其他成员在列表中看不到，直接访问返回 404；个人环境不可授权、不参与导出。项目 owner 可读写成员的个人环境，用于排障。
 - **共享环境写权限**：创建共享环境、删除环境、改名、授权仅项目 owner；环境 owner 可管理自己拥有的共享环境。环境不可见 = 404，可见但权限不足 = 403，未知环境编码仍为 404 且不回落默认。
 - **可观测数据**：HTTP / 方法 / MQ 规则、缓存 key、调用日志、统计、活动流、规则版本、回收站均按当前用户可见环境过滤；项目 owner 与 ADMIN 看全部。MQ Topic 与消息记录仍为项目级。
-- **Token**：Agent Token 的 `GET /api/projects/{id}/tokens`、轮换、吊销仅项目 owner（或 ADMIN）；Mock Token 已下沉到环境，管理接口为 `GET|POST /api/projects/{id}/environments/{envId}/mock-token[...]`，同样仅项目 owner（或 ADMIN）。其他成员在列表只能看到脱敏值，前端不展示完整 Token 入口。
+- **Token**：项目级 `GET /api/projects/{id}/tokens`、项目 Agent Token 轮换/吊销仅项目 owner（或 ADMIN）；Mock 与 Agent Token 均已下沉到环境，管理接口为 `GET|POST /api/projects/{id}/environments/{envId}/mock-token[...]` 与 `.../agent-token[...]`，同样仅项目 owner（或 ADMIN）。其他成员在列表只能看到脱敏值，前端不展示完整 Token 入口。
 - **成员 API**：`/api/projects/{id}/members`（CRUD）、`/api/projects/{id}/environments/{envId}/members`（共享环境授权 CRUD）。移除成员会同步清理其全部环境授权。
 - **验收**：认证实例（含 `MOCK_USER_USER` / `MOCK_USER_PASSWORD`）上运行 `BASE_URL=http://127.0.0.1:8083 bash scripts/verify-user-isolation.sh`，覆盖允许与拒绝两类路径。
 
 ---
 
-## 5.3 每环境 Mock Token 与旧 Token 迁移（P1）
+## 5.3 每环境 Token（Mock / Agent）与旧 Token 迁移（P1）
 
-`/mock/**` 的凭证与目标环境绑定，项目级 token 不再能跨环境调用。
+`/mock/**` 与 `/api/agent/**` 的凭证都与目标环境绑定，项目级 token 不再能跨环境调用/上报。
+
+### 5.3.1 环境 Mock Token
 
 - **生成**：每个环境（含默认、共享、个人环境）都有独立的 64 字符 `mockToken`。新建环境时生成；升级存量库时启动回填，无需手工补数据。
 - **绑定**：`X-Mock-Token`（或 `?token=`）必须与 `X-Mock-Env` 指向的环境匹配。默认环境可省略 `X-Mock-Env`；非默认环境必须显式携带，且 token 必须是该环境的。跨环境使用返回 401；`X-Mock-Env` 不存在仍返回 404。
@@ -380,13 +386,25 @@ curl -s -b "$COOKIE" -X POST "$BASE/api/projects/1/environments/<envId>/mock-tok
 - **旧项目 Token 兼容期**：`GET /api/projects/{id}/tokens` 仍返回项目级 `mockToken`，但响应带 `mockTokenDeprecated=true`、`mockTokenScope="default"`。该 token 继续可用，**只映射默认环境**；非默认环境一律 401。
 - **Deprecated 标记**：使用旧 token 时，`/mock` 响应头带 `X-Mock-Token-Mode: LEGACY_PROJECT_DEFAULT_ENV` 和 `X-Mock-Token-Deprecated`，调用日志的 `diagnostics` 记录 `tokenMode` 与 `tokenDeprecated=true`；使用环境 token 时响应头为 `X-Mock-Token-Mode: ENVIRONMENT`。
 - **兼容开关**：`mock.legacy-project-token-compat`（环境变量 `MOCK_LEGACY_PROJECT_TOKEN_COMPAT`，默认 `true`）。设为 `false` 后旧项目 token 立即 401，适合在预发环境提前验证。
+
+### 5.3.2 环境 Agent Token
+
+- **生成**：每个环境都有独立的 64 字符 `agentToken`；新建环境与启动回填行为与 Mock Token 一致。环境列表只返回 `agentTokenMasked` / `agentTokenEnabled`，完整值仅项目 owner（或 ADMIN）通过 `GET /api/projects/{id}/environments/{envId}/agent-token` 获取；“环境管理”表新增 `Agent Token` 列，同一 `Token` 弹窗可查看/复制/轮换/吊销两类 Token。
+- **绑定**：Agent 的规则拉取、心跳、注解上报、命中上报都先解析 `environment`（缺省为默认环境），再用 token 校验。环境 token 只接受**本环境**的上报；跨环境返回 401；未知环境编码先返回 404，不会回落到默认环境。请求头 `X-Agent-Token` 或 `?token=` 均可。
+- **轮换 / 吊销**：`GET|POST .../agent-token[...]` 与 Mock Token 同构，仅项目 owner（或 ADMIN）；轮换后旧值立即 401，吊销后需再次轮换恢复。吊销项目级旧 Token 不会影响环境 token，反之亦然。
+- **旧项目 Agent Token 兼容期**：`GET /api/projects/{id}/tokens` 仍返回项目级 `agentToken`，响应带 `agentTokenDeprecated=true`、`agentTokenScope="all"`。兼容期内该 token **仍可写本项目全部环境**（这是已确认的 A 方案）；新接入必须使用环境 Agent Token。
+- **Deprecated 标记**：使用旧项目 token 时，`/api/agent/**` 响应头带 `X-Agent-Token-Mode: LEGACY_PROJECT_ALL_ENV` 和 `X-Agent-Token-Deprecated: true`，后端同时写 WARN 日志；使用环境 token 时响应头为 `X-Agent-Token-Mode: ENVIRONMENT`。
+- **兼容开关**：`mock.legacy-agent-token-compat`（环境变量 `MOCK_LEGACY_AGENT_TOKEN_COMPAT`，默认 `true`）。设为 `false` 后旧项目 Agent Token 立即 401。
+
+### 5.3.3 迁移与截止
+
 - **迁移指引**：
-  1. 在“项目 / 环境”→“环境管理”逐个环境点 `Token`，复制环境 token；或 `GET /api/projects/{id}/environments` 找到 `id` 后调用上面的 reveal 接口。
-  2. 调用方改为 `X-Mock-Token: <目标环境 token>`，非默认环境同时带 `X-Mock-Env: <环境编码>`。
-  3. 先在一个环境验证响应头为 `X-Mock-Token-Mode: ENVIRONMENT`，再推广到其余环境。
-  4. 全部迁移完成后，在预发设置 `MOCK_LEGACY_PROJECT_TOKEN_COMPAT=false` 观察无 401 后，生产再关闭。
-- **截止口径**：兼容期计划到 **2027-06-30**；到期前通过配置开关关闭旧 token，随后在下个次版本移除 `Project.mockToken` 与相关兼容代码。开关不按系统时间自动过期，避免升级窗口内突然断流；请以运维关闭动作为准。
-- **验收**：`./scripts/verify-environment-tokens.sh` 在临时 18082 实例（非 loopback + 强制 token）覆盖生成、跨环境拒绝、未知环境 404、轮换/吊销旧值失效、非 owner 403、旧 token 仅默认环境与 deprecated 标记。
+  1. 在“项目 / 环境”→“环境管理”逐个环境点 `Token`，分别复制环境 Mock Token 与环境 Agent Token；或调用对应 reveal 接口。
+  2. Mock 调用方改为 `X-Mock-Token: <目标环境 token>`，非默认环境同时带 `X-Mock-Env: <环境编码>`。
+  3. Agent 参数改为 `token=<目标环境 agentToken>`，并确保 `environment=<该环境编码>`；先在一个环境验证响应头为 `X-Mock-Token-Mode: ENVIRONMENT` / `X-Agent-Token-Mode: ENVIRONMENT`，再推广。
+  4. 全部迁移完成后，在预发设置 `MOCK_LEGACY_PROJECT_TOKEN_COMPAT=false` 与 `MOCK_LEGACY_AGENT_TOKEN_COMPAT=false` 观察无 401 后，生产再关闭。
+- **截止口径**：两类旧 Token 的兼容期都到 **2027-06-30**；到期前通过上述开关关闭，随后在下个次版本移除 `Project.mockToken` / `Project.agentToken` 与相关兼容代码。开关不按系统时间自动过期，避免升级窗口内突然断流；请以运维关闭动作为准。
+- **验收**：`./scripts/verify-environment-tokens.sh` 在临时 18082 实例（非 loopback + 强制 token）覆盖生成、跨环境拒绝、未知环境 404、轮换/吊销旧值失效、非 owner 403、旧 Mock token 仅默认环境、旧 Agent token 全部环境与 deprecated 标记。
 
 ---
 
@@ -553,7 +571,7 @@ cd /path/to/mock-platform
 ./scripts/demo-method.sh
 ```
 
-脚本会优先使用 `MOCK_AGENT_TOKEN`；未设置时用 `MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD` 登录，并通过 `GET /api/projects/{id}/tokens` 读取该项目的 `agentToken`（账号必须先完成首次改密，或使用临时 `MOCK_SKIP_PASSWORD_CHANGE=true` 实例）。
+脚本会优先使用 `MOCK_AGENT_TOKEN`；未设置时用 `MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD` 登录，并通过 `GET /api/projects/{id}/tokens` 读取项目级 `agentToken`（兼容期可写全部环境；账号必须先完成首次改密，或使用临时 `MOCK_SKIP_PASSWORD_CHANGE=true` 实例）。需要环境级隔离时，从环境管理复制目标环境的 Agent Token 并通过 `MOCK_AGENT_TOKEN` 传入。
 
 等价命令：
 
@@ -568,8 +586,8 @@ Agent 参数：
 | --- | --- | --- |
 | `server` | `http://localhost:8081` | 平台地址，规则拉取与命中上报都走它 |
 | `projectCode` | `DEMO` | 拉取哪个项目的规则 |
-| `token` / `agentToken` | 无 | 项目的 Agent Token，必填；心跳、规则拉取与命中上报都复用它（请求头 `X-Agent-Token`） |
-| `environment` / `env` | 默认环境 | 只加载该项目指定环境的方法规则；编码不存在时拉取/心跳明确报错 |
+| `token` / `agentToken` | 无 | **目标环境**的 Agent Token，必填；心跳、规则拉取与命中上报都复用它（请求头 `X-Agent-Token`）。兼容期内旧项目 Agent Token 仍可用且可写全部环境（详见 5.3） |
+| `environment` / `env` | 默认环境 | 只加载该项目指定环境的方法规则；必须与 token 所属环境一致，编码不存在时拉取/心跳明确报错 |
 | `refreshSeconds` | `3` | 规则刷新周期；`0` 表示只在启动时拉取一次 |
 | `heartbeatSeconds` | `10` | 心跳周期，范围 1–3600 秒；启动立即上报一次，之后按周期上报 |
 
@@ -602,11 +620,11 @@ curl -X POST http://localhost:8081/api/agent/hits \
   -d '{"projectCode":"DEMO","className":"com.example.demo.UserService","methodName":"getUser","args":"1","ruleId":1,"returned":"{...}"}'
 ```
 
-也支持 `?token=<agentToken>` 查询参数；缺失或错误返回 401。
+也支持 `?token=<agentToken>` 查询参数；缺失或错误返回 401。环境 token 只能访问其所属环境；使用旧项目 token 时响应头带 `X-Agent-Token-Mode: LEGACY_PROJECT_ALL_ENV` 与 `X-Agent-Token-Deprecated: true`。
 
 ### 7.3 Agent 心跳与规则校验（P0-5）
 
-Agent 启动后立即向 `POST /api/agent/heartbeat` 上报，之后按 `heartbeatSeconds` 周期上报；请求同样使用项目级 `X-Agent-Token`。心跳失败（网络错误、401、超时等）只写本地日志，不抛出异常、不影响业务方法返回，也不会阻断启动；心跳线程是 daemon 线程。
+Agent 启动后立即向 `POST /api/agent/heartbeat` 上报，之后按 `heartbeatSeconds` 周期上报；请求同样使用目标环境的 `X-Agent-Token`（旧项目 Token 兼容期内可用）。心跳失败（网络错误、401、超时等）只写本地日志，不抛出异常、不影响业务方法返回，也不会阻断启动；心跳线程是 daemon 线程。
 
 心跳字段：`projectCode`、`agentId`（每个 JVM 一个 UUID）、`pid`、`hostname`、`startedAt`、`lastRefreshAt`、`heartbeatSeconds`、`loadedRules`、`instrumentedClasses`、`version`、`environment`、`ruleStatuses[]`（`ruleId` / `status` / `message`）。
 
@@ -682,7 +700,7 @@ public class UserFacade {
 
 - Agent 在 `premain` 阶段扫描 `java.class.path` 中的字节码（目录与 jar），只解析注解元数据，**不上传源码或方法体**；上报字段仅包含类名、方法名、签名、参数类型、返回类型、`environment`、`agentId` 和注解里可选的返回 JSON。
 - `@Mock` 标在类上时，该类所有声明方法（跳过构造器、静态初始化块、桥接/抽象/原生方法）都生成草稿；方法级注解优先，注解值也以方法级为准。
-- 上报接口：`POST /api/agent/annotations`，使用项目级 `X-Agent-Token`（或 `?token=`）。请求体示例：
+- 上报接口：`POST /api/agent/annotations`，使用目标环境的 `X-Agent-Token`（或 `?token=`），请求体中的 `environment` 必须与该 token 所属环境一致；旧项目 Token 兼容期内可写全部环境。请求体示例：
 
 ```json
 {
@@ -966,7 +984,8 @@ MOCK_SKIP_PASSWORD_CHANGE=true \
 - 错误密码 → 401，正确登录 → 200，会话 `/api/auth/me` 可用且 `mode=authenticated`；
 - 第二账号无法读取/修改他人项目的规则、统计（403/404）；
 - `createdBy` / `updatedBy` 记录真实操作人（项目、规则）；
-- Agent Token：无/错误 → 401；轮换后旧 Token 401、新 Token 200；吊销后 401；重新启用后 200；轮换会刷新 `updatedAt`；
+- Agent Token：无/错误 → 401；环境 Agent Token 跨环境上报 → 401，未知环境 → 404；轮换后旧 Token 401、新 Token 200；吊销后 401；重新启用后 200；轮换会刷新 `updatedAt`；旧项目 Agent Token 兼容期内可写全部环境并带 deprecated 响应头；
+- `./scripts/verify-environment-tokens.sh` 覆盖 Mock/Agent 两类环境 Token 的 reveal/rotate/revoke、跨环境拒绝、未知环境 404、非 owner 403；
 - 临时实例（8082 + 0.0.0.0 + `mock.require-token=true`）验证 `/mock` 无 Token 401、正确 Token 200、错误 Token 401，测完立即停止；
 - 非法 Origin 的 CORS 预检被拒，`http://localhost:5173` 被允许；
 - 后端只监听 `127.0.0.1`，不监听 `*`。
@@ -1164,8 +1183,8 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - 审计字段 `createdBy` / `updatedBy` 为只读展示，不支持编辑；本机免登录模式记录 `local`，认证模式记录真实用户，启动回填按当前模式使用 `local` 或管理员账号。
 - **本机免登录模式没有跨用户 / 跨项目授权边界**：任何能访问该端口的人都能读写全部项目；仅适合本机单用户。多人或对外访问必须先配置账号并开启认证。
 - 免登录模式的 Host / `X-Forwarded-For` 拦截用于阻止常见反代绕过，但无法覆盖所有代理改写方式；需要对外访问时仍应直接启用认证，而不是依赖该拦截。
-- Agent Token 轮换/吊销只影响 `/api/agent/**`；吊销期间 Agent 无法拉取规则或上报命中，恢复需启用或轮换。
-- `/mock/**` 的环境 mockToken 仅在非 loopback 或显式开启时生效；反向代理/容器场景请确认实际 `server.address` 与 `mock.require-token` 配置。旧项目 token 仅兼容期内对默认环境有效，计划 2027-06-30 前关闭（`MOCK_LEGACY_PROJECT_TOKEN_COMPAT=false`），随后移除。
+- Agent Token 轮换/吊销：环境 Token 只影响该环境的 Agent 上报；项目级旧 Token 的轮换/吊销只影响兼容路径。吊销期间 Agent 无法拉取规则或上报命中，恢复需启用或轮换。
+- `/mock/**` 的环境 mockToken 仅在非 loopback 或显式开启时生效；反向代理/容器场景请确认实际 `server.address` 与 `mock.require-token` 配置。旧项目 Mock token 仅兼容期内对默认环境有效、旧项目 Agent token 兼容期内可写全部环境，均计划 2027-06-30 前关闭（`MOCK_LEGACY_PROJECT_TOKEN_COMPAT=false` / `MOCK_LEGACY_AGENT_TOKEN_COMPAT=false`），随后移除。
 - 会话保存在单实例内存，重启后需重新登录；多实例部署需引入共享会话或改为 Token 鉴权。
 - MQ 与缓存均为单进程内存 + H2 模拟，仅适用于本地/团队内开发联调；不支持多实例共享。
 - Java Agent 仅织入启动时规则涉及的类；新增类需重启业务 JVM。已加载类在 attach 时通过 retransform 生效。

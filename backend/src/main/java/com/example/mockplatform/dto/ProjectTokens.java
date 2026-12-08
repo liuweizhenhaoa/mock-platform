@@ -10,6 +10,8 @@ public record ProjectTokens(
         String agentToken,
         String mockToken,
         boolean agentTokenEnabled,
+        boolean agentTokenDeprecated,
+        String agentTokenScope,
         boolean mockTokenDeprecated,
         String mockTokenScope
 ) {
