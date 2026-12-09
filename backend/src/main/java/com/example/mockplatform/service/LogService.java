@@ -40,6 +40,7 @@ public class LogService {
     private final MethodMockRuleRepository methodRuleRepository;
     private final MqRuleRepository mqRuleRepository;
     private final TransactionTemplate logTransaction;
+    private final String instanceId;
 
     public LogService(InvocationLogRepository logRepository,
                       ProjectService projectService,
@@ -65,20 +66,29 @@ public class LogService {
         this.logTransaction.setPropagationBehavior(sqlite
                 ? TransactionDefinition.PROPAGATION_REQUIRED
                 : TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.instanceId = resolveInstanceId(environment);
     }
 
     @Transactional(readOnly = true)
     public Page<InvocationLog> query(Long projectId, String type, Boolean matched,
                                      String environment, String traceId, int page, int size) {
+        return query(projectId, type, matched, environment, null, traceId, page, size);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<InvocationLog> query(Long projectId, String type, Boolean matched,
+                                     String environment, String instanceId, String traceId,
+                                     int page, int size) {
         projectService.get(projectId);
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)),
                 Sort.by(Sort.Direction.DESC, "id"));
         String normalizedType = type == null || type.isBlank() ? null : type.trim().toUpperCase();
         String normalizedEnvironment = environment == null || environment.isBlank()
                 ? null : environment.trim();
+        String normalizedInstance = normalizeInstanceId(instanceId);
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
         Page<InvocationLog> result = logRepository.search(projectId, normalizedType, matched,
-                normalizedEnvironment, normalizedTrace, pageable);
+                normalizedEnvironment, normalizedInstance, normalizedTrace, pageable);
         result.getContent().forEach(this::enrichOwner);
         return result;
     }
@@ -89,7 +99,15 @@ public class LogService {
      */
     @Transactional(readOnly = true)
     public Page<InvocationLog> queryScoped(Long projectId, String type, Boolean matched,
-                                           List<String> environments, String traceId, int page, int size) {
+                                           List<String> environments, String traceId,
+                                           int page, int size) {
+        return queryScoped(projectId, type, matched, environments, null, traceId, page, size);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<InvocationLog> queryScoped(Long projectId, String type, Boolean matched,
+                                           List<String> environments, String instanceId,
+                                           String traceId, int page, int size) {
         projectService.get(projectId);
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)),
                 Sort.by(Sort.Direction.DESC, "id"));
@@ -97,9 +115,10 @@ public class LogService {
             return Page.empty(pageable);
         }
         String normalizedType = type == null || type.isBlank() ? null : type.trim().toUpperCase();
+        String normalizedInstance = normalizeInstanceId(instanceId);
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
         Page<InvocationLog> result = logRepository.searchScoped(projectId, normalizedType, matched,
-                environments, normalizedTrace, pageable);
+                environments, normalizedInstance, normalizedTrace, pageable);
         result.getContent().forEach(this::enrichOwner);
         return result;
     }
@@ -111,20 +130,33 @@ public class LogService {
     @Transactional(readOnly = true)
     public LogExport export(Long projectId, String type, Boolean matched,
                             String environment, String traceId) {
+        return export(projectId, type, matched, environment, null, traceId);
+    }
+
+    @Transactional(readOnly = true)
+    public LogExport export(Long projectId, String type, Boolean matched,
+                            String environment, String instanceId, String traceId) {
         projectService.get(projectId);
         Pageable pageable = PageRequest.of(0, EXPORT_LIMIT + 1,
                 Sort.by(Sort.Direction.DESC, "id"));
         String normalizedType = type == null || type.isBlank() ? null : type.trim().toUpperCase();
         String normalizedEnvironment = environment == null || environment.isBlank()
                 ? null : environment.trim();
+        String normalizedInstance = normalizeInstanceId(instanceId);
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
         return toExport(logRepository.search(projectId, normalizedType, matched,
-                normalizedEnvironment, normalizedTrace, pageable).getContent());
+                normalizedEnvironment, normalizedInstance, normalizedTrace, pageable).getContent());
     }
 
     @Transactional(readOnly = true)
     public LogExport exportScoped(Long projectId, String type, Boolean matched,
                                   List<String> environments, String traceId) {
+        return exportScoped(projectId, type, matched, environments, null, traceId);
+    }
+
+    @Transactional(readOnly = true)
+    public LogExport exportScoped(Long projectId, String type, Boolean matched,
+                                  List<String> environments, String instanceId, String traceId) {
         projectService.get(projectId);
         if (environments == null || environments.isEmpty()) {
             return new LogExport(List.of(), false);
@@ -132,9 +164,31 @@ public class LogService {
         Pageable pageable = PageRequest.of(0, EXPORT_LIMIT + 1,
                 Sort.by(Sort.Direction.DESC, "id"));
         String normalizedType = type == null || type.isBlank() ? null : type.trim().toUpperCase();
+        String normalizedInstance = normalizeInstanceId(instanceId);
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
         return toExport(logRepository.searchScoped(projectId, normalizedType, matched,
-                environments, normalizedTrace, pageable).getContent());
+                environments, normalizedInstance, normalizedTrace, pageable).getContent());
+    }
+
+    private static String normalizeInstanceId(String instanceId) {
+        return instanceId == null || instanceId.isBlank() ? null : instanceId.trim();
+    }
+
+    private static String resolveInstanceId(Environment environment) {
+        String configured = environment.getProperty("MOCK_INSTANCE_ID", "");
+        if (configured != null && !configured.isBlank()) {
+            return LogSanitizer.truncate(configured.trim(), 128);
+        }
+        String host = System.getenv("HOSTNAME");
+        if (host == null || host.isBlank()) {
+            host = "localhost";
+        }
+        String port = environment.getProperty("server.port", "8081");
+        return LogSanitizer.truncate(host.trim() + ":" + port, 128);
+    }
+
+    public String getInstanceId() {
+        return instanceId;
     }
 
     private LogExport toExport(List<InvocationLog> rows) {
@@ -253,6 +307,7 @@ public class LogService {
         InvocationLog entry = new InvocationLog();
         entry.setTraceId(TraceIds.next());
         entry.setProjectId(projectId);
+        entry.setInstanceId(LogSanitizer.truncate(instanceId, 128));
         entry.setEnvironment(LogSanitizer.truncate(environment, 64));
         entry.setType(type);
         entry.setTarget(LogSanitizer.truncate(target, 512));

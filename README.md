@@ -972,7 +972,7 @@ curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache?environm
 - HTTP/方法/MQ Topic/MQ 规则/缓存均可直接在页面操作。HTTP/方法规则列表展示并可筛选环境，新建规则默认当前环境；HTTP 规则编辑支持 Body 匹配类型/值、可重复响应头条目；列表展示 Body 匹配方式与响应头数量。
 - 「在线调试」自动带上当前环境的 `X-Mock-Env`（编码）；MQ / 缓存页跟随当前环境，规则与 key 会自动按环境筛选。
 - “在线调试”支持从规则回填 method/path/query/body，手工填写任意请求体并查看真实响应头与响应体。
-- “调用日志”支持按类型（HTTP/METHOD/MQ/CACHE）、命中情况（命中/未命中）与环境过滤、分页，列表展示环境、规则 ID、未命中原因与耗时；“详情”抽屉可查看请求头、请求体、请求/响应摘要。
+- “调用日志”支持按类型（HTTP/METHOD/MQ/CACHE）、命中情况（命中/未命中）、环境与实例（`instanceId`，API 查询参数）过滤、分页，列表展示环境、规则 ID、未命中原因与耗时；“详情”抽屉可查看请求头、请求体、请求/响应摘要。多实例共享库时，每条日志记录实际处理请求的节点。
 - “在线调试”可直接向 `/mock/{projectCode}/...` 发请求并查看状态码、耗时、响应头、响应体。
 - 任意 API 返回 401 时会自动回登录页。
 - 顶部新增「生效中的 Mock」「活动流」「回收站」；项目编辑可配置协作 Webhook。
@@ -984,6 +984,7 @@ curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache?environm
 | 字段 | 说明 |
 | --- | --- |
 | `environment` | 本次请求解析出的环境编码（未知环境记录请求值）；MQ / CACHE 记录当时选定的环境 |
+| `instanceId` | 实际处理请求的实例/节点；取 `MOCK_INSTANCE_ID`，未设置时回退为 `host:port`；旧数据为空。`GET /api/projects/{id}/logs?instanceId=...` 可过滤，未传保持原有行为 |
 | `ruleId` / `ruleName` | 实际命中的规则；未命中或无规则的场景为空 |
 | `missReason` | 未命中原因，`matched=false` 时必填 |
 | `requestHeaders` | HTTP 请求头（按行）；METHOD/MQ/CACHE 可为空 |
@@ -1033,7 +1034,7 @@ curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache?environm
 curl -b cookie.txt "http://127.0.0.1:8081/api/projects/1/logs?type=HTTP&matched=false&page=0&size=20"
 ```
 
-日志页右上角提供「导出 CSV」，复用当前类型 / 命中 / 环境 / Trace 筛选条件。接口为 `GET /api/projects/{id}/logs/export`，最多导出最近 10000 条；响应头 `X-Export-Count` 与 `X-Export-Truncated` 会在页面上提示是否被截断。CSV 带 UTF-8 BOM，含时间、Trace、目标、规则、命中原因、请求/响应摘要与耗时，不包含请求体，避免把业务报文带出；以 `= + - @` 开头的单元格会加单引号，防止表格公式注入。
+日志页右上角提供「导出 CSV」，复用当前类型 / 命中 / 环境 / Trace 筛选条件（导出接口也接受 `instanceId`）。接口为 `GET /api/projects/{id}/logs/export`，最多导出最近 10000 条；响应头 `X-Export-Count` 与 `X-Export-Truncated` 会在页面上提示是否被截断。CSV 带 UTF-8 BOM，含时间、Trace、目标、规则、命中原因、请求/响应摘要与耗时，不包含请求体，避免把业务报文带出；以 `= + - @` 开头的单元格会加单引号，防止表格公式注入。
 
 ### 10.2 协作、版本与生效管理（P0-9）
 

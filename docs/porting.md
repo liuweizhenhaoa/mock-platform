@@ -82,6 +82,7 @@ frontend/dist/                 # 可选，生产前端
 | `SERVER_ADDRESS` | `127.0.0.1` | 后端绑定地址；非回环必须配置认证 |
 | `START_FRONTEND` | `1` | 设为 `0` 只启动后端 |
 | `MOCK_CORS_ALLOWED_ORIGINS` | 本机 5173 | 逗号分隔的允许来源 |
+| `MOCK_INSTANCE_ID` | 空（自动 `host:port`） | 写入 `invocation_logs.instance_id` 的实例/节点标识，最多 128 字符；多实例共享库时建议显式设置 |
 
 ### 4.2 数据库
 

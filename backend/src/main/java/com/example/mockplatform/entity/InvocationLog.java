@@ -15,6 +15,7 @@ import java.time.Instant;
         @Index(name = "idx_log_type", columnList = "log_type"),
         @Index(name = "idx_log_matched", columnList = "matched"),
         @Index(name = "idx_log_trace", columnList = "trace_id"),
+        @Index(name = "idx_log_instance", columnList = "instance_id"),
         @Index(name = "idx_log_created_at", columnList = "created_at")
 })
 @Getter
@@ -42,6 +43,13 @@ public class InvocationLog {
     /** Correlation id returned to callers as X-Mock-Trace-Id. Null on legacy rows. */
     @Column(name = "trace_id", length = 40)
     private String traceId;
+
+    /**
+     * Instance/node that served the call. Null on rows written before attribution existed or when
+     * the platform could not derive an id. Additive and nullable: old databases keep working.
+     */
+    @Column(name = "instance_id", length = 128)
+    private String instanceId;
 
     /**
      * Environment code for HTTP/METHOD calls. Null for project-level MQ/CACHE logs and for
