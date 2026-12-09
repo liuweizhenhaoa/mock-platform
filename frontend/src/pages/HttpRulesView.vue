@@ -21,6 +21,7 @@ import RuleTemplateManager from '../components/RuleTemplateManager.vue'
 import RuleVersionPanel from '../components/RuleVersionPanel.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
+import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -60,6 +61,7 @@ const errors = reactive({
   environmentId: '',
   bodyMatchValue: '',
   sourceIps: '',
+  targetHost: '',
   responseBody: ''
 })
 
@@ -78,6 +80,7 @@ const form = reactive({
   bodyMatchType: 'NONE',
   bodyMatchValue: '',
   sourceIps: '',
+  targetHost: '',
   statusCode: 200,
   contentType: 'application/json',
   responseBody: '{\n  "ok": true\n}',
@@ -92,6 +95,7 @@ const responseHeaderRows = ref([])
 
 const project = computed(() => store.currentProject)
 const currentEnvironment = computed(() => store.currentEnvironment)
+const isProduction = computed(() => store.isProduction)
 const entryBase = computed(() => mockBaseUrl(project.value?.code))
 const httpTemplates = computed(() => templates.value.filter((item) => item.resourceType === 'HTTP'))
 const currentRule = computed(() => rules.value.find((rule) => rule.id === editingId.value) || null)
@@ -135,6 +139,7 @@ const editorSubtitle = computed(() => {
   const parts = []
   if (currentEnvironment.value) parts.push(`${currentEnvironment.value.name} (${currentEnvironment.value.code})`)
   if (entryBase.value) parts.push(`入口 ${entryBase.value}/**`)
+  if (form.targetHost) parts.push(`出站目标 ${form.targetHost}`)
   return parts.join(' · ')
 })
 
@@ -377,6 +382,10 @@ const testBodyError = computed(() => {
 })
 
 async function openCreate(skipGuard = false) {
+  if (isProduction.value) {
+    ElMessage.warning('生产环境禁止创建 Mock 规则')
+    return false
+  }
   if (!skipGuard && !(await confirmDiscard())) return false
   editorMode.value = 'create'
   editingId.value = null
@@ -388,6 +397,7 @@ async function openCreate(skipGuard = false) {
     bodyMatchType: 'NONE',
     bodyMatchValue: '',
     sourceIps: '',
+    targetHost: '',
     statusCode: 200,
     contentType: 'application/json',
     responseBody: '{\n  "ok": true\n}',
@@ -433,7 +443,10 @@ async function openFromLog(logId) {
     clearQuery()
     return
   }
-  await openCreate(true)
+  if (!(await openCreate(true))) {
+    clearQuery()
+    return
+  }
   const method = (log.httpMethod || 'GET').toUpperCase()
   form.method = method
   form.path = log.requestPath || '/'
@@ -498,6 +511,7 @@ function applyTemplate(id) {
     bodyMatchType: payload.bodyMatchType || 'NONE',
     bodyMatchValue: payload.bodyMatchValue || '',
     sourceIps: payload.sourceIps || '',
+    targetHost: payload.targetHost || '',
     statusCode: payload.statusCode ?? 200,
     contentType: payload.contentType || 'application/json',
     responseBody: payload.responseBody || '{\n  "ok": true\n}',
@@ -537,6 +551,7 @@ async function saveAsTemplate() {
       bodyMatchType: payload.bodyMatchType,
       bodyMatchValue: payload.bodyMatchValue,
       sourceIps: payload.sourceIps,
+      targetHost: payload.targetHost,
       statusCode: payload.statusCode,
       contentType: payload.contentType,
       responseBody: payload.responseBody,
@@ -584,6 +599,7 @@ function openEdit(rule) {
     bodyMatchType: rule.bodyMatchType || 'NONE',
     bodyMatchValue: rule.bodyMatchValue || '',
     sourceIps: rule.sourceIps || '',
+    targetHost: rule.targetHost || '',
     statusCode: rule.statusCode,
     contentType: rule.contentType,
     responseBody: rule.responseBody || '',
@@ -636,6 +652,7 @@ function buildPayload() {
     ...expiryPayload(expiryMode.value),
     bodyMatchValue: form.bodyMatchType === 'NONE' ? null : form.bodyMatchValue,
     sourceIps: (form.sourceIps || '').trim() || null,
+    targetHost: (form.targetHost || '').trim() || null,
     matchHeaders,
     matchQuery,
     responseHeaders
@@ -648,7 +665,33 @@ function clearErrors() {
   errors.environmentId = ''
   errors.bodyMatchValue = ''
   errors.sourceIps = ''
+  errors.targetHost = ''
   errors.responseBody = ''
+}
+
+/**
+ * Mirrors the agent/platform targetHost contract: host, host:port or *.suffix (lowercase host,
+ * optional port 1-65535). Schemes, paths, lists and IPv6 literals are rejected up front so the
+ * user sees the reason before the request reaches the backend.
+ */
+function targetHostError(value) {
+  const raw = value || ''
+  if (!raw.trim()) return ''
+  if (/\s/.test(raw)) return '目标服务不能包含空白字符；多个目标请分别建规则'
+  const text = raw.trim().toLowerCase()
+  const hostPart = text.replace(/:(\d{1,5})$/, '')
+  const portMatch = text.match(/:(\d{1,5})$/)
+  if (portMatch) {
+    const port = Number(portMatch[1])
+    if (port < 1 || port > 65535) return '目标服务端口需在 1-65535 之间'
+  }
+  if (text.includes(':') && !portMatch) return '目标服务只支持 host、host:port 或 *.suffix（不支持 IPv6）'
+  const host = hostPart.startsWith('*.') ? hostPart.slice(2) : hostPart
+  if (!host) return '目标服务不能为空'
+  if (!/^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$/.test(host)) {
+    return '目标服务只支持主机名、IP 或 *.suffix，不要带 http://、路径或端口以外的字符'
+  }
+  return ''
 }
 
 function ipSpecError(value) {
@@ -695,9 +738,11 @@ async function validate() {
   if (responseJsonError.value) errors.responseBody = responseJsonError.value
   const sourceIpError = ipSpecError(form.sourceIps)
   if (sourceIpError) errors.sourceIps = sourceIpError
+  const targetHostIssue = targetHostError(form.targetHost)
+  if (targetHostIssue) errors.targetHost = targetHostIssue
 
   const basicError = errors.name || errors.path || errors.environmentId
-  const contentError = errors.bodyMatchValue || errors.sourceIps || errors.responseBody
+  const contentError = errors.bodyMatchValue || errors.sourceIps || errors.targetHost || errors.responseBody
   if (!basicError && !contentError) return true
 
   activeTab.value = basicError ? 'basic' : 'match'
@@ -711,6 +756,16 @@ async function validate() {
 }
 
 async function save(runAfter = false, force = false) {
+  if (isProduction.value) {
+    if (editorMode.value === 'create') {
+      ElMessage.warning('生产环境禁止创建 Mock 规则')
+      return
+    }
+    if (form.enabled) {
+      ElMessage.warning('生产环境禁止启用 Mock 规则，请先关闭“启用”再保存')
+      return
+    }
+  }
   if (!(await validate())) return
   let payload
   try {
@@ -897,7 +952,11 @@ async function copyCurl(rule) {
     .map((row) => `${encodeURIComponent(row.name)}=${encodeURIComponent(row.value ?? '')}`)
     .join('&')
   const url = `${entryBase.value}${path === '/' ? '' : path}${query ? `?${query}` : ''}`
-  const lines = [`curl -X ${method} '${url}'`]
+  const lines = []
+  if (rule.targetHost) {
+    lines.push(`# 探针拦截出站目标 ${rule.targetHost} 的请求，平台入口如下`)
+  }
+  lines.push(`curl -X ${method} '${url}'`)
   const envCodeValue = envCode(rule.environmentId)
   if (envCodeValue) lines.push(`  -H 'X-Mock-Env: ${envCodeValue}'`)
   if (rule.contentType && method !== 'GET' && method !== 'HEAD') {
@@ -1035,9 +1094,11 @@ function testStatusType(code) {
       <template #actions>
         <el-button v-if="returnTo" @click="router.push(returnTo)">返回来源</el-button>
         <el-button :loading="loading" @click="loadRules">刷新</el-button>
-        <el-button type="primary" :disabled="!project" @click="openCreate()">新建规则</el-button>
+        <el-button type="primary" :disabled="!project || isProduction" @click="openCreate()">新建规则</el-button>
       </template>
     </PageHeader>
+
+    <ProductionMockAlert :environment="currentEnvironment" />
 
     <EmptyState
       v-if="!project"
@@ -1056,7 +1117,7 @@ function testStatusType(code) {
             <b>规则列表</b>
             <span class="muted">{{ filteredRules.length }} / {{ rules.length }}</span>
           </div>
-          <el-button size="small" type="primary" plain @click="openCreate()">新建</el-button>
+          <el-button size="small" type="primary" plain :disabled="isProduction" @click="openCreate()">新建</el-button>
         </div>
 
         <el-input
@@ -1096,7 +1157,7 @@ function testStatusType(code) {
           </el-checkbox>
           <template v-if="selectedRules.length">
             <span class="muted selected-count">已选 {{ selectedRules.length }}</span>
-            <el-button link size="small" @click="batchSetEnabled(true)">启用</el-button>
+            <el-button link size="small" :disabled="isProduction" @click="batchSetEnabled(true)">启用</el-button>
             <el-button link size="small" @click="batchSetEnabled(false)">停用</el-button>
             <el-button link size="small" type="danger" @click="batchDelete">删除</el-button>
           </template>
@@ -1140,6 +1201,11 @@ function testStatusType(code) {
                   class="rule-flag"
                   :title="`来源 IP：${rule.sourceIps}`"
                 >IP 定向</span>
+                <span
+                  v-if="rule.targetHost"
+                  class="rule-flag"
+                  :title="`出站目标：${rule.targetHost}`"
+                >出站</span>
                 <span v-if="isExpired(rule)" class="rule-flag danger">过期</span>
                 <span v-else-if="!rule.enabled" class="rule-flag">停用</span>
               </div>
@@ -1153,7 +1219,7 @@ function testStatusType(code) {
               : '新建第一条规则，命中后返回固定响应；停用或到期时返回 404 NO_RULE。'"
           >
             <template #actions>
-              <el-button v-if="!rules.length" type="primary" @click="openCreate()">新建规则</el-button>
+              <el-button v-if="!rules.length" type="primary" :disabled="isProduction" @click="openCreate()">新建规则</el-button>
               <el-button v-else @click="searchKeyword = ''; statusFilter = 'all'; methodFilter = 'all'">清空筛选</el-button>
             </template>
           </EmptyState>
@@ -1163,7 +1229,7 @@ function testStatusType(code) {
       <section class="rule-editor-panel">
         <div v-if="!editorMode" class="editor-placeholder">
           <el-empty description="从左侧选择一条规则开始编辑" :image-size="72">
-            <el-button type="primary" @click="openCreate()">新建规则</el-button>
+            <el-button type="primary" :disabled="isProduction" @click="openCreate()">新建规则</el-button>
           </el-empty>
           <p class="placeholder-tip">停用或到期后，命中该路径的请求返回 404 NO_RULE，不会回落真实接口。</p>
         </div>
@@ -1276,7 +1342,8 @@ function testStatusType(code) {
                     </el-col>
                     <el-col :span="10">
                       <el-form-item label="启用">
-                        <el-switch v-model="form.enabled" />
+                        <el-switch v-model="form.enabled" :disabled="isProduction && !form.enabled" />
+                        <div v-if="isProduction" class="muted">生产环境只能停用，不能启用</div>
                       </el-form-item>
                     </el-col>
                   </el-row>
@@ -1299,6 +1366,18 @@ function testStatusType(code) {
             <el-tab-pane label="请求匹配" name="match">
               <div class="tab-panel">
                 <el-form label-position="top" @submit.prevent>
+                  <el-form-item label="目标服务（出站拦截）" :error="errors.targetHost || targetHostError(form.targetHost)">
+                    <el-input
+                      v-model="form.targetHost"
+                      class="mono"
+                      placeholder="如 api.example.com、api.example.com:8443、*.example.com；留空=仅平台入口"
+                      @input="errors.targetHost = ''"
+                    />
+                    <div class="muted">
+                      探针按业务实际调用的目标服务匹配；填写后，只有发往该主机（口径 host 或 host:port）的请求会被改写为平台 Mock，其余流量原样透传。
+                    </div>
+                  </el-form-item>
+
                   <el-form-item label="来源 IP / CIDR" :error="errors.sourceIps || ipSpecError(form.sourceIps)">
                     <el-input
                       v-model="form.sourceIps"
@@ -1482,7 +1561,7 @@ function testStatusType(code) {
             <span v-else class="muted">{{ editorMode === 'create' ? '填写完成后保存' : '已保存' }}</span>
             <div class="savebar-actions">
               <el-button @click="resetEditor">重置</el-button>
-              <el-button :loading="saving" @click="save(true)">保存并试跑</el-button>
+              <el-button :loading="saving" :disabled="isProduction" @click="save(true)">保存并试跑</el-button>
               <el-button type="primary" :loading="saving" @click="save(false)">保存</el-button>
             </div>
           </div>

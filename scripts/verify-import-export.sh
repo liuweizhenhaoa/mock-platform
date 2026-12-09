@@ -178,7 +178,7 @@ echo "== Export is credential-free and carries schema metadata =="
 export_code="$(admin_api -o "$WORK/bundle.json" -w '%{http_code}' \
   "$BASE/api/projects/$SRC_ID/export")"
 check_code "admin export" "$export_code" 200
-check_eq "schemaVersion is 1" "$(jf "$WORK/bundle.json" '.schemaVersion')" "1"
+check_eq "schemaVersion is 2" "$(jf "$WORK/bundle.json" '.schemaVersion')" "2"
 check_eq "exported project code" "$(jf "$WORK/bundle.json" '.project.code')" "$SRC"
 if [[ -n "$(jf "$WORK/bundle.json" '.exportedAt // empty')" ]]; then ok "exportedAt is present"; else bad "exportedAt is missing"; fi
 if [[ -n "$(jf "$WORK/bundle.json" '.platformVersion // empty')" ]]; then ok "platformVersion is present"; else bad "platformVersion is missing"; fi

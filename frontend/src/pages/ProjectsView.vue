@@ -47,10 +47,11 @@ const projectForm = reactive({ code: '', name: '', description: '', webhookUrl: 
 const envDialog = ref(false)
 const envProject = ref(null)
 const environments = ref([])
-const envForm = reactive({ code: '', name: '', description: '' })
+const envForm = reactive({ code: '', name: '', description: '', production: false })
+const envProductionTouched = ref(false)
 const envEditDialog = ref(false)
 const envEditing = ref(null)
-const envEditForm = reactive({ name: '', description: '' })
+const envEditForm = reactive({ name: '', description: '', production: false })
 
 const memberDialog = ref(false)
 const memberProject = ref(null)
@@ -65,6 +66,21 @@ const grantForm = reactive({ username: '', permission: 'VIEW' })
 
 const canManageProject = (project) => ['OWNER', 'ADMIN'].includes(project?.access)
 const isPersonalEnvironment = (environment) => Boolean(environment?.personal)
+const isProductionCode = (code) => ['prod', 'production'].includes(String(code || '').trim().toLowerCase())
+const isProductionEnvironment = (environment) => environment?.production === true
+
+// The backend derives production from the code only when no explicit flag is stored. Mirror the
+// same convenience here: typing prod/production pre-selects the switch unless the user overrode it.
+watch(
+  () => envForm.code,
+  (code) => {
+    if (!envProductionTouched.value) envForm.production = isProductionCode(code)
+  }
+)
+
+function onEnvProductionChange() {
+  envProductionTouched.value = true
+}
 const accessLabel = (access) =>
   ({ MANAGE: '管理', EDIT: '可写', VIEW: '只读' }[access] || access || '-')
 const projectRoleLabel = (project) =>
@@ -396,6 +412,8 @@ async function openEnvironments(project) {
   envForm.code = ''
   envForm.name = ''
   envForm.description = ''
+  envForm.production = false
+  envProductionTouched.value = false
   envDialog.value = true
   await loadEnvironments()
 }
@@ -423,6 +441,8 @@ async function addEnvironment() {
   envForm.code = ''
   envForm.name = ''
   envForm.description = ''
+  envForm.production = false
+  envProductionTouched.value = false
   await loadEnvironments()
   ElMessage.success('环境已创建')
 }
@@ -431,6 +451,7 @@ function editEnvironment(environment) {
   envEditing.value = environment
   envEditForm.name = environment.name
   envEditForm.description = environment.description || ''
+  envEditForm.production = isProductionEnvironment(environment)
   envEditDialog.value = true
 }
 
@@ -704,10 +725,13 @@ async function removeGrant(member) {
               v-for="env in metaOf(project).environments.slice(0, 3)"
               :key="env.id"
               class="env-chip"
-              :class="{ default: env.isDefault, personal: env.personal }"
-              :title="`${env.name} (${env.code})`"
+              :class="{ default: env.isDefault, personal: env.personal, production: isProductionEnvironment(env) }"
+              :title="`${env.name} (${env.code})${isProductionEnvironment(env) ? ' · 生产环境，禁止 Mock' : ''}`"
             >
-              {{ env.code }}<span v-if="env.isDefault" class="chip-note">默认</span>
+              {{ env.code }}<span v-if="env.isDefault" class="chip-note">默认</span><span
+                v-if="isProductionEnvironment(env)"
+                class="chip-note danger"
+              >生产</span>
             </span>
             <span v-if="metaOf(project).environments.length > 3" class="env-chip more">
               +{{ metaOf(project).environments.length - 3 }}
@@ -789,6 +813,10 @@ async function removeGrant(member) {
         <el-form-item label="描述">
           <el-input v-model="envForm.description" placeholder="可选" style="width: 180px" />
         </el-form-item>
+        <el-form-item label="生产环境">
+          <el-switch v-model="envForm.production" @change="onEnvProductionChange" />
+          <span class="muted" style="margin-left: 8px">生产环境禁止 Mock；编码 prod/production 默认自动开启</span>
+        </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="addEnvironment">添加共享环境</el-button>
         </el-form-item>
@@ -809,11 +837,18 @@ async function removeGrant(member) {
           <template #default="{ row }"><span class="mono">{{ row.code }}</span></template>
         </el-table-column>
         <el-table-column prop="name" label="显示名" width="130" />
-        <el-table-column label="类型" width="90">
+        <el-table-column label="类型" width="150">
           <template #default="{ row }">
             <el-tag size="small" :type="isPersonalEnvironment(row) ? 'warning' : 'info'" effect="plain">
               {{ isPersonalEnvironment(row) ? '个人' : '共享' }}
             </el-tag>
+            <el-tag
+              v-if="isProductionEnvironment(row)"
+              size="small"
+              type="danger"
+              effect="plain"
+              style="margin-left: 4px"
+            >生产 · 禁止 Mock</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="Owner" width="110">
@@ -884,6 +919,12 @@ async function removeGrant(member) {
         </el-form-item>
         <el-form-item label="描述">
           <el-input v-model="envEditForm.description" type="textarea" :rows="2" />
+        </el-form-item>
+        <el-form-item label="生产环境">
+          <el-switch v-model="envEditForm.production" />
+          <div class="muted">
+            开启后平台拒绝新建/启用/导入 Mock 规则，探针不接收也不应用规则，已缓存的规则会被清空。
+          </div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -1282,6 +1323,12 @@ async function removeGrant(member) {
   color: var(--mp-warning);
 }
 
+.env-chip.production {
+  background: var(--mp-danger-soft, #fef2f2);
+  border-color: var(--mp-danger-soft, #fef2f2);
+  color: var(--mp-danger, #dc2626);
+}
+
 .env-chip.loading {
   background: transparent;
   border-style: dashed;
@@ -1291,6 +1338,10 @@ async function removeGrant(member) {
 .chip-note {
   font-family: var(--mp-font-family);
   font-size: 10px;
+}
+
+.chip-note.danger {
+  font-weight: 600;
 }
 
 .env-empty {

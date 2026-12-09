@@ -13,6 +13,7 @@ import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
+import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -31,6 +32,7 @@ const envActionsVisible = ref(false)
 const extraColumns = reactive({ updatedAt: false, lastHit: false })
 
 const rules = computed(() => payload.value.rules || [])
+const isProduction = computed(() => store.isProduction)
 const envLabel = computed(() =>
   store.currentEnvironment
     ? `${store.currentEnvironment.name} (${store.currentEnvironment.code})`
@@ -102,6 +104,10 @@ function onRowCommand(command, rule) {
 }
 
 async function submitRenew() {
+  if (isProduction.value) {
+    ElMessage.warning('生产环境禁止启用 Mock 规则')
+    return
+  }
   if (!renewTarget.value) return
   const rule = renewTarget.value
   const permanent = renewMode.value === 'permanent'
@@ -143,6 +149,10 @@ async function stopAll() {
 }
 
 async function restoreAll() {
+  if (isProduction.value) {
+    ElMessage.warning('生产环境禁止启用 Mock 规则')
+    return
+  }
   const count = payload.value.lastEmergencyStop?.restoreableCount
   if (!count) return
   await ElMessageBox.confirm(
@@ -198,7 +208,7 @@ function formatTime(value) {
               plain
               class="env-action-btn"
               :loading="restoring"
-              :disabled="!payload.lastEmergencyStop.restoreableCount"
+              :disabled="!payload.lastEmergencyStop.restoreableCount || isProduction"
               @click="restoreAll"
             >
               解除全停（{{ payload.lastEmergencyStop.restoreableCount }}）
@@ -221,6 +231,8 @@ function formatTime(value) {
         </el-popover>
       </template>
     </PageHeader>
+
+    <ProductionMockAlert :environment="store.currentEnvironment" />
 
     <div v-if="payload.expiringSoonCount" class="notice">
       <StatusTag status="danger" :label="`${payload.expiringSoonCount} 条规则将在 10 分钟内到期`" />
@@ -319,7 +331,7 @@ function formatTime(value) {
               <el-button link>更多</el-button>
               <template #dropdown>
                 <el-dropdown-menu>
-                  <el-dropdown-item command="renew">续期</el-dropdown-item>
+                  <el-dropdown-item command="renew" :disabled="isProduction">续期</el-dropdown-item>
                   <el-dropdown-item command="stop" divided>停用</el-dropdown-item>
                 </el-dropdown-menu>
               </template>

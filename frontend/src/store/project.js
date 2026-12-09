@@ -18,6 +18,13 @@ export const useProjectStore = defineStore('project', {
     },
     currentEnvironmentCode() {
       return this.currentEnvironment?.code || ''
+    },
+    /**
+     * Whether the active environment is production. The backend already returns the effective
+     * flag (explicit value or the prod/production code heuristic), so the UI never re-derives it.
+     */
+    isProduction() {
+      return this.currentEnvironment?.production === true
     }
   },
   actions: {

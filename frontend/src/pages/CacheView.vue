@@ -9,10 +9,12 @@ import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
+import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 
 const store = useProjectStore()
 const project = computed(() => store.currentProject)
 const currentEnvironment = computed(() => store.currentEnvironment)
+const isProduction = computed(() => store.isProduction)
 const environmentCode = computed(() => store.currentEnvironmentCode || undefined)
 const envLabel = computed(() =>
   currentEnvironment.value ? `${currentEnvironment.value.name} (${currentEnvironment.value.code})` : '默认环境'
@@ -63,6 +65,10 @@ async function loadEntries() {
 }
 
 async function save() {
+  if (isProduction.value) {
+    ElMessage.warning('生产环境禁止写入 Mock 缓存')
+    return
+  }
   formError.value = ''
   if (!form.key) {
     formError.value = '请填写 Key'
@@ -120,6 +126,10 @@ function readEntry(key) {
 }
 
 async function flushAll() {
+  if (isProduction.value) {
+    ElMessage.warning('生产环境禁止操作 Mock 缓存')
+    return
+  }
   await ElMessageBox.confirm(
     `将清空环境「${envLabel.value}」的全部缓存，当前列表共 ${entries.value.length} 个 Key；其他环境不受影响，此操作不可恢复。`,
     '清空缓存',
@@ -148,9 +158,11 @@ function onEntryCommand(command, row) {
   <div class="page">
     <PageHeader title="缓存 Mock" :subtitle="`模拟 Redis key/value 与 TTL · 当前环境 ${envLabel}`">
       <template #actions>
-        <el-button type="danger" plain :disabled="!project" @click="flushAll">清空缓存</el-button>
+        <el-button type="danger" plain :disabled="!project || isProduction" @click="flushAll">清空缓存</el-button>
       </template>
     </PageHeader>
+
+    <ProductionMockAlert :environment="currentEnvironment" />
 
     <EmptyState
       v-if="!project"
@@ -178,7 +190,7 @@ function onEntryCommand(command, row) {
             <div class="field-hint">0 表示永不过期</div>
           </el-form-item>
           <div class="panel-actions">
-            <el-button type="primary" @click="save">SET</el-button>
+            <el-button type="primary" :disabled="isProduction" @click="save">SET</el-button>
             <el-button @click="load">GET</el-button>
           </div>
         </el-form>
@@ -210,7 +222,7 @@ function onEntryCommand(command, row) {
           description="在左侧写入一个 Key，或从其他环境复制数据后写入。"
         >
           <template #actions>
-            <el-button type="primary" @click="save">写入示例缓存</el-button>
+            <el-button type="primary" :disabled="isProduction" @click="save">写入示例缓存</el-button>
           </template>
         </EmptyState>
         <template v-else>

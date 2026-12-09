@@ -13,6 +13,7 @@ import PageHeader from '../components/ui/PageHeader.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
+import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -32,6 +33,7 @@ const expandedId = ref(null)
 const project = computed(() => store.currentProject)
 const environment = computed(() => store.currentEnvironment)
 const environmentCode = computed(() => store.currentEnvironmentCode)
+const isProduction = computed(() => store.isProduction)
 const isDemo = computed(() => project.value?.code === 'DEMO')
 
 const environmentAgents = computed(() =>
@@ -273,6 +275,8 @@ async function copyBaseUrl() {
       </template>
     </PageHeader>
 
+    <ProductionMockAlert :environment="environment" />
+
     <section class="metric-strip" aria-label="当前环境关键指标">
       <div class="metric">
         <div class="metric-label">服务状态</div>
@@ -344,7 +348,7 @@ async function copyBaseUrl() {
           description="创建规则并发送一次请求后，这里会出现命中与未命中的时间线。"
         >
           <template #actions>
-            <el-button type="primary" @click="go('http-rules', { new: '1' })">新建规则</el-button>
+            <el-button type="primary" :disabled="isProduction" @click="go('http-rules', { new: '1' })">新建规则</el-button>
             <el-button @click="go('debug')">去调试</el-button>
           </template>
         </EmptyState>
@@ -427,7 +431,13 @@ async function copyBaseUrl() {
             </div>
           </div>
           <div class="quick-actions">
-            <button type="button" class="quick primary" @click="go('http-rules', { new: '1' })">
+            <button
+              type="button"
+              class="quick primary"
+              :disabled="isProduction"
+              :aria-disabled="isProduction"
+              @click="go('http-rules', { new: '1' })"
+            >
               <span class="quick-copy">
                 <span class="quick-title">新建规则</span>
                 <span class="quick-desc">在当前环境创建 HTTP Mock</span>
@@ -469,7 +479,9 @@ async function copyBaseUrl() {
             <div class="env-row">
               <dt>环境</dt>
               <dd>
-                <template v-if="environment">{{ environment.name }} <span class="muted mono">{{ environment.code }}</span></template>
+                <template v-if="environment">{{ environment.name }} <span class="muted mono">{{ environment.code }}</span>
+                  <el-tag v-if="isProduction" size="small" type="danger" effect="plain" style="margin-left: 6px">生产 · 禁止 Mock</el-tag>
+                </template>
                 <template v-else>未选择环境</template>
               </dd>
             </div>
@@ -842,6 +854,15 @@ async function copyBaseUrl() {
 
 .quick:hover {
   background: var(--mp-surface-hover);
+}
+
+.quick:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.quick:disabled:hover {
+  background: var(--mp-surface);
 }
 
 .quick.primary {

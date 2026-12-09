@@ -24,6 +24,7 @@ import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
 import DrawerForm from '../components/ui/DrawerForm.vue'
+import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -91,6 +92,7 @@ const form = reactive({
 
 const project = computed(() => store.currentProject)
 const currentEnvironment = computed(() => store.currentEnvironment)
+const isProduction = computed(() => store.isProduction)
 const returnTo = computed(() => {
   const value = route.query.returnTo
   return typeof value === 'string' && value.startsWith('/') ? value : ''
@@ -317,9 +319,9 @@ function openDeepLink() {
   if (route.query.new === '1') {
     if (handlingNewQuery) return
     handlingNewQuery = true
-    openCreate()
+    const opened = openCreate()
     const templateIdFromQuery = Number(route.query.templateId)
-    if (templateIdFromQuery) {
+    if (opened && templateIdFromQuery) {
       if (methodTemplates.value.some((item) => item.id === templateIdFromQuery)) {
         applyTemplate(templateIdFromQuery)
       } else {
@@ -380,7 +382,10 @@ async function openFromLog(logId) {
     clearQuery()
     return
   }
-  openCreate()
+  if (!openCreate()) {
+    clearQuery()
+    return
+  }
   form.className = className
   form.methodName = methodName
   form.environmentId = environments.value.find((env) => env.code === log.environment)?.id
@@ -540,6 +545,10 @@ function envCode(id) {
 }
 
 function openCreate() {
+  if (isProduction.value) {
+    ElMessage.warning('生产环境禁止创建 Mock 规则')
+    return false
+  }
   editingId.value = null
   Object.assign(form, {
     className: 'com.example.demo.UserService',
@@ -558,6 +567,7 @@ function openCreate() {
   activeTab.value = 'basic'
   clearErrors()
   dialogVisible.value = true
+  return true
 }
 
 function openEdit(rule) {
@@ -670,6 +680,10 @@ async function validate() {
 }
 
 async function save(confirmAnnotation = false, force = false) {
+  if (isProduction.value && (confirmAnnotation || form.enabled)) {
+    ElMessage.warning('生产环境禁止启用 Mock 规则，请先关闭“启用”再保存')
+    return
+  }
   if (!(await validate())) return
   const enabled = confirmAnnotation ? true : form.enabled
   const payload = {
@@ -891,9 +905,11 @@ async function batchDelete() {
     >
       <template #actions>
         <el-button v-if="returnTo" @click="router.push(returnTo)">返回来源</el-button>
-        <el-button type="primary" :disabled="!project" @click="openCreate">新建规则</el-button>
+        <el-button type="primary" :disabled="!project || isProduction" @click="openCreate">新建规则</el-button>
       </template>
     </PageHeader>
+
+    <ProductionMockAlert :environment="currentEnvironment" />
 
     <EmptyState
       v-if="!project"
@@ -917,7 +933,7 @@ async function batchDelete() {
           />
           <template v-if="selectedRules.length">
             <span class="muted">已选 {{ selectedRules.length }} 条</span>
-            <el-button size="small" @click="batchSetEnabled(true)">批量启用</el-button>
+            <el-button size="small" :disabled="isProduction" @click="batchSetEnabled(true)">批量启用</el-button>
             <el-button size="small" @click="batchSetEnabled(false)">批量停用</el-button>
             <el-button size="small" type="danger" plain @click="batchDelete">批量删除</el-button>
           </template>
@@ -1033,7 +1049,7 @@ async function batchDelete() {
               : '新建规则后由在线探针校验类与方法；未接入探针时标记为未接入，不会停在待验证。'"
           >
             <template #actions>
-              <el-button v-if="!rules.length" type="primary" @click="openCreate">新建规则</el-button>
+              <el-button v-if="!rules.length" type="primary" :disabled="isProduction" @click="openCreate">新建规则</el-button>
               <el-button v-else @click="searchKeyword = ''">清除搜索</el-button>
             </template>
           </EmptyState>
@@ -1197,8 +1213,9 @@ async function batchDelete() {
           <el-col :span="12">
             <el-form-item label="启用">
               <el-switch v-model="form.enabled"
-                         :disabled="editingRule?.annotationState === 'ORPHANED' || (editingRule && isDraft(editingRule))" />
-              <div v-if="editingRule?.annotationState === 'ORPHANED'" class="muted">孤立规则不能启用</div>
+                         :disabled="(isProduction && !form.enabled) || editingRule?.annotationState === 'ORPHANED' || (editingRule && isDraft(editingRule))" />
+              <div v-if="isProduction" class="muted">生产环境只能停用，不能启用</div>
+              <div v-else-if="editingRule?.annotationState === 'ORPHANED'" class="muted">孤立规则不能启用</div>
             </el-form-item>
           </el-col>
         </el-row>
@@ -1246,7 +1263,7 @@ async function batchDelete() {
         <template v-if="editingRule?.source === 'ANNOTATION' && isDraft(editingRule) && editingRule.annotationState !== 'ORPHANED'">
           <el-button @click="dialogVisible = false">取消</el-button>
           <el-button @click="save(false)">保存草稿</el-button>
-          <el-button type="primary" @click="save(true)">确认并启用</el-button>
+          <el-button type="primary" :disabled="isProduction" @click="save(true)">确认并启用</el-button>
         </template>
         <template v-else>
           <el-button @click="dialogVisible = false">取消</el-button>

@@ -166,8 +166,9 @@ check_contains "default missBody environment" "$body" '"environment":"default"'
 
 code="$(request_mock /api/env/dev prod)"
 body="$(cat "$WORK_DIR/mock.json")"
-check_code "prod environment has no rules and cannot hit dev" "$code" 404
-check_contains "prod missBody reason" "$body" '"missReason":"NO_RULE"'
+check_code "prod environment has no rules and refuses mocking" "$code" 403
+check_contains "prod response disallows mocking" "$body" '"mockAllowed":false'
+check_contains "prod missBody reason" "$body" '"reason":"PRODUCTION_ENVIRONMENT"'
 check_contains "prod missBody environment" "$body" '"environment":"prod"'
 
 code="$(request_mock /api/env/dev ghost)"
@@ -215,7 +216,7 @@ check_code "set prod as default" "$set_default_code" 200
 check_eq "prod is now default" "$(json_field "$WORK_DIR/set-default.json" '.isDefault')" "true"
 code="$(request_mock /api/env/dev)"
 check_contains "request without header now resolves prod" "$(cat "$WORK_DIR/mock.json")" '"environment":"prod"'
-check_code "prod remains without rules" "$code" 404
+check_code "prod remains without rules and refuses mocking" "$code" 403
 api -X POST "$BASE/api/environments/$DEFAULT_ENV_ID/default" >/dev/null
 
 del_default_code="$(api -o "$WORK_DIR/del-default.json" -w '%{http_code}' -X DELETE \

@@ -26,12 +26,14 @@ import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
 import DrawerForm from '../components/ui/DrawerForm.vue'
+import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 
 const store = useProjectStore()
 const route = useRoute()
 const router = useRouter()
 const project = computed(() => store.currentProject)
 const currentEnvironment = computed(() => store.currentEnvironment)
+const isProduction = computed(() => store.isProduction)
 const envLabel = computed(() =>
   currentEnvironment.value ? `${currentEnvironment.value.name} (${currentEnvironment.value.code})` : '默认环境'
 )
@@ -247,6 +249,10 @@ function parseHeaders(text) {
 }
 
 async function publish() {
+  if (isProduction.value) {
+    ElMessage.warning('生产环境禁止发送 Mock 消息')
+    return
+  }
   if (!publishForm.content) {
     ElMessage.warning('请填写消息内容')
     return
@@ -284,6 +290,10 @@ async function consume() {
 }
 
 function openCreateRule() {
+  if (isProduction.value) {
+    ElMessage.warning('生产环境禁止创建 Mock 规则')
+    return
+  }
   editingRuleId.value = null
   Object.assign(ruleForm, {
     name: '',
@@ -334,6 +344,16 @@ function validateRule() {
 }
 
 async function saveRule() {
+  if (isProduction.value) {
+    if (!editingRuleId.value) {
+      ElMessage.warning('生产环境禁止创建 Mock 规则')
+      return
+    }
+    if (ruleForm.enabled) {
+      ElMessage.warning('生产环境禁止启用 Mock 规则，请先关闭“启用”再保存')
+      return
+    }
+  }
   if (!validateRule()) return
   const payload = {
     ...ruleForm,
@@ -436,6 +456,8 @@ function pretty(value) {
       </template>
     </PageHeader>
 
+    <ProductionMockAlert :environment="currentEnvironment" />
+
     <EmptyState
       v-if="!project"
       title="还没有可用的项目"
@@ -494,7 +516,7 @@ function pretty(value) {
                   />
                 </el-form-item>
                 <div class="panel-actions">
-                  <el-button type="primary" @click="publish">发送并触发规则</el-button>
+                  <el-button type="primary" :disabled="isProduction" @click="publish">发送并触发规则</el-button>
                   <el-button @click="consume">消费未读消息</el-button>
                 </div>
               </el-form>
@@ -537,7 +559,7 @@ function pretty(value) {
                     </div>
                   </el-popover>
                   <el-button size="small" @click="loadRules">刷新</el-button>
-                  <el-button size="small" type="primary" :disabled="!selectedTopicId" @click="openCreateRule">新增规则</el-button>
+                  <el-button size="small" type="primary" :disabled="!selectedTopicId || isProduction" @click="openCreateRule">新增规则</el-button>
                 </template>
               </TableToolbar>
             </div>
@@ -555,7 +577,7 @@ function pretty(value) {
               description="规则只在本环境生效，发送消息时按匹配方式命中并延迟回复。"
             >
               <template #actions>
-                <el-button type="primary" @click="openCreateRule">新增规则</el-button>
+                <el-button type="primary" :disabled="isProduction" @click="openCreateRule">新增规则</el-button>
               </template>
             </EmptyState>
             <el-table v-else :data="filteredRules" row-key="id">
@@ -751,7 +773,8 @@ function pretty(value) {
             <el-input-number v-model="ruleForm.delayMs" :min="0" :max="60000" class="full-width" />
           </el-form-item>
           <el-form-item label="启用">
-            <el-switch v-model="ruleForm.enabled" />
+            <el-switch v-model="ruleForm.enabled" :disabled="isProduction && !ruleForm.enabled" />
+            <div v-if="isProduction" class="field-hint">生产环境只能停用，不能启用</div>
           </el-form-item>
           <el-form-item label="有效期">
             <el-select v-model="expiryMode" class="full-width">
