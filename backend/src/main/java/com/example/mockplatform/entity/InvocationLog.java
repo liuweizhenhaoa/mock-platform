@@ -12,7 +12,8 @@ import java.time.Instant;
         @Index(name = "idx_log_project", columnList = "project_id"),
         @Index(name = "idx_log_type", columnList = "log_type"),
         @Index(name = "idx_log_matched", columnList = "matched"),
-        @Index(name = "idx_log_trace", columnList = "trace_id")
+        @Index(name = "idx_log_trace", columnList = "trace_id"),
+        @Index(name = "idx_log_created_at", columnList = "created_at")
 })
 @Getter
 @Setter

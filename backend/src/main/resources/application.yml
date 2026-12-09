@@ -53,6 +53,17 @@ mock:
     # 0 means derive TTL from the heartbeatSeconds reported by each agent (3 periods).
     # Set a positive value to override TTL, mainly for offline-state verification.
     offline-after-seconds: ${MOCK_AGENT_OFFLINE_AFTER_SECONDS:0}
+  logs:
+    # Invocation logs (HTTP / METHOD / MQ / CACHE) older than this many days are deleted.
+    # Project activity events are an audit trail and are intentionally kept until project deletion.
+    retention-days: ${MOCK_LOG_RETENTION_DAYS:90}
+    cleanup:
+      # Automatic daily pass at 03:30 (same time as the check platform). Manual admin cleanup
+      # remains available when this is false.
+      enabled: ${MOCK_LOG_CLEANUP_ENABLED:true}
+      cron: "${MOCK_LOG_CLEANUP_CRON:0 30 3 * * *}"
+      # Each batch commits independently; 1..N is clamped in LogRetentionService.
+      batch-size: ${MOCK_LOG_CLEANUP_BATCH_SIZE:1000}
 
 springdoc:
   swagger-ui:

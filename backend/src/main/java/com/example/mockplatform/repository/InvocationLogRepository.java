@@ -4,8 +4,10 @@ import com.example.mockplatform.entity.InvocationLog;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.List;
@@ -45,6 +47,23 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
                                                          Pageable pageable);
 
     void deleteByProjectId(Long projectId);
+
+    /**
+     * Ids of logs strictly older than {@code cutoff}, ordered for stable batching. Retention uses
+     * this instead of a database-specific {@code DELETE ... LIMIT} so H2/PostgreSQL/SQLite can all
+     * execute the same JPQL.
+     */
+    @Query("select l.id from InvocationLog l where l.createdAt < :cutoff order by l.id")
+    List<Long> findIdsCreatedBefore(@Param("cutoff") Instant cutoff, Pageable pageable);
+
+    /**
+     * Deletes exactly one batch. Each call commits in its own transaction, so a large backlog is
+     * never held in one long transaction and a repeated cleanup simply deletes the next batch.
+     */
+    @Modifying
+    @Transactional
+    @Query("delete from InvocationLog l where l.id in :ids")
+    int deleteAllByIdIn(@Param("ids") List<Long> ids);
 
     long countByProjectId(Long projectId);
 

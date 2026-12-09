@@ -234,6 +234,13 @@ public class SchemaMigrations implements ApplicationRunner {
         } catch (RuntimeException e) {
             log.warn("Environment migration failed: {}", e.getMessage(), e);
         }
+        // Retention scans by created_at; ddl-auto=update does not backfill indexes on older tables.
+        try {
+            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_log_created_at "
+                    + "ON invocation_logs(created_at)");
+        } catch (RuntimeException e) {
+            log.debug("invocation_logs created_at index skipped: {}", e.getMessage());
+        }
     }
 
     private void ensureProjectDefault(Long projectId) {

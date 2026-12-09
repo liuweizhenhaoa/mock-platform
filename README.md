@@ -880,6 +880,27 @@ curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache?environm
 - METHOD 未命中上报做节流：同一 `类#方法 + 原因` 每 5 秒最多一条，避免高频透传调用刷爆日志。
 - HTTP 请求体按需读取：默认只读 4KB 日志预览；当前环境存在 body 规则时在同一 buffer 上追加读取到 1MB + 1 字节用于匹配与超限判断，不会二次打开输入流；超过 1MB 的 body 规则记录 `BODY_TOO_LARGE`。
 
+#### 保留与清理
+
+本版本之前 `invocation_logs` **没有保留期和清理任务**：四类 Mock 日志（HTTP / METHOD / MQ / CACHE，其中 Agent 命中也是 METHOD）会一直增长，只有删除项目时才由 `ProjectService.delete` 级联删除。`activity_events`（活动流/审计）同样没有时间清理，只在删除项目时级联删除。
+
+现在默认按 90 天保留 `invocation_logs`：
+
+| 配置项 | 环境变量 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `mock.logs.retention-days` | `MOCK_LOG_RETENTION_DAYS` | `90` | 只删除 `created_at < now - N 天` 的日志；恰好 N 天整保留到下一次运行，与 check 的边界语义一致 |
+| `mock.logs.cleanup.enabled` | `MOCK_LOG_CLEANUP_ENABLED` | `true` | 是否启用每日自动清理；关闭后管理端手动清理仍可用 |
+| `mock.logs.cleanup.cron` | `MOCK_LOG_CLEANUP_CRON` | `0 30 3 * * *` | 自动清理时间，默认与 check 一样在每天 03:30 |
+| `mock.logs.cleanup.batch-size` | `MOCK_LOG_CLEANUP_BATCH_SIZE` | `1000` | 每批最多选择/删除的日志数，每批独立事务 |
+
+清理行为：
+
+- 每批先用 JPQL 选出 `id`，再用 `delete from InvocationLog where id in (:ids)` 删除；不依赖 `DELETE ... LIMIT`，H2 / PostgreSQL / SQLite 均可执行同一 JPQL。`invocation_logs(created_at)` 补了索引（旧库由 `SchemaMigrations` 幂等补建）。
+- 清理只作用于 `invocation_logs`。规则、项目、规则版本、回收站和 `activity_events` 均不在删除范围；活动流仍是审计数据，只随项目删除。
+- 每次执行（含 0 条）写一条 `log_retention_runs` 审计：触发方式、保留天数、批次大小、cutoff、删除条数、批次数、开始/结束时间与失败原因。重复执行幂等：没有过期日志时删除 0 条、0 批。
+- 管理端接口（`ADMIN`；本机免登录模式即 `local`）：`GET /api/maintenance/logs/retention` 查看配置与最近 20 次审计，`POST /api/maintenance/logs/cleanup` 立即执行一次。
+- 运行时仍以 H2 文件库为默认，MySQL 为可选且尚未在真实 MySQL 验证；仓库未提供 SQLite / PostgreSQL 启动 profile，本轮只保证清理 SQL 本身方言中立，不宣称这两个运行库已验收。
+
 `GET /api/projects/{id}/logs` 兼容原有参数并新增：
 
 ```bash
