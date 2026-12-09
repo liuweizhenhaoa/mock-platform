@@ -2,9 +2,11 @@ package com.example.mockagent;
 
 import java.io.IOException;
 import java.io.Reader;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -273,6 +275,49 @@ public final class AgentConfig {
     /** Optional stable agent identity used for annotation drafts; blank derives one. */
     public String getAgentId() {
         return agentId;
+    }
+
+    /**
+     * Stable logical agent identity. An explicit {@code agentId} wins; otherwise it is derived
+     * from host + project + environment + main class (+ OS user), so a restart reports the same
+     * logical agent instead of creating a new row. The heartbeat and annotation report share it.
+     */
+    public String getLogicalAgentId() {
+        if (agentId != null && !agentId.isBlank()) {
+            return agentId.trim();
+        }
+        String seed = resolveHostname() + "|" + projectCode + "|"
+                + (environment == null ? "" : environment) + "|" + resolveMainClass()
+                + "|" + System.getProperty("user.name", "");
+        return "agent-" + sha256(seed).substring(0, 24);
+    }
+
+    private static String resolveHostname() {
+        try {
+            return InetAddress.getLocalHost().getHostName();
+        } catch (Exception e) {
+            return "unknown-host";
+        }
+    }
+
+    private static String resolveMainClass() {
+        String command = System.getProperty("sun.java.command", "");
+        return command.isBlank() ? "unknown-app" : command.trim().split("\\s+")[0];
+    }
+
+    private static String sha256(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] bytes = digest.digest(value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder builder = new StringBuilder(bytes.length * 2);
+            for (byte b : bytes) {
+                builder.append(Character.forDigit((b >> 4) & 0xF, 16));
+                builder.append(Character.forDigit(b & 0xF, 16));
+            }
+            return builder.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(value.hashCode());
+        }
     }
 
     @Override

@@ -129,6 +129,18 @@ class AgentConfigTest {
     }
 
     @Test
+    void logicalAgentIdPrefersTheExplicitValueAndIsOtherwiseStable() {
+        AgentConfig explicit = AgentConfig.parse("agentId=agent-pay", Map.of());
+        assertThat(explicit.getLogicalAgentId()).isEqualTo("agent-pay");
+
+        AgentConfig derived = AgentConfig.parse("project=PAY,environment=staging", Map.of());
+        assertThat(derived.getLogicalAgentId())
+                .startsWith("agent-")
+                .isEqualTo(AgentConfig.parse("project=PAY,environment=staging", Map.of()).getLogicalAgentId())
+                .isNotEqualTo(AgentConfig.parse("project=PAY,environment=dev", Map.of()).getLogicalAgentId());
+    }
+
+    @Test
     void baseUrlIsNormalised() {
         AgentConfig config = AgentConfig.parse("base_url=127.0.0.1:18081/", Map.of());
 

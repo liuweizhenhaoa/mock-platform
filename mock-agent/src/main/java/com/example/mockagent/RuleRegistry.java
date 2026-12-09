@@ -95,6 +95,9 @@ public final class RuleRegistry {
             url += "&environment="
                     + URLEncoder.encode(agentConfig.getEnvironment().trim(), StandardCharsets.UTF_8);
         }
+        // The platform uses this stable id (plus the TCP peer address) to deliver targeted rules.
+        url += "&agentId="
+                + URLEncoder.encode(agentConfig.getLogicalAgentId(), StandardCharsets.UTF_8);
         return url;
     }
 

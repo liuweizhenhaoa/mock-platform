@@ -23,7 +23,8 @@ class AgentRuntimeConfigTest {
                 "base_url=http://127.0.0.1:18081,project=PAY,environment=staging", Map.of());
 
         assertThat(RuleRegistry.rulesUrl(config))
-                .isEqualTo("http://127.0.0.1:18081/api/agent/rules?projectCode=PAY&environment=staging");
+                .startsWith("http://127.0.0.1:18081/api/agent/rules?projectCode=PAY&environment=staging&agentId=")
+                .contains(config.getLogicalAgentId());
     }
 
     @Test
@@ -31,7 +32,8 @@ class AgentRuntimeConfigTest {
         AgentConfig config = AgentConfig.parse("project=PAY", Map.of());
 
         assertThat(RuleRegistry.rulesUrl(config))
-                .isEqualTo("http://localhost:8081/api/agent/rules?projectCode=PAY");
+                .startsWith("http://localhost:8081/api/agent/rules?projectCode=PAY&agentId=")
+                .contains(config.getLogicalAgentId());
     }
 
     @Test

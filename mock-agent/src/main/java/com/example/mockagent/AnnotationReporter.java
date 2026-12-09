@@ -2,13 +2,10 @@ package com.example.mockagent;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import java.net.InetAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -101,40 +98,10 @@ public final class AnnotationReporter {
     }
 
     /**
-     * Annotation ownership must survive a business JVM restart, otherwise a removed annotation
-     * can never be recognized as orphaned. An explicit agentId wins; otherwise derive a stable
-     * identity from host + project + environment + main class. The heartbeat keeps its per-JVM
-     * UUID.
+     * Annotation ownership and the heartbeat share the same stable logical agent identity, so a
+     * restart keeps one platform row and can still recognize removed annotations as orphaned.
      */
     static String annotationAgentId(AgentConfig config) {
-        if (config.getAgentId() != null && !config.getAgentId().isBlank()) {
-            return config.getAgentId().trim();
-        }
-        String host;
-        try {
-            host = InetAddress.getLocalHost().getHostName();
-        } catch (Exception e) {
-            host = "unknown-host";
-        }
-        String command = System.getProperty("sun.java.command", "");
-        String mainClass = command.isBlank() ? "unknown-app" : command.trim().split("\\s+")[0];
-        String seed = host + "|" + config.getProjectCode() + "|"
-                + (config.getEnvironment() == null ? "" : config.getEnvironment()) + "|" + mainClass;
-        return "agent-" + sha256(seed).substring(0, 24);
-    }
-
-    private static String sha256(String value) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] bytes = digest.digest(value.getBytes(StandardCharsets.UTF_8));
-            StringBuilder builder = new StringBuilder(bytes.length * 2);
-            for (byte b : bytes) {
-                builder.append(Character.forDigit((b >> 4) & 0xF, 16));
-                builder.append(Character.forDigit(b & 0xF, 16));
-            }
-            return builder.toString();
-        } catch (Exception e) {
-            return Integer.toHexString(value.hashCode());
-        }
+        return config.getLogicalAgentId();
     }
 }

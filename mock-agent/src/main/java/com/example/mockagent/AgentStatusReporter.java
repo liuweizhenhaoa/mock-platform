@@ -13,7 +13,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 /**
  * Sends agent heartbeats to the platform.
@@ -27,11 +26,14 @@ public final class AgentStatusReporter {
     private static final HttpClient CLIENT = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(2))
             .build();
-    private static final String AGENT_ID = UUID.randomUUID().toString();
     private static final Instant STARTED_AT = Instant.now();
     private static final long PID = ProcessHandle.current().pid();
+    /** Unique per JVM start: host|pid|startTime. The logical agentId deliberately stays stable. */
+    private static final String INSTANCE_ID = resolveHostname() + "|" + PID + "|" + STARTED_AT.toEpochMilli();
     private static volatile String hostname;
     private static volatile String version;
+    private static volatile String logicalAgentId;
+    private static volatile boolean shutdownHookRegistered;
 
     private static final Object START_LOCK = new Object();
 
@@ -51,7 +53,13 @@ public final class AgentStatusReporter {
                 return;
             }
             config = agentConfig;
+            logicalAgentId = agentConfig.getLogicalAgentId();
             started = true;
+            if (!shutdownHookRegistered) {
+                shutdownHookRegistered = true;
+                Runtime.getRuntime().addShutdownHook(
+                        new Thread(AgentStatusReporter::reportOffline, "mock-agent-offline"));
+            }
             Thread thread = new Thread(AgentStatusReporter::heartbeatLoop, "mock-agent-heartbeat");
             thread.setDaemon(true);
             thread.start();
@@ -78,7 +86,11 @@ public final class AgentStatusReporter {
     }
 
     public static String agentId() {
-        return AGENT_ID;
+        return logicalAgentId;
+    }
+
+    static String instanceId() {
+        return INSTANCE_ID;
     }
 
     private static void heartbeatLoop() {
@@ -122,7 +134,8 @@ public final class AgentStatusReporter {
             }
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("projectCode", current.getProjectCode());
-            payload.put("agentId", AGENT_ID);
+            payload.put("agentId", logicalAgentId);
+            payload.put("instanceId", INSTANCE_ID);
             payload.put("pid", PID);
             payload.put("hostname", hostname);
             payload.put("startedAt", STARTED_AT.toString());
@@ -155,6 +168,36 @@ public final class AgentStatusReporter {
             }
         } catch (Exception e) {
             MockAgent.log("unable to report heartbeat: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Best-effort graceful shutdown report. A crashed JVM cannot run this hook; the platform's
+     * TTL fallback covers that case. The hook never blocks exit for more than the request timeout.
+     */
+    private static void reportOffline() {
+        AgentConfig current = config;
+        if (!started || current == null) {
+            return;
+        }
+        try {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("projectCode", current.getProjectCode());
+            payload.put("agentId", logicalAgentId);
+            payload.put("instanceId", INSTANCE_ID);
+            payload.put("environment", current.getEnvironment());
+            HttpRequest request = HttpRequest.newBuilder(
+                            URI.create(current.getServer() + "/api/agent/offline"))
+                    .timeout(Duration.ofSeconds(1))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(payload)))
+                    .build();
+            HttpResponse<String> response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                MockAgent.log("offline report rejected with HTTP " + response.statusCode());
+            }
+        } catch (Exception e) {
+            MockAgent.log("unable to report offline: " + e.getMessage());
         }
     }
 
