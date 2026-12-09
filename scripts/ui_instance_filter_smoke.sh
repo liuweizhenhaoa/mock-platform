@@ -47,24 +47,20 @@ free_port() {
 }
 
 pick_port() {
-  local candidate
+  local used="$1" candidate
   while true; do
     candidate="$(free_port)"
-    case " $RESIDENT_PORTS " in
+    case " $RESIDENT_PORTS $used " in
       *" $candidate "*) continue ;;
     esac
-    for used in ${USED_PORTS:-}; do
-      [[ "$used" == "$candidate" ]] && continue 2
-    done
-    USED_PORTS="${USED_PORTS:-} $candidate"
     printf '%s' "$candidate"
     return
   done
 }
 
-BACKEND_PORT="$(pick_port)"
-PREVIEW_PORT="$(pick_port)"
-CDP_PORT="$(pick_port)"
+BACKEND_PORT="$(pick_port "")"
+PREVIEW_PORT="$(pick_port "$BACKEND_PORT")"
+CDP_PORT="$(pick_port "$BACKEND_PORT $PREVIEW_PORT")"
 BASE="http://127.0.0.1:$BACKEND_PORT"
 APP="http://127.0.0.1:$PREVIEW_PORT"
 
