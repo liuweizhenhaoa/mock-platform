@@ -23,7 +23,7 @@
 
 | 层 | 技术 |
 | --- | --- |
-| 后端 | Java 17（目标字节码）、Spring Boot 3.3.5、Spring Security 6、Spring Data JPA、H2 文件库（默认）/ PostgreSQL / SQLite 可选、Jakarta Validation、springdoc-openapi、Lombok |
+| 后端 | Java 17（目标字节码）、Spring Boot 3.3.5、Spring Security 6、Spring Data JPA、H2 文件库（默认）/ PostgreSQL / SQLite / MySQL 可选、Jakarta Validation、springdoc-openapi、Lombok |
 | Java Agent | ByteBuddy 1.15.11、Jackson 2.17.2，`maven-shade-plugin` 打可执行 agent jar |
 | 前端 | Vue 3、Vite 5、Element Plus、Pinia、Vue Router、Axios |
 | 构建 | Maven 3.9、Node 22 / npm 10 |
@@ -242,9 +242,9 @@ java -jar backend/target/mock-platform-backend.jar --spring.profiles.active=sqli
 
 SQLite 只允许单写者，profile 固定 `journal_mode=WAL`、`busy_timeout=15000`，Hikari 只保留 1 个连接串行化写入；调用日志在 SQLite 上加入调用方事务，避免 `SQLITE_BUSY_SNAPSHOT`。旧库无法通过 `ALTER COLUMN` 补 `NOT NULL` 或删除旧约束，这两类迁移在 SQLite 上跳过；新库由 `ddl-auto` 建表。
 
-### 3.7 切换 MySQL（可选，未实测）
+### 3.7 切换 MySQL（可选，已实测）
 
-已提供 `application-mysql.yml`，但未在真实 MySQL 上验证：
+已提供 `application-mysql.yml`；2026-12-09 用临时 `mysql:8.0` 容器跑通同一套验收：
 
 ```bash
 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_DB=mock_platform \
@@ -252,7 +252,7 @@ MYSQL_USER=root MYSQL_PASSWORD=yourpass \
 java -jar backend/target/mock-platform-backend.jar --spring.profiles.active=mysql
 ```
 
-需要 MySQL 8 与已创建的数据库（`ddl-auto=update` 自动建表）。
+需要 MySQL 8 与已创建的数据库（`ddl-auto=update` 自动建表）。`scripts/verify-all.sh` **PASS=28 FAIL=0**，HTTP 命中的 trace/规则版本、LOB 读写、活动审计与日志保留清理均通过。MySQL 方言差异由 `SchemaMigrations` 处理：索引改为先查元数据再建（MySQL 不支持 `CREATE INDEX IF NOT EXISTS`），旧约束删除走 `DROP INDEX`，`SET NULL/NOT NULL` 改用 `MODIFY COLUMN`；Hibernate 会把 `LONGVARCHAR` 映射成 64KB 的 `text`，启动时统一扩为 `LONGTEXT`（实测 20 列），避免大响应体/规则快照截断；`annotation_key` 的 `varchar(1024)` 唯一索引超过 MySQL 3072 字节上限，改用 `(768)` 前缀唯一索引。MySQL 仍按单实例部署，MQ 与缓存是进程内模拟，未做多实例一致性验证。
 
 ---
 
@@ -927,11 +927,11 @@ curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache?environm
 
 清理行为：
 
-- 每批先用 JPQL 选出 `id`，再用 `delete from InvocationLog where id in (:ids)` 删除；不依赖 `DELETE ... LIMIT`，H2 / PostgreSQL / SQLite 均可执行同一 JPQL。`invocation_logs(created_at)` 补了索引（旧库由 `SchemaMigrations` 幂等补建）。
+- 每批先用 JPQL 选出 `id`，再用 `delete from InvocationLog where id in (:ids)` 删除；不依赖 `DELETE ... LIMIT`，H2 / PostgreSQL / SQLite / MySQL 均可执行同一 JPQL。`invocation_logs(created_at)` 补了索引（旧库由 `SchemaMigrations` 幂等补建）。
 - 清理只作用于 `invocation_logs`。规则、项目、规则版本、回收站和 `activity_events` 均不在删除范围；活动流仍是审计数据，只随项目删除。
 - 每次执行（含 0 条）写一条 `log_retention_runs` 审计：触发方式、保留天数、批次大小、cutoff、删除条数、批次数、开始/结束时间与失败原因。重复执行幂等：没有过期日志时删除 0 条、0 批。
 - 管理端接口（`ADMIN`；本机免登录模式即 `local`）：`GET /api/maintenance/logs/retention` 查看配置与最近 20 次审计，`POST /api/maintenance/logs/cleanup` 立即执行一次。
-- 运行时以 H2 文件库为默认；PostgreSQL 16（`postgres` profile）与 SQLite（`sqlite` profile）已在 2026-12-09 实测通过 `verify-all` 与 LOB/trace/版本/活动审计/清理；MySQL profile 保留但未在真实 MySQL 验证。SQLite 的迁移限制与单连接串行化见 §3.6。
+- 运行时以 H2 文件库为默认；PostgreSQL 16（`postgres` profile）、SQLite（`sqlite` profile）与 MySQL 8（`mysql` profile）已在 2026-12-09 实测通过 `verify-all` 与 LOB/trace/版本/活动审计/清理。SQLite 的迁移限制与单连接串行化见 §3.6，MySQL 方言适配与 `LONGTEXT` 扩列见 §3.7。
 
 `GET /api/projects/{id}/logs` 兼容原有参数并新增：
 
@@ -1248,7 +1248,7 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - 未命中日志中的 METHOD 上报有 5 秒节流，短时间内的重复透传只保留一条，不代表实际调用次数。
 - 请求体日志上限 4KB；HTTP 请求体默认只读 4KB，只有当前环境存在 body 规则时才继续读取到 1MB + 1 字节用于匹配与超限判断。
 - 不存在的项目代码会以 `project_id=null` 记录 `PROJECT_NOT_FOUND`，该记录不在任何项目的日志页展示（项目本身不存在），只用于本地排障。
-- MySQL profile 已提供但未在真实 MySQL 实例上验证；H2 文件库不支持多进程同时写；SQLite 使用单连接串行化，只适合单进程、低并发部署。
+- MySQL 8 已在临时实例实测（含方言迁移、`LONGTEXT` 扩列、28 项验收），但 MQ/缓存仍为进程内模拟，按单实例部署，未验证多实例一致性；H2 文件库不支持多进程同时写；SQLite 使用单连接串行化，只适合单进程、低并发部署。
 - 环境隔离覆盖 HTTP / 方法 / MQ 规则与缓存 key；MQ Topic 与消息记录仍为项目级容器。缓存按 `(project, environment, key)` 唯一，切换环境互不影响。
 - **历史应急全停无法批量解除**：升级前记录的 `EMERGENCY_STOP` 只保存了停用条数，没有保存规则 id，因此「解除全停」按钮会显示 0 并在旁提示原因，需要到规则列表中逐条手动启用；升级后新发起的应急全停会保存规则明细，可正常一键解除。
 - 环境编码创建后不可改；如需更换编码请新建环境并迁移规则（当前不提供一键迁移）。
