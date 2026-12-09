@@ -17,6 +17,11 @@ public record EnvironmentRequest(
         @Size(max = 128)
         String name,
         @Size(max = 512)
-        String description
+        String description,
+        /**
+         * Production environments reject all mock rules. Null derives the value from the code
+         * ({@code prod}/{@code production}), keeping old clients and data compatible.
+         */
+        Boolean production
 ) {
 }

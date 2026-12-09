@@ -12,6 +12,8 @@ public record EnvironmentUpdateRequest(
         @Size(max = 128)
         String name,
         @Size(max = 512)
-        String description
+        String description,
+        /** Null keeps the current/explicit-derived value; an explicit value always wins. */
+        Boolean production
 ) {
 }

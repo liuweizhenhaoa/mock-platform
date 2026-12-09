@@ -173,7 +173,7 @@ public class DataSeeder implements ApplicationRunner {
         // zero-header demo path keeps working.
         Environment env = projectService.ensureDefaultEnvironment(project.getId());
         projectService.createEnvironment(project.getId(),
-                new EnvironmentRequest("dev", "Development", "Seeded non-default environment"));
+                new EnvironmentRequest("dev", "Development", "Seeded non-default environment", null));
 
         httpRuleService.create(project.getId(), new HttpRuleRequest(
                 "Demo user by id",
@@ -193,6 +193,7 @@ public class DataSeeder implements ApplicationRunner {
                 env.getId(),
                 null,
                 true,
+                null,
                 null));
 
         httpRuleService.create(project.getId(), new HttpRuleRequest(
@@ -213,6 +214,7 @@ public class DataSeeder implements ApplicationRunner {
                 env.getId(),
                 null,
                 true,
+                null,
                 null));
 
         methodRuleService.create(project.getId(), new MethodRuleRequest(

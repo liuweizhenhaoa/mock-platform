@@ -30,7 +30,9 @@ public record ExportBundle(
             String code,
             String name,
             String description,
-            boolean isDefault
+            boolean isDefault,
+            /** Effective production flag; null in old packs means "derive from the code". */
+            Boolean production
     ) {
     }
 
@@ -39,6 +41,8 @@ public record ExportBundle(
             String name,
             String path,
             String method,
+            /** Optional outbound target service; absent in packs exported before this field. */
+            String targetHost,
             Map<String, String> matchHeaders,
             Map<String, String> matchQuery,
             String bodyMatchType,

@@ -37,6 +37,14 @@ public class HttpMockRule extends Auditable {
     @Column(nullable = false, length = 512)
     private String path;
 
+    /**
+     * Optional downstream service this rule intercepts, as {@code host} or {@code host:port}.
+     * Null/blank keeps the rule server-side only (legacy {@code /mock/**} behaviour). When set,
+     * the Java agent rewrites matching outbound HTTP calls to the platform.
+     */
+    @Column(name = "target_host", length = 255)
+    private String targetHost;
+
     @Column(nullable = false, length = 16)
     private String method = "GET";
 

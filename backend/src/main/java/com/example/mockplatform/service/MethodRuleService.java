@@ -148,6 +148,10 @@ public class MethodRuleService {
         MethodMockRule rule = ruleRepository.findById(ruleId)
                 .orElseThrow(() -> new NotFoundException("Method rule " + ruleId + " not found"));
         requireAnnotationEnableAllowed(rule, enabled);
+        if (enabled) {
+            ProductionGuard.requireMockAllowed(
+                    projectService.requireProjectEnvironment(rule.getProjectId(), rule.getEnvironmentId()));
+        }
         boolean wasEnabled = rule.isEnabled();
         Instant previousExpiry = rule.getExpiresAt();
         rule.setEnabled(enabled);
@@ -215,7 +219,11 @@ public class MethodRuleService {
                                          String remoteAddress, String logicalAgentId) {
         Project project = projectRepository.findByCode(projectCode)
                 .orElseThrow(() -> new NotFoundException("Project code '" + projectCode + "' not found"));
-        Long environmentId = projectService.resolveEnvironment(project.getId(), environmentCode).getId();
+        var environment = projectService.resolveEnvironment(project.getId(), environmentCode);
+        if (environment.isProduction()) {
+            return List.of();
+        }
+        Long environmentId = environment.getId();
         Instant now = Instant.now();
         return ruleRepository
                 .findByProjectIdAndEnabledTrueAndEnvironmentIdOrderByPriorityDescIdAsc(project.getId(), environmentId)
@@ -327,6 +335,10 @@ public class MethodRuleService {
             environmentId = existingEnvironmentId;
         } else {
             environmentId = projectService.ensureDefaultEnvironment(projectId).getId();
+        }
+        if (rule.getId() == null || enabled) {
+            ProductionGuard.requireMockAllowed(
+                    projectService.requireProjectEnvironment(projectId, environmentId));
         }
         rule.setEnvironmentId(environmentId);
         applyExpiry(rule, request);

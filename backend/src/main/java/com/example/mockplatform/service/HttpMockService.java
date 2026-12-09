@@ -123,6 +123,25 @@ public class HttpMockService {
             }
         }
         String environmentCode = environment.getCode();
+        if (environment.isProduction()) {
+            // Defense in depth: even a direct /mock call (or an agent forwarding from an older
+            // rule cache) must not receive a mock response in production.
+            String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
+                    requestBody, List.of(), null);
+            String traceId = logService.recordDetailed(project.getId(), environmentCode, "HTTP", target,
+                    false, null, null, ProductionGuard.REASON,
+                    requestSummary(method, path, queryString), headers, body,
+                    "403 production environment blocks mocking", elapsedMsCeil(startedAt),
+                    method, path, safeQuery, diagnostics);
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("matched", false);
+            payload.put("mockAllowed", false);
+            payload.put("reason", ProductionGuard.REASON);
+            payload.put("environment", environmentCode);
+            payload.put("message", "生产环境禁止 Mock（环境 " + environmentCode + "）");
+            payload.put("project", projectCode);
+            return error(HttpStatus.FORBIDDEN, payload, traceId);
+        }
 
         List<HttpMockRule> rules = ruleRepository
                 .findByProjectIdAndEnabledTrueAndEnvironmentIdOrderByPriorityDescIdAsc(
@@ -209,6 +228,9 @@ public class HttpMockService {
         }
         responseHeaders.set("X-Mock-Rule-Id", String.valueOf(rule.getId()));
         responseHeaders.set("X-Mock-Delay-Ms", String.valueOf(rule.getDelayMs()));
+        // Explicit hit marker for agents: a rule is allowed to return any status (including 404),
+        // so the agent cannot infer "rewritten" from the status code alone.
+        responseHeaders.set("X-Mock-Result", "HIT");
         // The header is the caller-facing half of the version evidence; the log row keeps the
         // immutable version id as well so a trace can be joined to the exact snapshot.
         RuleVersion ruleVersion = ruleVersionRepository
@@ -755,6 +777,9 @@ public class HttpMockService {
         }
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
+        // Every non-hit outcome (no rule, unknown env, blocked production) is a passthrough for
+        // the agent; the marker keeps that decision independent of the status code and body.
+        headers.set("X-Mock-Result", "MISS");
         if (traceId != null) {
             headers.set("X-Mock-Trace-Id", traceId);
         }

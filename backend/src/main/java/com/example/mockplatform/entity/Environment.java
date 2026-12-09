@@ -3,6 +3,7 @@ package com.example.mockplatform.entity;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.*;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -104,6 +105,46 @@ public class Environment {
      */
     @Column(name = "is_default", columnDefinition = "boolean default false")
     private boolean isDefault = false;
+
+    /**
+     * Null means "not explicitly configured yet": the environment is treated as production when
+     * its immutable code is {@code prod}/{@code production}. An explicit true/false always wins,
+     * so a legacy row can be opted out and a non-standard code can be opted in. Kept nullable so
+     * {@code ddl-auto=update} can add the column to existing tables without a data backfill.
+     */
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    @JsonIgnore
+    @Column(name = "production")
+    private Boolean production;
+
+    /**
+     * Effective production flag exposed to clients. This is the field the platform and agents
+     * enforce; it can never be true for a rule-bearing environment.
+     */
+    @JsonProperty("production")
+    public boolean isProduction() {
+        return production != null ? production : isProductionCode(code);
+    }
+
+    /** Raw explicit value (null when only the code heuristic applies); used by export/import. */
+    @JsonIgnore
+    public Boolean getProductionExplicit() {
+        return production;
+    }
+
+    public void setProductionExplicit(Boolean value) {
+        this.production = value;
+    }
+
+    /** Compatibility default for environments created before the explicit flag existed. */
+    public static boolean isProductionCode(String code) {
+        if (code == null) {
+            return false;
+        }
+        String normalized = code.trim().toLowerCase(java.util.Locale.ROOT);
+        return "prod".equals(normalized) || "production".equals(normalized);
+    }
 
     @JsonProperty("isDefault")
     public boolean isDefault() {

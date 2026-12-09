@@ -153,7 +153,7 @@ public class RuleRecycleService {
                 request.bodyMatchValue(), request.statusCode(), request.contentType(),
                 request.responseBody(), request.responseHeaders(), request.delayMs(),
                 request.priority(), enabled, request.environmentId(), request.expiresAt(),
-                request.permanent(), request.sourceIps());
+                request.permanent(), request.sourceIps(), request.targetHost());
     }
 
     private MethodRuleRequest withEnabled(MethodRuleRequest request, boolean enabled) {

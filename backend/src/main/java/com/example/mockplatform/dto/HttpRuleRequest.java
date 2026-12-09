@@ -29,6 +29,12 @@ public record HttpRuleRequest(
         /** Explicit "permanent" request; when false/absent a new rule defaults to 24h. */
         Boolean permanent,
         /** Single IP, CIDR or comma separated list; blank means any source address. */
-        @Size(max = 1024) String sourceIps
+        @Size(max = 1024) String sourceIps,
+        /**
+         * Downstream service intercepted for outbound HTTP calls, as {@code host} or
+         * {@code host:port} (a leading {@code *.} wildcard is allowed). Blank/null means the rule
+         * is only reachable through the platform's {@code /mock/**} entry.
+         */
+        @Size(max = 255) String targetHost
 ) {
 }

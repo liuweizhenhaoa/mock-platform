@@ -56,6 +56,7 @@ public class CacheService {
         long startedAt = System.nanoTime();
         projectService.get(projectId);
         Environment environment = projectService.resolveEnvironment(projectId, environmentCode);
+        ProductionGuard.requireMockAllowed(environment, "缓存 Mock");
         String key = request.key().trim();
         CacheEntry entry = cacheRepository
                 .findByProjectIdAndEnvironmentIdAndCacheKey(projectId, environment.getId(), key)
@@ -83,6 +84,11 @@ public class CacheService {
         long startedAt = System.nanoTime();
         projectService.get(projectId);
         Environment environment = projectService.resolveEnvironment(projectId, environmentCode);
+        // In production a cached mock value must never be served; behave as a cache miss so the
+        // application falls through to its real data source.
+        if (environment.isProduction()) {
+            return new CacheGetResponse(false, key.trim(), null, null);
+        }
         String normalizedKey = key.trim();
         CacheEntry entry = cacheRepository
                 .findByProjectIdAndEnvironmentIdAndCacheKey(projectId, environment.getId(), normalizedKey)

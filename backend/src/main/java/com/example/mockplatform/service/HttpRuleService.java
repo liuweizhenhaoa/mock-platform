@@ -2,8 +2,10 @@ package com.example.mockplatform.service;
 
 import com.example.mockplatform.common.ConflictException;
 import com.example.mockplatform.common.NotFoundException;
+import com.example.mockplatform.dto.AgentHttpRule;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.entity.HttpMockRule;
+import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.entity.RecycleBinItem;
 import com.example.mockplatform.repository.HttpMockRuleRepository;
 import com.example.mockplatform.repository.RecycleBinItemRepository;
@@ -29,6 +31,10 @@ public class HttpRuleService {
             Set.of("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "ANY");
     private static final Set<String> BODY_MATCH_TYPES = Set.of("NONE", "EXACT", "CONTAINS", "JSON");
     private static final int MAX_BODY_MATCH_VALUE = 1024 * 1024;
+    private static final int MAX_TARGET_HOST_LENGTH = 255;
+    /** host, optional *. wildcard, optional :port. IPv6 literals are intentionally unsupported. */
+    private static final java.util.regex.Pattern TARGET_HOST_PATTERN = java.util.regex.Pattern.compile(
+            "^(\\*\\.)?[a-z0-9]([a-z0-9._-]*[a-z0-9])?(:[0-9]{1,5})?$");
 
     private final HttpMockRuleRepository ruleRepository;
     private final ProjectService projectService;
@@ -59,6 +65,35 @@ public class HttpRuleService {
         }
         Long environmentId = projectService.resolveEnvironment(projectId, environmentCode).getId();
         return ruleRepository.findByProjectIdAndEnvironmentIdOrderByPriorityDescIdAsc(projectId, environmentId);
+    }
+
+    /**
+     * Rules an agent may apply to outbound HTTP calls. Only enabled, unexpired rules with a
+     * targetHost are returned: a rule without one is reachable solely through the platform's
+     * {@code /mock/**} entry and must never cause the agent to rewrite a business request.
+     */
+    @Transactional(readOnly = true)
+    public List<AgentHttpRule> rulesForAgent(Project project, String environmentCode) {
+        var environment = projectService.resolveEnvironment(project.getId(), environmentCode);
+        if (environment.isProduction()) {
+            // The agent must not receive any rule it could apply in production.
+            return List.of();
+        }
+        Long environmentId = environment.getId();
+        Instant now = Instant.now();
+        return ruleRepository
+                .findByProjectIdAndEnabledTrueAndEnvironmentIdOrderByPriorityDescIdAsc(
+                        project.getId(), environmentId)
+                .stream()
+                .filter(rule -> rule.getExpiresAt() == null || rule.getExpiresAt().isAfter(now))
+                .filter(rule -> rule.getTargetHost() != null && !rule.getTargetHost().isBlank())
+                .map(rule -> new AgentHttpRule(
+                        rule.getId(), rule.getName(), rule.getTargetHost(), rule.getPath(),
+                        rule.getMethod(),
+                        jsonSupport.readStringMap(rule.getMatchHeaders()),
+                        jsonSupport.readStringMap(rule.getMatchQuery()),
+                        rule.getBodyMatchType(), rule.getBodyMatchValue(), rule.getPriority()))
+                .toList();
     }
 
     @Transactional
@@ -128,6 +163,12 @@ public class HttpRuleService {
                                           String action, String summary) {
         HttpMockRule rule = ruleRepository.findById(ruleId)
                 .orElseThrow(() -> new NotFoundException("HTTP rule " + ruleId + " not found"));
+        if (enabled) {
+            // Re-enabling a rule that already lives in a production environment is blocked too,
+            // otherwise a rule created before the environment became production could be revived.
+            ProductionGuard.requireMockAllowed(
+                    projectService.requireProjectEnvironment(rule.getProjectId(), rule.getEnvironmentId()));
+        }
         boolean wasEnabled = rule.isEnabled();
         Instant previousExpiry = rule.getExpiresAt();
         rule.setEnabled(enabled);
@@ -183,6 +224,7 @@ public class HttpRuleService {
         }
         rule.setName(request.name());
         rule.setPath(path);
+        rule.setTargetHost(normalizeTargetHost(request.targetHost()));
         rule.setMethod(method);
         rule.setMatchHeaders(toJson(request.matchHeaders()));
         rule.setMatchQuery(toJson(request.matchQuery()));
@@ -206,6 +248,12 @@ public class HttpRuleService {
             environmentId = existingEnvironmentId;
         } else {
             environmentId = projectService.ensureDefaultEnvironment(projectId).getId();
+        }
+        // New rules are always rejected in production; updating an existing rule is still
+        // allowed so it can be disabled, but it may not remain enabled there.
+        if (rule.getId() == null || rule.isEnabled()) {
+            ProductionGuard.requireMockAllowed(
+                    projectService.requireProjectEnvironment(projectId, environmentId));
         }
         rule.setEnvironmentId(environmentId);
     }
@@ -233,6 +281,9 @@ public class HttpRuleService {
                 .filter(other -> !Objects.equals(other.getId(), ignoreId))
                 .filter(other -> candidate.getMethod().equals(other.getMethod()))
                 .filter(other -> candidate.getPath().equals(other.getPath()))
+                // Server-side and outbound rules may legitimately share method+path; they apply
+                // to different requests. Only the same target service is a real conflict.
+                .filter(other -> Objects.equals(candidate.getTargetHost(), other.getTargetHost()))
                 .filter(other -> !actor.equals(ownerOf(other)))
                 .map(other -> {
                     Map<String, Object> conflict = new LinkedHashMap<>();
@@ -241,6 +292,7 @@ public class HttpRuleService {
                     conflict.put("owner", ownerOf(other));
                     conflict.put("method", other.getMethod());
                     conflict.put("path", other.getPath());
+                    conflict.put("targetHost", other.getTargetHost());
                     conflict.put("enabled", other.isEnabled());
                     conflict.put("expiresAt", other.getExpiresAt());
                     return conflict;
@@ -248,7 +300,7 @@ public class HttpRuleService {
                 .toList();
         if (!conflicts.isEmpty()) {
             throw new ConflictException(
-                    "同一环境下已存在他人创建的相同方法+路径规则，请确认是否仍然创建", conflicts);
+                    "同一环境下已存在他人创建的相同方法+路径+目标服务规则，请确认是否仍然创建", conflicts);
         }
     }
 
@@ -296,7 +348,36 @@ public class HttpRuleService {
                 rule.getStatusCode(), rule.getContentType(), rule.getResponseBody(),
                 rule.getResponseHeaders(), rule.getDelayMs(), rule.getPriority(),
                 rule.isEnabled(), rule.getEnvironmentId(), rule.getExpiresAt(),
-                rule.getExpiresAt() == null, rule.getSourceIps());
+                rule.getExpiresAt() == null, rule.getSourceIps(), rule.getTargetHost());
+    }
+
+    /**
+     * Normalizes a target service to {@code host[:port]} (lower case). Accepts every common
+     * target service host, including an optional leading {@code *.} wildcard for subdomains.
+     * Rejects schemes, paths, whitespace and lists so an outbound request can never be matched
+     * by a value the agent cannot interpret.
+     */
+    public static String normalizeTargetHost(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String normalized = value.trim().toLowerCase(Locale.ROOT);
+        if (normalized.length() > MAX_TARGET_HOST_LENGTH) {
+            throw new IllegalArgumentException(
+                    "targetHost must be at most " + MAX_TARGET_HOST_LENGTH + " characters");
+        }
+        if (!TARGET_HOST_PATTERN.matcher(normalized).matches()) {
+            throw new IllegalArgumentException(
+                    "targetHost must be host or host:port, e.g. api.example.com or api.example.com:8443");
+        }
+        int colon = normalized.lastIndexOf(':');
+        if (colon >= 0) {
+            int port = Integer.parseInt(normalized.substring(colon + 1));
+            if (port < 1 || port > 65535) {
+                throw new IllegalArgumentException("targetHost port must be between 1 and 65535");
+            }
+        }
+        return normalized;
     }
 
     private void applyBodyMatch(HttpMockRule rule, HttpRuleRequest request) {

@@ -323,6 +323,10 @@ public class ProjectService {
         environment.setName(request.name().trim());
         environment.setDescription(request.description());
         environment.setDefault(false);
+        // Explicit flag wins; otherwise prod/production codes are treated as production so
+        // legacy clients that never send the field still get the guard.
+        environment.setProductionExplicit(request.production() != null
+                ? request.production() : Environment.isProductionCode(code));
         environment.setOwner(AuditSupport.currentActor());
         environment.setVisibility(AccessControlService.VISIBILITY_SHARED);
         return environmentRepository.save(environment);
@@ -337,6 +341,9 @@ public class ProjectService {
         Environment environment = getEnvironment(environmentId);
         environment.setName(request.name().trim());
         environment.setDescription(request.description());
+        if (request.production() != null) {
+            environment.setProductionExplicit(request.production());
+        }
         return environmentRepository.save(environment);
     }
 

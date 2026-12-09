@@ -3,6 +3,7 @@ package com.example.mockplatform.controller;
 import com.example.mockplatform.dto.AgentAnnotationReport;
 import com.example.mockplatform.dto.AgentHeartbeatRequest;
 import com.example.mockplatform.dto.AgentHitRequest;
+import com.example.mockplatform.dto.AgentHttpRule;
 import com.example.mockplatform.dto.AgentOfflineRequest;
 import com.example.mockplatform.dto.AgentRule;
 import com.example.mockplatform.common.NotFoundException;
@@ -14,10 +15,12 @@ import com.example.mockplatform.repository.MethodMockRuleRepository;
 import com.example.mockplatform.repository.ProjectRepository;
 import com.example.mockplatform.service.AgentStatusService;
 import com.example.mockplatform.service.AnnotationRuleService;
+import com.example.mockplatform.service.HttpRuleService;
 import com.example.mockplatform.service.JsonSupport;
 import com.example.mockplatform.service.LogSanitizer;
 import com.example.mockplatform.service.LogService;
 import com.example.mockplatform.service.MethodRuleService;
+import com.example.mockplatform.service.ProductionGuard;
 import com.example.mockplatform.service.ProjectService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -39,6 +42,7 @@ public class AgentController {
     private static final int DIAGNOSTIC_VALUE_LIMIT = 200;
 
     private final MethodRuleService methodRuleService;
+    private final HttpRuleService httpRuleService;
     private final ProjectRepository projectRepository;
     private final LogService logService;
     private final AgentStatusService agentStatusService;
@@ -48,6 +52,7 @@ public class AgentController {
     private final JsonSupport jsonSupport;
 
     public AgentController(MethodRuleService methodRuleService,
+                           HttpRuleService httpRuleService,
                            ProjectRepository projectRepository,
                            LogService logService,
                            AgentStatusService agentStatusService,
@@ -56,6 +61,7 @@ public class AgentController {
                            MethodMockRuleRepository methodRuleRepository,
                            JsonSupport jsonSupport) {
         this.methodRuleService = methodRuleService;
+        this.httpRuleService = httpRuleService;
         this.projectRepository = projectRepository;
         this.logService = logService;
         this.agentStatusService = agentStatusService;
@@ -69,15 +75,50 @@ public class AgentController {
     public List<AgentRule> rules(@RequestParam String projectCode,
                                  @RequestParam(required = false) String environment,
                                  @RequestParam(required = false) String agentId,
-                                 HttpServletRequest httpRequest) {
+                                 HttpServletRequest httpRequest,
+                                 jakarta.servlet.http.HttpServletResponse response) {
         Project project = requireProject(projectCode);
         // Resolve first so an unknown environment still fails with 404 instead of silently
         // falling back to the default environment.
-        projectService.resolveEnvironment(project.getId(), environment);
+        Environment resolved = projectService.resolveEnvironment(project.getId(), environment);
+        if (!announceMockAllowed(resolved, response)) {
+            return List.of();
+        }
         // IP targeting uses the TCP peer only. An old agent that omits agentId still receives
         // untargeted rules, but targeted rules stay hidden from it.
         return methodRuleService.rulesForAgent(projectCode, environment,
                 httpRequest.getRemoteAddr(), agentId);
+    }
+
+    /**
+     * Outbound HTTP rules for the agent. Only rules with a targetHost are returned; expiry and
+     * environment resolution follow the same semantics as the method-rule endpoint.
+     */
+    @GetMapping("/http-rules")
+    public List<AgentHttpRule> httpRules(@RequestParam String projectCode,
+                                         @RequestParam(required = false) String environment,
+                                         jakarta.servlet.http.HttpServletResponse response) {
+        Project project = requireProject(projectCode);
+        Environment resolved = projectService.resolveEnvironment(project.getId(), environment);
+        if (!announceMockAllowed(resolved, response)) {
+            return List.of();
+        }
+        return httpRuleService.rulesForAgent(project, environment);
+    }
+
+    /**
+     * Tells the agent whether mocking is allowed here. Kept as response headers (not a new body
+     * shape) so existing agents that expect a JSON array keep working; they simply receive an
+     * empty array for a production environment.
+     */
+    private boolean announceMockAllowed(Environment environment,
+                                        jakarta.servlet.http.HttpServletResponse response) {
+        boolean allowed = !environment.isProduction();
+        response.setHeader("X-Mock-Allowed", Boolean.toString(allowed));
+        if (!allowed) {
+            response.setHeader("X-Mock-Reason", ProductionGuard.REASON);
+        }
+        return allowed;
     }
 
     @PostMapping("/heartbeat")

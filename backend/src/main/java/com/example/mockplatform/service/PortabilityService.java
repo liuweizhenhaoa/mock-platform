@@ -126,7 +126,7 @@ public class PortabilityService {
                                 || environmentCodes.containsKey(rule.getEnvironmentId()))
                         .map(rule -> new ExportBundle.HttpRuleData(
                                 environmentCodes.get(rule.getEnvironmentId()),
-                                rule.getName(), rule.getPath(), rule.getMethod(),
+                                rule.getName(), rule.getPath(), rule.getMethod(), rule.getTargetHost(),
                                 readStringMap(rule.getMatchHeaders()),
                                 readStringMap(rule.getMatchQuery()),
                                 rule.getBodyMatchType(), rule.getBodyMatchValue(),
@@ -163,7 +163,8 @@ public class PortabilityService {
                 project.getCode(), project.getName(), project.getDescription(),
                 environments.stream()
                         .map(env -> new ExportBundle.EnvironmentData(
-                                env.getCode(), env.getName(), env.getDescription(), env.isDefault()))
+                                env.getCode(), env.getName(), env.getDescription(), env.isDefault(),
+                                env.isProduction()))
                         .toList(),
                 httpRules, methodRules, topics);
         return new ExportBundle(SCHEMA_VERSION, Instant.now().toString(), platformVersion(), data);
@@ -223,6 +224,14 @@ public class PortabilityService {
                 mode.name().toLowerCase(Locale.ROOT), counts, notes);
     }
 
+    /** Import is all-or-nothing: any rule bound for a production environment aborts the import. */
+    private void requireImportAllowed(Environment environment, String resource) {
+        if (environment != null && environment.isProduction()) {
+            throw new IllegalArgumentException(
+                    "生产环境（" + environment.getCode() + "）禁止导入 Mock 规则：" + resource);
+        }
+    }
+
     private Project resolveTarget(ParsedProject parsed, Project existing, Mode mode) {
         if (existing != null && mode == Mode.MERGE) {
             return existing;
@@ -266,11 +275,12 @@ public class PortabilityService {
             Environment current = environments.get(entry.code());
             if (current == null) {
                 Environment created = projectService.createEnvironment(target.getId(),
-                        new EnvironmentRequest(entry.code(), entry.name(), entry.description()));
+                        new EnvironmentRequest(entry.code(), entry.name(), entry.description(),
+                                entry.production()));
                 environments.put(created.getCode(), created);
             } else {
                 Environment updated = projectService.updateEnvironment(current.getId(),
-                        new EnvironmentUpdateRequest(entry.name(), entry.description()));
+                        new EnvironmentUpdateRequest(entry.name(), entry.description(), entry.production()));
                 environments.put(updated.getCode(), updated);
             }
         }
@@ -281,11 +291,13 @@ public class PortabilityService {
             }
             HttpEntry entry = action.entry();
             Environment environment = environments.get(entry.environment());
+            requireImportAllowed(environment, "HTTP 规则「" + entry.name() + "」");
             HttpRuleRequest request = new HttpRuleRequest(
                     entry.name(), entry.path(), entry.method(), entry.matchHeaders(), entry.matchQuery(),
                     entry.bodyMatchType(), entry.bodyMatchValue(), entry.statusCode(), entry.contentType(),
                     entry.responseBody(), entry.responseHeaders(), entry.delayMs(), entry.priority(),
-                    entry.enabled(), environment.getId(), null, true, entry.sourceIps());
+                    entry.enabled(), environment.getId(), null, true,
+                    entry.sourceIps(), entry.targetHost());
             if (action.kind() == Kind.CREATE) {
                 httpRuleService.create(target.getId(), request);
             } else {
@@ -299,6 +311,7 @@ public class PortabilityService {
             }
             MethodEntry entry = action.entry();
             Environment environment = environments.get(entry.environment());
+            requireImportAllowed(environment, "方法规则 " + entry.className() + "#" + entry.methodName());
             MethodRuleRequest request = new MethodRuleRequest(
                     entry.className(), entry.methodName(), entry.argMatchType(), entry.argMatchValue(),
                     entry.returnJson(), entry.priority(), entry.enabled(), environment.getId(), null,
@@ -350,6 +363,7 @@ public class PortabilityService {
                 throw new IllegalStateException("MQ rule " + entry.name()
                         + " references unknown environment " + entry.environment());
             }
+            requireImportAllowed(environment, "MQ 规则「" + entry.name() + "」");
             MqRuleRequest request = new MqRuleRequest(
                     entry.name(), entry.matchType(), entry.matchValue(), entry.replyBody(),
                     entry.delayMs(), entry.enabled(), null, true, environment.getId());
@@ -378,7 +392,7 @@ public class PortabilityService {
             }
             for (HttpMockRule rule : httpRuleRepository.findByProjectIdOrderByPriorityDescIdAsc(target.getId())) {
                 httpByKey.put(httpKey(environmentCodes.get(rule.getEnvironmentId()), rule.getName(),
-                        rule.getMethod(), rule.getPath()), rule);
+                        rule.getMethod(), rule.getPath(), rule.getTargetHost()), rule);
             }
             for (MethodMockRule rule : methodRuleRepository.findByProjectIdOrderByPriorityDescIdAsc(target.getId())) {
                 methodByKey.put(methodKey(environmentCodes.get(rule.getEnvironmentId()), rule.getClassName(),
@@ -615,6 +629,10 @@ public class PortabilityService {
                     String envName = requiredText(node, "name", file, null, 128, errors);
                     String envDescription = optionalText(node, "description", file, null, 512, errors);
                     boolean isDefault = boolValue(node, "isDefault", false, file, null, errors);
+                    // Absent in old packs: leave null so the prod/production code heuristic
+                    // still applies instead of silently marking the environment mockable.
+                    Boolean production = node.has("production") && !node.get("production").isNull()
+                            ? boolValue(node, "production", false, file, null, errors) : null;
                     if (isDefault && defaultSeen) {
                         errors.add(new ImportError(file, null, "isDefault", "最多只能有一个默认环境"));
                     }
@@ -622,7 +640,7 @@ public class PortabilityService {
                     if (envCode != null && !environmentCodes.add(envCode)) {
                         notes.add("环境编码重复，已跳过：" + envCode);
                     }
-                    environments.add(new EnvEntry(file, envCode, envName, envDescription, isDefault));
+                    environments.add(new EnvEntry(file, envCode, envName, envDescription, isDefault, production));
                 }
             }
         }
@@ -697,6 +715,14 @@ public class PortabilityService {
         if (!HTTP_METHODS.contains(method)) {
             errors.add(new ImportError(file, label, "method", "不支持的 HTTP 方法：" + method));
         }
+        // Older packs have no targetHost: the rule stays server-side only, exactly as before.
+        String targetHost = optionalText(node, "targetHost", file, label, 255, errors);
+        try {
+            targetHost = HttpRuleService.normalizeTargetHost(targetHost);
+        } catch (IllegalArgumentException e) {
+            errors.add(new ImportError(file, label, "targetHost", e.getMessage()));
+            targetHost = null;
+        }
         Map<String, String> matchHeaders = stringMap(node.get("matchHeaders"), file, label, "matchHeaders", errors);
         Map<String, String> matchQuery = stringMap(node.get("matchQuery"), file, label, "matchQuery", errors);
         String bodyMatchType = optionalText(node, "bodyMatchType", file, label, 16, errors);
@@ -734,7 +760,7 @@ public class PortabilityService {
         int priority = intValue(node, "priority", 0, -9999, 9999, file, label, errors);
         boolean enabled = boolValue(node, "enabled", true, file, label, errors);
         String sourceIps = optionalIpSpec(node, "sourceIps", file, label, errors);
-        return new HttpEntry(file, environment, ruleName, path, method, matchHeaders, matchQuery,
+        return new HttpEntry(file, environment, ruleName, path, method, targetHost, matchHeaders, matchQuery,
                 bodyMatchType, bodyMatchValue, responseHeaders, statusCode, contentType,
                 responseBody == null ? "" : responseBody, delayMs, priority, enabled, sourceIps);
     }
@@ -1027,12 +1053,13 @@ public class PortabilityService {
     // ------------------------------------------------------------- comparisons
 
     private String httpKey(HttpEntry entry) {
-        return httpKey(entry.environment(), entry.name(), entry.method(), entry.path());
+        return httpKey(entry.environment(), entry.name(), entry.method(), entry.path(), entry.targetHost());
     }
 
-    private String httpKey(String environment, String name, String method, String path) {
+    private String httpKey(String environment, String name, String method, String path, String targetHost) {
         return String.valueOf(environment) + "|" + String.valueOf(name) + "|"
-                + String.valueOf(method).toUpperCase(Locale.ROOT) + "|" + normalizePath(path);
+                + String.valueOf(method).toUpperCase(Locale.ROOT) + "|" + normalizePath(path)
+                + "|" + String.valueOf(targetHost);
     }
 
     private String methodKey(MethodEntry entry) {
@@ -1063,6 +1090,7 @@ public class PortabilityService {
         return Objects.equals(entry.name(), rule.getName())
                 && normalizePath(entry.path()).equals(normalizePath(rule.getPath()))
                 && entry.method().equalsIgnoreCase(rule.getMethod())
+                && Objects.equals(entry.targetHost(), rule.getTargetHost())
                 && mapEquals(entry.matchHeaders(), readStringMap(rule.getMatchHeaders()))
                 && mapEquals(entry.matchQuery(), readStringMap(rule.getMatchQuery()))
                 && Objects.equals(entry.bodyMatchType(), rule.getBodyMatchType())
@@ -1158,10 +1186,12 @@ public class PortabilityService {
         CREATE, UPDATE, SKIP
     }
 
-    record EnvEntry(String file, String code, String name, String description, boolean isDefault) {
+    record EnvEntry(String file, String code, String name, String description, boolean isDefault,
+                    Boolean production) {
     }
 
     record HttpEntry(String file, String environment, String name, String path, String method,
+                     String targetHost,
                      Map<String, String> matchHeaders, Map<String, String> matchQuery,
                      String bodyMatchType, String bodyMatchValue,
                      Map<String, List<String>> responseHeaders, int statusCode, String contentType,

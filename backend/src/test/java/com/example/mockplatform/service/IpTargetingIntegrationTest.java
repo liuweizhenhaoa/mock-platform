@@ -98,7 +98,7 @@ class IpTargetingIntegrationTest {
     private HttpRuleRequest httpRule(String name, String path, String responseMarker, String sourceIps) {
         return new HttpRuleRequest(name, path, "GET", null, null, "NONE", null, 200,
                 "application/json", "{\"source\":\"" + responseMarker + "\"}", null, 0, 0,
-                true, null, null, true, sourceIps);
+                true, null, null, true, sourceIps, null);
     }
 
     private MethodMockRule methodRule(Project project, String methodName, String targetIps,

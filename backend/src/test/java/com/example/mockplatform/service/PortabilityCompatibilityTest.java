@@ -99,7 +99,7 @@ class PortabilityCompatibilityTest {
         Project project = project("V2PACK");
         httpRuleService.create(project.getId(), new HttpRuleRequest("targeted http", "/targeted",
                 "GET", null, null, "NONE", null, 200, "application/json", "{}", null,
-                0, 0, true, null, null, true, "127.0.0.2, 10.0.0.0/8"));
+                0, 0, true, null, null, true, "127.0.0.2, 10.0.0.0/8", null));
         methodRuleService.create(project.getId(), new MethodRuleRequest("com.example.Target",
                 "run", "NONE", null, "\"ok\"", 0, true, null, null, null, true,
                 "192.168.0.0/16", "agent-a, agent-b"));

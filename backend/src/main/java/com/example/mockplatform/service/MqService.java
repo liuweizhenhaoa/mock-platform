@@ -146,6 +146,11 @@ public class MqService {
     public MqRule setState(Long ruleId, boolean enabled, Instant expiresAt, String summary) {
         MqRule rule = ruleRepository.findById(ruleId)
                 .orElseThrow(() -> new NotFoundException("MQ rule " + ruleId + " not found"));
+        if (enabled) {
+            MqTopic topic = getTopic(rule.getTopicId());
+            ProductionGuard.requireMockAllowed(projectService.requireProjectEnvironment(
+                    topic.getProjectId(), rule.getEnvironmentId()));
+        }
         boolean wasEnabled = rule.isEnabled();
         Instant previousExpiry = rule.getExpiresAt();
         rule.setEnabled(enabled);
@@ -200,6 +205,7 @@ public class MqService {
     public PublishResponse publish(Long topicId, PublishRequest request, String environmentCode) {
         MqTopic topic = getTopic(topicId);
         Environment environment = projectService.resolveEnvironment(topic.getProjectId(), environmentCode);
+        ProductionGuard.requireMockAllowed(environment, "MQ Mock");
         long startedAt = System.nanoTime();
 
         MqMessage produced = new MqMessage();
@@ -315,6 +321,10 @@ public class MqService {
             environmentId = existingEnvironmentId;
         } else {
             environmentId = projectService.ensureDefaultEnvironment(projectId).getId();
+        }
+        if (rule.getId() == null || rule.isEnabled()) {
+            ProductionGuard.requireMockAllowed(
+                    projectService.requireProjectEnvironment(projectId, environmentId));
         }
         rule.setEnvironmentId(environmentId);
     }
