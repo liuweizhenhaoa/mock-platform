@@ -273,6 +273,16 @@ CSV 导出在原有“规则 ID / 规则名称”后新增“规则版本ID / �
 
 check run 默认 90 天、diff 默认 30 天（`RUN_RETENTION_DAYS` / `RUN_DIFF_RETENTION_DAYS`），每日 03:30 清理。`run_uid` 一旦被清理，同 key 再请求返回 `410`（原 run 已不存在）。mock 的 HTTP/METHOD/MQ/CACHE 调用日志（含 Agent METHOD 命中）默认保留 90 天（`MOCK_LOG_RETENTION_DAYS` / `mock.logs.retention-days` 可配置），每日 03:30 自动清理（`MOCK_LOG_CLEANUP_CRON`，默认 `0 30 3 * * *`；`MOCK_LOG_CLEANUP_ENABLED` 可关闭），按 `MOCK_LOG_CLEANUP_BATCH_SIZE`（默认 1000）分批删除、每批独立事务且幂等；只删除 `invocation_logs`（严格 `created_at < now - N 天`，恰好 N 天保留），不删除 `activity_events`、规则、项目或版本数据。清理结果写入 `log_retention_runs` 审计，可通过 `GET /api/maintenance/logs/retention` 查询、`POST /api/maintenance/logs/cleanup` 手动触发。mock 当前已验证运行库为 H2（默认）、PostgreSQL 16（`postgres` profile）、SQLite（`sqlite` profile）与 MySQL 8（`mysql` profile）。各库差异与限制见 §13 与 `docs/porting.md`。
 
+### 7.5 mock HTTP 请求级幂等（opt-in，2026-12-10）
+
+- **开关**：仅当请求显式携带 `Idempotency-Key` 时启用；无键请求完全走原有路径与响应契约。键最长 200 字符，包含控制字符时返回 `400 IDEMPOTENCY_KEY_INVALID`。
+- **作用域**：`(project_id, environment, idem_key)`，环境为 `X-Mock-Env` 解析后的不可变 code（缺省为项目默认环境），数据库唯一约束 `uq_request_idempotency_scope`。
+- **指纹**：`method + 相对路径 + 原始 query + Content-Type + 声明 Content-Length + body`（null 分隔）的 SHA-256；body 与日志采样一致，最多读取 1MiB+1。同键不同指纹返回 `409 IDEMPOTENCY_KEY_REUSED`。
+- **占位与租约**：执行前先 INSERT `request_idempotency` 占位并在独立事务提交。默认 TTL 24h（`MOCK_IDEMPOTENCY_TTL_HOURS`）、等待 5s（`MOCK_IDEMPOTENCY_WAIT_SECONDS`）、租约 90s（`MOCK_IDEMPOTENCY_LEASE_SECONDS`）、心跳 30s（`MOCK_IDEMPOTENCY_HEARTBEAT_SECONDS`）。持租约进程按 attempt 条件续租；进程崩溃、租约过期后，同键请求用条件 UPDATE 原地接管，`attempt` 递增。
+- **完成与重放**：执行成功后保存 status、headers、body 并置 `completed_at`；同键重复请求直接重放，响应头 `X-Mock-Idempotent-Replay: true`，并带 `X-Mock-Idempotency-Attempt`。等待超时返回 `409 IDEMPOTENCY_IN_PROGRESS` + `Retry-After: 1`。重放/冲突/进行中不写调用日志，实际执行只写一条。
+- **边界**：claim 在项目/环境存在且非 production 之后才建立，项目/环境 404 与 production 403 不进入幂等；只覆盖 `/mock/**` HTTP 入口，METHOD/MQ/CACHE 不适用；完成状态更新与调用日志是两次提交，极端崩溃窗口仍可能重复副作用；`request_idempotency` 行当前未接入定期清理（TTL 只决定重放与回收），后续应并入保留期任务。
+- **已验证**：MySQL 8 与 PostgreSQL 16 各起两个共享同库实例——同键并发只执行一次（另一实例重放且 trace 相同）、租约过期接管 `attempt=2`、完成后重复请求无第二次副作用；H2 默认路径 `scripts/verify-all.sh` 28/28。
+
 ---
 
 ## 8. 版本化
@@ -298,6 +308,7 @@ check run 默认 90 天、diff 默认 30 天（`RUN_RETENTION_DAYS` / `RUN_DIFF_
 | G6 | 无 `Idempotency-Key` | **已修复**：24h、case+environment 作用域、预执行占位、DB 唯一约束 | 多 worker 崩溃恢复依赖 TTL 接管 |
 | G7 | mock 命中日志无规则版本号 | **已修复**：mock 响应头 `X-Mock-Rule-Version`、日志 `ruleVersionId/ruleVersion`、check `mock_evidence.rule_versions[]` | 老日志与旧快照仍为 `unknown`，无法回溯补全 |
 | G8 | run/diff 保留期有限 | **未变**：run 90 天、diff 30 天 | 长期审计需外部归档 |
+| G9 | mock 无请求级幂等 | **已修复（opt-in）**：`Idempotency-Key`、唯一约束 claim、租约/心跳/attempt 接管、重放与 409 | 仅 `/mock/**` HTTP；claim 行尚未接入定期清理 |
 | G9 | run 列表缺版本号 | **已修复（2026-12-09）**：`/api/runs` 与 `/api/runs/page` 批量 join `RuleVersion`，直接输出 `rule_version_no/status` | 历史 run 无快照时两字段为 `null` |
 | G10 | SQL 数据集空 whitelist 拒绝 | **未变**（SQL 路径） | HTTP 数据集不受此项影响 |
 

@@ -252,7 +252,7 @@ MYSQL_USER=root MYSQL_PASSWORD=yourpass \
 java -jar backend/target/mock-platform-backend.jar --spring.profiles.active=mysql
 ```
 
-需要 MySQL 8 与已创建的数据库（`ddl-auto=update` 自动建表）。`scripts/verify-all.sh` **PASS=28 FAIL=0**，HTTP 命中的 trace/规则版本、LOB 读写、活动审计与日志保留清理均通过。MySQL 方言差异由 `SchemaMigrations` 处理：索引改为先查元数据再建（MySQL 不支持 `CREATE INDEX IF NOT EXISTS`），旧约束删除走 `DROP INDEX`，`SET NULL/NOT NULL` 改用 `MODIFY COLUMN`；Hibernate 会把 `LONGVARCHAR` 映射成 64KB 的 `text`，启动时统一扩为 `LONGTEXT`（实测 20 列），避免大响应体/规则快照截断；`annotation_key` 的 `varchar(1024)` 唯一索引超过 MySQL 3072 字节上限，改用 `(768)` 前缀唯一索引。MySQL 仍按单实例部署，MQ 与缓存是进程内模拟，未做多实例一致性验证。
+需要 MySQL 8 与已创建的数据库（`ddl-auto=update` 自动建表）。`scripts/verify-all.sh` **PASS=28 FAIL=0**，HTTP 命中的 trace/规则版本、LOB 读写、活动审计与日志保留清理均通过。MySQL 方言差异由 `SchemaMigrations` 处理：索引改为先查元数据再建（MySQL 不支持 `CREATE INDEX IF NOT EXISTS`），旧约束删除走 `DROP INDEX`，`SET NULL/NOT NULL` 改用 `MODIFY COLUMN`；Hibernate 会把 `LONGVARCHAR` 映射成 64KB 的 `text`，启动时统一扩为 `LONGTEXT`（实测 20 列），避免大响应体/规则快照截断；`annotation_key` 的 `varchar(1024)` 唯一索引超过 MySQL 3072 字节上限，改用 `(768)` 前缀唯一索引。HTTP 幂等 claim 已在 MySQL 8 与 PostgreSQL 16 的双实例共享库上验证；MQ 与缓存仍是进程内模拟，不做跨实例一致性。
 
 ---
 
@@ -972,7 +972,7 @@ curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache?environm
 - HTTP/方法/MQ Topic/MQ 规则/缓存均可直接在页面操作。HTTP/方法规则列表展示并可筛选环境，新建规则默认当前环境；HTTP 规则编辑支持 Body 匹配类型/值、可重复响应头条目；列表展示 Body 匹配方式与响应头数量。
 - 「在线调试」自动带上当前环境的 `X-Mock-Env`（编码）；MQ / 缓存页跟随当前环境，规则与 key 会自动按环境筛选。
 - “在线调试”支持从规则回填 method/path/query/body，手工填写任意请求体并查看真实响应头与响应体。
-- “调用日志”支持按类型（HTTP/METHOD/MQ/CACHE）、命中情况（命中/未命中）、环境与实例（`instanceId`，API 查询参数）过滤、分页，列表展示环境、规则 ID、未命中原因与耗时；“详情”抽屉可查看请求头、请求体、请求/响应摘要。多实例共享库时，每条日志记录实际处理请求的节点。
+- “调用日志”支持按类型（HTTP/METHOD/MQ/CACHE）、命中情况（命中/未命中）、环境与实例（`instanceId`，列表页输入框与 API 查询参数）过滤、分页，列表展示环境、规则 ID、未命中原因与耗时；“详情”抽屉可查看请求头、请求体、请求/响应摘要。多实例共享库时，每条日志记录实际处理请求的节点。
 - “在线调试”可直接向 `/mock/{projectCode}/...` 发请求并查看状态码、耗时、响应头、响应体。
 - 任意 API 返回 401 时会自动回登录页。
 - 顶部新增「生效中的 Mock」「活动流」「回收站」；项目编辑可配置协作 Webhook。
@@ -1005,6 +1005,24 @@ curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache?environm
 - 日志写入使用独立事务并吞掉异常：日志失败只打后端 `WARN`，不会把正常 Mock 响应变成 500。
 - METHOD 未命中上报做节流：同一 `类#方法 + 原因` 每 5 秒最多一条，避免高频透传调用刷爆日志。
 - HTTP 请求体按需读取：默认只读 4KB 日志预览；当前环境存在 body 规则时在同一 buffer 上追加读取到 1MB + 1 字节用于匹配与超限判断，不会二次打开输入流；超过 1MB 的 body 规则记录 `BODY_TOO_LARGE`。
+
+#### 请求级幂等（opt-in）
+
+HTTP Mock 支持可选的请求级幂等，**只有显式携带 `Idempotency-Key` 的请求才启用**；不带该头的请求完全走原有路径，响应、日志与性能契约不变。
+
+| 配置项 | 环境变量 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `mock.idempotency.ttl-hours` | `MOCK_IDEMPOTENCY_TTL_HOURS` | `24` | claim 与已完成响应的重放有效期 |
+| `mock.idempotency.wait-seconds` | `MOCK_IDEMPOTENCY_WAIT_SECONDS` | `5` | 同键请求等待在途执行完成的最长时间，超时返回 `409 IDEMPOTENCY_IN_PROGRESS` + `Retry-After: 1` |
+| `mock.idempotency.lease-seconds` | `MOCK_IDEMPOTENCY_LEASE_SECONDS` | `90` | 执行租约；进程崩溃后到期可被同键请求接管 |
+| `mock.idempotency.heartbeat-seconds` | `MOCK_IDEMPOTENCY_HEARTBEAT_SECONDS` | `30` | 持租约线程的续租间隔 |
+
+- 作用域：`(project_id, environment, idem_key)`，数据库唯一约束 `uq_request_idempotency_scope`；环境取 `X-Mock-Env` 解析结果（缺省为默认环境）。键最长 200 字符，包含控制字符时返回 `400 IDEMPOTENCY_KEY_INVALID`。
+- 指纹：`method + 相对路径 + 原始 query + Content-Type + 声明 Content-Length + body` 的 SHA-256；同键不同指纹返回 `409 IDEMPOTENCY_KEY_REUSED`。
+- 执行与重放：首个请求先落 `request_idempotency` claim 再执行；完成后保存 status/headers/body。重复请求直接重放，响应头带 `X-Mock-Idempotent-Replay: true` 与 `X-Mock-Idempotency-Attempt`。租约过期后同键请求用条件更新原地接管，`attempt` 递增。
+- 日志：实际执行只写一条调用日志；重放、冲突、进行中均不写日志。
+- 边界：claim 在项目/环境存在且非 production 后建立；只覆盖 `/mock/**` HTTP 入口，METHOD/MQ/CACHE 不适用。完成 state 与调用日志是两次提交，极端崩溃窗口仍可能重复副作用；`request_idempotency` 行暂未接入定期清理（TTL 只决定重放/回收），需要时由运维按 `expires_at` 清理。
+- 已验证：MySQL 8 与 PostgreSQL 16 各起两个共享同库实例，同键并发只执行一次、接管 `attempt=2`、完成后重复请求无第二次副作用；H2 默认路径 `scripts/verify-all.sh` 28/28。
 
 #### 保留与清理
 
