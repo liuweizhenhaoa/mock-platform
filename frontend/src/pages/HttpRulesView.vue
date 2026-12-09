@@ -670,22 +670,38 @@ function clearErrors() {
 }
 
 /**
- * Mirrors the agent/platform targetHost contract: host, host:port or *.suffix (lowercase host,
- * optional port 1-65535). Schemes, paths, lists and IPv6 literals are rejected up front so the
- * user sees the reason before the request reaches the backend.
+ * Mirrors the agent/platform targetHost contract: host, host:port, *.suffix or a bracketed IPv6
+ * literal such as [::1] / [::1]:8080 (lowercase host, optional port 1-65535). Schemes, paths,
+ * lists and unbracketed IPv6 are rejected up front so the user sees the reason before the request
+ * reaches the backend.
  */
 function targetHostError(value) {
   const raw = value || ''
   if (!raw.trim()) return ''
   if (/\s/.test(raw)) return '目标服务不能包含空白字符；多个目标请分别建规则'
   const text = raw.trim().toLowerCase()
+  if (text.startsWith('[')) {
+    const ipv6Match = text.match(/^\[([0-9a-f:.]+)](?::([0-9]{1,5}))?$/)
+    if (!ipv6Match) return 'IPv6 目标服务需写成 [::1] 或 [::1]:8080（方括号内只放地址）'
+    if (!ipv6Match[1].includes(':')) return '目标服务不是合法的 IPv6 地址'
+    if (ipv6Match[2]) {
+      const port = Number(ipv6Match[2])
+      if (port < 1 || port > 65535) return '目标服务端口需在 1-65535 之间'
+    }
+    try {
+      new URL(`http://${text}/`)
+    } catch (error) {
+      return '目标服务不是合法的 IPv6 地址'
+    }
+    return ''
+  }
   const hostPart = text.replace(/:(\d{1,5})$/, '')
   const portMatch = text.match(/:(\d{1,5})$/)
   if (portMatch) {
     const port = Number(portMatch[1])
     if (port < 1 || port > 65535) return '目标服务端口需在 1-65535 之间'
   }
-  if (text.includes(':') && !portMatch) return '目标服务只支持 host、host:port 或 *.suffix（不支持 IPv6）'
+  if (hostPart.includes(':')) return 'IPv6 目标服务需加方括号，如 [::1] 或 [::1]:8080'
   const host = hostPart.startsWith('*.') ? hostPart.slice(2) : hostPart
   if (!host) return '目标服务不能为空'
   if (!/^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$/.test(host)) {
@@ -1370,11 +1386,11 @@ function testStatusType(code) {
                     <el-input
                       v-model="form.targetHost"
                       class="mono"
-                      placeholder="如 api.example.com、api.example.com:8443、*.example.com；留空=仅平台入口"
+                      placeholder="如 api.example.com、api.example.com:8443、*.example.com、[::1]:8080；留空=仅平台入口"
                       @input="errors.targetHost = ''"
                     />
                     <div class="muted">
-                      探针按业务实际调用的目标服务匹配；填写后，只有发往该主机（口径 host 或 host:port）的请求会被改写为平台 Mock，其余流量原样透传。
+                      探针按业务实际调用的目标服务匹配；填写后，只有发往该主机（口径 host、host:port 或 [IPv6]:port）的请求会被改写为平台 Mock，其余流量原样透传。
                     </div>
                   </el-form-item>
 
