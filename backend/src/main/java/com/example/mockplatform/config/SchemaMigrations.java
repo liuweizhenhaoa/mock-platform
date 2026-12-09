@@ -24,11 +24,16 @@ import java.util.Map;
 public class SchemaMigrations implements ApplicationRunner {
 
     private final JdbcTemplate jdbcTemplate;
+    private final StartupLock startupLock;
+    private final StartupReadiness startupReadiness;
     private final boolean sqlite;
     private final boolean mysql;
 
-    public SchemaMigrations(JdbcTemplate jdbcTemplate, Environment environment) {
+    public SchemaMigrations(JdbcTemplate jdbcTemplate, Environment environment,
+                            StartupLock startupLock, StartupReadiness startupReadiness) {
         this.jdbcTemplate = jdbcTemplate;
+        this.startupLock = startupLock;
+        this.startupReadiness = startupReadiness;
         String url = environment.getProperty("spring.datasource.url", "");
         String driver = environment.getProperty("spring.datasource.driver-class-name", "");
         this.sqlite = isSqlite(url, driver);
@@ -37,6 +42,11 @@ public class SchemaMigrations implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
+        startupReadiness.markMigrating();
+        startupLock.withLock("schema-migrations", this::migrate);
+    }
+
+    private void migrate() {
         if (mysql) {
             widenMysqlTextColumns();
         }

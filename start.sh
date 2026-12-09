@@ -105,7 +105,7 @@ if [ "$BACKEND_RESTART" = "1" ]; then
   backend_ok=0
   for _ in $(seq 1 60); do
     sleep 1
-    if curl -sf "http://127.0.0.1:${BACKEND_PORT}/api/health" | grep -q mock-platform; then
+    if curl -sf "http://127.0.0.1:${BACKEND_PORT}/api/ready" | grep -q '"status":"READY"'; then
       backend_ok=1
       break
     fi
@@ -116,6 +116,20 @@ if [ "$BACKEND_RESTART" = "1" ]; then
     exit 1
   fi
   touch logs/backend.started
+else
+  # The process may already be alive while schema migration or seeding is still running.
+  echo "[start] waiting for backend readiness on port ${BACKEND_PORT}..."
+  backend_ready=0
+  for _ in $(seq 1 60); do
+    if curl -sf "http://127.0.0.1:${BACKEND_PORT}/api/ready" | grep -q '"status":"READY"'; then
+      backend_ready=1
+      break
+    fi
+    sleep 1
+  done
+  if [ "$backend_ready" != "1" ]; then
+    echo "[start] backend is live but not ready yet; see logs/backend.log"
+  fi
 fi
 
 if [ "$START_FRONTEND" = "1" ]; then

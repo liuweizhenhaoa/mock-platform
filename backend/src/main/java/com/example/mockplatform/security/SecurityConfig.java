@@ -118,7 +118,7 @@ public class SecurityConfig {
                             AuthorizationFilter.class)
                     .authorizeHttpRequests(auth -> auth
                             .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                            .requestMatchers("/api/health", "/api/auth/login", "/api/auth/me").permitAll()
+                            .requestMatchers("/api/health", "/api/ready", "/api/auth/login", "/api/auth/me").permitAll()
                             .requestMatchers("/mock/**").permitAll()
                             // Agent endpoints are registration-based, not session based: they declare
                             // project/environment and no credential is required.

@@ -55,6 +55,21 @@ now_ms() {
   fi
 }
 
+echo "== Readiness =="
+backend_ready=0
+for _ in $(seq 1 60); do
+  if command curl -sf "$BASE/api/ready" | grep -q '"status":"READY"'; then
+    backend_ready=1
+    break
+  fi
+  sleep 1
+done
+if [[ "$backend_ready" != "1" ]]; then
+  echo "Backend is not ready (schema migrations / seeding incomplete): $(command curl -sS "$BASE/api/ready" 2>/dev/null)"
+  exit 1
+fi
+echo "  ready (migrations and seeding complete)"
+
 echo "== Mode =="
 mode_json="$(command curl -sS "$BASE/api/auth/me")"
 mode="$(echo "$mode_json" | jq -r '.mode // (if .authenticated then "authenticated" else "authenticated" end)')"

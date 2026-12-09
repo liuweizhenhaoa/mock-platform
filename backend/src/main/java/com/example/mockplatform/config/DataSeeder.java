@@ -15,7 +15,9 @@ import com.example.mockplatform.repository.ProjectMemberRepository;
 import com.example.mockplatform.repository.ProjectRepository;
 import com.example.mockplatform.security.AuthMode;
 import com.example.mockplatform.service.*;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -29,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
+@Slf4j
 @Component
 public class DataSeeder implements ApplicationRunner {
 
@@ -46,6 +49,8 @@ public class DataSeeder implements ApplicationRunner {
     private final CacheEntryRepository cacheEntryRepository;
     private final AuthMode authMode;
     private final String adminUsername;
+    private final StartupLock startupLock;
+    private final StartupReadiness startupReadiness;
 
     public DataSeeder(ProjectRepository projectRepository,
                       ProjectMemberRepository projectMemberRepository,
@@ -60,7 +65,9 @@ public class DataSeeder implements ApplicationRunner {
                       MqRuleRepository mqRuleRepository,
                       CacheEntryRepository cacheEntryRepository,
                       AuthMode authMode,
-                      @Value("${MOCK_ADMIN_USER:admin}") String adminUsername) {
+                      @Value("${MOCK_ADMIN_USER:admin}") String adminUsername,
+                      StartupLock startupLock,
+                      StartupReadiness startupReadiness) {
         this.projectRepository = projectRepository;
         this.projectMemberRepository = projectMemberRepository;
         this.projectService = projectService;
@@ -75,10 +82,19 @@ public class DataSeeder implements ApplicationRunner {
         this.cacheEntryRepository = cacheEntryRepository;
         this.authMode = authMode;
         this.adminUsername = adminUsername;
+        this.startupLock = startupLock;
+        this.startupReadiness = startupReadiness;
     }
 
     @Override
     public void run(ApplicationArguments args) {
+        startupReadiness.markSeeding();
+        startupLock.withLock("demo-seed", this::seedAndBackfill);
+        startupReadiness.markReady();
+        log.info("Startup readiness: migrations and seeding complete");
+    }
+
+    private void seedAndBackfill() {
         // Seeding happens outside a request. Pin the identity explicitly so audit fields and
         // ownership never fall back to null: "local" in local mode, the admin when auth is on.
         String actor = authMode.isLocalMode() ? AuthMode.LOCAL_USERNAME : adminUsername;
@@ -90,7 +106,17 @@ public class DataSeeder implements ApplicationRunner {
             SecurityContextHolder.setContext(context);
 
             if (!projectRepository.existsByCode("DEMO")) {
-                seedDemoProject(actor);
+                try {
+                    seedDemoProject(actor);
+                } catch (DataIntegrityViolationException e) {
+                    // Safety net for a concurrent old-version instance that does not take the
+                    // shared startup lock. Only continue when the DEMO project really exists and
+                    // the conflict is about the project unique key; rethrow anything else.
+                    if (!projectRepository.existsByCode("DEMO") || !isDemoProjectConflict(e)) {
+                        throw e;
+                    }
+                    log.info("DEMO was seeded by another instance; continuing with backfills");
+                }
             }
             backfillOwnership(actor);
             backfillMemberships();
@@ -98,6 +124,24 @@ public class DataSeeder implements ApplicationRunner {
         } finally {
             SecurityContextHolder.setContext(previous);
         }
+    }
+
+    private boolean isDemoProjectConflict(DataIntegrityViolationException e) {
+        Throwable cursor = e;
+        while (cursor != null) {
+            String message = cursor.getMessage();
+            if (message != null) {
+                String normalized = message.toLowerCase(java.util.Locale.ROOT);
+                if (normalized.contains("project")
+                        && (normalized.contains("uk_project_code")
+                        || normalized.contains("duplicate")
+                        || normalized.contains("unique"))) {
+                    return true;
+                }
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
     }
 
     private void backfillOwnership(String actor) {

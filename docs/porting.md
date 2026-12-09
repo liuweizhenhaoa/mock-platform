@@ -130,7 +130,7 @@ java -jar backend/target/mock-platform-backend.jar
 
 1. 准备数据库：H2 目录可写；PostgreSQL/MySQL 数据库或 SQLite 文件可创建。
 2. 启动后端。启动时 Hibernate `ddl-auto=update` 与 `SchemaMigrations` 会建表、补列、回填旧数据。
-3. 等待 `GET /api/health` 返回 `UP`，再等到 `GET /api/projects` 出现 `DEMO`（或目标项目）。`UP` 由 Web 容器在 `ApplicationRunner` 之前返回，此时 `SchemaMigrations` 与 `DataSeeder` 可能仍在执行；只看 `UP` 会读到空项目或尚未扩列的 schema。
+3. 等待 `GET /api/ready` 返回 `200` 且 `status=READY`，再访问业务接口。`/api/health` 仍是 liveness：Web 容器启动后即返回 `UP`，此时 `SchemaMigrations` 与 `DataSeeder` 可能仍在执行；`/api/ready` 在迁移、种子和回填全部完成后才会从 `503 STARTING` 变为 `200 READY`。
 4. 可选：启动前端（开发用 Vite，或使用构建后的 `frontend/dist`）。
 5. 可选：启动 Java Agent / demo-app，把 `base_url` 指向后端。
 
@@ -143,7 +143,7 @@ java -jar backend/target/mock-platform-backend.jar
 - 旧库补列由 `SchemaMigrations` 完成。SQLite 不支持 `ALTER COLUMN ... SET NOT NULL` 和 `DROP CONSTRAINT`，这两类收紧操作会跳过；新库由 `ddl-auto` 建表。运行期仍由应用层保证环境归属。
 - MySQL 不支持 `CREATE INDEX IF NOT EXISTS`、`DROP CONSTRAINT IF EXISTS` 和 `ALTER COLUMN ... SET NULL/NOT NULL`；迁移改为先查 JDBC 元数据再建索引、用 `DROP INDEX` 删除旧唯一约束、用 `MODIFY COLUMN` 调整可空性。Hibernate 把 `LONGVARCHAR` 映射为 64KB 的 `text`，启动时会把所有 `tinytext/text/mediumtext` 列扩为 `LONGTEXT`（保留可空性），已有数据不重写。`mock_method_rules.annotation_key` 是 `varchar(1024)`，utf8mb4 下整列唯一索引超过 3072 字节上限，因此 MySQL 建 `annotation_key(768)` 前缀唯一索引；实际键为 `agentId|projectId|environmentId|SHA-256`，长度远小于 768。
 - 日志保留只删除 `invocation_logs`，不删除规则、项目、版本、回收站或活动审计。
-- 迁移后可用 `GET /api/health`、`GET /api/projects`、`scripts/verify-all.sh` 做冒烟。
+- 迁移后可用 `GET /api/health`（liveness）、`GET /api/ready`（readiness）、`GET /api/projects`、`scripts/verify-all.sh` 做冒烟。
 
 ## 7. 默认关闭的公网依赖
 
