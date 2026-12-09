@@ -1,0 +1,172 @@
+# mock-platform 内网移植与离线构建
+
+本文面向内网/离线部署，说明构建依赖、运行环境、配置项、启动顺序、数据迁移和已知边界。通用的双方启动顺序与端口对照见 `../../closed-loop/PORTING.md`（存在时）。
+
+## 1. 已验证运行库（2026-12-09）
+
+| 运行库 | 配置 | 状态 | 说明 |
+| --- | --- | --- | --- |
+| H2 文件库 | 默认 | 已验证 | `jdbc:h2:file:./data/mockdb`，单进程使用 |
+| PostgreSQL 16 | `--spring.profiles.active=postgres` | 已验证 | `scripts/verify-all.sh` 28/28；LOB 列不再是 `oid` |
+| SQLite | `--spring.profiles.active=sqlite` | 已验证 | `scripts/verify-all.sh` 28/28；WAL + 单连接串行化 |
+| MySQL 8 | `--spring.profiles.active=mysql` | 未实测 | 只保留 profile 与驱动，不宣称已验证 |
+
+## 2. 运行环境
+
+- JDK 17 或更高（构建目标字节码为 17；实测 JDK 21）。
+- Maven 3.9。
+- Node.js 20/22 + npm 10（仅前端需要；后端和 Agent 不依赖 Node）。
+- 可选：PostgreSQL 16、SQLite JDBC（已在 Maven 依赖中）、MySQL 8。
+- 默认只绑定回环地址 `127.0.0.1`；非回环且无认证配置时进程会拒绝启动。
+
+## 3. 离线构建
+
+### 3.1 Maven
+
+在可联网机器上预置本地仓库，或直接把已有 `~/.m2/repository` 复制到内网机器：
+
+```bash
+# 联网准备（示例）
+mvn -B dependency:go-offline
+mvn -B -DskipTests package
+
+# 内网离线构建
+mvn -o -B -DskipTests package
+```
+
+也可以使用内网 Maven 镜像。`start.sh` 支持：
+
+```bash
+MVN=/opt/maven/bin/mvn \
+MVN_SETTINGS=/opt/maven/conf/settings.xml \
+MVN_ARGS=-o \
+INSTALL_FRONTEND=0 \
+./start.sh
+```
+
+`MVN_SETTINGS` 为空时不会传 `-s`；`MVN_ARGS` 会追加到 `package` 命令。`start.sh` 默认使用 PATH 上的 `mvn`，找不到时才退回 `$HOME/tools/apache-maven-3.9.11/bin/mvn`。
+
+### 3.2 前端
+
+`start.sh` 默认**不会执行 npm install**。内网可任选一种方式：
+
+```bash
+# A. 使用内网 npm 镜像
+cd frontend
+npm ci --registry=http://npm.internal.example/
+npm run build
+
+# B. 在联网机器构建后，把 frontend/dist 同步到内网
+cd frontend && npm ci && npm run build
+```
+
+需要让 `start.sh` 自动安装时显式设置 `INSTALL_FRONTEND=1`，并用 `NPM_REGISTRY` 指向内网镜像；未设置 registry 时跟随 npm 自身配置，不写死公网地址。
+
+### 3.3 产物
+
+```text
+backend/target/mock-platform-backend.jar
+mock-agent/target/mock-agent.jar
+demo-app/target/demo-app.jar
+frontend/dist/                 # 可选，生产前端
+```
+
+## 4. 配置项
+
+### 4.1 启动与端口
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `BACKEND_PORT` | `8081` | 后端监听端口 |
+| `FRONTEND_PORT` | `5173` | Vite 开发端口 |
+| `SERVER_ADDRESS` | `127.0.0.1` | 后端绑定地址；非回环必须配置认证 |
+| `START_FRONTEND` | `1` | 设为 `0` 只启动后端 |
+| `MOCK_CORS_ALLOWED_ORIGINS` | 本机 5173 | 逗号分隔的允许来源 |
+
+### 4.2 数据库
+
+| 变量 | 说明 |
+| --- | --- |
+| `SPRING_PROFILES_ACTIVE` | 空（H2）/ `postgres` / `sqlite` / `mysql` |
+| `POSTGRES_HOST` / `POSTGRES_PORT` / `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | PostgreSQL 连接 |
+| `SQLITE_PATH` | SQLite 文件路径；相对路径基于启动目录 |
+| `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_DB` / `MYSQL_USER` / `MYSQL_PASSWORD` | MySQL 连接（未实测） |
+
+直接启动示例：
+
+```bash
+# PostgreSQL
+SPRING_PROFILES_ACTIVE=postgres \
+POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=5432 POSTGRES_DB=mock_platform \
+POSTGRES_USER=postgres POSTGRES_PASSWORD='***' \
+java -jar backend/target/mock-platform-backend.jar
+
+# SQLite
+SPRING_PROFILES_ACTIVE=sqlite SQLITE_PATH=/var/lib/mock-platform/mockdb.sqlite \
+java -jar backend/target/mock-platform-backend.jar
+```
+
+### 4.3 认证、日志与保留
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `MOCK_AUTH_ENABLED` | 自动 | 留空为自动；`true` 强制认证；不能对非回环关闭认证 |
+| `MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD` | 空 | 显式账号；未设置密码时启动日志打印临时口令 |
+| `MOCK_LOG_RETENTION_DAYS` | `90` | 只删除 `invocation_logs` 中更早的记录 |
+| `MOCK_LOG_CLEANUP_ENABLED` | `true` | 每日自动清理开关 |
+| `MOCK_LOG_CLEANUP_CRON` | `0 30 3 * * *` | 清理计划 |
+| `MOCK_LOG_CLEANUP_BATCH_SIZE` | `1000` | 每批删除行数，每批独立事务 |
+| `MOCK_AGENT_OFFLINE_AFTER_SECONDS` | `0` | 0 表示按 Agent 心跳推导离线 TTL |
+
+活动审计 `activity_events` 不参与日志保留清理，只随项目删除。
+
+## 5. 启动顺序
+
+1. 准备数据库：H2 目录可写；PostgreSQL/SQLite 数据库或文件可创建。
+2. 启动后端。启动时 Hibernate `ddl-auto=update` 与 `SchemaMigrations` 会建表、补列、回填旧数据。
+3. 等待 `GET /api/health` 返回 `UP`。
+4. 可选：启动前端（开发用 Vite，或使用构建后的 `frontend/dist`）。
+5. 可选：启动 Java Agent / demo-app，把 `base_url` 指向后端。
+
+`start.sh` 的顺序是：构建缺失的 jar → 可选 npm install → 后端 → 可选前端。后端 PID 写入 `logs/backend.pid`，前端 PID 写入 `logs/frontend.pid`。
+
+## 6. 数据迁移
+
+- H2：停止后端后复制 `data/mockdb.mv.db`；不要把同一个 H2 文件同时挂给两个进程。
+- PostgreSQL/SQLite：启动时自动执行 `ddl-auto=update` 和幂等 `SchemaMigrations`；升级前先做数据库备份。
+- 旧库补列由 `SchemaMigrations` 完成。SQLite 不支持 `ALTER COLUMN ... SET NOT NULL` 和 `DROP CONSTRAINT`，这两类收紧操作会跳过；新库由 `ddl-auto` 建表。运行期仍由应用层保证环境归属。
+- 日志保留只删除 `invocation_logs`，不删除规则、项目、版本、回收站或活动审计。
+- 迁移后可用 `GET /api/health`、`GET /api/projects`、`scripts/verify-all.sh` 做冒烟。
+
+## 7. 默认关闭的公网依赖
+
+- 项目默认没有 webhook；只有项目显式配置 `webhookUrl` 才会推送。
+- 没有默认 Maven/npm 镜像；`start.sh` 默认不安装前端依赖。
+- 后端默认只监听 `127.0.0.1`，CORS 只允许本机端口。
+- Agent 只连接配置的 `base_url`，不访问外部服务。
+- 企业登录/SSO 不在本项目范围内。
+
+## 8. 已知不支持/边界
+
+- MySQL profile 未在真实 MySQL 实例验收。
+- SQLite 单连接串行化，只适合单进程、低并发；不支持多实例共享同一 SQLite 文件。
+- H2 文件库不支持多进程同时写。
+- MQ 与缓存是单进程模拟，不是真实消息中间件/Redis。
+- SQLite 旧库无法补 `NOT NULL` 约束；依赖应用层校验。
+- 前端 `npm install` 不在 `start.sh` 默认行为内；离线环境请预置 `node_modules` 或 `dist`。
+- Java Agent 依赖目标 JVM 的字节码/类加载条件，跨 JDK/框架的兼容性需单独验证。
+
+## 9. 验收命令
+
+```bash
+# 后端单元/集成测试
+mvn test
+
+# 隔离实例全量验收（需要先启动后端；默认 8081）
+BASE_URL=http://127.0.0.1:8081 bash scripts/verify-all.sh
+
+# 指定临时端口/数据库（示例）
+SPRING_PROFILES_ACTIVE=sqlite SQLITE_PATH=/tmp/mock.sqlite \
+  java -jar backend/target/mock-platform-backend.jar --server.port=18167
+BASE_URL=http://127.0.0.1:18167 bash scripts/verify-all.sh
+```

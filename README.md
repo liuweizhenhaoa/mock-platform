@@ -121,17 +121,16 @@ Spring Boot (127.0.0.1:8081)
 
 ### 3.1 前置：Maven 与 npm 源
 
-本机中央仓库不可达时，使用项目外的本地 Maven 与镜像配置：
+- `start.sh` 默认使用 PATH 上的 `mvn`；可用 `MVN=/path/to/mvn` 指定。
+- 需要自定义 Maven settings 时设置 `MVN_SETTINGS=/path/to/settings.xml`；不需要镜像配置时不要设置。
+- 离线构建：先把依赖预置到本地 `~/.m2/repository`，再设置 `MVN_ARGS=-o`（可追加其他 Maven 参数）。
+- 前端依赖默认**不自动安装**；需要时设置 `INSTALL_FRONTEND=1`，并用 `NPM_REGISTRY` 指向内网 npm 镜像（未设置则跟随 npm 默认配置）。
+- 内网/离线部署（Maven 离线仓库、数据库 profile、配置项、启动顺序、迁移与边界）见 [`docs/porting.md`](docs/porting.md)；跨仓库的端口与启动顺序见 [`closed-loop/PORTING.md`](../closed-loop/PORTING.md)。
 
 ```bash
-~/tools/apache-maven-3.9.11/bin/mvn -v
-~/tools/apache-maven-3.9.11/bin/mvn -B -s ~/tools/maven-settings-aliyun.xml package -DskipTests
-```
-
-`start.sh` 会优先使用 `~/tools/apache-maven-3.9.11/bin/mvn` 和 `~/tools/maven-settings-aliyun.xml`（可用 `MVN` / `MVN_SETTINGS` 覆盖），找不到时退回 PATH 上的 `mvn`。npm 依赖建议使用国内镜像：
-
-```bash
-cd frontend && npm install --registry=https://registry.npmmirror.com
+INSTALL_FRONTEND=1 NPM_REGISTRY=http://npm.internal.example/ ./start.sh
+# 或手动安装/构建
+cd frontend && npm ci && npm run build
 ```
 
 ### 3.2 一键启动（推荐）
@@ -143,10 +142,10 @@ cd /path/to/mock-platform
 
 脚本行为：
 
-- 三个 jar 任一缺失时执行 `mvn -B -q package -DskipTests`（优先本地 Maven + aliyun 镜像）；
-- `frontend/node_modules` 缺失时执行 `npm install`；
+- 三个 jar 任一缺失时执行 `mvn -B -q package -DskipTests`（可加 `MVN_ARGS`）；
+- `frontend/node_modules` 缺失时默认**跳过** npm 安装；设置 `INSTALL_FRONTEND=1` 才执行；
 - 启动后端（`127.0.0.1:8081`）并等待 `/api/health` 就绪；
-- 启动 Vite 开发服务器（`127.0.0.1:5173`）；
+- 启动 Vite 开发服务器（`127.0.0.1:5173`）；无 `node_modules` 或 `START_FRONTEND=0` 时只启动后端；
 - PID 写入 `logs/backend.pid`、`logs/frontend.pid`。
 
 访问：

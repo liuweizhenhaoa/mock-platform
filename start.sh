@@ -10,18 +10,36 @@ export BACKEND_PORT
 # Vite proxies /api and forwards the browser Origin, so the dev UI port must be allowed.
 export MOCK_CORS_ALLOWED_ORIGINS="${MOCK_CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173},http://localhost:${FRONTEND_PORT},http://127.0.0.1:${FRONTEND_PORT}"
 
-MVN="${MVN:-$HOME/tools/apache-maven-3.9.11/bin/mvn}"
-MVN_SETTINGS="${MVN_SETTINGS:-$HOME/tools/maven-settings-aliyun.xml}"
+# Prefer an explicitly configured Maven, then PATH, then the optional local toolchain
+# used by the original developer machine. No corporate/public mirror is assumed.
+MVN="${MVN:-}"
+if [ -z "$MVN" ]; then
+  if command -v mvn >/dev/null 2>&1; then
+    MVN=mvn
+  else
+    MVN="$HOME/tools/apache-maven-3.9.11/bin/mvn"
+  fi
+fi
+MVN_SETTINGS="${MVN_SETTINGS:-}"
+MVN_ARGS="${MVN_ARGS:-}"
+INSTALL_FRONTEND="${INSTALL_FRONTEND:-0}"
+NPM_REGISTRY="${NPM_REGISTRY:-}"
+START_FRONTEND="${START_FRONTEND:-1}"
 
 build_backend() {
-  if [ -x "$MVN" ]; then
-    if [ -f "$MVN_SETTINGS" ]; then
-      "$MVN" -B -s "$MVN_SETTINGS" -q package -DskipTests
-    else
-      "$MVN" -B -q package -DskipTests
+  if command -v "$MVN" >/dev/null 2>&1; then
+    mvn_args=(-B -q package -DskipTests)
+    if [ -n "$MVN_SETTINGS" ] && [ -f "$MVN_SETTINGS" ]; then
+      mvn_args+=(-s "$MVN_SETTINGS")
     fi
+    if [ -n "$MVN_ARGS" ]; then
+      read -r -a extra_mvn_args <<< "$MVN_ARGS"
+      mvn_args+=("${extra_mvn_args[@]}")
+    fi
+    "$MVN" "${mvn_args[@]}"
   else
-    mvn -B -q package -DskipTests
+    echo "[start] Maven not found; set MVN to the Maven executable" >&2
+    exit 1
   fi
 }
 
@@ -41,8 +59,17 @@ if [ "$need_build" = "1" ]; then
 fi
 
 if [ ! -d frontend/node_modules ]; then
-  echo "[start] installing frontend dependencies..."
-  (cd frontend && npm install --no-audit --no-fund --registry=https://registry.npmmirror.com)
+  if [ "$INSTALL_FRONTEND" = "1" ]; then
+    echo "[start] installing frontend dependencies..."
+    npm_args=(install --no-audit --no-fund)
+    if [ -n "$NPM_REGISTRY" ]; then
+      npm_args+=(--registry "$NPM_REGISTRY")
+    fi
+    (cd frontend && npm "${npm_args[@]}")
+  else
+    echo "[start] frontend/node_modules missing; skipping npm install (set INSTALL_FRONTEND=1 to enable)."
+    START_FRONTEND=0
+  fi
 fi
 
 if curl -sf "http://127.0.0.1:${BACKEND_PORT}/api/health" | grep -q mock-platform; then
@@ -91,29 +118,33 @@ if [ "$BACKEND_RESTART" = "1" ]; then
   touch logs/backend.started
 fi
 
-if curl -sf "http://127.0.0.1:${FRONTEND_PORT}/" >/dev/null; then
-  echo "[start] frontend already running on port ${FRONTEND_PORT}"
-else
-  echo "[start] starting frontend on port ${FRONTEND_PORT}..."
-  (
-    cd frontend
-    nohup node node_modules/vite/bin/vite.js --host 127.0.0.1 --port "${FRONTEND_PORT}" \
-      > ../logs/frontend.log 2>&1 &
-    echo $! > ../logs/frontend.pid
-  )
-  frontend_ok=0
-  for _ in $(seq 1 40); do
-    sleep 1
-    if curl -sf "http://127.0.0.1:${FRONTEND_PORT}/" >/dev/null; then
-      frontend_ok=1
-      break
+if [ "$START_FRONTEND" = "1" ]; then
+  if curl -sf "http://127.0.0.1:${FRONTEND_PORT}/" >/dev/null; then
+    echo "[start] frontend already running on port ${FRONTEND_PORT}"
+  else
+    echo "[start] starting frontend on port ${FRONTEND_PORT}..."
+    (
+      cd frontend
+      nohup node node_modules/vite/bin/vite.js --host 127.0.0.1 --port "${FRONTEND_PORT}" \
+        > ../logs/frontend.log 2>&1 &
+      echo $! > ../logs/frontend.pid
+    )
+    frontend_ok=0
+    for _ in $(seq 1 40); do
+      sleep 1
+      if curl -sf "http://127.0.0.1:${FRONTEND_PORT}/" >/dev/null; then
+        frontend_ok=1
+        break
+      fi
+    done
+    if [ "$frontend_ok" != "1" ]; then
+      echo "[start] frontend failed to start. Last log lines:"
+      tail -30 logs/frontend.log
+      exit 1
     fi
-  done
-  if [ "$frontend_ok" != "1" ]; then
-    echo "[start] frontend failed to start. Last log lines:"
-    tail -30 logs/frontend.log
-    exit 1
   fi
+else
+  echo "[start] frontend start skipped (START_FRONTEND=0 or node_modules missing)."
 fi
 
 AUTH_LABEL="本机单用户免登录（固定身份 local / 本机用户）"
@@ -127,7 +158,7 @@ cat <<EOF
 
 Mock Platform is running (listening on 127.0.0.1 only):
   Mode        ${AUTH_LABEL}
-  Web UI      http://localhost:${FRONTEND_PORT}
+  Web UI      $(if [ "$START_FRONTEND" = "1" ]; then echo "http://localhost:${FRONTEND_PORT}"; else echo "disabled (backend-only)"; fi)
   Backend     http://localhost:${BACKEND_PORT}
   Swagger UI  http://localhost:${BACKEND_PORT}/swagger-ui.html
   Access      ${AUTH_HINT}
