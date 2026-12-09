@@ -173,6 +173,22 @@ class ProductionMockGuardIntegrationTest {
     }
 
     @Test
+    void directMockEntryIsForbiddenInProduction() throws Exception {
+        Project project = project("PRODENTRY");
+        Environment production = productionEnvironment(project);
+
+        mockMvc.perform(get("/mock/" + project.getCode() + "/anything")
+                        .header("Host", "localhost")
+                        .header("X-Mock-Env", production.getCode()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.matched").value(false))
+                .andExpect(jsonPath("$.mockAllowed").value(false))
+                .andExpect(jsonPath("$.reason").value(ProductionGuard.REASON))
+                .andExpect(jsonPath("$.message").value(
+                        "生产环境禁止 Mock（环境 " + production.getCode() + "）"));
+    }
+
+    @Test
     void nonProductionEnvironmentsAreUnaffected() throws Exception {
         Project project = project("PRODOK");
         Environment dev = projectService.createEnvironment(project.getId(),

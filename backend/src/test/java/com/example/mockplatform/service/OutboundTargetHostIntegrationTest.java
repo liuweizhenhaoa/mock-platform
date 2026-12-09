@@ -52,16 +52,34 @@ class OutboundTargetHostIntegrationTest {
         assertThat(agentRules).hasSize(1);
         assertThat(agentRules.get(0).targetHost()).isEqualTo("api.example.com:8443");
 
+        assertThat(httpRuleService.create(project.getId(),
+                request("wildcard-port", "*.Example.com:8443")).getTargetHost())
+                .isEqualTo("*.example.com:8443");
+        assertThat(httpRuleService.rulesForAgent(project, null)).hasSize(2);
+
         // A rule without a target host stays inbound-only and never reaches the agent feed.
         httpRuleService.create(project.getId(), request("inbound-only", null));
-        assertThat(httpRuleService.rulesForAgent(project, null)).hasSize(1);
+        assertThat(httpRuleService.rulesForAgent(project, null)).hasSize(2);
+    }
+
+    @Test
+    void ipv6TargetHostsAreAcceptedAndNormalised() {
+        Project project = project("IPV6TARGET");
+        assertThat(httpRuleService.create(project.getId(),
+                request("v6", " [::1] ")).getTargetHost()).isEqualTo("[::1]");
+        assertThat(httpRuleService.create(project.getId(),
+                request("v6port", "[::1]:8080")).getTargetHost()).isEqualTo("[::1]:8080");
+        assertThat(httpRuleService.create(project.getId(),
+                request("v6upper", "[2001:DB8::1]:8443")).getTargetHost())
+                .isEqualTo("[2001:db8::1]:8443");
     }
 
     @Test
     void invalidTargetHostsAreRejected() {
         Project project = project("BADTARGET");
         for (String invalid : new String[]{"https://api.example.com", "api.example.com/path",
-                "api example.com", "api.example.com:0", "api.example.com:70000"}) {
+                "api example.com", "api.example.com:0", "api.example.com:70000",
+                "::1", "[::1", "[::1]:0", "[1234]", "[fe80::1%25en0]"}) {
             assertThatThrownBy(() -> httpRuleService.create(project.getId(),
                     request("bad", invalid)))
                     .as(invalid)

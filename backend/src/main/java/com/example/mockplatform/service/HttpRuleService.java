@@ -32,9 +32,12 @@ public class HttpRuleService {
     private static final Set<String> BODY_MATCH_TYPES = Set.of("NONE", "EXACT", "CONTAINS", "JSON");
     private static final int MAX_BODY_MATCH_VALUE = 1024 * 1024;
     private static final int MAX_TARGET_HOST_LENGTH = 255;
-    /** host, optional *. wildcard, optional :port. IPv6 literals are intentionally unsupported. */
+    /** host, optional *. wildcard, optional :port. */
     private static final java.util.regex.Pattern TARGET_HOST_PATTERN = java.util.regex.Pattern.compile(
             "^(\\*\\.)?[a-z0-9]([a-z0-9._-]*[a-z0-9])?(:[0-9]{1,5})?$");
+    /** Bracketed IPv6 literal, optionally followed by :port. */
+    private static final java.util.regex.Pattern TARGET_HOST_IPV6_PATTERN = java.util.regex.Pattern.compile(
+            "^\\[([0-9a-f:.]+)](?::([0-9]{1,5}))?$");
 
     private final HttpMockRuleRepository ruleRepository;
     private final ProjectService projectService;
@@ -366,18 +369,54 @@ public class HttpRuleService {
             throw new IllegalArgumentException(
                     "targetHost must be at most " + MAX_TARGET_HOST_LENGTH + " characters");
         }
+        if (normalized.startsWith("[")) {
+            return normalizeIpv6Target(normalized);
+        }
         if (!TARGET_HOST_PATTERN.matcher(normalized).matches()) {
             throw new IllegalArgumentException(
-                    "targetHost must be host or host:port, e.g. api.example.com or api.example.com:8443");
+                    "targetHost must be host, host:port, *.suffix or a bracketed IPv6 literal, "
+                            + "e.g. api.example.com, api.example.com:8443, [::1], [::1]:8080");
         }
         int colon = normalized.lastIndexOf(':');
         if (colon >= 0) {
-            int port = Integer.parseInt(normalized.substring(colon + 1));
-            if (port < 1 || port > 65535) {
-                throw new IllegalArgumentException("targetHost port must be between 1 and 65535");
-            }
+            requireValidPort(normalized.substring(colon + 1));
         }
         return normalized;
+    }
+
+    private static String normalizeIpv6Target(String normalized) {
+        java.util.regex.Matcher matcher = TARGET_HOST_IPV6_PATTERN.matcher(normalized);
+        if (!matcher.matches()) {
+            throw new IllegalArgumentException(
+                    "targetHost IPv6 literal must use brackets and an optional port, "
+                            + "e.g. [::1] or [::1]:8080");
+        }
+        String literal = matcher.group(1);
+        if (!literal.contains(":")) {
+            throw new IllegalArgumentException("targetHost IPv6 literal is missing ':'");
+        }
+        try {
+            java.net.InetAddress.getByName(literal);
+        } catch (java.net.UnknownHostException e) {
+            throw new IllegalArgumentException("targetHost is not a valid IPv6 literal: " + literal);
+        }
+        String port = matcher.group(2);
+        if (port != null) {
+            requireValidPort(port);
+        }
+        return normalized;
+    }
+
+    private static void requireValidPort(String value) {
+        int port;
+        try {
+            port = Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("targetHost port must be a number between 1 and 65535");
+        }
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("targetHost port must be between 1 and 65535");
+        }
     }
 
     private void applyBodyMatch(HttpMockRule rule, HttpRuleRequest request) {
