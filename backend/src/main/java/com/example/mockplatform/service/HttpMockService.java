@@ -15,6 +15,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.util.UriUtils;
 
 import java.io.IOException;
@@ -56,6 +58,7 @@ public class HttpMockService {
     private final JsonSupport jsonSupport;
     private final ProjectService projectService;
     private final RequestIdempotencyService requestIdempotencyService;
+    private final TransactionTemplate ownedTransaction;
 
     public HttpMockService(ProjectRepository projectRepository,
                            HttpMockRuleRepository ruleRepository,
@@ -63,7 +66,8 @@ public class HttpMockService {
                            LogService logService,
                            JsonSupport jsonSupport,
                            ProjectService projectService,
-                           RequestIdempotencyService requestIdempotencyService) {
+                           RequestIdempotencyService requestIdempotencyService,
+                           PlatformTransactionManager transactionManager) {
         this.projectRepository = projectRepository;
         this.ruleRepository = ruleRepository;
         this.ruleVersionRepository = ruleVersionRepository;
@@ -71,6 +75,7 @@ public class HttpMockService {
         this.jsonSupport = jsonSupport;
         this.projectService = projectService;
         this.requestIdempotencyService = requestIdempotencyService;
+        this.ownedTransaction = new TransactionTemplate(transactionManager);
     }
 
     public ResponseEntity<byte[]> handle(String projectCode, HttpServletRequest request) {
@@ -231,17 +236,30 @@ public class HttpMockService {
                 RequestIdempotencyService.Claim claim = result.claim();
                 try (RequestIdempotencyService.Lease lease =
                              requestIdempotencyService.startLease(claim)) {
+                    java.util.concurrent.atomic.AtomicReference<ResponseEntity<byte[]>> completed =
+                            new java.util.concurrent.atomic.AtomicReference<>();
                     try {
-                        ResponseEntity<byte[]> response = dispatch(project, environmentCode, rules,
-                                request, method, path, queryString, safeQuery, headers, body,
-                                requestBody, startedAt, remoteIp, target);
-                        requestIdempotencyService.complete(claim, response);
-                        return withHeader(response, RequestIdempotencyService.ATTEMPT_HEADER,
-                                String.valueOf(claim.attempt()));
+                        // The invocation log and the completed claim share one transaction:
+                        // either both become visible or neither does, closing the window where a
+                        // logged execution could be repeated after a crash before completion.
+                        logService.inCallerTransaction(() -> ownedTransaction.executeWithoutResult(
+                                status -> {
+                                    ResponseEntity<byte[]> response = dispatch(project,
+                                            environmentCode, rules, request, method, path,
+                                            queryString, safeQuery, headers, body, requestBody,
+                                            startedAt, remoteIp, target);
+                                    if (!requestIdempotencyService.complete(claim, response)) {
+                                        throw new IllegalStateException(
+                                                "idempotency claim was taken over before completion");
+                                    }
+                                    completed.set(response);
+                                }));
                     } catch (RuntimeException e) {
                         requestIdempotencyService.release(claim);
                         throw e;
                     }
+                    return withHeader(completed.get(), RequestIdempotencyService.ATTEMPT_HEADER,
+                            String.valueOf(claim.attempt()));
                 }
             }
             default -> throw new IllegalStateException("Unhandled idempotency status " + result.status());

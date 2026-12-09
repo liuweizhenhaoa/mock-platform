@@ -40,6 +40,7 @@ public class LogService {
     private final MethodMockRuleRepository methodRuleRepository;
     private final MqRuleRepository mqRuleRepository;
     private final TransactionTemplate logTransaction;
+    private final ThreadLocal<Boolean> joinCaller = new ThreadLocal<>();
     private final String instanceId;
 
     public LogService(InvocationLogRepository logRepository,
@@ -245,6 +246,26 @@ public class LogService {
     }
 
     /**
+     * Runs {@code action} with log writes joining the surrounding transaction instead of opening
+     * an independent one. Used by opt-in HTTP idempotency so the claim completion and its single
+     * invocation log commit or roll back together. Unlike the default log path, a write failure
+     * propagates and aborts the caller's transaction.
+     */
+    public void inCallerTransaction(Runnable action) {
+        Boolean previous = joinCaller.get();
+        joinCaller.set(Boolean.TRUE);
+        try {
+            action.run();
+        } finally {
+            if (previous == null) {
+                joinCaller.remove();
+            } else {
+                joinCaller.set(previous);
+            }
+        }
+    }
+
+    /**
      * @param projectId      null only when an HTTP call referenced an unknown project code
      * @param matched        true only when a mock result was actually returned to the caller
      * @param missReason     machine readable reason, forced to a non-empty value when matched=false
@@ -328,10 +349,16 @@ public class LogService {
         entry.setRequestBody(LogSanitizer.truncate(requestBody, LogSanitizer.BODY_BYTE_LIMIT));
         entry.setResponseSummary(LogSanitizer.truncate(responseSummary, SUMMARY_LIMIT));
         entry.setDurationMs(Math.max(0, durationMs));
-        try {
-            logTransaction.executeWithoutResult(status -> logRepository.save(entry));
-        } catch (RuntimeException e) {
-            log.warn("Unable to persist {} invocation log for project {}: {}", type, projectId, e.getMessage());
+        if (Boolean.TRUE.equals(joinCaller.get())) {
+            // Atomic with the idempotency completion: failure must abort the outer transaction.
+            logRepository.save(entry);
+        } else {
+            try {
+                logTransaction.executeWithoutResult(status -> logRepository.save(entry));
+            } catch (RuntimeException e) {
+                log.warn("Unable to persist {} invocation log for project {}: {}", type, projectId,
+                        e.getMessage());
+            }
         }
         return entry.getTraceId();
     }
