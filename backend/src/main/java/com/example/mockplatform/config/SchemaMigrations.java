@@ -25,20 +25,30 @@ public class SchemaMigrations implements ApplicationRunner {
 
     private final JdbcTemplate jdbcTemplate;
     private final boolean sqlite;
+    private final boolean mysql;
 
     public SchemaMigrations(JdbcTemplate jdbcTemplate, Environment environment) {
         this.jdbcTemplate = jdbcTemplate;
-        this.sqlite = isSqlite(environment.getProperty("spring.datasource.url", ""),
-                environment.getProperty("spring.datasource.driver-class-name", ""));
+        String url = environment.getProperty("spring.datasource.url", "");
+        String driver = environment.getProperty("spring.datasource.driver-class-name", "");
+        this.sqlite = isSqlite(url, driver);
+        this.mysql = isMysql(url, driver);
     }
 
     @Override
     public void run(ApplicationArguments args) {
+        if (mysql) {
+            widenMysqlTextColumns();
+        }
         // Unknown-project HTTP misses are recorded with project_id = null. Older databases were
         // created with NOT NULL, which Hibernate does not relax during schema update.
         if (!sqlite) {
             try {
-                jdbcTemplate.execute("ALTER TABLE invocation_logs ALTER COLUMN project_id SET NULL");
+                if (mysql) {
+                    jdbcTemplate.execute("ALTER TABLE invocation_logs MODIFY COLUMN project_id BIGINT NULL");
+                } else {
+                    jdbcTemplate.execute("ALTER TABLE invocation_logs ALTER COLUMN project_id SET NULL");
+                }
                 log.info("invocation_logs.project_id is nullable (unknown-project diagnostics enabled)");
             } catch (RuntimeException e) {
                 log.debug("invocation_logs.project_id already nullable or unsupported syntax: {}", e.getMessage());
@@ -65,6 +75,9 @@ public class SchemaMigrations implements ApplicationRunner {
             jdbcTemplate.update(
                     "UPDATE mock_method_rules SET validation_message = '等待探针校验' "
                             + "WHERE validation_message IS NULL");
+            jdbcTemplate.update(
+                    "UPDATE mock_method_rules SET validation_message = '等待探针校验' "
+                            + "WHERE validation_message = '等待 Agent 校验'");
             if (updated > 0) {
                 log.info("Normalized {} legacy method rules to validationStatus=UNVERIFIED", updated);
             }
@@ -72,9 +85,6 @@ public class SchemaMigrations implements ApplicationRunner {
             log.debug("mock_method_rules validation backfill skipped: {}", e.getMessage());
         }
 
-            jdbcTemplate.update(
-                    "UPDATE mock_method_rules SET validation_message = '等待探针校验' "
-                            + "WHERE validation_message = '等待 Agent 校验'");
         // Annotation discovery columns: legacy rules are hand-written and already confirmed.
         try {
             int updated = jdbcTemplate.update(
@@ -89,10 +99,14 @@ public class SchemaMigrations implements ApplicationRunner {
             log.debug("mock_method_rules annotation source backfill skipped: {}", e.getMessage());
         }
         try {
-            jdbcTemplate.execute("CREATE UNIQUE INDEX IF NOT EXISTS uk_method_rule_annotation_key "
-                    + "ON mock_method_rules(annotation_key)");
+            // MySQL caps an index key at 3072 bytes; annotation_key is varchar(1024) (4096 bytes
+            // in utf8mb4), so use a prefix. The key starts with agent/project/environment and ends
+            // with a SHA-256 signature, and is far shorter than 768 chars in practice.
+            String annotationKeyColumns = mysql ? "annotation_key(768)" : "annotation_key";
+            createIndexIfMissing("mock_method_rules", "uk_method_rule_annotation_key",
+                    annotationKeyColumns, true);
         } catch (RuntimeException e) {
-            log.debug("mock_method_rules annotation key index skipped: {}", e.getMessage());
+            log.warn("mock_method_rules annotation key index skipped: {}", e.getMessage());
         }
 
         migrateEnvironments();
@@ -144,10 +158,8 @@ public class SchemaMigrations implements ApplicationRunner {
             log.warn("RBAC backfill failed: {}", e.getMessage(), e);
         }
         try {
-            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_project_member_user "
-                    + "ON project_members(username)");
-            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_environment_member_user "
-                    + "ON environment_members(username)");
+            createIndexIfMissing("project_members", "idx_project_member_user", "username", false);
+            createIndexIfMissing("environment_members", "idx_environment_member_user", "username", false);
         } catch (RuntimeException e) {
             log.debug("RBAC indexes skipped: {}", e.getMessage());
         }
@@ -190,16 +202,14 @@ public class SchemaMigrations implements ApplicationRunner {
         }
         if (!sqlite) {
             try {
-                jdbcTemplate.execute("ALTER TABLE cache_entries DROP CONSTRAINT IF EXISTS uk_cache_project_key");
+                dropIndexIfExists("cache_entries", "uk_cache_project_key", mysql);
             } catch (RuntimeException e) {
                 log.debug("cache_entries legacy unique constraint already removed: {}", e.getMessage());
             }
         }
         try {
-            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_cache_environment "
-                    + "ON cache_entries(environment_id)");
-            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_mq_rule_environment "
-                    + "ON mq_rules(environment_id)");
+            createIndexIfMissing("cache_entries", "idx_cache_environment", "environment_id", false);
+            createIndexIfMissing("mq_rules", "idx_mq_rule_environment", "environment_id", false);
         } catch (RuntimeException e) {
             log.debug("MQ/cache environment indexes skipped: {}", e.getMessage());
         }
@@ -248,14 +258,13 @@ public class SchemaMigrations implements ApplicationRunner {
 
             enforceNotNull("mock_http_rules");
             enforceNotNull("mock_method_rules");
-            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_log_environment ON invocation_logs(environment)");
+            createIndexIfMissing("invocation_logs", "idx_log_environment", "environment", false);
         } catch (RuntimeException e) {
             log.warn("Environment migration failed: {}", e.getMessage(), e);
         }
         // Retention scans by created_at; ddl-auto=update does not backfill indexes on older tables.
         try {
-            jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_log_created_at "
-                    + "ON invocation_logs(created_at)");
+            createIndexIfMissing("invocation_logs", "idx_log_created_at", "created_at", false);
         } catch (RuntimeException e) {
             log.debug("invocation_logs created_at index skipped: {}", e.getMessage());
         }
@@ -299,6 +308,45 @@ public class SchemaMigrations implements ApplicationRunner {
         }
     }
 
+    /**
+     * Hibernate maps the shared {@code LONGVARCHAR} mapping to MySQL {@code text} (64 KB), while
+     * the same mapping is unbounded on PostgreSQL, H2 and SQLite. Mock response bodies, rule
+     * snapshots and request diagnostics can exceed 64 KB, so widen every MySQL text column once.
+     */
+    private void widenMysqlTextColumns() {
+        try {
+            List<Map<String, Object>> columns = jdbcTemplate.queryForList(
+                    "SELECT TABLE_NAME AS table_name, COLUMN_NAME AS column_name, IS_NULLABLE AS is_nullable "
+                            + "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                            + "AND DATA_TYPE IN ('tinytext', 'text', 'mediumtext')");
+            int altered = 0;
+            for (Map<String, Object> row : columns) {
+                String table = stringValue(row, "table_name");
+                String column = stringValue(row, "column_name");
+                if (table == null || column == null) {
+                    continue;
+                }
+                boolean nullable = "YES".equalsIgnoreCase(stringValue(row, "is_nullable"));
+                jdbcTemplate.execute("ALTER TABLE `" + table + "` MODIFY COLUMN `" + column
+                        + "` LONGTEXT" + (nullable ? "" : " NOT NULL"));
+                altered++;
+            }
+            if (altered > 0) {
+                log.info("Widened {} MySQL text columns to LONGTEXT", altered);
+            }
+        } catch (RuntimeException e) {
+            log.warn("MySQL LONGTEXT widening failed: {}", e.getMessage(), e);
+        }
+    }
+
+    private static String stringValue(Map<String, Object> row, String key) {
+        Object value = row.get(key);
+        if (value == null) {
+            value = row.get(key.toUpperCase(Locale.ROOT));
+        }
+        return value == null ? null : value.toString();
+    }
+
     private void enforceNotNull(String table) {
         if (sqlite) {
             // SQLite cannot add a NOT NULL constraint with ALTER COLUMN. Fresh databases get it
@@ -306,10 +354,17 @@ public class SchemaMigrations implements ApplicationRunner {
             log.debug("SQLite: skipping NOT NULL tightening for {}.environment_id", table);
             return;
         }
+        if (!columnNullable(table, "environment_id")) {
+            return;
+        }
         try {
-            jdbcTemplate.execute("ALTER TABLE " + table + " ALTER COLUMN environment_id SET NOT NULL");
+            if (mysql) {
+                jdbcTemplate.execute("ALTER TABLE " + table + " MODIFY COLUMN environment_id BIGINT NOT NULL");
+            } else {
+                jdbcTemplate.execute("ALTER TABLE " + table + " ALTER COLUMN environment_id SET NOT NULL");
+            }
         } catch (RuntimeException e) {
-            log.debug("{} environment_id NOT NULL already enforced: {}", table, e.getMessage());
+            log.debug("{} environment_id NOT NULL tightening skipped: {}", table, e.getMessage());
         }
     }
 
@@ -324,11 +379,31 @@ public class SchemaMigrations implements ApplicationRunner {
         jdbcTemplate.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + type);
     }
 
+    /**
+     * MySQL does not support {@code CREATE INDEX IF NOT EXISTS}, and its
+     * {@code DROP CONSTRAINT ... IF EXISTS} syntax differs as well. Check metadata first on all
+     * databases so the same helper works everywhere.
+     */
+    private void createIndexIfMissing(String table, String index, String columns, boolean unique) {
+        if (indexExists(table, index)) {
+            return;
+        }
+        jdbcTemplate.execute("CREATE " + (unique ? "UNIQUE " : "") + "INDEX " + index
+                + " ON " + table + "(" + columns + ")");
+    }
+
+    private void dropIndexIfExists(String table, String index, boolean mysqlDropIndex) {
+        if (!indexExists(table, index)) {
+            return;
+        }
+        jdbcTemplate.execute("ALTER TABLE " + table
+                + (mysqlDropIndex ? " DROP INDEX " : " DROP CONSTRAINT ") + index);
+    }
+
     private boolean columnExists(String table, String column) {
         Boolean exists = jdbcTemplate.execute((ConnectionCallback<Boolean>) connection -> {
             DatabaseMetaData meta = connection.getMetaData();
-            for (String candidate : new String[] {table, table.toUpperCase(Locale.ROOT),
-                    table.toLowerCase(Locale.ROOT)}) {
+            for (String candidate : tableCandidates(table)) {
                 try (ResultSet columns = meta.getColumns(connection.getCatalog(), null, candidate, null)) {
                     while (columns.next()) {
                         if (column.equalsIgnoreCase(columns.getString("COLUMN_NAME"))) {
@@ -342,6 +417,47 @@ public class SchemaMigrations implements ApplicationRunner {
         return Boolean.TRUE.equals(exists);
     }
 
+    private boolean columnNullable(String table, String column) {
+        Boolean nullable = jdbcTemplate.execute((ConnectionCallback<Boolean>) connection -> {
+            DatabaseMetaData meta = connection.getMetaData();
+            for (String candidate : tableCandidates(table)) {
+                try (ResultSet columns = meta.getColumns(connection.getCatalog(), null, candidate, null)) {
+                    while (columns.next()) {
+                        if (column.equalsIgnoreCase(columns.getString("COLUMN_NAME"))) {
+                            return "YES".equalsIgnoreCase(columns.getString("IS_NULLABLE"))
+                                    || columns.getInt("NULLABLE") == DatabaseMetaData.columnNullable;
+                        }
+                    }
+                }
+            }
+            return true;
+        });
+        return Boolean.TRUE.equals(nullable);
+    }
+
+    private boolean indexExists(String table, String index) {
+        Boolean exists = jdbcTemplate.execute((ConnectionCallback<Boolean>) connection -> {
+            DatabaseMetaData meta = connection.getMetaData();
+            for (String candidate : tableCandidates(table)) {
+                try (ResultSet indexes = meta.getIndexInfo(
+                        connection.getCatalog(), null, candidate, false, false)) {
+                    while (indexes.next()) {
+                        String name = indexes.getString("INDEX_NAME");
+                        if (name != null && name.equalsIgnoreCase(index)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        });
+        return Boolean.TRUE.equals(exists);
+    }
+
+    private static String[] tableCandidates(String table) {
+        return new String[] {table, table.toUpperCase(Locale.ROOT), table.toLowerCase(Locale.ROOT)};
+    }
+
     /** Hibernate stores Instant values as epoch milliseconds on SQLite, not as SQL text. */
     private String currentTimestampExpression() {
         return sqlite ? "CAST(strftime('%s','now') AS INTEGER) * 1000" : "CURRENT_TIMESTAMP";
@@ -350,5 +466,10 @@ public class SchemaMigrations implements ApplicationRunner {
     private static boolean isSqlite(String datasourceUrl, String driverClass) {
         return datasourceUrl.startsWith("jdbc:sqlite:")
                 || (driverClass != null && driverClass.toLowerCase(Locale.ROOT).contains("sqlite"));
+    }
+
+    private static boolean isMysql(String datasourceUrl, String driverClass) {
+        return datasourceUrl.startsWith("jdbc:mysql:")
+                || (driverClass != null && driverClass.toLowerCase(Locale.ROOT).contains("mysql"));
     }
 }
