@@ -40,7 +40,7 @@ public class LogService {
     private final MethodMockRuleRepository methodRuleRepository;
     private final MqRuleRepository mqRuleRepository;
     private final TransactionTemplate logTransaction;
-    private final ThreadLocal<Boolean> joinCaller = new ThreadLocal<>();
+    private final ThreadLocal<List<InvocationLog>> deferredLogs = new ThreadLocal<>();
     private final String instanceId;
 
     public LogService(InvocationLogRepository logRepository,
@@ -246,23 +246,30 @@ public class LogService {
     }
 
     /**
-     * Runs {@code action} with log writes joining the surrounding transaction instead of opening
-     * an independent one. Used by opt-in HTTP idempotency so the claim completion and its single
-     * invocation log commit or roll back together. Unlike the default log path, a write failure
-     * propagates and aborts the caller's transaction.
+     * Starts buffering invocation logs for the current thread. The caller executes outside any
+     * transaction (including rule delays) and later persists the buffer together with the
+     * idempotency completion by calling {@link #flushDeferredLogs()} inside one transaction.
      */
-    public void inCallerTransaction(Runnable action) {
-        Boolean previous = joinCaller.get();
-        joinCaller.set(Boolean.TRUE);
-        try {
-            action.run();
-        } finally {
-            if (previous == null) {
-                joinCaller.remove();
-            } else {
-                joinCaller.set(previous);
-            }
+    public void deferLogs() {
+        deferredLogs.set(new java.util.ArrayList<>());
+    }
+
+    /**
+     * Persists buffered logs inside the caller's transaction. A write failure propagates so the
+     * completion marker rolls back with its log; the buffer is removed first to never leak into a
+     * reused request thread.
+     */
+    public void flushDeferredLogs() {
+        List<InvocationLog> pending = deferredLogs.get();
+        deferredLogs.remove();
+        if (pending != null) {
+            pending.forEach(logRepository::save);
         }
+    }
+
+    /** Drops buffered logs after an aborted execution, leaving no trace on the reused thread. */
+    public void discardDeferredLogs() {
+        deferredLogs.remove();
     }
 
     /**
@@ -349,9 +356,10 @@ public class LogService {
         entry.setRequestBody(LogSanitizer.truncate(requestBody, LogSanitizer.BODY_BYTE_LIMIT));
         entry.setResponseSummary(LogSanitizer.truncate(responseSummary, SUMMARY_LIMIT));
         entry.setDurationMs(Math.max(0, durationMs));
-        if (Boolean.TRUE.equals(joinCaller.get())) {
-            // Atomic with the idempotency completion: failure must abort the outer transaction.
-            logRepository.save(entry);
+        List<InvocationLog> pending = deferredLogs.get();
+        if (pending != null) {
+            // Flushed by the idempotency transaction after dispatch (delay included) finishes.
+            pending.add(entry);
         } else {
             try {
                 logTransaction.executeWithoutResult(status -> logRepository.save(entry));

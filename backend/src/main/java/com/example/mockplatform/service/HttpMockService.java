@@ -236,25 +236,34 @@ public class HttpMockService {
                 RequestIdempotencyService.Claim claim = result.claim();
                 try (RequestIdempotencyService.Lease lease =
                              requestIdempotencyService.startLease(claim)) {
+                    ResponseEntity<byte[]> response;
+                    // Dispatch (rule matching and delayMs) runs outside the transaction. The lease
+                    // heartbeat keeps the claim alive meanwhile; only the completed response and
+                    // its invocation log enter one short transaction, so either both commit or
+                    // neither does without pinning a connection for the configured delay.
+                    logService.deferLogs();
+                    try {
+                        response = dispatch(project, environmentCode, rules, request, method, path,
+                                queryString, safeQuery, headers, body, requestBody,
+                                startedAt, remoteIp, target);
+                    } catch (RuntimeException e) {
+                        logService.discardDeferredLogs();
+                        requestIdempotencyService.release(claim);
+                        throw e;
+                    }
                     java.util.concurrent.atomic.AtomicReference<ResponseEntity<byte[]>> completed =
                             new java.util.concurrent.atomic.AtomicReference<>();
                     try {
-                        // The invocation log and the completed claim share one transaction:
-                        // either both become visible or neither does, closing the window where a
-                        // logged execution could be repeated after a crash before completion.
-                        logService.inCallerTransaction(() -> ownedTransaction.executeWithoutResult(
-                                status -> {
-                                    ResponseEntity<byte[]> response = dispatch(project,
-                                            environmentCode, rules, request, method, path,
-                                            queryString, safeQuery, headers, body, requestBody,
-                                            startedAt, remoteIp, target);
-                                    if (!requestIdempotencyService.complete(claim, response)) {
-                                        throw new IllegalStateException(
-                                                "idempotency claim was taken over before completion");
-                                    }
-                                    completed.set(response);
-                                }));
+                        ownedTransaction.executeWithoutResult(status -> {
+                            logService.flushDeferredLogs();
+                            if (!requestIdempotencyService.complete(claim, response)) {
+                                throw new IllegalStateException(
+                                        "idempotency claim was taken over before completion");
+                            }
+                            completed.set(response);
+                        });
                     } catch (RuntimeException e) {
+                        logService.discardDeferredLogs();
                         requestIdempotencyService.release(claim);
                         throw e;
                     }
