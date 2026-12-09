@@ -515,6 +515,74 @@ curl -i -X POST http://localhost:8081/mock/DEMO/orders \
 
 > 项目 id 以 `GET /api/projects` 返回为准；DEMO 首次初始化通常为 `1`。body 规则与通用规则同 priority 时，body 规则按“具体度”优先。
 
+### 6.5 出站 HTTP 拦截（targetHost）
+
+业务应用继续调用自己的真实下游地址；使用 `-javaagent` 启动后，探针只把**同时命中 `targetHost` 与其余规则条件**的请求改写到平台返回 Mock，其余流量原样透传。业务代码、HTTP 客户端配置和下游地址都不需要改动。
+
+规则新增可选字段 `targetHost`（不填时该规则只通过平台入口 `/mock/{projectCode}/**` 生效，**不会**下发给探针）：
+
+```json
+{
+  "name": "query user via outbound",
+  "path": "/api/users/{id}",
+  "method": "GET",
+  "targetHost": "api.example.com:8443",
+  "statusCode": 200,
+  "contentType": "application/json",
+  "responseBody": "{\"id\":\"1\",\"name\":\"Mocked\"}"
+}
+```
+
+`targetHost` 支持：
+
+| 写法 | 含义 |
+| --- | --- |
+| `api.example.com` | 匹配该主机，任意端口 |
+| `api.example.com:8443` | 主机 + 有效端口（显式端口，或 http=80 / https=443） |
+| `*.example.com` / `*.example.com:8443` | 匹配子域（不含裸 `example.com`），可限定端口；只匹配同后缀的 host |
+| `[::1]` / `[::1]:8080` | 带方括号的 IPv6 字面量，可带端口 |
+
+保存时统一转小写；拒绝协议、路径、空白、逗号列表、未加方括号的 IPv6、IPv6 zone id 和不合法端口（1–65535），不做 DNS 解析。匹配使用请求 URI 的 host / 有效端口；IPv6 必须带方括号。
+
+支持的客户端（全部为反射织入，无业务侧编译依赖）：
+
+| 客户端 | 织入点 | 实测版本 |
+| --- | --- | --- |
+| Spring `RestTemplate` | 具体 `ClientHttpRequestFactory.createRequest`（不织 `InterceptingClientHttpRequestFactory`） | Spring 5.3.39、6.1.14 |
+| OkHttp | `OkHttpClient.newCall` | 3.14.9、4.12.0 |
+| Apache HttpClient 4.x | `InternalHttpClient` / `MinimalHttpClient.doExecute` | 4.5.13 |
+| Apache HttpClient 5.x | `InternalHttpClient` / `MinimalHttpClient.doExecute` | 5.3.1 |
+| Feign | 任意具体 `feign.Client.execute(Request, Options)` | feign-core 12.1（`Client.Default` + 自定义实现） |
+
+工作方式与回退：
+
+- 探针从 `/api/agent/http-rules` 拉取**仅含 `targetHost`**的启用规则，在本地按 host、method、path、header、query、body 及平台相同的具体度顺序匹配；本地不匹配的请求直接透传，不会访问平台。
+- 候选请求会被转发到 `{base_url}/mock/{projectCode}{原 path}`，携带原 method、query、body、headers 及配置的 `X-Mock-Env`。只有平台返回 `X-Mock-Result: HIT` 才使用 Mock 响应；平台未确认命中（404/其他状态、网络错误、超时）时，客户端执行原请求。
+- 转发使用独立 JDK `HttpClient` 且有线程级转发标记；发往平台自身 origin 的请求（包括业务代码直接调用平台）永远透传，避免递归改写。
+- 响应默认最多缓冲 **4 MB**（`httpInterceptMaxResponseBytes`，可配置范围 1 KB–64 MB）。`Content-Length` 超限、分块响应读取超限，或响应类型为 `text/event-stream` / `application/stream+json` / `application/x-ndjson` 时，不使用该 Mock，回退执行原请求。大响应/流式场景会以真实链路结果为准。
+- `RestTemplateBuilder.defaultHeader(...)` 等工厂层追加的 header 在改写时可见；有应用拦截器时，拦截器先执行，再匹配并决定是否 Mock。Feign 自定义实现若底层又是已织入的 OkHttp/Apache，本地命中会短路 delegate，不会重复访问平台。
+- 未实测覆盖：Spring `WebClient`/`RestClient`、JDK `HttpClient`、异步 HTTP 客户端和自定义传输实现内部自行改写 URI 的场景；这些客户端的请求不会被本功能拦截。
+
+兼容性回归命令（切换版本时必须 `clean`，避免 Spring 5/6 响应类型描述符混用）：
+
+```bash
+# 默认 Spring 6.1.14 + OkHttp 4.12.0
+mvn -B -pl mock-agent -am clean test
+# Spring 5.3
+mvn -B -pl mock-agent -am clean test -Dspring.version=5.3.39
+# OkHttp 3.x（不要用 -Dokhttp.version，Spring Boot BOM 会因此找不到 3.x 的 okhttp-bom）
+mvn -B -pl mock-agent -am clean test -Dokhttp.compat.version=3.14.9
+```
+
+### 6.6 生产环境禁 Mock（平台 + 探针双侧）
+
+环境带 `production=true`（未显式设置时，编码 `prod` / `production` 自动视为生产）后：
+
+- 管理台显示“生产环境禁止 Mock”提示，HTTP / 方法 / MQ / 缓存的新建与启用入口禁用；已存在规则可停用，不能重新启用。
+- 平台拒绝生产环境的规则新建、启用与导入；直接访问 `/mock/{projectCode}/**` 也会返回 403，响应含 `"mockAllowed": false`、`"reason": "PRODUCTION_ENVIRONMENT"`，不会返回 Mock。
+- 探针侧：`/api/agent/rules` 与 `/api/agent/http-rules` 返回空数组并带 `X-Mock-Allowed: false`、`X-Mock-Reason: PRODUCTION_ENVIRONMENT`；探针清空已缓存规则并用 `MockGate` 短路所有方法/出站拦截。即使规则缓存过期或平台是旧版本，也不会在生产环境执行 Mock。
+- 这套门禁同时覆盖方法 Mock 与出站 HTTP 改写；生产环境业务请求全部走真实链路。
+
 ---
 
 ## 7. Java 方法 Mock（探针）
@@ -570,6 +638,10 @@ java -javaagent:mock-agent/target/mock-agent.jar=server=http://localhost:8081,pr
 | `agentId` | 自动派生 | 可选的稳定接入标识；注解草稿归属使用它，未设置时按主机 + 项目 + 环境 + 主类派生 |
 | `refreshSeconds` | `3` | 规则刷新周期；`0` 表示只在启动时拉取一次 |
 | `heartbeatSeconds` | `10` | 心跳周期，范围 1–3600 秒；启动立即上报一次，之后按周期上报 |
+| `httpIntercept` | `true` | 出站 HTTP 拦截总开关；`false` 时不织入任何 HTTP 客户端 |
+| `httpInterceptClients` | `resttemplate,okhttp,apache4,apache5,feign` | 启用的客户端列表，逗号分隔；只影响启动时织入哪些客户端 |
+| `httpInterceptTimeoutMs` | `3000` | 转发到 Mock 平台的超时，范围 100–60000 ms；超时按未命中透传 |
+| `httpInterceptMaxResponseBytes` | `4194304`（4 MB） | Mock 响应缓冲上限，范围 1 KB–64 MB；超限或流式响应回退真实请求 |
 
 配置文件示例：
 
@@ -588,7 +660,7 @@ java -javaagent:mock-agent/target/mock-agent.jar=config=/etc/mock-agent.properti
   -cp demo-app/target/classes com.example.demo.DemoMain
 ```
 
-**配置优先级（低 → 高）**：内置默认值 < 配置文件 < 环境变量 < `-javaagent` 启动参数。显式启动参数始终覆盖同名环境变量与文件键。支持的环境变量：`MOCK_AGENT_CONFIG`、`MOCK_AGENT_ENABLED`、`MOCK_AGENT_BASE_URL`（或 `MOCK_AGENT_SERVER`）、`MOCK_AGENT_PROJECT`、`MOCK_AGENT_ENVIRONMENT`（或 `MOCK_AGENT_ENV`）、`MOCK_AGENT_AGENT_ID`、`MOCK_AGENT_REFRESH_SECONDS`、`MOCK_AGENT_HEARTBEAT_SECONDS`。
+**配置优先级（低 → 高）**：内置默认值 < 配置文件 < 环境变量 < `-javaagent` 启动参数。显式启动参数始终覆盖同名环境变量与文件键。支持的环境变量：`MOCK_AGENT_CONFIG`、`MOCK_AGENT_ENABLED`、`MOCK_AGENT_BASE_URL`（或 `MOCK_AGENT_SERVER`）、`MOCK_AGENT_PROJECT`、`MOCK_AGENT_ENVIRONMENT`（或 `MOCK_AGENT_ENV`）、`MOCK_AGENT_AGENT_ID`、`MOCK_AGENT_REFRESH_SECONDS`、`MOCK_AGENT_HEARTBEAT_SECONDS`、`MOCK_AGENT_HTTP_MOCK`（出站拦截开关）、`MOCK_AGENT_HTTP_INTERCEPT_CLIENTS`、`MOCK_AGENT_HTTP_INTERCEPT_TIMEOUT_MS`、`MOCK_AGENT_HTTP_INTERCEPT_MAX_RESPONSE_BYTES`。
 
 **访问行为矩阵**：
 
