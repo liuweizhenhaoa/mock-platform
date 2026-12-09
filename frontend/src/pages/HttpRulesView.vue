@@ -59,6 +59,7 @@ const errors = reactive({
   path: '',
   environmentId: '',
   bodyMatchValue: '',
+  sourceIps: '',
   responseBody: ''
 })
 
@@ -76,6 +77,7 @@ const form = reactive({
   method: 'GET',
   bodyMatchType: 'NONE',
   bodyMatchValue: '',
+  sourceIps: '',
   statusCode: 200,
   contentType: 'application/json',
   responseBody: '{\n  "ok": true\n}',
@@ -385,6 +387,7 @@ async function openCreate(skipGuard = false) {
     method: 'GET',
     bodyMatchType: 'NONE',
     bodyMatchValue: '',
+    sourceIps: '',
     statusCode: 200,
     contentType: 'application/json',
     responseBody: '{\n  "ok": true\n}',
@@ -494,6 +497,7 @@ function applyTemplate(id) {
     method: payload.method || 'GET',
     bodyMatchType: payload.bodyMatchType || 'NONE',
     bodyMatchValue: payload.bodyMatchValue || '',
+    sourceIps: payload.sourceIps || '',
     statusCode: payload.statusCode ?? 200,
     contentType: payload.contentType || 'application/json',
     responseBody: payload.responseBody || '{\n  "ok": true\n}',
@@ -532,6 +536,7 @@ async function saveAsTemplate() {
       method: payload.method,
       bodyMatchType: payload.bodyMatchType,
       bodyMatchValue: payload.bodyMatchValue,
+      sourceIps: payload.sourceIps,
       statusCode: payload.statusCode,
       contentType: payload.contentType,
       responseBody: payload.responseBody,
@@ -578,6 +583,7 @@ function openEdit(rule) {
     method: rule.method,
     bodyMatchType: rule.bodyMatchType || 'NONE',
     bodyMatchValue: rule.bodyMatchValue || '',
+    sourceIps: rule.sourceIps || '',
     statusCode: rule.statusCode,
     contentType: rule.contentType,
     responseBody: rule.responseBody || '',
@@ -629,6 +635,7 @@ function buildPayload() {
     ...form,
     ...expiryPayload(expiryMode.value),
     bodyMatchValue: form.bodyMatchType === 'NONE' ? null : form.bodyMatchValue,
+    sourceIps: (form.sourceIps || '').trim() || null,
     matchHeaders,
     matchQuery,
     responseHeaders
@@ -640,7 +647,34 @@ function clearErrors() {
   errors.path = ''
   errors.environmentId = ''
   errors.bodyMatchValue = ''
+  errors.sourceIps = ''
   errors.responseBody = ''
+}
+
+function ipSpecError(value) {
+  const text = (value || '').trim()
+  if (!text) return ''
+  for (const token of text.split(/[,\s;]+/).filter(Boolean)) {
+    if (!ipTokenValid(token)) {
+      return `来源 IP 条件不合法：${token}（支持单个 IP 或 CIDR，多个用逗号分隔）`
+    }
+  }
+  return ''
+}
+
+function ipTokenValid(token) {
+  const parts = token.split('/')
+  if (parts.length > 2) return false
+  const address = parts[0]
+  const prefix = parts[1]
+  if (prefix !== undefined && !/^\d+$/.test(prefix)) return false
+  if (address.includes(':')) {
+    return /^[0-9a-fA-F:.]+$/.test(address) && (prefix === undefined || Number(prefix) <= 128)
+  }
+  const octets = address.split('.')
+  return octets.length === 4
+    && octets.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
+    && (prefix === undefined || Number(prefix) <= 32)
 }
 
 function isExpired(rule) {
@@ -659,9 +693,11 @@ async function validate() {
     if (bodyError) errors.bodyMatchValue = bodyError
   }
   if (responseJsonError.value) errors.responseBody = responseJsonError.value
+  const sourceIpError = ipSpecError(form.sourceIps)
+  if (sourceIpError) errors.sourceIps = sourceIpError
 
   const basicError = errors.name || errors.path || errors.environmentId
-  const contentError = errors.bodyMatchValue || errors.responseBody
+  const contentError = errors.bodyMatchValue || errors.sourceIps || errors.responseBody
   if (!basicError && !contentError) return true
 
   activeTab.value = basicError ? 'basic' : 'match'
@@ -1099,6 +1135,11 @@ function testStatusType(code) {
                   </div>
                   <div class="rule-path mono">{{ rule.method }} {{ rule.path }}</div>
                 </div>
+                <span
+                  v-if="rule.sourceIps"
+                  class="rule-flag"
+                  :title="`来源 IP：${rule.sourceIps}`"
+                >IP 定向</span>
                 <span v-if="isExpired(rule)" class="rule-flag danger">过期</span>
                 <span v-else-if="!rule.enabled" class="rule-flag">停用</span>
               </div>
@@ -1258,6 +1299,18 @@ function testStatusType(code) {
             <el-tab-pane label="请求匹配" name="match">
               <div class="tab-panel">
                 <el-form label-position="top" @submit.prevent>
+                  <el-form-item label="来源 IP / CIDR" :error="errors.sourceIps || ipSpecError(form.sourceIps)">
+                    <el-input
+                      v-model="form.sourceIps"
+                      class="mono"
+                      placeholder="如 127.0.0.1、10.0.0.0/8、192.168.1.10,192.168.1.11；留空=不限"
+                      @input="errors.sourceIps = ''"
+                    />
+                    <div class="muted">
+                      按服务端 TCP 来源地址（remoteAddr）匹配，不信任 X-Forwarded-For。留空表示任意来源。
+                    </div>
+                  </el-form-item>
+
                   <el-form-item label="Headers 匹配（键值行）">
                     <div class="kv-editor">
                       <div v-for="(row, index) in headerRows" :key="`h-${index}`" class="kv-row">

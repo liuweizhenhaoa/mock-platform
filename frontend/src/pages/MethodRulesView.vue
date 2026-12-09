@@ -55,8 +55,10 @@ const errors = reactive({
   methodName: '',
   environmentId: '',
   argMatchValue: '',
+  targetIps: '',
   returnJson: ''
 })
+
 const extraColumns = reactive({
   env: false,
   source: false,
@@ -80,6 +82,8 @@ const form = reactive({
   argMatchType: 'NONE',
   argMatchValue: '',
   returnJson: '{\n  "ok": true\n}',
+  targetIps: '',
+  targetAgentIds: '',
   priority: 0,
   enabled: true,
   environmentId: null
@@ -458,6 +462,8 @@ function applyTemplate(id) {
     argMatchType: payload.argMatchType || 'NONE',
     argMatchValue: payload.argMatchValue || '',
     returnJson: payload.returnJson || '{\n  "ok": true\n}',
+    targetIps: payload.targetIps || '',
+    targetAgentIds: payload.targetAgentIds || '',
     priority: payload.priority ?? 0,
     enabled: true,
     environmentId: form.environmentId
@@ -498,6 +504,8 @@ async function saveAsTemplate() {
         argMatchType: form.argMatchType,
         argMatchValue: form.argMatchType === 'NONE' ? null : form.argMatchValue,
         returnJson: form.returnJson,
+        targetIps: (form.targetIps || '').trim() || null,
+        targetAgentIds: (form.targetAgentIds || '').trim() || null,
         priority: form.priority
       })
     })
@@ -539,6 +547,8 @@ function openCreate() {
     argMatchType: 'EQUALS',
     argMatchValue: '1',
     returnJson: '{\n  "id": "1",\n  "name": "Mocked Alice"\n}',
+    targetIps: '',
+    targetAgentIds: '',
     priority: 0,
     enabled: true,
     environmentId: store.currentEnvironmentId ?? environments.value[0]?.id ?? null
@@ -558,6 +568,8 @@ function openEdit(rule) {
     argMatchType: isAnnotation(rule) ? 'NONE' : rule.argMatchType,
     argMatchValue: isAnnotation(rule) ? '' : (rule.argMatchValue || ''),
     returnJson: rule.returnJson,
+    targetIps: rule.targetIps || '',
+    targetAgentIds: rule.targetAgentIds || '',
     priority: rule.priority,
     enabled: rule.annotationState === 'ORPHANED' ? false : rule.enabled,
     environmentId: rule.environmentId
@@ -576,6 +588,8 @@ function payloadFromRule(rule, overrides = {}) {
     argMatchType: rule.argMatchType,
     argMatchValue: rule.argMatchValue,
     returnJson: rule.returnJson,
+    targetIps: rule.targetIps,
+    targetAgentIds: rule.targetAgentIds,
     priority: rule.priority,
     enabled: rule.enabled,
     environmentId: rule.environmentId,
@@ -589,7 +603,34 @@ function clearErrors() {
   errors.methodName = ''
   errors.environmentId = ''
   errors.argMatchValue = ''
+  errors.targetIps = ''
   errors.returnJson = ''
+}
+
+function ipSpecError(value) {
+  const text = (value || '').trim()
+  if (!text) return ''
+  for (const token of text.split(/[,\s;]+/).filter(Boolean)) {
+    if (!ipTokenValid(token)) {
+      return `目标 IP 条件不合法：${token}（支持单个 IP 或 CIDR，多个用逗号分隔）`
+    }
+  }
+  return ''
+}
+
+function ipTokenValid(token) {
+  const parts = token.split('/')
+  if (parts.length > 2) return false
+  const address = parts[0]
+  const prefix = parts[1]
+  if (prefix !== undefined && !/^\d+$/.test(prefix)) return false
+  if (address.includes(':')) {
+    return /^[0-9a-fA-F:.]+$/.test(address) && (prefix === undefined || Number(prefix) <= 128)
+  }
+  const octets = address.split('.')
+  return octets.length === 4
+    && octets.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
+    && (prefix === undefined || Number(prefix) <= 32)
 }
 
 async function validate() {
@@ -601,6 +642,8 @@ async function validate() {
   if (form.argMatchType !== 'NONE' && !form.argMatchValue) {
     errors.argMatchValue = '匹配方式不是 NONE 时必须填写匹配值'
   }
+  const targetIpError = ipSpecError(form.targetIps)
+  if (targetIpError) errors.targetIps = targetIpError
   if (editing && isAnnotation(editing) && editing.annotationState === 'ORPHANED' && form.enabled) {
     errors.className = '注解已从代码移除，孤立规则不能启用；请停用或删除'
   }
@@ -611,7 +654,8 @@ async function validate() {
   }
 
   const basicError =
-    errors.className || errors.methodName || errors.environmentId || errors.argMatchValue
+    errors.className || errors.methodName || errors.environmentId
+    || errors.argMatchValue || errors.targetIps
   if (basicError || errors.returnJson) {
     activeTab.value = basicError ? 'basic' : 'content'
     if (basicError) {
@@ -633,6 +677,8 @@ async function save(confirmAnnotation = false, force = false) {
     ...expiryPayload(expiryMode.value),
     enabled,
     argMatchValue: form.argMatchType === 'NONE' ? null : form.argMatchValue,
+    targetIps: (form.targetIps || '').trim() || null,
+    targetAgentIds: (form.targetAgentIds || '').trim() || null,
     confirmAnnotation
   }
   try {
@@ -912,6 +958,7 @@ async function batchDelete() {
             <div class="rule-main">
               <span class="mono">{{ row.className }}</span>
               <StatusTag v-if="isAnnotation(row)" status="warning" label="注解" />
+              <StatusTag v-if="row.targetIps || row.targetAgentIds" status="success" label="定向" />
             </div>
             <div class="mono muted">
               #{{ row.methodName }}<template v-if="row.paramTypes">({{ row.paramTypes }})</template>
@@ -1117,6 +1164,30 @@ async function batchDelete() {
             </el-form-item>
           </el-col>
         </el-row>
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <el-form-item label="目标 IP / CIDR" :error="errors.targetIps || ipSpecError(form.targetIps)">
+              <el-input
+                v-model="form.targetIps"
+                class="mono"
+                placeholder="留空=不限，如 127.0.0.2、10.0.0.0/8"
+                @input="errors.targetIps = ''"
+              />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="目标 agentId">
+              <el-input
+                v-model="form.targetAgentIds"
+                class="mono"
+                placeholder="留空=环境内全部，多个用逗号分隔"
+              />
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <div class="field-hint muted" style="margin: -6px 0 12px">
+          定向条件按探针 TCP 来源地址与服务端记录的逻辑 agentId 过滤；同一优先级时定向规则优先下发。
+        </div>
         <el-row :gutter="12">
           <el-col :span="12">
             <el-form-item label="优先级">

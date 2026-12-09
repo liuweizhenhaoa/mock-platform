@@ -195,10 +195,13 @@ function formatTime(value) {
               <el-tag :type="agent.online ? 'success' : 'info'" size="small">
                 {{ agent.online ? '在线' : '离线' }}
               </el-tag>
+              <el-tag v-if="agent.offlineReason === 'SHUTDOWN'" type="warning" size="small">已停机</el-tag>
             </div>
-            <div class="muted">主机：{{ agent.host || '-' }} · PID：{{ agent.pid ?? '-' }}</div>
+            <div class="muted">实例：<span class="mono">{{ agent.instanceId || '-' }}</span></div>
+            <div class="muted">主机：{{ agent.host || '-' }} · 来源 IP：{{ agent.remoteIp || '-' }} · PID：{{ agent.pid ?? '-' }}</div>
             <div class="muted">环境：{{ agent.environment }} · 已加载规则：{{ agent.loadedRules ?? 0 }}</div>
             <div class="muted">最近心跳：{{ formatTime(agent.lastHeartbeatAt) }}</div>
+            <div v-if="!agent.online" class="muted">离线原因：{{ agent.offlineReason || '-' }}</div>
             <div v-if="agent.version" class="muted">版本：{{ agent.version }}</div>
           </div>
         </el-card>

@@ -442,6 +442,12 @@ async function applyDisable() {
               <span class="mono">{{ row.target }}</span>
             </template>
           </el-table-column>
+          <el-table-column label="来源 IP" width="132">
+            <template #default="{ row }">
+              <span v-if="row.remoteIp" class="mono">{{ row.remoteIp }}</span>
+              <span v-else class="muted">-</span>
+            </template>
+          </el-table-column>
           <el-table-column label="规则" min-width="150" show-overflow-tooltip>
             <template #default="{ row }">
               <template v-if="row.ruleId || row.ruleName">
@@ -541,6 +547,10 @@ async function applyDisable() {
             </el-descriptions-item>
             <el-descriptions-item label="类型">{{ detail.type }}</el-descriptions-item>
             <el-descriptions-item label="环境">{{ detail.environment || '项目级' }}</el-descriptions-item>
+            <el-descriptions-item label="来源 IP（TCP）">
+              <span v-if="detail.remoteIp" class="mono">{{ detail.remoteIp }}</span>
+              <span v-else class="muted">-</span>
+            </el-descriptions-item>
             <el-descriptions-item label="方法 / 路径" :span="2">
               <span class="mono">{{ detail.httpMethod || '-' }} {{ detail.requestPath || detail.target || '-' }}</span>
             </el-descriptions-item>
