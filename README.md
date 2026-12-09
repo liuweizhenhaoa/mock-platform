@@ -229,7 +229,7 @@ POSTGRES_USER=postgres POSTGRES_PASSWORD=yourpass \
 java -jar backend/target/mock-platform-backend.jar --spring.profiles.active=postgres
 ```
 
-需要 PostgreSQL 16 与已创建的数据库；`ddl-auto=update` + `SchemaMigrations` 自动建表/补列。
+需要 PostgreSQL 16 与已创建的数据库；`ddl-auto=update` + `SchemaMigrations` 自动建表/补列。大文本列（规则响应体、幂等重放快照、调用日志诊断等）按 `text` 建列，不受 32KB 上限约束；2026-12-10 用 40000 字符响应实测创建、返回与幂等重放均为完整内容。旧库若仍存在 `varchar(32600)` 列，启动时由 `SchemaMigrations` 一次性扩为 `text`，重复启动不再改写。
 
 ### 3.6 切换 SQLite（可选，已实测）
 
@@ -1020,9 +1020,10 @@ HTTP Mock 支持可选的请求级幂等，**只有显式携带 `Idempotency-Key
 - 作用域：`(project_id, environment, idem_key)`，数据库唯一约束 `uq_request_idempotency_scope`；环境取 `X-Mock-Env` 解析结果（缺省为默认环境）。键最长 200 字符，包含控制字符时返回 `400 IDEMPOTENCY_KEY_INVALID`。
 - 指纹：`method + 相对路径 + 原始 query + Content-Type + 声明 Content-Length + body` 的 SHA-256；同键不同指纹返回 `409 IDEMPOTENCY_KEY_REUSED`。
 - 执行与重放：首个请求先落 `request_idempotency` claim 再执行；完成后保存 status/headers/body。重复请求直接重放，响应头带 `X-Mock-Idempotent-Replay: true` 与 `X-Mock-Idempotency-Attempt`。租约过期后同键请求用条件更新原地接管，`attempt` 递增。
-- 日志：实际执行只写一条调用日志；重放、冲突、进行中均不写日志。
-- 边界：claim 在项目/环境存在且非 production 后建立；只覆盖 `/mock/**` HTTP 入口，METHOD/MQ/CACHE 不适用。完成 state 与调用日志是两次提交，极端崩溃窗口仍可能重复副作用；`request_idempotency` 行暂未接入定期清理（TTL 只决定重放/回收），需要时由运维按 `expires_at` 清理。
-- 已验证：MySQL 8 与 PostgreSQL 16 各起两个共享同库实例，同键并发只执行一次、接管 `attempt=2`、完成后重复请求无第二次副作用；H2 默认路径 `scripts/verify-all.sh` 28/28。
+- 日志：实际执行只写一条调用日志；重放、冲突、进行中均不写日志。完成标记与调用日志在同一事务提交：日志写失败会回滚完成标记并释放 claim，避免“已记日志但未完成”，也不会出现“已完成但缺日志”。
+- 边界：claim 在项目/环境存在且非 production 后建立；只覆盖 `/mock/**` HTTP 入口，METHOD/MQ/CACHE 不适用。事务覆盖整个规则执行（含 `delayMs`），长延迟规则会相应延长数据库连接持有时间，建议将 `delayMs` 控制在秒级。
+- 清理：每日日志清理同时按 `expires_at <= now` 分批删除过期 claim（包含已完成与未完成行）；在途租约与可重放响应的 `expires_at` 始终在将来，不会被删除。审计写入同一条 `log_retention_runs`（新增 TTL、cutoff、删除条数与批次数）。
+- 已验证：MySQL 8 与 PostgreSQL 16 各起两个共享同库实例，同键并发只执行一次、接管 `attempt=2`、完成后重复请求无第二次副作用；H2 默认路径 `scripts/verify-all.sh` 28/28；四种运行库（H2 / PostgreSQL 16 / SQLite / MySQL 8）均实测 40000 字符响应与幂等重放完整一致。
 
 #### 保留与清理
 
@@ -1040,10 +1041,11 @@ HTTP Mock 支持可选的请求级幂等，**只有显式携带 `Idempotency-Key
 清理行为：
 
 - 每批先用 JPQL 选出 `id`，再用 `delete from InvocationLog where id in (:ids)` 删除；不依赖 `DELETE ... LIMIT`，H2 / PostgreSQL / SQLite / MySQL 均可执行同一 JPQL。`invocation_logs(created_at)` 补了索引（旧库由 `SchemaMigrations` 幂等补建）。
+- 同一轮清理随后处理 `request_idempotency`：按 `expires_at <= now` 选 id，再带 `expires_at <= cutoff` 条件批量删除，避免误删刚被接管/续期的行；没有可删行即停止。审计字段与日志清理共用一行记录。
 - 清理只作用于 `invocation_logs`。规则、项目、规则版本、回收站和 `activity_events` 均不在删除范围；活动流仍是审计数据，只随项目删除。
 - 每次执行（含 0 条）写一条 `log_retention_runs` 审计：触发方式、保留天数、批次大小、cutoff、删除条数、批次数、开始/结束时间与失败原因。重复执行幂等：没有过期日志时删除 0 条、0 批。
 - 管理端接口（`ADMIN`；本机免登录模式即 `local`）：`GET /api/maintenance/logs/retention` 查看配置与最近 20 次审计，`POST /api/maintenance/logs/cleanup` 立即执行一次。
-- 运行时以 H2 文件库为默认；PostgreSQL 16（`postgres` profile）、SQLite（`sqlite` profile）与 MySQL 8（`mysql` profile）已在 2026-12-09 实测通过 `verify-all` 与 LOB/trace/版本/活动审计/清理。SQLite 的迁移限制与单连接串行化见 §3.6，MySQL 方言适配与 `LONGTEXT` 扩列见 §3.7。
+- 运行时以 H2 文件库为默认；PostgreSQL 16（`postgres` profile）、SQLite（`sqlite` profile）与 MySQL 8（`mysql` profile）已在 2026-12-09 实测通过 `verify-all` 与 LOB/trace/版本/活动审计/清理。SQLite 的迁移限制与单连接串行化见 §3.6，MySQL 方言适配与 `LONGTEXT` 扩列见 §3.7，PostgreSQL 的大文本扩列见 §3.5。
 
 `GET /api/projects/{id}/logs` 兼容原有参数并新增：
 

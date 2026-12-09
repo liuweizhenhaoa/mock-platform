@@ -123,7 +123,7 @@ java -jar backend/target/mock-platform-backend.jar
 | `MOCK_LOG_CLEANUP_ENABLED` | `true` | 每日自动清理开关 |
 | `MOCK_LOG_CLEANUP_CRON` | `0 30 3 * * *` | 清理计划 |
 | `MOCK_LOG_CLEANUP_BATCH_SIZE` | `1000` | 每批删除行数，每批独立事务 |
-| `MOCK_IDEMPOTENCY_TTL_HOURS` | `24` | HTTP 幂等 claim/响应的重放有效期 |
+| `MOCK_IDEMPOTENCY_TTL_HOURS` | `24` | HTTP 幂等 claim/响应的重放有效期；每日日志清理同时删除已过期 claim |
 | `MOCK_IDEMPOTENCY_WAIT_SECONDS` | `5` | 同键等待在途执行的上限，超时 `409 IDEMPOTENCY_IN_PROGRESS` |
 | `MOCK_IDEMPOTENCY_LEASE_SECONDS` | `90` | 执行租约；崩溃后可被接管 |
 | `MOCK_IDEMPOTENCY_HEARTBEAT_SECONDS` | `30` | 续租间隔 |
@@ -160,8 +160,8 @@ java -jar backend/target/mock-platform-backend.jar
 
 ## 8. 已知不支持/边界
 
-- MySQL 8 已在临时 `mysql:8.0` 容器验收（随机回环端口、临时数据卷、独立库账号）；MQ/缓存仍为进程内模拟。HTTP 请求幂等已在 MySQL 8 与 PostgreSQL 16 的双实例共享库上验证；MySQL 账号需要建表/改表权限。
-- 多个 mock 实例可以共享 PostgreSQL/MySQL 库做配置与日志读取；调用日志的 `instance_id` 记录实际处理节点，`/logs` 与 `/logs/export` 可按 `instanceId` 过滤。HTTP 请求在显式携带 `Idempotency-Key` 时使用持久化 claim / 租约 / attempt 接管：同键并发只执行一次，崩溃后租约过期可原地接管，完成后重复请求重放已存响应；不带键的请求保持原有语义，仍可能在两个实例各执行一次。完成 state 与调用日志为两次提交，极端窗口仍可能重复副作用；claim 行暂未定期清理。
+- MySQL 8 已在临时 `mysql:8.0` 容器验收（随机回环端口、临时数据卷、独立库账号）；MQ/缓存仍为进程内模拟。HTTP 请求幂等已在 MySQL 8 与 PostgreSQL 16 的双实例共享库上验证；MySQL 账号需要建表/改表权限。H2 / PostgreSQL 16 / SQLite / MySQL 8 均实测 40000 字符响应与幂等重放完整一致；PostgreSQL 旧库的 `varchar(32600)` 列由启动迁移一次性扩为 `text`。
+- 多个 mock 实例可以共享 PostgreSQL/MySQL 库做配置与日志读取；调用日志的 `instance_id` 记录实际处理节点，`/logs` 与 `/logs/export` 可按 `instanceId` 过滤。HTTP 请求在显式携带 `Idempotency-Key` 时使用持久化 claim / 租约 / attempt 接管：同键并发只执行一次，崩溃后租约过期可原地接管，完成后重复请求重放已存响应；不带键的请求保持原有语义，仍可能在两个实例各执行一次。完成标记与调用日志在同一事务提交，日志失败会回滚完成标记并释放 claim；每日清理会删除过期 claim，在途租约与重放窗口不受影响。
 - 共享库的迁移与 seed 已由启动锁串行化：PostgreSQL 用 advisory lock，MySQL 用 `GET_LOCK`，后启动实例等锁后跳过已存在的 `DEMO`，两个空库实例可同时冷启动（已实测）。注意 Hibernate `ddl-auto=update` 仍在 `ApplicationRunner` 之前并发执行，MySQL 同时冷启动可能出现重复建索引警告，但不会导致启动失败。
 - SQLite 单连接串行化，只适合单进程、低并发；不支持多实例共享同一 SQLite 文件。
 - H2 文件库不支持多进程同时写。
