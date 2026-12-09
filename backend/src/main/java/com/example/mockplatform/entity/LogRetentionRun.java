@@ -50,6 +50,21 @@ public class LogRetentionRun {
     @Column(name = "deleted_count", nullable = false)
     private long deletedCount;
 
+    /** Configured HTTP idempotency TTL when this pass also pruned expired claims. */
+    @Column(name = "idempotency_ttl_hours")
+    private Integer idempotencyTtlHours;
+
+    /** Claims with expires_at at or before this instant were eligible for deletion. */
+    @Column(name = "idempotency_cutoff")
+    private Instant idempotencyCutoff;
+
+    /** Optional for rows written before claim cleanup was part of this pass. */
+    @Column(name = "deleted_idempotency_count")
+    private Long deletedIdempotencyCount;
+
+    @Column(name = "idempotency_batches")
+    private Integer idempotencyBatches;
+
     @Column(nullable = false)
     private int batches;
 

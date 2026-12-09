@@ -32,6 +32,7 @@ public class LogRetentionController {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("retentionDays", retentionService.retentionDays());
         body.put("batchSize", retentionService.batchSize());
+        body.put("idempotencyTtlHours", retentionService.idempotencyTtlHours());
         body.put("scheduledEnabled", retentionService.scheduledEnabled());
         body.put("runs", retentionService.recentRuns());
         return body;

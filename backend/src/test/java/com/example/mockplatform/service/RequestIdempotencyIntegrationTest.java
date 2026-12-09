@@ -3,6 +3,7 @@ package com.example.mockplatform.service;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.dto.ProjectRequest;
 import com.example.mockplatform.entity.Project;
+import com.example.mockplatform.entity.LogRetentionRun;
 import com.example.mockplatform.entity.RequestIdempotency;
 import com.example.mockplatform.repository.RequestIdempotencyRepository;
 import org.junit.jupiter.api.Test;
@@ -51,6 +52,8 @@ class RequestIdempotencyIntegrationTest {
     private RequestIdempotencyService idempotencyService;
     @Autowired
     private RequestIdempotencyRepository idempotencyRepository;
+    @Autowired
+    private LogRetentionService retentionService;
 
     @Test
     void requestsWithoutKeyKeepTheOriginalPath() {
@@ -131,6 +134,43 @@ class RequestIdempotencyIntegrationTest {
         assertThat(taken.getAttempt()).isEqualTo(2);
         assertThat(taken.isCompleted()).isTrue();
         assertThat(httpLogs(project)).isEqualTo(1);
+    }
+
+    @Test
+    void retentionKeepsLiveClaimsAndReplayUntilTheirTtlExpires() {
+        Project project = project("IDEMKEEP");
+        httpRuleService.create(project.getId(), rule("/orders"));
+        String environment = projectService.ensureDefaultEnvironment(project.getId()).getCode();
+        String key = "keep-" + System.nanoTime();
+
+        ResponseEntity<byte[]> first = hit(project, "/orders", key, "{\"n\":1}");
+        assertThat(first.getStatusCode().value()).isEqualTo(200);
+
+        LogRetentionRun pass = retentionService.cleanup(Instant.now(), 90, 100, 24,
+                LogRetentionRun.TRIGGER_MANUAL);
+        assertThat(pass.getDeletedIdempotencyCount()).isZero();
+        assertThat(idempotencyRepository.findByProjectIdAndEnvironmentAndIdemKey(
+                project.getId(), environment, key)).isPresent();
+
+        ResponseEntity<byte[]> replay = hit(project, "/orders", key, "{\"n\":1}");
+        assertThat(replay.getHeaders().getFirst(RequestIdempotencyService.REPLAY_HEADER))
+                .isEqualTo("true");
+        assertThat(httpLogs(project)).isEqualTo(1);
+
+        RequestIdempotency expired = idempotencyRepository.findByProjectIdAndEnvironmentAndIdemKey(
+                project.getId(), environment, key).orElseThrow();
+        expired.setExpiresAt(Instant.now().minusSeconds(1));
+        idempotencyRepository.saveAndFlush(expired);
+
+        LogRetentionRun pruned = retentionService.cleanup(Instant.now(), 90, 100, 24,
+                LogRetentionRun.TRIGGER_MANUAL);
+        assertThat(pruned.getDeletedIdempotencyCount()).isEqualTo(1L);
+        assertThat(idempotencyRepository.findByProjectIdAndEnvironmentAndIdemKey(
+                project.getId(), environment, key)).isEmpty();
+
+        ResponseEntity<byte[]> fresh = hit(project, "/orders", key, "{\"n\":1}");
+        assertThat(fresh.getHeaders().getFirst(RequestIdempotencyService.REPLAY_HEADER)).isNull();
+        assertThat(httpLogs(project)).isEqualTo(2);
     }
 
     @Test

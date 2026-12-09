@@ -6,11 +6,13 @@ import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.entity.InvocationLog;
 import com.example.mockplatform.entity.LogRetentionRun;
 import com.example.mockplatform.entity.Project;
+import com.example.mockplatform.entity.RequestIdempotency;
 import com.example.mockplatform.repository.ActivityEventRepository;
 import com.example.mockplatform.repository.HttpMockRuleRepository;
 import com.example.mockplatform.repository.InvocationLogRepository;
 import com.example.mockplatform.repository.LogRetentionRunRepository;
 import com.example.mockplatform.repository.ProjectRepository;
+import com.example.mockplatform.repository.RequestIdempotencyRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -59,6 +61,8 @@ class LogRetentionIntegrationTest {
     private HttpRuleService httpRuleService;
     @Autowired
     private MockMvc mockMvc;
+    @Autowired
+    private RequestIdempotencyRepository idempotencyRepository;
 
     @BeforeEach
     void clearRetentionState() {
@@ -66,6 +70,7 @@ class LogRetentionIntegrationTest {
         // test methods.
         logRepository.deleteAll();
         runRepository.deleteAll();
+        idempotencyRepository.deleteAll();
     }
 
     @Test
@@ -192,5 +197,50 @@ class LogRetentionIntegrationTest {
         InvocationLog saved = logRepository.save(entry);
         logRepository.flush();
         return saved;
+    }
+
+    @Test
+    void prunesOnlyExpiredIdempotencyClaimsAndAuditsThePass() {
+        RequestIdempotency live = claim("live", NOW.plus(1, ChronoUnit.HOURS), false);
+        RequestIdempotency expiredPending = claim("pending", NOW.minus(1, ChronoUnit.SECONDS), false);
+        RequestIdempotency expiredCompleted = claim("done", NOW.minus(1, ChronoUnit.HOURS), true);
+        RequestIdempotency exactlyExpired = claim("boundary", NOW, true);
+
+        LogRetentionRun run = retentionService.cleanup(NOW, 90, 1, 24,
+                LogRetentionRun.TRIGGER_MANUAL);
+
+        assertThat(idempotencyRepository.existsById(live.getId())).isTrue();
+        assertThat(idempotencyRepository.existsById(expiredPending.getId())).isFalse();
+        assertThat(idempotencyRepository.existsById(expiredCompleted.getId())).isFalse();
+        // expires_at <= now is expired, matching the replay check in acquire().
+        assertThat(idempotencyRepository.existsById(exactlyExpired.getId())).isFalse();
+        assertThat(run.getDeletedIdempotencyCount()).isEqualTo(3L);
+        assertThat(run.getIdempotencyBatches()).isEqualTo(3);
+        assertThat(run.getIdempotencyTtlHours()).isEqualTo(24);
+        assertThat(run.getIdempotencyCutoff()).isEqualTo(NOW);
+
+        LogRetentionRun second = retentionService.cleanup(NOW, 90, 1, 24,
+                LogRetentionRun.TRIGGER_MANUAL);
+        assertThat(second.getDeletedIdempotencyCount()).isZero();
+        assertThat(second.getIdempotencyBatches()).isZero();
+    }
+
+    private RequestIdempotency claim(String key, Instant expiresAt, boolean completed) {
+        RequestIdempotency claim = new RequestIdempotency();
+        claim.setProjectId(1L);
+        claim.setEnvironment("default");
+        claim.setIdemKey("retention-" + key);
+        claim.setFingerprint("f".repeat(64));
+        claim.setCreatedAt(NOW.minus(2, ChronoUnit.DAYS));
+        claim.setExpiresAt(expiresAt);
+        claim.setLeaseExpiresAt(completed ? null : NOW.minus(1, ChronoUnit.MINUTES));
+        claim.setHeartbeatAt(NOW.minus(1, ChronoUnit.MINUTES));
+        if (completed) {
+            claim.setResponseStatus(200);
+            claim.setResponseHeaders("{}");
+            claim.setResponseBody("{\"ok\":true}");
+            claim.setCompletedAt(NOW.minus(1, ChronoUnit.HOURS));
+        }
+        return idempotencyRepository.saveAndFlush(claim);
     }
 }

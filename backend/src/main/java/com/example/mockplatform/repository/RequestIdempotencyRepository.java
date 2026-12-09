@@ -2,18 +2,33 @@ package com.example.mockplatform.repository;
 
 import com.example.mockplatform.entity.RequestIdempotency;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 public interface RequestIdempotencyRepository extends JpaRepository<RequestIdempotency, Long> {
 
     Optional<RequestIdempotency> findByProjectIdAndEnvironmentAndIdemKey(
             Long projectId, String environment, String idemKey);
+
+    /** Ids of claims whose replay/TTL window has ended. Live leases always expire later. */
+    @Query("select r.id from RequestIdempotency r where r.expiresAt <= :cutoff order by r.id")
+    List<Long> findIdsExpiredBefore(@Param("cutoff") Instant cutoff, Pageable pageable);
+
+    /**
+     * Conditional delete re-checks expires_at so a concurrent takeover/recycle that pushed the
+     * row into the future is never removed by a stale id batch.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Transactional
+    @Query("delete from RequestIdempotency r where r.id in :ids and r.expiresAt <= :cutoff")
+    int deleteExpiredByIdIn(@Param("ids") List<Long> ids, @Param("cutoff") Instant cutoff);
 
     /**
      * Atomically take over an expired pending claim. The conditional WHERE is
