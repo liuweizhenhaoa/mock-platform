@@ -87,7 +87,7 @@ class CollaborationRegressionTest {
         Project project = project("BODYFULL");
         httpRuleService.create(project.getId(), new HttpRuleRequest("large", "/large-body", "GET",
                 null, null, "CONTAINS", "needle", 200, "application/json",
-                "{\"body\":\"hit\"}", null, 0, 0, true, null, null, true));
+                "{\"body\":\"hit\"}", null, 0, 0, true, null, null, true, null));
         AtomicInteger consumed = new AtomicInteger();
         byte[] payload = ("a".repeat(16 * 1024) + "needle").getBytes(StandardCharsets.UTF_8);
 
@@ -376,7 +376,7 @@ class CollaborationRegressionTest {
                                         String responseBody, Instant expiresAt) {
         return new HttpRuleRequest(name, path, "GET", null, null, "NONE", null, 200,
                 "application/json", responseBody, null, 0, priority, true, null,
-                expiresAt, expiresAt == null);
+                expiresAt, expiresAt == null, null);
     }
 
     private MethodMockRule reportAnnotation(Project project) {

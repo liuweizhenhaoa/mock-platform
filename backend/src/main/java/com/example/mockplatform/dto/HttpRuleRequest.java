@@ -27,6 +27,8 @@ public record HttpRuleRequest(
         Long environmentId,
         Instant expiresAt,
         /** Explicit "permanent" request; when false/absent a new rule defaults to 24h. */
-        Boolean permanent
+        Boolean permanent,
+        /** Single IP, CIDR or comma separated list; blank means any source address. */
+        @Size(max = 1024) String sourceIps
 ) {
 }

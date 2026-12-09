@@ -186,6 +186,7 @@ public class HttpRuleService {
         rule.setMethod(method);
         rule.setMatchHeaders(toJson(request.matchHeaders()));
         rule.setMatchQuery(toJson(request.matchQuery()));
+        rule.setSourceIps(IpMatcher.normalize(request.sourceIps()));
         applyBodyMatch(rule, request);
         rule.setStatusCode(request.statusCode() == null ? 200 : request.statusCode());
         rule.setContentType(isBlank(request.contentType()) ? "application/json" : request.contentType());
@@ -295,7 +296,7 @@ public class HttpRuleService {
                 rule.getStatusCode(), rule.getContentType(), rule.getResponseBody(),
                 rule.getResponseHeaders(), rule.getDelayMs(), rule.getPriority(),
                 rule.isEnabled(), rule.getEnvironmentId(), rule.getExpiresAt(),
-                rule.getExpiresAt() == null);
+                rule.getExpiresAt() == null, rule.getSourceIps());
     }
 
     private void applyBodyMatch(HttpMockRule rule, HttpRuleRequest request) {

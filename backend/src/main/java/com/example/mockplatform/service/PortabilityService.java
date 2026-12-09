@@ -132,7 +132,8 @@ public class PortabilityService {
                                 rule.getBodyMatchType(), rule.getBodyMatchValue(),
                                 readListMap(rule.getResponseHeaders()),
                                 rule.getStatusCode(), rule.getContentType(), rule.getResponseBody(),
-                                rule.getDelayMs(), rule.getPriority(), rule.isEnabled()))
+                                rule.getDelayMs(), rule.getPriority(), rule.isEnabled(),
+                                rule.getSourceIps()))
                         .toList();
         List<ExportBundle.MethodRuleData> methodRules =
                 methodRuleRepository.findByProjectIdOrderByPriorityDescIdAsc(projectId).stream()
@@ -142,7 +143,8 @@ public class PortabilityService {
                                 environmentCodes.get(rule.getEnvironmentId()),
                                 rule.getClassName(), rule.getMethodName(),
                                 rule.getArgMatchType(), rule.getArgMatchValue(),
-                                rule.getReturnJson(), rule.getPriority(), rule.isEnabled()))
+                                rule.getReturnJson(), rule.getPriority(), rule.isEnabled(),
+                                rule.getTargetIps(), rule.getTargetAgentIds()))
                         .toList();
         List<ExportBundle.MqTopicData> topics = new ArrayList<>();
         for (MqTopic topic : mqTopicRepository.findByProjectIdOrderByIdAsc(projectId)) {
@@ -189,7 +191,7 @@ public class PortabilityService {
             conflicts.add(defaultNote);
         }
         return new ImportPreview(
-                String.valueOf(SCHEMA_VERSION), parsed.code(), parsed.name(), existing != null,
+                String.valueOf(parsed.schemaVersion()), parsed.code(), parsed.name(), existing != null,
                 existing == null ? null : suggestCopyCode(parsed.code()),
                 counts(simulation), conflicts, true);
     }
@@ -283,7 +285,7 @@ public class PortabilityService {
                     entry.name(), entry.path(), entry.method(), entry.matchHeaders(), entry.matchQuery(),
                     entry.bodyMatchType(), entry.bodyMatchValue(), entry.statusCode(), entry.contentType(),
                     entry.responseBody(), entry.responseHeaders(), entry.delayMs(), entry.priority(),
-                    entry.enabled(), environment.getId(), null, true);
+                    entry.enabled(), environment.getId(), null, true, entry.sourceIps());
             if (action.kind() == Kind.CREATE) {
                 httpRuleService.create(target.getId(), request);
             } else {
@@ -300,7 +302,7 @@ public class PortabilityService {
             MethodRuleRequest request = new MethodRuleRequest(
                     entry.className(), entry.methodName(), entry.argMatchType(), entry.argMatchValue(),
                     entry.returnJson(), entry.priority(), entry.enabled(), environment.getId(), null,
-                    null, true);
+                    null, true, entry.targetIps(), entry.targetAgentIds());
             if (action.kind() == Kind.CREATE) {
                 methodRuleService.create(target.getId(), request);
             } else {
@@ -570,13 +572,20 @@ public class PortabilityService {
                     List.of(new ImportError("file", null, "file", "文件根节点必须是 JSON 对象")));
         }
         JsonNode schemaNode = root.get("schemaVersion");
-        if (schemaNode == null || !schemaNode.isInt() || schemaNode.asInt() != SCHEMA_VERSION) {
+        if (schemaNode == null || !schemaNode.isInt()
+                || schemaNode.asInt() < 1 || schemaNode.asInt() > SCHEMA_VERSION) {
             String found = schemaNode == null ? "missing" : schemaNode.toString();
             throw ImportException.unsupportedSchema(
-                    "Unsupported schemaVersion " + found + "; this platform supports " + SCHEMA_VERSION);
+                    "Unsupported schemaVersion " + found + "; this platform supports 1 to "
+                            + SCHEMA_VERSION);
         }
+        int fileSchemaVersion = schemaNode.asInt();
         List<ImportError> errors = new ArrayList<>();
         List<String> notes = new ArrayList<>();
+        if (fileSchemaVersion < SCHEMA_VERSION) {
+            notes.add("文件 schemaVersion 为 " + fileSchemaVersion
+                    + "，已按兼容模式导入；IP 定向等新增字段按空值处理");
+        }
         JsonNode projectNode = root.get("project");
         if (projectNode == null || !projectNode.isObject()) {
             errors.add(new ImportError("project", null, "project", "缺少 project 对象"));
@@ -669,7 +678,8 @@ public class PortabilityService {
         if (!errors.isEmpty()) {
             throw ImportException.validation("Import validation failed", errors);
         }
-        return new ParsedProject(code, name, description, environments, httpRules, methodRules, topics, notes);
+        return new ParsedProject(fileSchemaVersion, code, name, description, environments,
+                httpRules, methodRules, topics, notes);
     }
 
     private HttpEntry parseHttp(JsonNode node, String file, Set<String> environmentCodes,
@@ -723,9 +733,10 @@ public class PortabilityService {
         int delayMs = intValue(node, "delayMs", 0, 0, 60000, file, label, errors);
         int priority = intValue(node, "priority", 0, -9999, 9999, file, label, errors);
         boolean enabled = boolValue(node, "enabled", true, file, label, errors);
+        String sourceIps = optionalIpSpec(node, "sourceIps", file, label, errors);
         return new HttpEntry(file, environment, ruleName, path, method, matchHeaders, matchQuery,
                 bodyMatchType, bodyMatchValue, responseHeaders, statusCode, contentType,
-                responseBody == null ? "" : responseBody, delayMs, priority, enabled);
+                responseBody == null ? "" : responseBody, delayMs, priority, enabled, sourceIps);
     }
 
     private MethodEntry parseMethod(JsonNode node, String file, Set<String> environmentCodes,
@@ -767,8 +778,11 @@ public class PortabilityService {
         }
         int priority = intValue(node, "priority", 0, -9999, 9999, file, label, errors);
         boolean enabled = boolValue(node, "enabled", true, file, label, errors);
+        String targetIps = optionalIpSpec(node, "targetIps", file, label, errors);
+        String targetAgentIds = normalizeAgentIds(
+                optionalText(node, "targetAgentIds", file, label, 2048, errors));
         return new MethodEntry(file, environment, className, methodName, argMatchType,
-                argMatchValue, returnJson, priority, enabled);
+                argMatchValue, returnJson, priority, enabled, targetIps, targetAgentIds);
     }
 
     private TopicEntry parseTopic(JsonNode node, String file, Set<String> environmentCodes,
@@ -870,6 +884,33 @@ public class PortabilityService {
             return null;
         }
         return value;
+    }
+
+    private String optionalIpSpec(JsonNode node, String field, String file, String rule,
+                                  List<ImportError> errors) {
+        String raw = optionalText(node, field, file, rule, 1024, errors);
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return IpMatcher.normalize(raw);
+        } catch (IllegalArgumentException e) {
+            errors.add(new ImportError(file, rule, field, "不是合法的 IP/CIDR 列表：" + e.getMessage()));
+            return null;
+        }
+    }
+
+    private String normalizeAgentIds(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        Set<String> ids = new LinkedHashSet<>();
+        for (String part : raw.trim().split("[,\\s;]+")) {
+            if (!part.isBlank()) {
+                ids.add(part.trim());
+            }
+        }
+        return ids.isEmpty() ? null : String.join(",", ids);
     }
 
     private String optionalText(JsonNode node, String field, String file, String rule, int max,
@@ -1032,7 +1073,8 @@ public class PortabilityService {
                 && Objects.equals(entry.responseBody(), rule.getResponseBody())
                 && entry.delayMs() == rule.getDelayMs()
                 && entry.priority() == rule.getPriority()
-                && entry.enabled() == rule.isEnabled();
+                && entry.enabled() == rule.isEnabled()
+                && ipSpecEquals(entry.sourceIps(), rule.getSourceIps());
     }
 
     private boolean methodEquals(MethodEntry entry, MethodMockRule rule) {
@@ -1042,7 +1084,18 @@ public class PortabilityService {
                 && Objects.equals(entry.argMatchValue(), rule.getArgMatchValue())
                 && Objects.equals(entry.returnJson(), rule.getReturnJson())
                 && entry.priority() == rule.getPriority()
-                && entry.enabled() == rule.isEnabled();
+                && entry.enabled() == rule.isEnabled()
+                && ipSpecEquals(entry.targetIps(), rule.getTargetIps())
+                && Objects.equals(entry.targetAgentIds(), normalizeAgentIds(rule.getTargetAgentIds()));
+    }
+
+    private boolean ipSpecEquals(String left, String right) {
+        try {
+            return Objects.equals(IpMatcher.normalize(left), IpMatcher.normalize(right));
+        } catch (IllegalArgumentException e) {
+            // Legacy rows may hold values that predate validation; compare them literally.
+            return Objects.equals(left, right);
+        }
     }
 
     private boolean mqRuleEquals(MqRuleEntry entry, MqRule rule) {
@@ -1112,12 +1165,13 @@ public class PortabilityService {
                      Map<String, String> matchHeaders, Map<String, String> matchQuery,
                      String bodyMatchType, String bodyMatchValue,
                      Map<String, List<String>> responseHeaders, int statusCode, String contentType,
-                     String responseBody, int delayMs, int priority, boolean enabled) {
+                     String responseBody, int delayMs, int priority, boolean enabled,
+                     String sourceIps) {
     }
 
     record MethodEntry(String file, String environment, String className, String methodName,
                        String argMatchType, String argMatchValue, String returnJson,
-                       int priority, boolean enabled) {
+                       int priority, boolean enabled, String targetIps, String targetAgentIds) {
     }
 
     record MqRuleEntry(String file, String environment, String name, String matchType, String matchValue,
@@ -1127,7 +1181,8 @@ public class PortabilityService {
     record TopicEntry(String file, String name, String description, List<MqRuleEntry> rules) {
     }
 
-    record ParsedProject(String code, String name, String description, List<EnvEntry> environments,
+    record ParsedProject(int schemaVersion, String code, String name, String description,
+                         List<EnvEntry> environments,
                          List<HttpEntry> httpRules, List<MethodEntry> methodRules,
                          List<TopicEntry> topics, List<String> notes) {
     }

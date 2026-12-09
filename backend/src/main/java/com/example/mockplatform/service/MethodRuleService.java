@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -200,6 +201,18 @@ public class MethodRuleService {
      */
     @Transactional
     public List<AgentRule> rulesForAgent(String projectCode, String environmentCode) {
+        return rulesForAgent(projectCode, environmentCode, null, null);
+    }
+
+    /**
+     * Loads rules targeted at this agent. A rule with no targetIps/targetAgentIds applies to the
+     * whole environment; a targeted rule is delivered only when the peer address (TCP remoteAddr,
+     * never X-Forwarded-For) and/or logical agentId match. Same-priority targeted rules are
+     * ordered before catch-all rules so the agent's first match is the more specific one.
+     */
+    @Transactional
+    public List<AgentRule> rulesForAgent(String projectCode, String environmentCode,
+                                         String remoteAddress, String logicalAgentId) {
         Project project = projectRepository.findByCode(projectCode)
                 .orElseThrow(() -> new NotFoundException("Project code '" + projectCode + "' not found"));
         Long environmentId = projectService.resolveEnvironment(project.getId(), environmentCode).getId();
@@ -208,9 +221,39 @@ public class MethodRuleService {
                 .findByProjectIdAndEnabledTrueAndEnvironmentIdOrderByPriorityDescIdAsc(project.getId(), environmentId)
                 .stream()
                 .filter(r -> r.getExpiresAt() == null || r.getExpiresAt().isAfter(now))
+                .filter(r -> targetsAgent(r, remoteAddress, logicalAgentId))
+                .sorted(Comparator
+                        .comparingInt(MethodMockRule::getPriority).reversed()
+                        .thenComparing(Comparator.comparingInt(this::targetSpecificity).reversed())
+                        .thenComparing(MethodMockRule::getId))
                 .map(r -> new AgentRule(r.getId(), displayName(r), r.getClassName(), r.getMethodName(),
                         r.getParamTypes(), r.getArgMatchType(), r.getArgMatchValue(), r.getReturnJson()))
                 .toList();
+    }
+
+    private boolean targetsAgent(MethodMockRule rule, String remoteAddress, String logicalAgentId) {
+        if (!IpMatcher.matches(rule.getTargetIps(), remoteAddress)) {
+            return false;
+        }
+        String targets = rule.getTargetAgentIds();
+        if (targets == null || targets.isBlank()) {
+            return true;
+        }
+        if (logicalAgentId == null || logicalAgentId.isBlank()) {
+            return false;
+        }
+        for (String token : targets.split("[,\\s;]+")) {
+            if (!token.isBlank() && token.equals(logicalAgentId.trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int targetSpecificity(MethodMockRule rule) {
+        boolean ip = rule.getTargetIps() != null && !rule.getTargetIps().isBlank();
+        boolean agent = rule.getTargetAgentIds() != null && !rule.getTargetAgentIds().isBlank();
+        return ip || agent ? 1 : 0;
     }
 
     /**
@@ -256,6 +299,8 @@ public class MethodRuleService {
             matchValue = null;
         }
         jsonSupport.requireValidJson(request.returnJson(), "returnJson");
+        rule.setTargetIps(IpMatcher.normalize(request.targetIps()));
+        rule.setTargetAgentIds(normalizeAgentIds(request.targetAgentIds()));
 
         boolean confirm = Boolean.TRUE.equals(request.confirmAnnotation());
         if (annotationRule && confirm && rule.getReturnType() != null
@@ -416,6 +461,19 @@ public class MethodRuleService {
                 rule.getClassName(), rule.getMethodName(), rule.getArgMatchType(), rule.getArgMatchValue(),
                 rule.getReturnJson(), rule.getPriority(), rule.isEnabled(), rule.getEnvironmentId(),
                 Boolean.TRUE.equals(rule.getAnnotationConfirmed()), rule.getExpiresAt(),
-                rule.getExpiresAt() == null);
+                rule.getExpiresAt() == null, rule.getTargetIps(), rule.getTargetAgentIds());
+    }
+
+    private String normalizeAgentIds(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+        for (String token : raw.split("[,\\s;]+")) {
+            if (!token.isBlank()) {
+                ids.add(token.trim());
+            }
+        }
+        return ids.isEmpty() ? null : String.join(",", ids);
     }
 }

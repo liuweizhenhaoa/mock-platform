@@ -153,14 +153,15 @@ public class RuleRecycleService {
                 request.bodyMatchValue(), request.statusCode(), request.contentType(),
                 request.responseBody(), request.responseHeaders(), request.delayMs(),
                 request.priority(), enabled, request.environmentId(), request.expiresAt(),
-                request.permanent());
+                request.permanent(), request.sourceIps());
     }
 
     private MethodRuleRequest withEnabled(MethodRuleRequest request, boolean enabled) {
         return new MethodRuleRequest(request.className(), request.methodName(),
                 request.argMatchType(), request.argMatchValue(), request.returnJson(),
                 request.priority(), enabled, request.environmentId(),
-                request.confirmAnnotation(), request.expiresAt(), request.permanent());
+                request.confirmAnnotation(), request.expiresAt(), request.permanent(),
+                request.targetIps(), request.targetAgentIds());
     }
 
     private MqRuleRequest withEnabled(MqRuleRequest request, boolean enabled) {

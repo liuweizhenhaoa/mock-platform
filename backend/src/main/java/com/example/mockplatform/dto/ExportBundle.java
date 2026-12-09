@@ -13,7 +13,7 @@ public record ExportBundle(
         String platformVersion,
         ProjectData project
 ) {
-    public static final int CURRENT_SCHEMA_VERSION = 1;
+    public static final int CURRENT_SCHEMA_VERSION = 2;
 
     public record ProjectData(
             String code,
@@ -49,7 +49,9 @@ public record ExportBundle(
             String responseBody,
             int delayMs,
             int priority,
-            boolean enabled
+            boolean enabled,
+            /** Source IP/CIDR list; blank means any caller. Absent in schemaVersion 1 packs. */
+            String sourceIps
     ) {
     }
 
@@ -61,7 +63,11 @@ public record ExportBundle(
             String argMatchValue,
             String returnJson,
             int priority,
-            boolean enabled
+            boolean enabled,
+            /** Target IP/CIDR list; blank means any agent host. Absent in schemaVersion 1 packs. */
+            String targetIps,
+            /** Target logical agent ids; blank means every agent in the environment. */
+            String targetAgentIds
     ) {
     }
 

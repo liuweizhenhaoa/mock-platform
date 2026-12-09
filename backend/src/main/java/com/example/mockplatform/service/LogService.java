@@ -237,6 +237,19 @@ public class LogService {
                                  String responseSummary, long durationMs,
                                  String httpMethod, String requestPath, String requestQuery,
                                  String diagnostics, Long ruleVersionId, Integer ruleVersion) {
+        return recordDetailed(projectId, environment, type, target, matched, ruleId, ruleName,
+                missReason, requestSummary, requestHeaders, requestBody, responseSummary, durationMs,
+                httpMethod, requestPath, requestQuery, diagnostics, ruleVersionId, ruleVersion, null);
+    }
+
+    /** Same as above, plus the TCP peer address observed by the server. */
+    public String recordDetailed(Long projectId, String environment, String type, String target,
+                                 boolean matched, Long ruleId, String ruleName, String missReason,
+                                 String requestSummary, String requestHeaders, String requestBody,
+                                 String responseSummary, long durationMs,
+                                 String httpMethod, String requestPath, String requestQuery,
+                                 String diagnostics, Long ruleVersionId, Integer ruleVersion,
+                                 String remoteIp) {
         InvocationLog entry = new InvocationLog();
         entry.setTraceId(TraceIds.next());
         entry.setProjectId(projectId);
@@ -248,6 +261,7 @@ public class LogService {
         entry.setRuleName(LogSanitizer.truncate(ruleName, 255));
         entry.setRuleVersionId(ruleVersionId);
         entry.setRuleVersion(ruleVersion);
+        entry.setRemoteIp(LogSanitizer.truncate(remoteIp, 64));
         entry.setMissReason(matched ? null
                 : LogSanitizer.truncate(missReason == null || missReason.isBlank() ? DEFAULT_MISS_REASON : missReason, 64));
         entry.setHttpMethod(LogSanitizer.truncate(httpMethod, 16));

@@ -17,6 +17,10 @@ public record MethodRuleRequest(
         Long environmentId,
         Boolean confirmAnnotation,
         Instant expiresAt,
-        Boolean permanent
+        Boolean permanent,
+        /** Optional CIDR/IP list matched against the agent's peer address. */
+        @Size(max = 1024) String targetIps,
+        /** Optional logical agentId list; blank means every agent in the environment. */
+        @Size(max = 2048) String targetAgentIds
 ) {
 }

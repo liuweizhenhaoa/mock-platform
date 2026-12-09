@@ -12,8 +12,9 @@ import java.time.Instant;
 /**
  * Last known state of one Java agent JVM attached to a project.
  *
- * <p>Rows are keyed by (projectId, agentId): restarting the business JVM creates a new agentId,
- * so a project can keep a short history of agents instead of one row being overwritten.</p>
+ * <p>Rows are keyed by (projectId, agentId) where agentId is the agent's stable logical id, so a
+ * restart updates the same row. instanceId (host|pid|startTime) is refreshed on every process
+ * start and lets the platform ignore a late offline report from a previous JVM.</p>
  */
 @Entity
 @Table(name = "agent_statuses",
@@ -35,12 +36,28 @@ public class AgentStatus {
     @Column(name = "agent_id", nullable = false, length = 64)
     private String agentId;
 
+    /** host|pid|startTime of the current JVM; changes on every restart while agentId stays stable. */
+    @Column(name = "instance_id", length = 128)
+    private String instanceId;
+
     /** Environment code reported by the agent; blank selects the project default. */
     @Column(length = 64)
     private String environment;
 
+    /** TCP peer address observed by the platform. Never taken from X-Forwarded-For. */
+    @Column(name = "remote_ip", length = 64)
+    private String remoteIp;
+
     @Column(nullable = false)
     private Instant lastHeartbeatAt;
+
+    /** Set by POST /api/agent/offline (graceful shutdown). Cleared by the next heartbeat. */
+    @Column(name = "offline_at")
+    private Instant offlineAt;
+
+    /** SHUTDOWN for an explicit offline report; null while online or after a TTL timeout. */
+    @Column(name = "offline_reason", length = 32)
+    private String offlineReason;
 
     @Column(name = "heartbeat_seconds")
     private Integer heartbeatSeconds;

@@ -1,6 +1,7 @@
 package com.example.mockplatform.service;
 
 import com.example.mockplatform.dto.AgentHeartbeatRequest;
+import com.example.mockplatform.dto.AgentOfflineRequest;
 import com.example.mockplatform.dto.AgentRuleStatus;
 import com.example.mockplatform.dto.AgentStatusView;
 import com.example.mockplatform.entity.AgentStatus;
@@ -8,6 +9,7 @@ import com.example.mockplatform.entity.MethodMockRule;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.repository.AgentStatusRepository;
 import com.example.mockplatform.repository.MethodMockRuleRepository;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -18,6 +20,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 
+@Slf4j
 @Service
 public class AgentStatusService {
 
@@ -28,30 +31,48 @@ public class AgentStatusService {
     private final ProjectService projectService;
     private final JsonSupport jsonSupport;
     private final long configuredOfflineAfterSeconds;
+    private final long offlineRetentionDays;
 
     public AgentStatusService(AgentStatusRepository agentStatusRepository,
                               MethodMockRuleRepository methodRuleRepository,
                               ProjectService projectService,
                               JsonSupport jsonSupport,
-                              @Value("${mock.agent.offline-after-seconds:0}") long configuredOfflineAfterSeconds) {
+                              @Value("${mock.agent.offline-after-seconds:0}") long configuredOfflineAfterSeconds,
+                              @Value("${mock.agent.retention-days:7}") long offlineRetentionDays) {
         this.agentStatusRepository = agentStatusRepository;
         this.methodRuleRepository = methodRuleRepository;
         this.projectService = projectService;
         this.jsonSupport = jsonSupport;
         this.configuredOfflineAfterSeconds = configuredOfflineAfterSeconds;
+        this.offlineRetentionDays = offlineRetentionDays;
     }
 
     @Transactional
     public void heartbeat(Project project, AgentHeartbeatRequest request) {
+        heartbeat(project, request, null);
+    }
+
+    @Transactional
+    public void heartbeat(Project project, AgentHeartbeatRequest request, String remoteIp) {
         Instant now = Instant.now();
         AgentStatus status = agentStatusRepository
                 .findByProjectIdAndAgentId(project.getId(), request.agentId())
                 .orElseGet(AgentStatus::new);
         status.setProjectId(project.getId());
         status.setAgentId(request.agentId());
+        status.setInstanceId(truncate(request.instanceId(), 128));
+        status.setRemoteIp(truncate(remoteIp, 64));
         // Missing environment selects the project default; an unknown code fails the heartbeat.
-        status.setEnvironment(projectService.resolveEnvironment(project.getId(), request.environment()).getCode());
+        String environment = projectService.resolveEnvironment(project.getId(), request.environment()).getCode();
+        if (request.environment() == null || request.environment().isBlank()) {
+            log.info("Agent {} did not declare an environment; using project default '{}'",
+                    request.agentId(), environment);
+        }
+        status.setEnvironment(environment);
         status.setLastHeartbeatAt(now);
+        // A heartbeat always revives the logical agent, even if a shutdown hook reported offline.
+        status.setOfflineAt(null);
+        status.setOfflineReason(null);
         if (request.startedAt() != null) {
             status.setStartedAt(request.startedAt());
         }
@@ -70,6 +91,49 @@ public class AgentStatusService {
         agentStatusRepository.save(status);
 
         applyRuleValidation(project.getId(), statuses, now);
+    }
+
+    /**
+     * Graceful shutdown. The instanceId must match the last heartbeat so a delayed hook from an
+     * old JVM cannot mark a newer restart of the same logical agent offline. Returns false when
+     * the record or instance is unknown; the endpoint stays idempotent and still answers 202.
+     */
+    @Transactional
+    public boolean offline(Project project, AgentOfflineRequest request) {
+        Optional<AgentStatus> found = agentStatusRepository
+                .findByProjectIdAndAgentId(project.getId(), request.agentId());
+        if (found.isEmpty()) {
+            return false;
+        }
+        AgentStatus status = found.get();
+        if (request.instanceId() != null && !request.instanceId().isBlank()
+                && status.getInstanceId() != null && !status.getInstanceId().isBlank()
+                && !status.getInstanceId().equals(request.instanceId())) {
+            log.info("Ignoring shutdown report for agent {} from stale instance {} (current {})",
+                    request.agentId(), request.instanceId(), status.getInstanceId());
+            return false;
+        }
+        status.setOfflineAt(Instant.now());
+        status.setOfflineReason("SHUTDOWN");
+        agentStatusRepository.save(status);
+        return true;
+    }
+
+    /**
+     * Deletes agent rows whose last heartbeat is older than the retention window. The cutoff is
+     * far beyond the online TTL, so live agents can never be removed; only stale history is.
+     */
+    @Transactional
+    public int cleanupOffline() {
+        if (offlineRetentionDays <= 0) {
+            return 0;
+        }
+        Instant cutoff = Instant.now().minus(Duration.ofDays(offlineRetentionDays));
+        long deleted = agentStatusRepository.deleteByLastHeartbeatAtBefore(cutoff);
+        if (deleted > 0) {
+            log.info("Cleaned {} agent record(s) with no heartbeat since {}", deleted, cutoff);
+        }
+        return (int) deleted;
     }
 
     /**
@@ -108,19 +172,29 @@ public class AgentStatusService {
         long ageSeconds = status.getLastHeartbeatAt() == null
                 ? Long.MAX_VALUE / 1000
                 : Math.max(0, Duration.between(status.getLastHeartbeatAt(), now).getSeconds());
-        boolean online = status.getLastHeartbeatAt() != null && ageSeconds <= ttlSeconds;
-        String offlineReason = online ? null
-                : (status.getLastHeartbeatAt() == null ? "NEVER_REPORTED" : "HEARTBEAT_TIMEOUT");
+        boolean online = status.getLastHeartbeatAt() != null && ageSeconds <= ttlSeconds
+                && status.getOfflineAt() == null;
+        String offlineReason;
+        if (online) {
+            offlineReason = null;
+        } else if (status.getOfflineReason() != null) {
+            offlineReason = status.getOfflineReason();
+        } else {
+            offlineReason = status.getLastHeartbeatAt() == null ? "NEVER_REPORTED" : "HEARTBEAT_TIMEOUT";
+        }
         return new AgentStatusView(
                 status.getId(),
                 status.getProjectId(),
                 status.getAgentId(),
+                status.getInstanceId(),
                 status.getEnvironment(),
+                status.getRemoteIp(),
                 status.getPid(),
                 status.getHost(),
                 status.getStartedAt(),
                 status.getLastHeartbeatAt(),
                 status.getLastRefreshAt(),
+                status.getOfflineAt(),
                 ageSeconds,
                 ttlSeconds,
                 online,

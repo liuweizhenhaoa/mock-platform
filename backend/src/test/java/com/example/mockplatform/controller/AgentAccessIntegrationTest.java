@@ -6,6 +6,7 @@ import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.repository.AgentStatusRepository;
 import com.example.mockplatform.repository.EnvironmentRepository;
 import com.example.mockplatform.repository.ProjectRepository;
+import com.example.mockplatform.service.AgentStatusService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,6 +15,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.time.Duration;
 import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -46,6 +48,9 @@ class AgentAccessIntegrationTest {
 
     @Autowired
     private AgentStatusRepository agentStatusRepository;
+
+    @Autowired
+    private AgentStatusService agentStatusService;
 
     private Long projectId;
 
@@ -125,6 +130,109 @@ class AgentAccessIntegrationTest {
                 .andExpect(status().isNotFound());
     }
 
+    @Test
+    void restartUpdatesTheSameLogicalAgentRowAndRecordsThePeerAddress() throws Exception {
+        mockMvc.perform(post("/api/agent/heartbeat")
+                        .header("Host", "localhost")
+                        .with(request -> {
+                            request.setRemoteAddr("127.0.0.2");
+                            return request;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(heartbeat("agent-stable", "default", "host|1|100")))
+                .andExpect(status().isAccepted());
+        mockMvc.perform(post("/api/agent/heartbeat")
+                        .header("Host", "localhost")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(heartbeat("agent-stable", "default", "host|2|200")))
+                .andExpect(status().isAccepted());
+
+        assertThat(agentStatusRepository.findByProjectIdOrderByLastHeartbeatAtDesc(projectId))
+                .filteredOn(status -> "agent-stable".equals(status.getAgentId()))
+                .hasSize(1)
+                .first()
+                .satisfies(status -> {
+                    assertThat(status.getInstanceId()).isEqualTo("host|2|200");
+                    // Second heartbeat came from MockMvc's default peer address.
+                    assertThat(status.getRemoteIp()).isEqualTo("127.0.0.1");
+                });
+    }
+
+    @Test
+    void gracefulShutdownMarksTheCurrentInstanceOfflineImmediately() throws Exception {
+        mockMvc.perform(post("/api/agent/heartbeat")
+                        .header("Host", "localhost")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(heartbeat("agent-shutdown", "default", "host|3|300")))
+                .andExpect(status().isAccepted());
+        mockMvc.perform(post("/api/agent/offline")
+                        .header("Host", "localhost")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"projectCode":"%s","agentId":"agent-shutdown","instanceId":"host|3|300"}
+                                """.formatted(PROJECT)))
+                .andExpect(status().isAccepted());
+
+        AgentStatus status = agentStatusRepository
+                .findByProjectIdAndAgentId(projectId, "agent-shutdown").orElseThrow();
+        assertThat(status.getOfflineReason()).isEqualTo("SHUTDOWN");
+        assertThat(status.getOfflineAt()).isNotNull();
+        assertThat(agentStatusService.list(projectId))
+                .filteredOn(view -> "agent-shutdown".equals(view.agentId()))
+                .first()
+                .satisfies(view -> {
+                    assertThat(view.online()).isFalse();
+                    assertThat(view.offlineReason()).isEqualTo("SHUTDOWN");
+                });
+    }
+
+    @Test
+    void aStaleShutdownHookCannotMarkANewerInstanceOffline() throws Exception {
+        mockMvc.perform(post("/api/agent/heartbeat")
+                        .header("Host", "localhost")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(heartbeat("agent-restarted", "default", "host|4|400")))
+                .andExpect(status().isAccepted());
+        mockMvc.perform(post("/api/agent/offline")
+                        .header("Host", "localhost")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"projectCode":"%s","agentId":"agent-restarted","instanceId":"host|old|1"}
+                                """.formatted(PROJECT)))
+                .andExpect(status().isAccepted());
+
+        AgentStatus status = agentStatusRepository
+                .findByProjectIdAndAgentId(projectId, "agent-restarted").orElseThrow();
+        assertThat(status.getOfflineAt()).isNull();
+        assertThat(status.getOfflineReason()).isNull();
+    }
+
+    @Test
+    void cleanupDeletesStaleHistoryButNeverARecentAgent() throws Exception {
+        mockMvc.perform(post("/api/agent/heartbeat")
+                        .header("Host", "localhost")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(heartbeat("agent-stale", "default", "host|5|500")))
+                .andExpect(status().isAccepted());
+        mockMvc.perform(post("/api/agent/heartbeat")
+                        .header("Host", "localhost")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(heartbeat("agent-live", "default", "host|6|600")))
+                .andExpect(status().isAccepted());
+
+        AgentStatus stale = agentStatusRepository
+                .findByProjectIdAndAgentId(projectId, "agent-stale").orElseThrow();
+        stale.setLastHeartbeatAt(Instant.now().minus(Duration.ofDays(8)));
+        stale.setOfflineAt(Instant.now().minus(Duration.ofDays(8)));
+        stale.setOfflineReason("SHUTDOWN");
+        agentStatusRepository.save(stale);
+
+        agentStatusService.cleanupOffline();
+
+        assertThat(agentStatusRepository.findByProjectIdAndAgentId(projectId, "agent-stale")).isEmpty();
+        assertThat(agentStatusRepository.findByProjectIdAndAgentId(projectId, "agent-live")).isPresent();
+    }
+
     private Environment environment(String code, boolean isDefault) {
         return environmentRepository.findByProjectIdAndCode(projectId, code).orElseGet(() -> {
             Environment environment = new Environment();
@@ -137,10 +245,15 @@ class AgentAccessIntegrationTest {
     }
 
     private String heartbeat(String agentId, String environment) {
+        return heartbeat(agentId, environment, null);
+    }
+
+    private String heartbeat(String agentId, String environment, String instanceId) {
         String env = environment == null ? "" : ",\"environment\":\"" + environment + "\"";
+        String instance = instanceId == null ? "" : ",\"instanceId\":\"" + instanceId + "\"";
         return """
-                {"projectCode":"%s","agentId":"%s"%s,
+                {"projectCode":"%s","agentId":"%s"%s%s,
                  "hostname":"localhost","heartbeatSeconds":10,"loadedRules":0}
-                """.formatted(PROJECT, agentId, env);
+                """.formatted(PROJECT, agentId, instance, env);
     }
 }

@@ -53,6 +53,12 @@ mock:
     # 0 means derive TTL from the heartbeatSeconds reported by each agent (3 periods).
     # Set a positive value to override TTL, mainly for offline-state verification.
     offline-after-seconds: ${MOCK_AGENT_OFFLINE_AFTER_SECONDS:0}
+    # Offline agent rows older than this are deleted by the daily cleanup; online rows are never
+    # eligible because the cutoff is far beyond the heartbeat TTL.
+    retention-days: ${MOCK_AGENT_RETENTION_DAYS:7}
+    cleanup:
+      enabled: ${MOCK_AGENT_CLEANUP_ENABLED:true}
+      cron: "${MOCK_AGENT_CLEANUP_CRON:0 40 3 * * *}"
   logs:
     # Invocation logs (HTTP / METHOD / MQ / CACHE) older than this many days are deleted.
     # Project activity events are an audit trail and are intentionally kept until project deletion.

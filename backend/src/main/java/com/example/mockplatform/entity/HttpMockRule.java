@@ -48,6 +48,14 @@ public class HttpMockRule extends Auditable {
     @Column(name = "match_query")
     private String matchQuery;
 
+    /**
+     * Optional source-address condition: one literal IP, a CIDR block, or a comma separated list.
+     * Null/blank means any caller. Matching always uses the TCP peer address, never
+     * X-Forwarded-For.
+     */
+    @Column(name = "source_ips", length = 1024)
+    private String sourceIps;
+
     /** NONE / EXACT / CONTAINS / JSON. Nullable for rows created before P0-4. */
     @Column(name = "body_match_type", length = 16)
     private String bodyMatchType = "NONE";

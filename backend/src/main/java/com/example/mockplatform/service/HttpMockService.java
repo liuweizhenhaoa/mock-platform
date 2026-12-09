@@ -82,6 +82,7 @@ public class HttpMockService {
         BodyContext requestBody = new BodyContext(rawBody, jsonSupport);
         String headers = LogSanitizer.headers(request);
         String body = LogSanitizer.body(request.getContentType(), rawBody);
+        String remoteIp = request.getRemoteAddr();
 
         Project project = projectRepository.findByCode(projectCode).orElse(null);
         if (project == null) {
@@ -90,7 +91,7 @@ public class HttpMockService {
             String traceId = logService.recordDetailed(null, null, "HTTP", target, false, null, null,
                     "PROJECT_NOT_FOUND", requestSummary(method, path, queryString), headers, body,
                     "404 project code '" + projectCode + "' not found", elapsedMsCeil(startedAt),
-                    method, path, safeQuery, diagnostics);
+                    method, path, safeQuery, diagnostics, null, null, remoteIp);
             return error(HttpStatus.NOT_FOUND, Map.of(
                     "matched", false,
                     "message", "Project code '" + projectCode + "' not found"), traceId);
@@ -111,7 +112,7 @@ public class HttpMockService {
                         target, false, null, null, "ENV_NOT_FOUND",
                         requestSummary(method, path, queryString), headers, body,
                         "404 environment code '" + requestedEnvironment + "' not found",
-                        elapsedMsCeil(startedAt), method, path, safeQuery, diagnostics);
+                        elapsedMsCeil(startedAt), method, path, safeQuery, diagnostics, null, null, remoteIp);
                 Map<String, Object> payload = new LinkedHashMap<>();
                 payload.put("matched", false);
                 payload.put("missReason", "ENV_NOT_FOUND");
@@ -162,7 +163,7 @@ public class HttpMockService {
                 null, null, missReason,
                 requestSummary(method, path, queryString), headers, body,
                 "404 No mock rule matched", elapsedMsCeil(startedAt),
-                method, path, safeQuery, diagnostics);
+                method, path, safeQuery, diagnostics, null, null, remoteIp);
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("matched", false);
@@ -191,7 +192,8 @@ public class HttpMockService {
                     method + " " + path, false, rule.getId(), rule.getName(), "DELAY_INTERRUPTED",
                     requestSummary(method, path, queryString), headers, body,
                     "500 mock delay interrupted", elapsedMsCeil(startedAt),
-                    method, path, sanitizeQuery(queryString), diagnostics);
+                    method, path, sanitizeQuery(queryString), diagnostics,
+                    null, null, request.getRemoteAddr());
             return error(HttpStatus.INTERNAL_SERVER_ERROR,
                     Map.of("matched", false, "message", "Mock delay interrupted"), traceId);
         }
@@ -223,7 +225,8 @@ public class HttpMockService {
                 rule.getStatusCode() + " " + snippet(responseBody), elapsedMsCeil(startedAt),
                 method, path, sanitizeQuery(queryString), diagnostics,
                 ruleVersion == null ? null : ruleVersion.getId(),
-                ruleVersion == null ? null : ruleVersion.getVersionNumber());
+                ruleVersion == null ? null : ruleVersion.getVersionNumber(),
+                request.getRemoteAddr());
         responseHeaders.set("X-Mock-Trace-Id", traceId);
 
         return ResponseEntity.status(rule.getStatusCode())
@@ -233,13 +236,22 @@ public class HttpMockService {
 
     private boolean matches(HttpMockRule rule, HttpServletRequest request, String path, BodyContext body) {
         return methodMatches(rule, request) && pathMatches(rule.getPath(), path)
+                && sourceIpMatches(rule, request)
                 && headersMatch(rule, request) && queryMatch(rule, request)
                 && bodyMatch(rule, body) == BodyMatch.MATCH;
+    }
+
+    /** Only the TCP peer address is used; X-Forwarded-For is never trusted for matching. */
+    private boolean sourceIpMatches(HttpMockRule rule, HttpServletRequest request) {
+        return IpMatcher.matches(rule.getSourceIps(), request.getRemoteAddr());
     }
 
     private String missReasonFor(HttpMockRule rule, HttpServletRequest request, String path, BodyContext body) {
         if (!methodMatches(rule, request) || !pathMatches(rule.getPath(), path)) {
             return null;
+        }
+        if (!sourceIpMatches(rule, request)) {
+            return "IP_MISMATCH";
         }
         if (!headersMatch(rule, request)) {
             return "HEADERS_MISMATCH";
@@ -265,12 +277,18 @@ public class HttpMockService {
         List<HttpMockRule> ordered = new ArrayList<>(source);
         ordered.sort(Comparator
                 .comparingInt(HttpMockRule::getPriority).reversed()
+                // At equal priority, an IP-targeted rule is more specific than a catch-all.
+                .thenComparing(Comparator.comparingInt(this::ipSpecificity).reversed())
                 .thenComparing(Comparator.comparingInt(this::bodySpecificity).reversed())
                 .thenComparing(Comparator.comparingInt(this::conditionSpecificity).reversed())
                 .thenComparing(Comparator.comparingInt(this::literalPathSegments).reversed())
                 .thenComparingInt(this::wildcardSegments)
                 .thenComparing(HttpMockRule::getId, Comparator.nullsLast(Long::compareTo)));
         return ordered;
+    }
+
+    private int ipSpecificity(HttpMockRule rule) {
+        return rule.getSourceIps() == null || rule.getSourceIps().isBlank() ? 0 : 1;
     }
 
     private int bodySpecificity(HttpMockRule rule) {
@@ -643,6 +661,10 @@ public class HttpMockService {
             if (!pathMatches(rule.getPath(), path)) {
                 failures.add(condition("PATH", "path", rule.getPath(), path,
                         "请求路径与规则不匹配"));
+            }
+            if (!sourceIpMatches(rule, request)) {
+                failures.add(condition("SOURCE_IP", "sourceIps", rule.getSourceIps(),
+                        request.getRemoteAddr(), "来源 IP 不匹配（仅使用 TCP 来源地址）"));
             }
             for (Map.Entry<String, String> entry : jsonSupport.readStringMap(rule.getMatchHeaders()).entrySet()) {
                 String actual = request.getHeader(entry.getKey());

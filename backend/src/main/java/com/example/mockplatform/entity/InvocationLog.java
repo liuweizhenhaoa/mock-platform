@@ -83,6 +83,10 @@ public class InvocationLog {
     @Column(length = 64)
     private String missReason;
 
+    /** TCP peer address seen by the platform (X-Forwarded-For is not trusted). */
+    @Column(name = "remote_ip", length = 64)
+    private String remoteIp;
+
     /** Concrete HTTP request fields, stored for replay/curl from the log detail. */
     @Column(name = "http_method", length = 16)
     private String httpMethod;

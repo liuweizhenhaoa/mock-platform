@@ -3,6 +3,7 @@ package com.example.mockplatform.controller;
 import com.example.mockplatform.dto.AgentAnnotationReport;
 import com.example.mockplatform.dto.AgentHeartbeatRequest;
 import com.example.mockplatform.dto.AgentHitRequest;
+import com.example.mockplatform.dto.AgentOfflineRequest;
 import com.example.mockplatform.dto.AgentRule;
 import com.example.mockplatform.common.NotFoundException;
 import com.example.mockplatform.dto.AnnotationReportResult;
@@ -18,6 +19,7 @@ import com.example.mockplatform.service.LogSanitizer;
 import com.example.mockplatform.service.LogService;
 import com.example.mockplatform.service.MethodRuleService;
 import com.example.mockplatform.service.ProjectService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
@@ -65,20 +67,39 @@ public class AgentController {
 
     @GetMapping("/rules")
     public List<AgentRule> rules(@RequestParam String projectCode,
-                                 @RequestParam(required = false) String environment) {
+                                 @RequestParam(required = false) String environment,
+                                 @RequestParam(required = false) String agentId,
+                                 HttpServletRequest httpRequest) {
         Project project = requireProject(projectCode);
         // Resolve first so an unknown environment still fails with 404 instead of silently
         // falling back to the default environment.
         projectService.resolveEnvironment(project.getId(), environment);
-        return methodRuleService.rulesForAgent(projectCode, environment);
+        // IP targeting uses the TCP peer only. An old agent that omits agentId still receives
+        // untargeted rules, but targeted rules stay hidden from it.
+        return methodRuleService.rulesForAgent(projectCode, environment,
+                httpRequest.getRemoteAddr(), agentId);
     }
 
     @PostMapping("/heartbeat")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public void heartbeat(@Valid @RequestBody AgentHeartbeatRequest request) {
+    public void heartbeat(@Valid @RequestBody AgentHeartbeatRequest request,
+                          HttpServletRequest httpRequest) {
         Project project = requireProject(request.projectCode());
         projectService.resolveEnvironment(project.getId(), request.environment());
-        agentStatusService.heartbeat(project, request);
+        // The peer address is the only trusted source IP; X-Forwarded-For is deliberately ignored.
+        agentStatusService.heartbeat(project, request, httpRequest.getRemoteAddr());
+    }
+
+    /**
+     * Graceful shutdown from the agent's shutdown hook. Missing or stale instances are accepted
+     * silently so a crash/restart race cannot fail the caller; TTL still covers hard crashes.
+     */
+    @PostMapping("/offline")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public void offline(@Valid @RequestBody AgentOfflineRequest request) {
+        Project project = requireProject(request.projectCode());
+        projectService.resolveEnvironment(project.getId(), request.environment());
+        agentStatusService.offline(project, request);
     }
 
     @PostMapping("/annotations")
@@ -91,7 +112,7 @@ public class AgentController {
 
     @PostMapping("/hits")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public void hit(@RequestBody AgentHitRequest request) {
+    public void hit(@RequestBody AgentHitRequest request, HttpServletRequest httpRequest) {
         if (request.projectCode() == null) {
             return;
         }
@@ -111,7 +132,7 @@ public class AgentController {
                 matched,
                 request.ruleId(), request.ruleName(), request.missReason(),
                 safeArgs, null, safeArgs, summary, durationMs,
-                null, null, null, diagnostics);
+                null, null, null, diagnostics, null, null, httpRequest.getRemoteAddr());
     }
 
     /**

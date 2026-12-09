@@ -52,6 +52,17 @@ public class MethodMockRule extends Auditable {
     @Column(name = "return_json", nullable = false)
     private String returnJson;
 
+    /**
+     * Optional agent targeting. Empty means every agent in the environment. targetIps matches the
+     * agent JVM's TCP peer address as seen by the platform; targetAgentIds matches the stable
+     * logical agentId. Both are comma/space separated lists.
+     */
+    @Column(name = "target_ips", length = 1024)
+    private String targetIps;
+
+    @Column(name = "target_agent_ids", length = 2048)
+    private String targetAgentIds;
+
     @Column(nullable = false)
     private int priority = 0;
 
