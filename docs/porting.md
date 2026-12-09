@@ -130,7 +130,7 @@ java -jar backend/target/mock-platform-backend.jar
 
 1. 准备数据库：H2 目录可写；PostgreSQL/MySQL 数据库或 SQLite 文件可创建。
 2. 启动后端。启动时 Hibernate `ddl-auto=update` 与 `SchemaMigrations` 会建表、补列、回填旧数据。
-3. 等待 `GET /api/health` 返回 `UP`。
+3. 等待 `GET /api/health` 返回 `UP`，再等到 `GET /api/projects` 出现 `DEMO`（或目标项目）。`UP` 由 Web 容器在 `ApplicationRunner` 之前返回，此时 `SchemaMigrations` 与 `DataSeeder` 可能仍在执行；只看 `UP` 会读到空项目或尚未扩列的 schema。
 4. 可选：启动前端（开发用 Vite，或使用构建后的 `frontend/dist`）。
 5. 可选：启动 Java Agent / demo-app，把 `base_url` 指向后端。
 
@@ -155,7 +155,9 @@ java -jar backend/target/mock-platform-backend.jar
 
 ## 8. 已知不支持/边界
 
-- MySQL 8 已在临时 `mysql:8.0` 容器验收（随机回环端口、临时数据卷、独立库账号），但 MQ/缓存仍为进程内模拟，按单实例部署，未验证多实例一致性；MySQL 账号需要建表/改表权限。
+- MySQL 8 已在临时 `mysql:8.0` 容器验收（随机回环端口、临时数据卷、独立库账号），但 MQ/缓存仍为进程内模拟，按单实例部署；MySQL 账号需要建表/改表权限。
+- 多个 mock 实例可以共享 PostgreSQL/MySQL 库做配置与日志读取，但**没有幂等 claim / 租约 / attempt 接管**，也没有调用日志的实例归属列；同一请求打到两个实例会各执行一次。按单实例部署，或只在前面做无状态转发并接受重复副作用。
+- 共享库的首次启动必须串行。两个空库实例同时启动会并发执行 `DataSeeder`，后插入 `DEMO` 的一方因 `projects.uk_project_code` 唯一约束启动失败（已实测）；先启动一个并等到 `DEMO` 出现，再启动其余实例。
 - SQLite 单连接串行化，只适合单进程、低并发；不支持多实例共享同一 SQLite 文件。
 - H2 文件库不支持多进程同时写。
 - MQ 与缓存是单进程模拟，不是真实消息中间件/Redis。
