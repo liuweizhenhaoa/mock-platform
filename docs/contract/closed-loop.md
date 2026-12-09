@@ -297,7 +297,7 @@ check run 默认 90 天、diff 默认 30 天（`RUN_RETENTION_DAYS` / `RUN_DIFF_
 | G6 | 无 `Idempotency-Key` | **已修复**：24h、case+environment 作用域、预执行占位、DB 唯一约束 | 多 worker 崩溃恢复依赖 TTL 接管 |
 | G7 | mock 命中日志无规则版本号 | **已修复**：mock 响应头 `X-Mock-Rule-Version`、日志 `ruleVersionId/ruleVersion`、check `mock_evidence.rule_versions[]` | 老日志与旧快照仍为 `unknown`，无法回溯补全 |
 | G8 | run/diff 保留期有限 | **未变**：run 90 天、diff 30 天 | 长期审计需外部归档 |
-| G9 | run 列表缺版本号 | **未变**：列表不 join 版本 | 消费方需读详情/report |
+| G9 | run 列表缺版本号 | **已修复（2026-12-09）**：`/api/runs` 与 `/api/runs/page` 批量 join `RuleVersion`，直接输出 `rule_version_no/status` | 历史 run 无快照时两字段为 `null` |
 | G10 | SQL 数据集空 whitelist 拒绝 | **未变**（SQL 路径） | HTTP 数据集不受此项影响 |
 
 ---
@@ -325,7 +325,7 @@ check run 默认 90 天、diff 默认 30 天（`RUN_RETENTION_DAYS` / `RUN_DIFF_
 
 1. **~~mock 证据版本化（G7）~~**：v0.3 已完成——mock 响应头/命中日志固定版本号，check 写入 run 快照并在 report 输出 `mock_evidence.rule_versions[]`。
 2. **多 worker 幂等恢复**：当前未完成占位依赖 TTL 过期后接管；建议增加租约/心跳与显式 `attempt` 字段，避免进程崩溃后 24h 内无法重试。
-3. **run 列表版本号（G9）**：列表 join `RuleVersion` 输出 `rule_version_no/status`，减少消费方逐条读详情。
+3. **~~run 列表版本号（G9）~~**：已实现（2026-12-09）——列表单次批量 join `RuleVersion`，输出 `rule_version_no/status`，减少消费方逐条读详情；现有字段保持不变。
 4. **证据留存（G8）**：明确 run/diff/mock 日志的审计周期，提供归档导出；diff 默认 30 天不足以覆盖季度审计。
 5. **前端录入**：数据源/数据集/报告的 v0.2/v0.3 字段（scenario_key、environment、trace_ids、mock_evidence、rule_versions）尚未进入表单，本轮按要求不做。
 
