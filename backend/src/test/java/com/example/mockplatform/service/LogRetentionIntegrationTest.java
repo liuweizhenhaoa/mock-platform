@@ -177,7 +177,7 @@ class LogRetentionIntegrationTest {
 
     private HttpRuleRequest httpRequest(String name, String path) {
         return new HttpRuleRequest(name, path, "GET", null, null, "NONE", null, 200,
-                "application/json", "{}", null, 0, 0, true, null, null, true, null);
+                "application/json", "{}", null, 0, 0, true, null, null, true, null, null);
     }
 
     private InvocationLog log(Long projectId, Long ruleId, Instant createdAt) {

@@ -133,7 +133,7 @@ class RuleVersionHeaderIntegrationTest {
 
     private HttpRuleRequest request(String name, String path, String body) {
         return new HttpRuleRequest(name, path, "GET", null, null, "NONE", null, 200,
-                "application/json", body, null, 0, 0, true, null, null, true, null);
+                "application/json", body, null, 0, 0, true, null, null, true, null, null);
     }
 
     private ResponseEntity<byte[]> hit(Project project, String path) {
