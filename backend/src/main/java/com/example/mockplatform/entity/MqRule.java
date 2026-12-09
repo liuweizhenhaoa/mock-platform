@@ -40,7 +40,7 @@ public class MqRule extends Auditable {
     private String matchValue;
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(name = "reply_body", nullable = false)
+    @Column(name = "reply_body", nullable = false, columnDefinition = "text")
     private String replyBody;
 
     @Column(nullable = false)

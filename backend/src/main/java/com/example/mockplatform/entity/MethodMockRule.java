@@ -49,7 +49,7 @@ public class MethodMockRule extends Auditable {
     private String argMatchValue;
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(name = "return_json", nullable = false)
+    @Column(name = "return_json", nullable = false, columnDefinition = "text")
     private String returnJson;
 
     /**

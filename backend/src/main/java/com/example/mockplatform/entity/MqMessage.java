@@ -32,7 +32,7 @@ public class MqMessage {
     private String direction;
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(nullable = false)
+    @Column(nullable = false, columnDefinition = "text")
     private String content;
 
     @Column(length = 2048)

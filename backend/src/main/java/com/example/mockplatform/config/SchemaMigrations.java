@@ -28,6 +28,7 @@ public class SchemaMigrations implements ApplicationRunner {
     private final StartupReadiness startupReadiness;
     private final boolean sqlite;
     private final boolean mysql;
+    private final boolean postgres;
 
     public SchemaMigrations(JdbcTemplate jdbcTemplate, Environment environment,
                             StartupLock startupLock, StartupReadiness startupReadiness) {
@@ -38,6 +39,7 @@ public class SchemaMigrations implements ApplicationRunner {
         String driver = environment.getProperty("spring.datasource.driver-class-name", "");
         this.sqlite = isSqlite(url, driver);
         this.mysql = isMysql(url, driver);
+        this.postgres = isPostgres(url, driver);
     }
 
     @Override
@@ -49,6 +51,9 @@ public class SchemaMigrations implements ApplicationRunner {
     private void migrate() {
         if (mysql) {
             widenMysqlTextColumns();
+        }
+        if (postgres) {
+            widenPostgresTextColumns();
         }
         // Unknown-project HTTP misses are recorded with project_id = null. Older databases were
         // created with NOT NULL, which Hibernate does not relax during schema update.
@@ -319,9 +324,10 @@ public class SchemaMigrations implements ApplicationRunner {
     }
 
     /**
-     * Hibernate maps the shared {@code LONGVARCHAR} mapping to MySQL {@code text} (64 KB), while
-     * the same mapping is unbounded on PostgreSQL, H2 and SQLite. Mock response bodies, rule
-     * snapshots and request diagnostics can exceed 64 KB, so widen every MySQL text column once.
+     * Hibernate maps the shared {@code LONGVARCHAR} mapping to MySQL {@code text} (64 KB). Mock
+     * response bodies, rule snapshots and request diagnostics can exceed that, so widen every
+     * MySQL text column once. Entities declare {@code text}, which Hibernate still expects on
+     * each start; this widening is therefore repeated by design and remains idempotent.
      */
     private void widenMysqlTextColumns() {
         try {
@@ -347,6 +353,43 @@ public class SchemaMigrations implements ApplicationRunner {
         } catch (RuntimeException e) {
             log.warn("MySQL LONGTEXT widening failed: {}", e.getMessage(), e);
         }
+    }
+
+    /**
+     * Older PostgreSQL databases were created while {@code LONGVARCHAR} mapped to
+     * {@code varchar(32600)}. Entities now declare {@code columnDefinition = "text"}, so fresh
+     * schemas are unbounded; this one-time widening upgrades existing rows without requiring a
+     * manual migration. Re-running is a no-op because widened columns no longer report
+     * character_maximum_length = 32600.
+     */
+    private void widenPostgresTextColumns() {
+        try {
+            List<Map<String, Object>> columns = jdbcTemplate.queryForList(
+                    "SELECT table_name, column_name FROM information_schema.columns "
+                            + "WHERE table_schema = current_schema() "
+                            + "AND data_type = 'character varying' "
+                            + "AND character_maximum_length = 32600");
+            int altered = 0;
+            for (Map<String, Object> row : columns) {
+                String table = stringValue(row, "table_name");
+                String column = stringValue(row, "column_name");
+                if (table == null || column == null) {
+                    continue;
+                }
+                jdbcTemplate.execute("ALTER TABLE " + quoteIdentifier(table)
+                        + " ALTER COLUMN " + quoteIdentifier(column) + " TYPE text");
+                altered++;
+            }
+            if (altered > 0) {
+                log.info("Widened {} PostgreSQL varchar(32600) columns to text", altered);
+            }
+        } catch (RuntimeException e) {
+            log.warn("PostgreSQL text widening failed: {}", e.getMessage(), e);
+        }
+    }
+
+    private static String quoteIdentifier(String identifier) {
+        return '"' + identifier.replace("\"", "\"\"") + '"';
     }
 
     private static String stringValue(Map<String, Object> row, String key) {
@@ -481,5 +524,10 @@ public class SchemaMigrations implements ApplicationRunner {
     private static boolean isMysql(String datasourceUrl, String driverClass) {
         return datasourceUrl.startsWith("jdbc:mysql:")
                 || (driverClass != null && driverClass.toLowerCase(Locale.ROOT).contains("mysql"));
+    }
+
+    private static boolean isPostgres(String datasourceUrl, String driverClass) {
+        return datasourceUrl.startsWith("jdbc:postgresql:")
+                || (driverClass != null && driverClass.toLowerCase(Locale.ROOT).contains("postgresql"));
     }
 }

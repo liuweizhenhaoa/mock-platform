@@ -110,22 +110,23 @@ public class InvocationLog {
      * separate detail payload so list pages can render without parsing it.
      */
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
+    @Column(columnDefinition = "text")
     private String diagnostics;
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(name = "request_headers")
+    @Column(name = "request_headers", columnDefinition = "text")
     private String requestHeaders;
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(name = "request_body")
+    @Column(name = "request_body", columnDefinition = "text")
     private String requestBody;
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(name = "request_summary")
+    @Column(name = "request_summary", columnDefinition = "text")
     private String requestSummary;
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(name = "response_summary")
+    @Column(name = "response_summary", columnDefinition = "text")
     private String responseSummary;
 
     @Column(name = "duration_ms", nullable = false)

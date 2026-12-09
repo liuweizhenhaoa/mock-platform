@@ -49,11 +49,11 @@ public class HttpMockRule extends Auditable {
     private String method = "GET";
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(name = "match_headers")
+    @Column(name = "match_headers", columnDefinition = "text")
     private String matchHeaders;
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(name = "match_query")
+    @Column(name = "match_query", columnDefinition = "text")
     private String matchQuery;
 
     /**
@@ -69,12 +69,12 @@ public class HttpMockRule extends Auditable {
     private String bodyMatchType = "NONE";
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(name = "body_match_value")
+    @Column(name = "body_match_value", columnDefinition = "text")
     private String bodyMatchValue;
 
     @Convert(converter = StringListMapConverter.class)
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(name = "response_headers")
+    @Column(name = "response_headers", columnDefinition = "text")
     private Map<String, List<String>> responseHeaders = new LinkedHashMap<>();
 
     @Column(nullable = false)
@@ -84,7 +84,7 @@ public class HttpMockRule extends Auditable {
     private String contentType = "application/json";
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(name = "response_body")
+    @Column(name = "response_body", columnDefinition = "text")
     private String responseBody;
 
     @Column(nullable = false)

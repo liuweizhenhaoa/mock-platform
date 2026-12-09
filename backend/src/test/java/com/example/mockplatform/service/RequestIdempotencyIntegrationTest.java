@@ -213,6 +213,27 @@ class RequestIdempotencyIntegrationTest {
         assertThat(httpLogs(project)).isEqualTo(1);
     }
 
+    @Test
+    void largeResponseAboveVarcharBoundaryIsStoredAndReplayedInFull() {
+        Project project = project("IDEMBIG");
+        String body = "0123456789abcdef".repeat(2500);
+        httpRuleService.create(project.getId(), ruleWithBody("/big", body));
+        String key = "big-" + System.nanoTime();
+
+        ResponseEntity<byte[]> first = hit(project, "/big", key, "{\"n\":1}");
+        ResponseEntity<byte[]> second = hit(project, "/big", key, "{\"n\":1}");
+
+        assertThat(text(first)).isEqualTo(body).hasSize(40000);
+        assertThat(text(second)).isEqualTo(body);
+        assertThat(second.getHeaders().getFirst(RequestIdempotencyService.REPLAY_HEADER))
+                .isEqualTo("true");
+        assertThat(httpLogs(project)).isEqualTo(1);
+        RequestIdempotency claim = idempotencyRepository
+                .findByProjectIdAndEnvironmentAndIdemKey(project.getId(), "default", key)
+                .orElseThrow();
+        assertThat(claim.getResponseBody()).hasSize(40000);
+    }
+
     private Project project(String prefix) {
         String code = prefix + System.nanoTime();
         return projectService.create(new ProjectRequest(code, prefix + " test", null));
@@ -225,6 +246,12 @@ class RequestIdempotencyIntegrationTest {
     private HttpRuleRequest rule(String path, int delayMs) {
         return new HttpRuleRequest("idem-" + path, path, "POST", null, null, "NONE", null, 200,
                 "application/json", "{\"ok\":true}", null, delayMs, 0, true, null, null, true,
+                null, null);
+    }
+
+    private HttpRuleRequest ruleWithBody(String path, String responseBody) {
+        return new HttpRuleRequest("idem-" + path, path, "POST", null, null, "NONE", null, 200,
+                "text/plain", responseBody, null, 0, 0, true, null, null, true,
                 null, null);
     }
 
