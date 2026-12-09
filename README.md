@@ -252,7 +252,7 @@ MYSQL_USER=root MYSQL_PASSWORD=yourpass \
 java -jar backend/target/mock-platform-backend.jar --spring.profiles.active=mysql
 ```
 
-需要 MySQL 8 与已创建的数据库（`ddl-auto=update` 自动建表）。`scripts/verify-all.sh` **PASS=28 FAIL=0**，HTTP 命中的 trace/规则版本、LOB 读写、活动审计与日志保留清理均通过。MySQL 方言差异由 `SchemaMigrations` 处理：索引改为先查元数据再建（MySQL 不支持 `CREATE INDEX IF NOT EXISTS`），旧约束删除走 `DROP INDEX`，`SET NULL/NOT NULL` 改用 `MODIFY COLUMN`；Hibernate 会把 `LONGVARCHAR` 映射成 64KB 的 `text`，启动时统一扩为 `LONGTEXT`（实测 20 列），避免大响应体/规则快照截断；`annotation_key` 的 `varchar(1024)` 唯一索引超过 MySQL 3072 字节上限，改用 `(768)` 前缀唯一索引。HTTP 幂等 claim 已在 MySQL 8 与 PostgreSQL 16 的双实例共享库上验证；MQ 与缓存仍是进程内模拟，不做跨实例一致性。
+需要 MySQL 8 与已创建的数据库（`ddl-auto=update` 自动建表）。`scripts/verify-all.sh` **PASS=28 FAIL=0**，HTTP 命中的 trace/规则版本、LOB 读写、活动审计与日志保留清理均通过。MySQL 方言差异由 `SchemaMigrations` 处理：索引改为先查元数据再建（MySQL 不支持 `CREATE INDEX IF NOT EXISTS`），旧约束删除走 `DROP INDEX`，`SET NULL/NOT NULL` 改用 `MODIFY COLUMN`；Hibernate 会把 `LONGVARCHAR` 映射成 64KB 的 `text`，启动时统一扩为 `LONGTEXT`（实测 22 列；实体期望长度已设为 LONGTEXT 容量，扩列后再次启动不再产生 `ALTER`），避免大响应体/规则快照截断；`annotation_key` 的 `varchar(1024)` 唯一索引超过 MySQL 3072 字节上限，改用 `(768)` 前缀唯一索引。HTTP 幂等 claim 已在 MySQL 8 与 PostgreSQL 16 的双实例共享库上验证；MQ 与缓存仍是进程内模拟，不做跨实例一致性。
 
 ---
 

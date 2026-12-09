@@ -9,7 +9,7 @@
 | H2 文件库 | 默认 | 已验证 | `jdbc:h2:file:./data/mockdb`，单进程使用 |
 | PostgreSQL 16 | `--spring.profiles.active=postgres` | 已验证 | `scripts/verify-all.sh` 28/28；LOB 列不再是 `oid` |
 | SQLite | `--spring.profiles.active=sqlite` | 已验证 | `scripts/verify-all.sh` 28/28；WAL + 单连接串行化 |
-| MySQL 8 | `--spring.profiles.active=mysql` | 已验证 | 临时 `mysql:8.0`；`scripts/verify-all.sh` 28/28；`text` 列启动时扩为 `LONGTEXT` |
+| MySQL 8 | `--spring.profiles.active=mysql` | 已验证 | 临时 `mysql:8.0`；`scripts/verify-all.sh` 28/28；`text` 列首次启动扩为 `LONGTEXT`，之后无扩列 |
 
 ## 2. 运行环境
 
@@ -91,7 +91,7 @@ frontend/dist/                 # 可选，生产前端
 | `SPRING_PROFILES_ACTIVE` | 空（H2）/ `postgres` / `sqlite` / `mysql` |
 | `POSTGRES_HOST` / `POSTGRES_PORT` / `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | PostgreSQL 连接 |
 | `SQLITE_PATH` | SQLite 文件路径；相对路径基于启动目录 |
-| `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_DB` / `MYSQL_USER` / `MYSQL_PASSWORD` | MySQL 连接；账号需对该库有建表/改表/建索引权限（启动迁移会补列、扩 `LONGTEXT`、补索引） |
+| `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_DB` / `MYSQL_USER` / `MYSQL_PASSWORD` | MySQL 连接；账号需对该库有建表/改表/建索引权限（启动迁移会补列、首次扩 `LONGTEXT`、补索引） |
 
 直接启动示例：
 
@@ -146,7 +146,7 @@ java -jar backend/target/mock-platform-backend.jar
 - H2：停止后端后复制 `data/mockdb.mv.db`；不要把同一个 H2 文件同时挂给两个进程。
 - PostgreSQL/SQLite/MySQL：启动时自动执行 `ddl-auto=update` 和幂等 `SchemaMigrations`；升级前先做数据库备份。
 - 旧库补列由 `SchemaMigrations` 完成。SQLite 不支持 `ALTER COLUMN ... SET NOT NULL` 和 `DROP CONSTRAINT`，这两类收紧操作会跳过；新库由 `ddl-auto` 建表。运行期仍由应用层保证环境归属。
-- MySQL 不支持 `CREATE INDEX IF NOT EXISTS`、`DROP CONSTRAINT IF EXISTS` 和 `ALTER COLUMN ... SET NULL/NOT NULL`；迁移改为先查 JDBC 元数据再建索引、用 `DROP INDEX` 删除旧唯一约束、用 `MODIFY COLUMN` 调整可空性。Hibernate 把 `LONGVARCHAR` 映射为 64KB 的 `text`，启动时会把所有 `tinytext/text/mediumtext` 列扩为 `LONGTEXT`（保留可空性），已有数据不重写。`mock_method_rules.annotation_key` 是 `varchar(1024)`，utf8mb4 下整列唯一索引超过 3072 字节上限，因此 MySQL 建 `annotation_key(768)` 前缀唯一索引；实际键为 `agentId|projectId|environmentId|SHA-256`，长度远小于 768。
+- MySQL 不支持 `CREATE INDEX IF NOT EXISTS`、`DROP CONSTRAINT IF EXISTS` 和 `ALTER COLUMN ... SET NULL/NOT NULL`；迁移改为先查 JDBC 元数据再建索引、用 `DROP INDEX` 删除旧唯一约束、用 `MODIFY COLUMN` 调整可空性。Hibernate 把 `LONGVARCHAR` 映射为 64KB 的 `text`，首次启动会把所有 `tinytext/text/mediumtext` 列扩为 `LONGTEXT`（保留可空性），已有数据不重写。实体把期望长度设为 LONGTEXT 容量，扩列后 Hibernate 的列比较一致，后续启动不再产生 `ALTER`。`mock_method_rules.annotation_key` 是 `varchar(1024)`，utf8mb4 下整列唯一索引超过 3072 字节上限，因此 MySQL 建 `annotation_key(768)` 前缀唯一索引；实际键为 `agentId|projectId|environmentId|SHA-256`，长度远小于 768。
 - 日志保留只删除 `invocation_logs`，不删除规则、项目、版本、回收站或活动审计。
 - 迁移后可用 `GET /api/health`（liveness）、`GET /api/ready`（readiness）、`GET /api/projects`、`scripts/verify-all.sh` 做冒烟。
 

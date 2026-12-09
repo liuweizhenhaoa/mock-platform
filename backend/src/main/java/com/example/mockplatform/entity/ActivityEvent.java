@@ -57,7 +57,7 @@ public class ActivityEvent {
     private String summary;
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(columnDefinition = "text")
+    @Column(length = Integer.MAX_VALUE, columnDefinition = "text")
     private String detail;
 
     @Column(name = "created_at", nullable = false, updatable = false)

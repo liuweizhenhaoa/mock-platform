@@ -44,7 +44,7 @@ public class RuleTemplateVersion {
     private String resourceType;
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(nullable = false, columnDefinition = "text")
+    @Column(nullable = false, length = Integer.MAX_VALUE, columnDefinition = "text")
     private String payload;
 
     @Column(nullable = false, length = 512)

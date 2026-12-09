@@ -326,8 +326,9 @@ public class SchemaMigrations implements ApplicationRunner {
     /**
      * Hibernate maps the shared {@code LONGVARCHAR} mapping to MySQL {@code text} (64 KB). Mock
      * response bodies, rule snapshots and request diagnostics can exceed that, so widen every
-     * MySQL text column once. Entities declare {@code text}, which Hibernate still expects on
-     * each start; this widening is therefore repeated by design and remains idempotent.
+     * MySQL text column once. Entities declare {@code text} with the LONGTEXT capacity as the
+     * expected length, so after this migration runs Hibernate sees a matching type and length and
+     * emits no further ALTER on restart.
      */
     private void widenMysqlTextColumns() {
         try {

@@ -83,7 +83,7 @@ public class AgentStatus {
      * display value; per-rule validation state is also projected onto mock_method_rules.
      */
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(name = "rule_statuses_json", columnDefinition = "text")
+    @Column(name = "rule_statuses_json", length = Integer.MAX_VALUE, columnDefinition = "text")
     private String ruleStatusesJson;
 
     @Column(nullable = false, updatable = false)

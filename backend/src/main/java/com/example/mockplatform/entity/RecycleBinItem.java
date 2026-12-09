@@ -50,7 +50,7 @@ public class RecycleBinItem {
     private String resourceName;
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(nullable = false, columnDefinition = "text")
+    @Column(nullable = false, length = Integer.MAX_VALUE, columnDefinition = "text")
     private String snapshot;
 
     /** Restored with the snapshot so annotation rules do not silently downgrade to MANUAL. */

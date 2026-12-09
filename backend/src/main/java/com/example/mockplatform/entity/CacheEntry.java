@@ -33,7 +33,7 @@ public class CacheEntry extends Auditable {
     private String cacheKey;
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(name = "cache_value", nullable = false, columnDefinition = "text")
+    @Column(name = "cache_value", nullable = false, length = Integer.MAX_VALUE, columnDefinition = "text")
     private String value;
 
     @Column(name = "expire_at")

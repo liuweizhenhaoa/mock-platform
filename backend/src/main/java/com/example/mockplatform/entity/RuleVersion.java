@@ -47,7 +47,7 @@ public class RuleVersion {
     private String summary;
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(nullable = false, columnDefinition = "text")
+    @Column(nullable = false, length = Integer.MAX_VALUE, columnDefinition = "text")
     private String snapshot;
 
     @Column(nullable = false, length = 128)

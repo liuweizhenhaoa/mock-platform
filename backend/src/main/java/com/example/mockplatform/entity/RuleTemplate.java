@@ -36,7 +36,7 @@ public class RuleTemplate extends Auditable {
     private String resourceType;
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(nullable = false, columnDefinition = "text")
+    @Column(nullable = false, length = Integer.MAX_VALUE, columnDefinition = "text")
     private String payload;
 
     @Column(name = "created_at", nullable = false, updatable = false)

@@ -86,11 +86,11 @@ public class RequestIdempotency {
 
     /** Serialized JSON map of header name to values, captured before replay markers. */
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(name = "response_headers", columnDefinition = "text")
+    @Column(name = "response_headers", length = Integer.MAX_VALUE, columnDefinition = "text")
     private String responseHeaders;
 
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
-    @Column(name = "response_body", columnDefinition = "text")
+    @Column(name = "response_body", length = Integer.MAX_VALUE, columnDefinition = "text")
     private String responseBody;
 
     @Column(name = "completed_at")
