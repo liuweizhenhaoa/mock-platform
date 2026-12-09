@@ -189,4 +189,8 @@ SPRING_PROFILES_ACTIVE=mysql MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 \
   MYSQL_DB=mock_platform MYSQL_USER=mock MYSQL_PASSWORD='***' \
   java -jar backend/target/mock-platform-backend.jar --server.port=18167
 BASE_URL=http://127.0.0.1:18167 bash scripts/verify-all.sh
+
+# 调用日志实例筛选 UI 冒烟（需要 jar、frontend/dist 与 Chrome/Chromium）
+# 使用随机回环端口和临时 H2，不触碰 5173/8081；无浏览器时 SKIP 并以 0 退出。
+UI_SHOT_DIR=/tmp/instance-filter-shots bash scripts/ui_instance_filter_smoke.sh
 ```
