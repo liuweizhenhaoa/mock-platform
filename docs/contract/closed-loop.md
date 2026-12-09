@@ -392,7 +392,7 @@ grep -n 'api_run_report' /Users/evans/code/ai/check-platform-http/app/main.py
 
 - 未验证 mock 的 `invocation_logs` 保留/清理策略。
 - 未连接真实 PostgreSQL 实例跑迁移；已用 `column_ddl_for_dialect` 覆盖 boolean DDL 并保持 SQLAlchemy 方言中立，仍需在 PG 预发环境做一次 `migrate` 验收。
-- 未验证 check `agg` / `checksum` 两种模式（只实测 `full_diff`）。
-- 未验证 Postgres 数据源（本机无实例，且不触碰用户数据库）。
+- **已验证（2026-12-09）**：check `agg` / `checksum` 两种模式已在隔离实例实测——agg 预置差异场景 fail（3 组、metric_mismatch 5），同数据通过；checksum 左右差异 6（3 组校验和不一致 + 缺行），同数据 100 组全部一致；结论与 `full_diff` 口径一致。
+- **已验证（2026-12-09）**：真实 PostgreSQL 数据源（临时 `postgres:16-alpine`、只读账号）已跑通 run + diff；与 SQLite 同数据对比，`diff_count`、`diff_stats`、`diff.csv` 行数与左右行数完全一致，相同数据 diff=0。
 - 未验证 mock 的 MQ / Cache / Java Agent 与本闭环的关系。
 - 未做页面截图；证据以命令与 API 返回为准。
