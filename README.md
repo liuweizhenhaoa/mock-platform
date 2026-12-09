@@ -401,13 +401,16 @@ Token 子系统已整体移除：不再生成、展示、轮换或校验 Token�
 启用规则按以下顺序逐项比较，取第一条全部条件命中的规则：
 
 1. `priority` 降序；
-2. 有 body 匹配（`bodyMatchType != NONE`）优先于无 body；
-3. header + query 条件数量多者优先；
-4. path 字面段数量多者优先；
-5. path 通配段（`*` / `**` / `{var}`）数量少者优先；
-6. `id` 升序。
+2. 带来源 IP 条件（`sourceIps` 非空）优先于不限来源；
+3. 有 body 匹配（`bodyMatchType != NONE`）优先于无 body；
+4. header + query 条件数量多者优先；
+5. path 字面段数量多者优先；
+6. path 通配段（`*` / `**` / `{var}`）数量少者优先；
+7. `id` 升序。
 
-因此同 path / method / priority 下，通用规则不会抢掉更具体的 body 规则。日志和 `X-Mock-Rule-Id` 可直接看到实际命中的规则。
+因此同 path / method / priority 下，通用规则不会抢掉更具体的 IP 定向或 body 规则。日志和 `X-Mock-Rule-Id` 可直接看到实际命中的规则。
+
+来源 IP 条件（`sourceIps`）支持单个 IPv4/IPv6、CIDR 与逗号/空格分隔的多个值，留空表示不限；匹配对象是服务端看到的 TCP 来源地址（`remoteAddr`），**不信任 `X-Forwarded-For`**（免登录模式还会直接拒绝携带该头的请求）。条件不合法时保存/导入直接报错，不做 DNS 解析。
 
 ### 6.2 Body 匹配
 
@@ -624,7 +627,7 @@ Demo 预期输出（节选）：
 探针相关 API（无需 Token，按请求体/查询参数中的 `projectCode` + `environment` 定位）：
 
 ```bash
-curl 'http://localhost:8081/api/agent/rules?projectCode=DEMO&environment=default'
+curl 'http://localhost:8081/api/agent/rules?projectCode=DEMO&environment=default&agentId=agent-xxxxxxxxxxxx'
 
 curl -X POST http://localhost:8081/api/agent/hits \
   -H 'Content-Type: application/json' \
@@ -633,22 +636,29 @@ curl -X POST http://localhost:8081/api/agent/hits \
 
 `environment` 缺省为项目默认环境；未知项目 404、未知环境 404。请求即使带 `X-Agent-Token` / `?token=` 也会被忽略。
 
+方法规则支持定向下发：`targetIps`（IP/CIDR 列表，按请求 `remoteAddr` 匹配）与/或 `targetAgentIds`（逻辑 agentId 列表）。两者都留空表示该环境全部实例；有定向条件时只返回匹配当前 `remoteAddr` + `agentId` 的规则。同优先级下定向规则排在通用规则之前，日志与命中上报按实际命中规则记录。
+
 ### 7.3 探针心跳与规则校验（P0-5）
 
 探针启动后立即向 `POST /api/agent/heartbeat` 上报，之后按 `heartbeatSeconds` 周期上报；请求只携带配置声明的 `projectCode` 与 `environment`，无需 Token。心跳失败（网络错误、404、超时等）只写本地日志，不抛出异常、不影响业务方法返回，也不会阻断启动；心跳线程是 daemon 线程。
 
-心跳字段：`projectCode`、`agentId`（每个 JVM 一个 UUID）、`pid`、`hostname`、`startedAt`、`lastRefreshAt`、`heartbeatSeconds`、`loadedRules`、`instrumentedClasses`、`version`、`environment`、`ruleStatuses[]`（`ruleId` / `status` / `message`）。
+心跳字段：`projectCode`、`agentId`（**稳定逻辑身份**：显式配置优先，否则由 `host + projectCode + environment + 主类 + user` 哈希得到，重启不变）、`instanceId`（`host|pid|startTime`，每次进程启动唯一）、`pid`、`hostname`、`startedAt`、`lastRefreshAt`、`heartbeatSeconds`、`loadedRules`、`instrumentedClasses`、`version`、`environment`、`ruleStatuses[]`（`ruleId` / `status` / `message`）；平台同时记录 TCP 来源地址 `remoteIp`。
 
-平台按 `(projectId, agentId)` 保存 `AgentStatus`，`GET /api/projects/{id}/agents` 返回当前项目的探针列表（需登录且校验项目 owner）：
+平台按 `(projectId, 逻辑 agentId)` upsert，因此重启只更新同一行并刷新 `instanceId`。正常停机由 shutdown hook 调用 `POST /api/agent/offline`（`projectCode` / `agentId` / `instanceId` / `environment`），匹配当前实例时立即标记离线（`offlineReason=SHUTDOWN`）；旧实例的延迟上报不会误伤新实例。崩溃或 kill -9 仍由 TTL 兜底。离线记录默认保留 7 天（`MOCK_AGENT_RETENTION_DAYS` / `mock.agent.retention-days`），每日定时清理（`mock.agent.cleanup.enabled` / `mock.agent.cleanup.cron`），只删除超过保留期的历史行，不会删除在线记录。
+
+`GET /api/projects/{id}/agents` 返回当前项目的探针列表（需登录且校验项目 owner）：
 
 | 字段 | 含义 |
 | --- | --- |
-| `online` | `lastHeartbeatAt` 未超过 TTL 时为 `true` |
-| `offlineReason` | 在线为空；离线为 `HEARTBEAT_TIMEOUT`；无任何记录时列表为空（UI 显示“未接入/从未上报”） |
+| `agentId` / `instanceId` | 稳定逻辑身份 / 当前进程实例标识 |
+| `host` / `remoteIp` / `pid` | 主机名、最近心跳的 TCP 来源地址、进程号 |
+| `online` | `lastHeartbeatAt` 未超过 TTL 且未被显式标记离线时为 `true` |
+| `offlineReason` | 在线为空；正常停机为 `SHUTDOWN`；超时为 `HEARTBEAT_TIMEOUT`；从未上报时为 `NEVER_REPORTED` |
+| `offlineAt` / `lastHeartbeatAt` | 显式离线时间 / 最近一次心跳时间 |
 | `ttlSeconds` | 默认 `3 × heartbeatSeconds`；设置 `MOCK_AGENT_OFFLINE_AFTER_SECONDS`（配置项 `mock.agent.offline-after-seconds`）为正数时覆盖 |
 | `lastHeartbeatAgeSeconds` | 距最后一次心跳的秒数 |
 | `loadedRules` / `instrumentedClasses` | 探针已加载的规则数 / 已实际织入的类数 |
-| `pid` / `host` / `version` | JVM 进程号、主机名、agent jar 版本 |
+| `version` | agent jar 版本 |
 | `ruleStatuses` | 最近一次上报的逐规则校验结果 |
 
 **在线判定**：默认 3 个心跳周期没有上报即离线（默认 10 秒周期 → 30 秒 TTL）。离线分为两种情况：从未收到任何心跳时接口返回空数组，UI 显示“未接入/从未上报”；收到过心跳但超时则返回 `offlineReason=HEARTBEAT_TIMEOUT`，UI 显示最后心跳时间和“心跳超时”。
@@ -734,7 +744,7 @@ public class UserFacade {
 - 新草稿固定为 `source=ANNOTATION`、`enabled=false`、`validationStatus=UNVERIFIED`、`annotationState=ACTIVE`、`annotationConfirmed=false`，因此不参与探针规则下发，也不会命中。
 - 默认返回值按返回类型生成占位：对象/未知类型 `{}`、数组与集合 `[]`、`String` `""`、`char` `" "`、`boolean` `false`、数字 `0`、`void` `null`；若注解里带了合法 JSON，则直接作为初始值并标记 `annotationValueProvided=true`。
 - 唯一键：`project + environment + agent + class + method + paramTypes`（平台另有 `annotationKey` 唯一索引）。重复启动、重复扫描只刷新 `lastReportedAt`/签名/返回类型，不重复建行，也**不覆盖用户已确认或已编辑的返回值**。
-- `owner` 记录的是探针身份而非登录用户：默认由 `host + projectCode + environment + 主类` 派生稳定 `agentId`（重启不变，便于识别注解移除），也可在探针参数中显式传 `agentId=`。心跳仍使用每个 JVM 独立的 UUID，两者互不影响。
+- `owner` 记录的是探针身份而非登录用户：与心跳共用同一个稳定逻辑 `agentId`（显式配置优先，否则由 `host + projectCode + environment + 主类` 哈希得到，重启不变，便于识别注解移除）。每次进程启动另有 `instanceId`，不影响逻辑身份。
 - 多个探针上报同一逻辑规则时合并为一行，保留最后上报者与时间；不会按探针复制规则。
 
 **确认、启用与保护**
@@ -1179,8 +1189,9 @@ BASE_URL=http://127.0.0.1:8084 ./scripts/verify-import-export.sh
 脚本要求在隔离的**认证模式**实例运行（`MOCK_ADMIN_PASSWORD` + `MOCK_SKIP_PASSWORD_CHANGE=true`，并设置 `MOCK_USER_USER=user1 MOCK_USER_PASSWORD=user1pass` 以验证管理员限制）。本机免登录模式缺少第二用户与权限边界，脚本会直接退出并提示。覆盖 96 项检查：
 
 - 导出仅包含 `schemaVersion` / `exportedAt` / `platformVersion` 以及项目、环境、HTTP/方法规则、MQ Topic 与回复规则；不含账号/审计字段、缓存值、MQ 消息与日志；规则通过环境 code 引用；
+- 当前导出为 `schemaVersion: 2`，新增 `httpRules[].sourceIps`、`methodRules[].targetIps` / `targetAgentIds`；`schemaVersion: 1` 的旧包仍可导入，IP 定向字段按空值处理并在导入说明中提示；
 - 仅有管理员可导出与导入，普通用户全部 403；
-- 缺失或不支持的 `schemaVersion` 返回 400 `UNSUPPORTED_SCHEMA_VERSION`；任一字段非法时整包 400，返回文件/规则/字段明细且不落库；
+- 缺失或不支持的 `schemaVersion` 返回 400 `UNSUPPORTED_SCHEMA_VERSION`（当前支持 1–2）；任一字段非法时整包 400，返回文件/规则/字段明细且不落库；
 - dry-run 与 execute 的新增/覆盖/跳过数量完全一致；
 - 同名项目合并按「环境 code + 规则 name + method/path」匹配，二次导入全部跳过；新建副本自动生成 `-2` 后缀并标记 `(副本)`；
 - 导入只会新增或覆盖文件内出现的配置，**绝不会删除目标项目中不在文件里的规则、环境或 Topic**；不存在双向同步或镜像语义；
@@ -1241,7 +1252,7 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - 环境隔离覆盖 HTTP / 方法 / MQ 规则与缓存 key；MQ Topic 与消息记录仍为项目级容器。缓存按 `(project, environment, key)` 唯一，切换环境互不影响。
 - **历史应急全停无法批量解除**：升级前记录的 `EMERGENCY_STOP` 只保存了停用条数，没有保存规则 id，因此「解除全停」按钮会显示 0 并在旁提示原因，需要到规则列表中逐条手动启用；升级后新发起的应急全停会保存规则明细，可正常一键解除。
 - 环境编码创建后不可改；如需更换编码请新建环境并迁移规则（当前不提供一键迁移）。
-- 导入只支持 `schemaVersion: 1` 的 JSON；导出/导入不含账号/审计字段、缓存值、MQ 消息与调用日志，导入后接入方无需更换任何 Token。
+- 导入支持 `schemaVersion: 1` 与 `2`：v1 包按兼容模式导入（`sourceIps` / `targetIps` / `targetAgentIds` 为空），导出恒为 v2；导出/导入不含账号/审计字段、缓存值、MQ 消息与调用日志，导入后接入方无需更换任何 Token。
 - 同名项目合并按「环境 code + 规则 name + method/path（方法规则为类名+方法名+参数匹配）」匹配；副本模式自动追加 `-2` 等后缀，重复导入前请先确认目标项目。
 - 前端生产包约 1.20MB（gzip 395KB），Vite 仅提示 chunk 过大，未做代码分包；不影响 MVP 使用。
 - HTTP 请求体按需读取：先读 4KB 日志预览；仅当当前环境存在 body 规则时才继续读取到 1MB 上限。无 body 规则的大请求不会整包缓冲。
