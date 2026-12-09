@@ -1021,7 +1021,7 @@ HTTP Mock 支持可选的请求级幂等，**只有显式携带 `Idempotency-Key
 - 指纹：`method + 相对路径 + 原始 query + Content-Type + 声明 Content-Length + body` 的 SHA-256；同键不同指纹返回 `409 IDEMPOTENCY_KEY_REUSED`。
 - 执行与重放：首个请求先落 `request_idempotency` claim 再执行；完成后保存 status/headers/body。重复请求直接重放，响应头带 `X-Mock-Idempotent-Replay: true` 与 `X-Mock-Idempotency-Attempt`。租约过期后同键请求用条件更新原地接管，`attempt` 递增。
 - 日志：实际执行只写一条调用日志；重放、冲突、进行中均不写日志。完成标记与调用日志在同一事务提交：日志写失败会回滚完成标记并释放 claim，避免“已记日志但未完成”，也不会出现“已完成但缺日志”。
-- 边界：claim 在项目/环境存在且非 production 后建立；只覆盖 `/mock/**` HTTP 入口，METHOD/MQ/CACHE 不适用。事务覆盖整个规则执行（含 `delayMs`），长延迟规则会相应延长数据库连接持有时间，建议将 `delayMs` 控制在秒级。
+- 边界：claim 在项目/环境存在且非 production 后建立；只覆盖 `/mock/**` HTTP 入口，METHOD/MQ/CACHE 不适用。规则匹配与 `delayMs` 在事务外执行，等待期间由租约心跳维持 claim，不占用数据库连接；完成后用短事务同时提交完成标记与调用日志。延迟仍占用请求线程，超长等待建议改用异步调度。
 - 清理：每日日志清理同时按 `expires_at <= now` 分批删除过期 claim（包含已完成与未完成行）；在途租约与可重放响应的 `expires_at` 始终在将来，不会被删除。审计写入同一条 `log_retention_runs`（新增 TTL、cutoff、删除条数与批次数）。
 - 已验证：MySQL 8 与 PostgreSQL 16 各起两个共享同库实例，同键并发只执行一次、接管 `attempt=2`、完成后重复请求无第二次副作用；H2 默认路径 `scripts/verify-all.sh` 28/28；四种运行库（H2 / PostgreSQL 16 / SQLite / MySQL 8）均实测 40000 字符响应与幂等重放完整一致。
 
