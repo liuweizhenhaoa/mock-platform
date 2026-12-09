@@ -156,7 +156,7 @@ public class MethodMockRule extends Auditable {
             validationStatus = "UNVERIFIED";
         }
         if (validationMessage == null) {
-            validationMessage = "等待 Agent 校验";
+            validationMessage = "等待探针校验";
         }
         if (source == null || source.isBlank()) {
             source = "MANUAL";
