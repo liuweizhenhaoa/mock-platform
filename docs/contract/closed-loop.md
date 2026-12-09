@@ -270,7 +270,7 @@ CSV 导出在原有“规则 ID / 规则名称”后新增“规则版本ID / �
 
 ### 7.4 保留期
 
-check run 默认 90 天、diff 默认 30 天（`RUN_RETENTION_DAYS` / `RUN_DIFF_RETENTION_DAYS`），每日 03:30 清理。`run_uid` 一旦被清理，同 key 再请求返回 `410`（原 run 已不存在）；mock 日志保留策略仍未核实，不得臆测。
+check run 默认 90 天、diff 默认 30 天（`RUN_RETENTION_DAYS` / `RUN_DIFF_RETENTION_DAYS`），每日 03:30 清理。`run_uid` 一旦被清理，同 key 再请求返回 `410`（原 run 已不存在）。mock 的 HTTP/METHOD/MQ/CACHE 调用日志（含 Agent METHOD 命中）默认保留 90 天（`MOCK_LOG_RETENTION_DAYS` / `mock.logs.retention-days` 可配置），每日 03:30 自动清理（`MOCK_LOG_CLEANUP_CRON`，默认 `0 30 3 * * *`；`MOCK_LOG_CLEANUP_ENABLED` 可关闭），按 `MOCK_LOG_CLEANUP_BATCH_SIZE`（默认 1000）分批删除、每批独立事务且幂等；只删除 `invocation_logs`（严格 `created_at < now - N 天`，恰好 N 天保留），不删除 `activity_events`、规则、项目或版本数据。清理结果写入 `log_retention_runs` 审计，可通过 `GET /api/maintenance/logs/retention` 查询、`POST /api/maintenance/logs/cleanup` 手动触发。mock 当前受支持运行库为 H2（默认）与 MySQL（可选）；SQLite/PostgreSQL 的 `@Lob` 映射未适配，不视为受支持。
 
 ---
 
@@ -326,7 +326,7 @@ check run 默认 90 天、diff 默认 30 天（`RUN_RETENTION_DAYS` / `RUN_DIFF_
 1. **~~mock 证据版本化（G7）~~**：v0.3 已完成——mock 响应头/命中日志固定版本号，check 写入 run 快照并在 report 输出 `mock_evidence.rule_versions[]`。
 2. **~~多 worker 幂等恢复~~**：**已实现（2026-12-09）**——claim 增加 `lease_expires_at` / `heartbeat_at` / `attempt`；执行线程按 `IDEMPOTENCY_HEARTBEAT_SECONDS` 续租，进程崩溃后租约过期即可被下一次同键请求用条件 `UPDATE` 原地接管，`attempt` 递增并写 run 审计 `takeover`；SQLite 与 PostgreSQL 迁移均补列与租约索引。`GET /api/idempotency/claims`（operator）按 `run_uid` 或最近时间窗口只读查询 attempt、租约、心跳与接管状态，不返回 `idem_key` / `fingerprint`。
 3. **~~run 列表版本号（G9）~~**：**已实现（2026-12-09）**——列表单次批量 join `RuleVersion`，输出 `rule_version_no/status`，减少消费方逐条读详情；现有字段保持不变。
-4. **~~证据留存（G8）~~**：**已实现（2026-12-09）**——run 90 天、diff 30 天；`DIFF_RETENTION_REQUIRE_ARCHIVE=1` 下先写 `archived_at` 再删除，含未归档 diff 的 run 整条跳过；`RETENTION_AUTO_ARCHIVE=1` 在每轮清理前调用归档导出，失败则整轮跳过并记录 `archive_failures` / `archive_error` / 审计与告警。`POST /api/archive/export` 与 `python -m app.archive` 输出与 §5/§6 对齐的 ZIP（`manifest.json`、`runs.csv`、`diffs.csv`、`mock_evidence.json`），支持 `run_ids`、日期窗、`case_id`、结论与触发方式筛选；mock 日志保留策略仍未核实（见 §13）。
+4. **~~证据留存（G8）~~**：**已实现（2026-12-09）**——run 90 天、diff 30 天；`DIFF_RETENTION_REQUIRE_ARCHIVE=1` 下先写 `archived_at` 再删除，含未归档 diff 的 run 整条跳过；`RETENTION_AUTO_ARCHIVE=1` 在每轮清理前调用归档导出，失败则整轮跳过并记录 `archive_failures` / `archive_error` / 审计与告警。`POST /api/archive/export` 与 `python -m app.archive` 输出与 §5/§6 对齐的 ZIP（`manifest.json`、`runs.csv`、`diffs.csv`、`mock_evidence.json`），支持 `run_ids`、日期窗、`case_id`、结论与触发方式筛选；mock 日志保留策略已核实（见 §7.4/§13）：默认 90 天、可配置、每日 03:30 自动清理、分批幂等、只删 `invocation_logs`、审计可查。
 5. **~~前端录入~~**：**已实现（2026-12-09）**——dry-run 对话框提交 `scenario_key` / `environment`（由 `RunRequest` 承接）；run 详情展示场景、环境、`trace_ids`、规则快照与 `mock_evidence.rule_versions`，并提供按当前筛选或选中 run 的归档导出入口。数据源/数据集表单不新增契约未定义的字段，证据展示保持只读。
 
 ### 11.1 已完成的 v0.2 验收
@@ -392,7 +392,7 @@ grep -n 'api_run_report' /Users/evans/code/ai/check-platform-http/app/main.py
 
 ## 13. 未做/未验证（如实记录）
 
-- 未验证 mock 的 `invocation_logs` 保留/清理策略。
+- **已验证（2026-12-09）**：mock 的 `invocation_logs` 保留/清理策略——默认 90 天（`MOCK_LOG_RETENTION_DAYS` / `mock.logs.retention-days` 可配置），每日 03:30 自动清理（`MOCK_LOG_CLEANUP_CRON` 默认 `0 30 3 * * *`，可用 `MOCK_LOG_CLEANUP_ENABLED` 关闭），按 `MOCK_LOG_CLEANUP_BATCH_SIZE`（默认 1000）分批删除、每批独立事务、可重复执行；只删 `invocation_logs`，不删 `activity_events`/规则/项目/版本，审计写入 `log_retention_runs`。mock 受支持运行库为 H2（默认）/MySQL（可选）；SQLite/PostgreSQL 的 `@Lob` 映射未适配。
 - 未连接真实 PostgreSQL 实例跑迁移；已用 `column_ddl_for_dialect` 覆盖 boolean DDL 并保持 SQLAlchemy 方言中立，仍需在 PG 预发环境做一次 `migrate` 验收。
 - **已验证（2026-12-09）**：check `agg` / `checksum` 两种模式已在隔离实例实测——agg 预置差异场景 fail（3 组、metric_mismatch 5），同数据通过；checksum 左右差异 6（3 组校验和不一致 + 缺行），同数据 100 组全部一致；结论与 `full_diff` 口径一致。
 - **已验证（2026-12-09）**：真实 PostgreSQL 数据源（临时 `postgres:16-alpine`、只读账号）已跑通 run + diff；与 SQLite 同数据对比，`diff_count`、`diff_stats`、`diff.csv` 行数与左右行数完全一致，相同数据 diff=0。
