@@ -35,7 +35,7 @@ public final class FeignInterceptor {
         try {
             ClassLoader loader = request.getClass().getClassLoader();
             Class<?> requestClass = Class.forName("feign.Request", false, loader);
-            String method = (String) requestClass.getMethod("method").invoke(request);
+            String method = String.valueOf(requestClass.getMethod("method").invoke(request));
             String url = (String) requestClass.getMethod("url").invoke(request);
             URI uri = URI.create(url);
             Map<String, List<String>> headers = headersOf(request, requestClass);
@@ -80,7 +80,7 @@ public final class FeignInterceptor {
         Class<?> responseClass = Class.forName("feign.Response", false, loader);
         Class<?> builderClass = Class.forName("feign.Response$Builder", false, loader);
         Class<?> requestClass = Class.forName("feign.Request", false, loader);
-        Object builder = builderClass.getMethod("builder").invoke(null);
+        Object builder = responseClass.getMethod("builder").invoke(null);
         builderClass.getMethod("status", int.class).invoke(builder, mock.status());
         builderClass.getMethod("reason", String.class).invoke(builder, mock.reason());
         Map<String, Collection<String>> headers = new LinkedHashMap<>();

@@ -156,7 +156,7 @@ public final class Apache5Interceptor {
         Class<?> contentTypeClass = Class.forName("org.apache.hc.core5.http.ContentType",
                 false, loader);
         Object parsed = contentType == null ? null
-                : contentTypeClass.getMethod("parse", String.class).invoke(null, contentType);
+                : contentTypeClass.getMethod("parse", CharSequence.class).invoke(null, contentType);
         return byteArrayEntity.getConstructor(byte[].class, contentTypeClass)
                 .newInstance(body == null ? new byte[0] : body, parsed);
     }

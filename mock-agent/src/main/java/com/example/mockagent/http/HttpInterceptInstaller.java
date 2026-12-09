@@ -31,8 +31,10 @@ public final class HttpInterceptInstaller {
             return builder;
         }
         if (config.isClientEnabled("resttemplate")) {
+            // createRequest is declared on HttpAccessor (the common base of RestTemplate), not
+            // on RestTemplate itself; weaving the base covers every RestTemplate subclass.
             builder = transform(builder,
-                    named("org.springframework.web.client.RestTemplate"),
+                    named("org.springframework.http.client.support.HttpAccessor"),
                     named("createRequest").and(takesArguments(2)),
                     RestTemplateInterceptor.class);
         }
