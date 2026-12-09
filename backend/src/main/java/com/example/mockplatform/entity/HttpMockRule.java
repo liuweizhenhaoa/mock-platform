@@ -1,6 +1,8 @@
 package com.example.mockplatform.entity;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -38,11 +40,11 @@ public class HttpMockRule extends Auditable {
     @Column(nullable = false, length = 16)
     private String method = "GET";
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "match_headers")
     private String matchHeaders;
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "match_query")
     private String matchQuery;
 
@@ -50,12 +52,12 @@ public class HttpMockRule extends Auditable {
     @Column(name = "body_match_type", length = 16)
     private String bodyMatchType = "NONE";
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "body_match_value")
     private String bodyMatchValue;
 
     @Convert(converter = StringListMapConverter.class)
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "response_headers")
     private Map<String, List<String>> responseHeaders = new LinkedHashMap<>();
 
@@ -65,7 +67,7 @@ public class HttpMockRule extends Auditable {
     @Column(nullable = false, length = 128)
     private String contentType = "application/json";
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "response_body")
     private String responseBody;
 

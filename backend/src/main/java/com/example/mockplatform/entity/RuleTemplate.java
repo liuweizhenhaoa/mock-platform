@@ -1,6 +1,8 @@
 package com.example.mockplatform.entity;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -33,7 +35,7 @@ public class RuleTemplate extends Auditable {
     @Column(name = "resource_type", nullable = false, length = 16)
     private String resourceType;
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(nullable = false)
     private String payload;
 

@@ -1,6 +1,8 @@
 package com.example.mockplatform.entity;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -37,7 +39,7 @@ public class MqRule extends Auditable {
     @Column(name = "match_value", length = 1024)
     private String matchValue;
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "reply_body", nullable = false)
     private String replyBody;
 

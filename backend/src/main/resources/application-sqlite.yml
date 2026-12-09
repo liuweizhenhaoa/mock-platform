@@ -1,0 +1,20 @@
+# Optional SQLite profile. Start with: --spring.profiles.active=sqlite
+# SQLITE_PATH may be absolute or relative to the process working directory.
+spring:
+  datasource:
+    # SQLite permits one writer. SQLITE_BUSY_SNAPSHOT can still surface when a read transaction
+    # tries to upgrade while another connection has written, and busy_timeout does not retry it.
+    # One pooled connection serializes statements, which is acceptable for this optional local
+    # profile. Log writes join the caller transaction on SQLite (see LogService) so REQUIRES_NEW
+    # can never wait on its own write lock.
+    url: jdbc:sqlite:${SQLITE_PATH:./data/mockdb.sqlite}?journal_mode=WAL&busy_timeout=15000
+    driver-class-name: org.sqlite.JDBC
+    hikari:
+      maximum-pool-size: 1
+      minimum-idle: 1
+      connection-init-sql: PRAGMA busy_timeout = 15000
+  jpa:
+    hibernate:
+      ddl-auto: update
+    database-platform: org.hibernate.community.dialect.SQLiteDialect
+    open-in-view: false

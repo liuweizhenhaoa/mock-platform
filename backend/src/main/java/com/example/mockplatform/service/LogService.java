@@ -10,6 +10,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -45,14 +46,25 @@ public class LogService {
                       HttpMockRuleRepository httpRuleRepository,
                       MethodMockRuleRepository methodRuleRepository,
                       MqRuleRepository mqRuleRepository,
-                      PlatformTransactionManager transactionManager) {
+                      PlatformTransactionManager transactionManager,
+                      Environment environment) {
         this.logRepository = logRepository;
         this.projectService = projectService;
         this.httpRuleRepository = httpRuleRepository;
         this.methodRuleRepository = methodRuleRepository;
         this.mqRuleRepository = mqRuleRepository;
         this.logTransaction = new TransactionTemplate(transactionManager);
-        this.logTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        // SQLite has one writer at a time. REQUIRES_NEW inside an outer write transaction (MQ
+        // publish/consume, cache writes) would wait for that outer transaction to commit and then
+        // fail with SQLITE_BUSY. Join the caller transaction there; other databases keep the
+        // independent transaction so a failed log can never break a successful mock response.
+        String datasourceUrl = environment.getProperty("spring.datasource.url", "");
+        String driverClass = environment.getProperty("spring.datasource.driver-class-name", "");
+        boolean sqlite = datasourceUrl.startsWith("jdbc:sqlite:")
+                || driverClass.toLowerCase().contains("sqlite");
+        this.logTransaction.setPropagationBehavior(sqlite
+                ? TransactionDefinition.PROPAGATION_REQUIRED
+                : TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     @Transactional(readOnly = true)

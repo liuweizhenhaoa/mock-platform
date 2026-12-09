@@ -4,10 +4,15 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.annotation.Order;
+import org.springframework.core.env.Environment;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import java.sql.DatabaseMetaData;
+import java.sql.ResultSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -19,20 +24,25 @@ import java.util.Map;
 public class SchemaMigrations implements ApplicationRunner {
 
     private final JdbcTemplate jdbcTemplate;
+    private final boolean sqlite;
 
-    public SchemaMigrations(JdbcTemplate jdbcTemplate) {
+    public SchemaMigrations(JdbcTemplate jdbcTemplate, Environment environment) {
         this.jdbcTemplate = jdbcTemplate;
+        this.sqlite = isSqlite(environment.getProperty("spring.datasource.url", ""),
+                environment.getProperty("spring.datasource.driver-class-name", ""));
     }
 
     @Override
     public void run(ApplicationArguments args) {
         // Unknown-project HTTP misses are recorded with project_id = null. Older databases were
         // created with NOT NULL, which Hibernate does not relax during schema update.
-        try {
-            jdbcTemplate.execute("ALTER TABLE invocation_logs ALTER COLUMN project_id SET NULL");
-            log.info("invocation_logs.project_id is nullable (unknown-project diagnostics enabled)");
-        } catch (RuntimeException e) {
-            log.debug("invocation_logs.project_id already nullable or unsupported syntax: {}", e.getMessage());
+        if (!sqlite) {
+            try {
+                jdbcTemplate.execute("ALTER TABLE invocation_logs ALTER COLUMN project_id SET NULL");
+                log.info("invocation_logs.project_id is nullable (unknown-project diagnostics enabled)");
+            } catch (RuntimeException e) {
+                log.debug("invocation_logs.project_id already nullable or unsupported syntax: {}", e.getMessage());
+            }
         }
 
         // P0-4 adds these columns through ddl-auto=update. Normalize pre-existing rules.
@@ -109,10 +119,11 @@ public class SchemaMigrations implements ApplicationRunner {
                         "SELECT COUNT(*) FROM project_members WHERE project_id = ? AND username = ?",
                         Integer.class, projectId, owner);
                 if (existing == null || existing == 0) {
+                    String now = currentTimestampExpression();
                     jdbcTemplate.update(
                             "INSERT INTO project_members "
                                     + "(project_id, username, role, created_at, updated_at) "
-                                    + "VALUES (?, ?, 'OWNER', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                                    + "VALUES (?, ?, 'OWNER', " + now + ", " + now + ")",
                             projectId, owner);
                     members++;
                 }
@@ -149,24 +160,24 @@ public class SchemaMigrations implements ApplicationRunner {
             // ddl-auto=update cannot add a NOT NULL column to a table that already has rows, so
             // legacy databases keep missing environment_id. Add it as nullable first; the
             // backfill below fills every row and enforceNotNull() tightens it afterwards.
-            jdbcTemplate.execute(
-                    "ALTER TABLE mq_rules ADD COLUMN IF NOT EXISTS environment_id BIGINT");
-            jdbcTemplate.execute(
-                    "ALTER TABLE cache_entries ADD COLUMN IF NOT EXISTS environment_id BIGINT");
+            addColumnIfMissing("mq_rules", "environment_id", "BIGINT");
+            addColumnIfMissing("cache_entries", "environment_id", "BIGINT");
             int mqRules = jdbcTemplate.update(
-                    "UPDATE mq_rules r SET environment_id = "
+                    "UPDATE mq_rules SET environment_id = "
                             + "(SELECT e.id FROM mq_topics t JOIN mock_environments e "
                             + " ON e.project_id = t.project_id AND e.is_default = TRUE "
-                            + " WHERE t.id = r.topic_id) "
+                            + " WHERE t.id = mq_rules.topic_id) "
                             + "WHERE NOT EXISTS (SELECT 1 FROM mock_environments e2 "
-                            + " WHERE e2.id = r.environment_id AND e2.project_id = "
-                            + " (SELECT t2.project_id FROM mq_topics t2 WHERE t2.id = r.topic_id))");
+                            + " WHERE e2.id = mq_rules.environment_id AND e2.project_id = "
+                            + " (SELECT t2.project_id FROM mq_topics t2 "
+                            + " WHERE t2.id = mq_rules.topic_id))");
             int cacheEntries = jdbcTemplate.update(
-                    "UPDATE cache_entries c SET environment_id = "
+                    "UPDATE cache_entries SET environment_id = "
                             + "(SELECT e.id FROM mock_environments e "
-                            + " WHERE e.project_id = c.project_id AND e.is_default = TRUE) "
+                            + " WHERE e.project_id = cache_entries.project_id AND e.is_default = TRUE) "
                             + "WHERE NOT EXISTS (SELECT 1 FROM mock_environments e2 "
-                            + " WHERE e2.id = c.environment_id AND e2.project_id = c.project_id)");
+                            + " WHERE e2.id = cache_entries.environment_id "
+                            + " AND e2.project_id = cache_entries.project_id)");
             if (mqRules > 0 || cacheEntries > 0) {
                 log.info("Migrated {} MQ rules and {} cache entries to their default environment",
                         mqRules, cacheEntries);
@@ -174,10 +185,12 @@ public class SchemaMigrations implements ApplicationRunner {
         } catch (RuntimeException e) {
             log.warn("MQ/cache environment backfill failed: {}", e.getMessage(), e);
         }
-        try {
-            jdbcTemplate.execute("ALTER TABLE cache_entries DROP CONSTRAINT IF EXISTS uk_cache_project_key");
-        } catch (RuntimeException e) {
-            log.debug("cache_entries legacy unique constraint already removed: {}", e.getMessage());
+        if (!sqlite) {
+            try {
+                jdbcTemplate.execute("ALTER TABLE cache_entries DROP CONSTRAINT IF EXISTS uk_cache_project_key");
+            } catch (RuntimeException e) {
+                log.debug("cache_entries legacy unique constraint already removed: {}", e.getMessage());
+            }
         }
         try {
             jdbcTemplate.execute("CREATE INDEX IF NOT EXISTS idx_cache_environment "
@@ -199,10 +212,8 @@ public class SchemaMigrations implements ApplicationRunner {
         try {
             // Same legacy-upgrade guard as MQ/cache: a populated table cannot gain a NOT NULL
             // column through ddl-auto=update, so create it nullable and let the backfill fill it.
-            jdbcTemplate.execute(
-                    "ALTER TABLE mock_http_rules ADD COLUMN IF NOT EXISTS environment_id BIGINT");
-            jdbcTemplate.execute(
-                    "ALTER TABLE mock_method_rules ADD COLUMN IF NOT EXISTS environment_id BIGINT");
+            addColumnIfMissing("mock_http_rules", "environment_id", "BIGINT");
+            addColumnIfMissing("mock_method_rules", "environment_id", "BIGINT");
             List<Long> projectIds = jdbcTemplate.queryForList("SELECT id FROM projects", Long.class);
             for (Long projectId : projectIds) {
                 ensureProjectDefault(projectId);
@@ -212,17 +223,21 @@ public class SchemaMigrations implements ApplicationRunner {
                     + "WHERE updated_at IS NULL");
 
             int httpBackfilled = jdbcTemplate.update(
-                    "UPDATE mock_http_rules r SET environment_id = "
+                    "UPDATE mock_http_rules SET environment_id = "
                             + "(SELECT e.id FROM mock_environments e "
-                            + " WHERE e.project_id = r.project_id AND e.is_default = TRUE) "
+                            + " WHERE e.project_id = mock_http_rules.project_id "
+                            + " AND e.is_default = TRUE) "
                             + "WHERE NOT EXISTS (SELECT 1 FROM mock_environments e2 "
-                            + " WHERE e2.id = r.environment_id AND e2.project_id = r.project_id)");
+                            + " WHERE e2.id = mock_http_rules.environment_id "
+                            + " AND e2.project_id = mock_http_rules.project_id)");
             int methodBackfilled = jdbcTemplate.update(
-                    "UPDATE mock_method_rules r SET environment_id = "
+                    "UPDATE mock_method_rules SET environment_id = "
                             + "(SELECT e.id FROM mock_environments e "
-                            + " WHERE e.project_id = r.project_id AND e.is_default = TRUE) "
+                            + " WHERE e.project_id = mock_method_rules.project_id "
+                            + " AND e.is_default = TRUE) "
                             + "WHERE NOT EXISTS (SELECT 1 FROM mock_environments e2 "
-                            + " WHERE e2.id = r.environment_id AND e2.project_id = r.project_id)");
+                            + " WHERE e2.id = mock_method_rules.environment_id "
+                            + " AND e2.project_id = mock_method_rules.project_id)");
             if (httpBackfilled > 0 || methodBackfilled > 0) {
                 log.info("Migrated {} HTTP and {} method rules to their default environment",
                         httpBackfilled, methodBackfilled);
@@ -247,11 +262,12 @@ public class SchemaMigrations implements ApplicationRunner {
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
                 "SELECT id, is_default FROM mock_environments WHERE project_id = ? ORDER BY id", projectId);
         if (rows.isEmpty()) {
+            String now = currentTimestampExpression();
             jdbcTemplate.update(
                     "INSERT INTO mock_environments "
                             + "(project_id, code, name, description, is_default, created_at, updated_at) "
                             + "VALUES (?, 'default', '默认环境', '未指定 X-Mock-Env 时使用；不可删除', TRUE, "
-                            + "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                            + now + ", " + now + ")",
                     projectId);
             log.info("Created default environment for project {}", projectId);
             return;
@@ -281,10 +297,55 @@ public class SchemaMigrations implements ApplicationRunner {
     }
 
     private void enforceNotNull(String table) {
+        if (sqlite) {
+            // SQLite cannot add a NOT NULL constraint with ALTER COLUMN. Fresh databases get it
+            // from ddl-auto; legacy databases rely on the application-level checks instead.
+            log.debug("SQLite: skipping NOT NULL tightening for {}.environment_id", table);
+            return;
+        }
         try {
             jdbcTemplate.execute("ALTER TABLE " + table + " ALTER COLUMN environment_id SET NOT NULL");
         } catch (RuntimeException e) {
             log.debug("{} environment_id NOT NULL already enforced: {}", table, e.getMessage());
         }
+    }
+
+    /**
+     * SQLite rejects {@code ADD COLUMN IF NOT EXISTS}. Check the live metadata first so the
+     * backfills below always run, including on SQLite.
+     */
+    private void addColumnIfMissing(String table, String column, String type) {
+        if (columnExists(table, column)) {
+            return;
+        }
+        jdbcTemplate.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + type);
+    }
+
+    private boolean columnExists(String table, String column) {
+        Boolean exists = jdbcTemplate.execute((ConnectionCallback<Boolean>) connection -> {
+            DatabaseMetaData meta = connection.getMetaData();
+            for (String candidate : new String[] {table, table.toUpperCase(Locale.ROOT),
+                    table.toLowerCase(Locale.ROOT)}) {
+                try (ResultSet columns = meta.getColumns(connection.getCatalog(), null, candidate, null)) {
+                    while (columns.next()) {
+                        if (column.equalsIgnoreCase(columns.getString("COLUMN_NAME"))) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        });
+        return Boolean.TRUE.equals(exists);
+    }
+
+    /** Hibernate stores Instant values as epoch milliseconds on SQLite, not as SQL text. */
+    private String currentTimestampExpression() {
+        return sqlite ? "CAST(strftime('%s','now') AS INTEGER) * 1000" : "CURRENT_TIMESTAMP";
+    }
+
+    private static boolean isSqlite(String datasourceUrl, String driverClass) {
+        return datasourceUrl.startsWith("jdbc:sqlite:")
+                || (driverClass != null && driverClass.toLowerCase(Locale.ROOT).contains("sqlite"));
     }
 }

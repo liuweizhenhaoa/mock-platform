@@ -7,14 +7,18 @@ import com.example.mockplatform.repository.ActivityEventRepository;
 import com.example.mockplatform.repository.EnvironmentRepository;
 import com.example.mockplatform.repository.ProjectRepository;
 import com.example.mockplatform.security.AuditSupport;
+import jakarta.persistence.criteria.Predicate;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -69,9 +73,11 @@ public class ActivityService {
     public Page<ActivityEvent> list(Long projectId, String environment, String actor,
                                     String action, String resourceType, Instant from, Instant to,
                                     int page, int size) {
-        Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)));
-        return eventRepository.search(projectId, blankToNull(environment), normalizeActor(actor),
-                blankToNull(action), normalizeResourceType(resourceType), from, to, pageable);
+        Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)),
+                Sort.by(Sort.Direction.DESC, "id"));
+        return eventRepository.findAll(feedSpec(projectId, null, blankToNull(environment),
+                normalizeActor(actor), blankToNull(action), normalizeResourceType(resourceType),
+                from, to), pageable);
     }
 
     /**
@@ -90,20 +96,24 @@ public class ActivityService {
     public Page<ActivityEvent> listScoped(Long projectId, List<Long> environmentIds,
                                           String actor, String action, String resourceType,
                                           Instant from, Instant to, int page, int size) {
-        Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)));
+        Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)),
+                Sort.by(Sort.Direction.DESC, "id"));
         if (environmentIds == null || environmentIds.isEmpty()) {
             return Page.empty(pageable);
         }
-        return eventRepository.searchScoped(projectId, environmentIds, normalizeActor(actor),
-                blankToNull(action), normalizeResourceType(resourceType), from, to, pageable);
+        return eventRepository.findAll(feedSpec(projectId, environmentIds, null,
+                normalizeActor(actor), blankToNull(action), normalizeResourceType(resourceType),
+                from, to), pageable);
     }
 
     @Transactional(readOnly = true)
     public ActivityExport export(Long projectId, String environment, String actor, String action,
                                  String resourceType, Instant from, Instant to) {
-        List<ActivityEvent> rows = eventRepository.search(projectId, blankToNull(environment),
-                normalizeActor(actor), blankToNull(action), normalizeResourceType(resourceType),
-                from, to, PageRequest.of(0, EXPORT_LIMIT + 1)).getContent();
+        List<ActivityEvent> rows = eventRepository.findAll(feedSpec(projectId, null,
+                blankToNull(environment), normalizeActor(actor), blankToNull(action),
+                normalizeResourceType(resourceType), from, to),
+                PageRequest.of(0, EXPORT_LIMIT + 1, Sort.by(Sort.Direction.DESC, "id")))
+                .getContent();
         return toExport(rows);
     }
 
@@ -114,10 +124,47 @@ public class ActivityService {
         if (environmentIds == null || environmentIds.isEmpty()) {
             return new ActivityExport(List.of(), false);
         }
-        List<ActivityEvent> rows = eventRepository.searchScoped(projectId, environmentIds,
-                normalizeActor(actor), blankToNull(action), normalizeResourceType(resourceType),
-                from, to, PageRequest.of(0, EXPORT_LIMIT + 1)).getContent();
+        List<ActivityEvent> rows = eventRepository.findAll(feedSpec(projectId, environmentIds,
+                null, normalizeActor(actor), blankToNull(action), normalizeResourceType(resourceType),
+                from, to), PageRequest.of(0, EXPORT_LIMIT + 1,
+                Sort.by(Sort.Direction.DESC, "id"))).getContent();
         return toExport(rows);
+    }
+
+    /**
+     * Builds only the predicates that are actually requested. Binding null filter values into a
+     * JPQL query lets PostgreSQL fail type inference ("could not determine data type of parameter")
+     * even though H2 and SQLite accept it.
+     */
+    private Specification<ActivityEvent> feedSpec(Long projectId, List<Long> environmentIds,
+                                                  String environment, String actor, String action,
+                                                  String resourceType, Instant from, Instant to) {
+        return (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("projectId"), projectId));
+            if (environmentIds != null) {
+                predicates.add(root.get("environmentId").in(environmentIds));
+            }
+            if (environment != null) {
+                predicates.add(cb.equal(root.get("environmentCode"), environment));
+            }
+            if (actor != null) {
+                predicates.add(cb.equal(root.get("actor"), actor));
+            }
+            if (action != null) {
+                predicates.add(cb.equal(root.get("action"), action));
+            }
+            if (resourceType != null) {
+                predicates.add(cb.equal(root.get("resourceType"), resourceType));
+            }
+            if (from != null) {
+                predicates.add(cb.greaterThanOrEqualTo(root.get("createdAt"), from));
+            }
+            if (to != null) {
+                predicates.add(cb.lessThanOrEqualTo(root.get("createdAt"), to));
+            }
+            return cb.and(predicates.toArray(Predicate[]::new));
+        };
     }
 
     private ActivityExport toExport(List<ActivityEvent> rows) {

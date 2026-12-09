@@ -23,7 +23,7 @@
 
 | 层 | 技术 |
 | --- | --- |
-| 后端 | Java 17（目标字节码）、Spring Boot 3.3.5、Spring Security 6、Spring Data JPA、H2 文件库、Jakarta Validation、springdoc-openapi、Lombok |
+| 后端 | Java 17（目标字节码）、Spring Boot 3.3.5、Spring Security 6、Spring Data JPA、H2 文件库（默认）/ PostgreSQL / SQLite 可选、Jakarta Validation、springdoc-openapi、Lombok |
 | Java Agent | ByteBuddy 1.15.11、Jackson 2.17.2，`maven-shade-plugin` 打可执行 agent jar |
 | 前端 | Vue 3、Vite 5、Element Plus、Pinia、Vue Router、Axios |
 | 构建 | Maven 3.9、Node 22 / npm 10 |
@@ -220,7 +220,30 @@ npm run build          # 输出 frontend/dist
 - 清空数据：停止后端后删除 `data/` 下数据库文件，重启即可重新初始化。
 - P0 改造前的备份位于 `backups/mockdb-20261207-150625.mv.db`（与原始 `data/mockdb.mv.db` 一致）。
 
-### 3.5 切换 MySQL（可选）
+### 3.5 切换 PostgreSQL（可选，已实测）
+
+已提供 `application-postgres.yml`；2026-12-09 用临时 `postgres:16-alpine` 跑通启动、建项目/规则、HTTP 命中、日志、活动审计与清理，LOB 列不再映射为 `oid`：
+
+```bash
+POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=5432 POSTGRES_DB=mock_platform \
+POSTGRES_USER=postgres POSTGRES_PASSWORD=yourpass \
+java -jar backend/target/mock-platform-backend.jar --spring.profiles.active=postgres
+```
+
+需要 PostgreSQL 16 与已创建的数据库；`ddl-auto=update` + `SchemaMigrations` 自动建表/补列。
+
+### 3.6 切换 SQLite（可选，已实测）
+
+已提供 `application-sqlite.yml`；2026-12-09 用临时 SQLite 文件跑通同一套验收：
+
+```bash
+SQLITE_PATH=/var/lib/mock-platform/mockdb.sqlite \
+java -jar backend/target/mock-platform-backend.jar --spring.profiles.active=sqlite
+```
+
+SQLite 只允许单写者，profile 固定 `journal_mode=WAL`、`busy_timeout=15000`，Hikari 只保留 1 个连接串行化写入；调用日志在 SQLite 上加入调用方事务，避免 `SQLITE_BUSY_SNAPSHOT`。旧库无法通过 `ALTER COLUMN` 补 `NOT NULL` 或删除旧约束，这两类迁移在 SQLite 上跳过；新库由 `ddl-auto` 建表。
+
+### 3.7 切换 MySQL（可选，未实测）
 
 已提供 `application-mysql.yml`，但未在真实 MySQL 上验证：
 
@@ -899,7 +922,7 @@ curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache?environm
 - 清理只作用于 `invocation_logs`。规则、项目、规则版本、回收站和 `activity_events` 均不在删除范围；活动流仍是审计数据，只随项目删除。
 - 每次执行（含 0 条）写一条 `log_retention_runs` 审计：触发方式、保留天数、批次大小、cutoff、删除条数、批次数、开始/结束时间与失败原因。重复执行幂等：没有过期日志时删除 0 条、0 批。
 - 管理端接口（`ADMIN`；本机免登录模式即 `local`）：`GET /api/maintenance/logs/retention` 查看配置与最近 20 次审计，`POST /api/maintenance/logs/cleanup` 立即执行一次。
-- 运行时仍以 H2 文件库为默认，MySQL 为可选且尚未在真实 MySQL 验证；仓库未提供 SQLite / PostgreSQL 启动 profile，本轮只保证清理 SQL 本身方言中立，不宣称这两个运行库已验收。
+- 运行时以 H2 文件库为默认；PostgreSQL 16（`postgres` profile）与 SQLite（`sqlite` profile）已在 2026-12-09 实测通过 `verify-all` 与 LOB/trace/版本/活动审计/清理；MySQL profile 保留但未在真实 MySQL 验证。SQLite 的迁移限制与单连接串行化见 §3.6。
 
 `GET /api/projects/{id}/logs` 兼容原有参数并新增：
 
@@ -1215,7 +1238,7 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - 未命中日志中的 METHOD 上报有 5 秒节流，短时间内的重复透传只保留一条，不代表实际调用次数。
 - 请求体日志上限 4KB；HTTP 请求体默认只读 4KB，只有当前环境存在 body 规则时才继续读取到 1MB + 1 字节用于匹配与超限判断。
 - 不存在的项目代码会以 `project_id=null` 记录 `PROJECT_NOT_FOUND`，该记录不在任何项目的日志页展示（项目本身不存在），只用于本地排障。
-- MySQL profile 已提供但未在真实 MySQL 实例上验证；H2 文件库不支持多进程同时写。
+- MySQL profile 已提供但未在真实 MySQL 实例上验证；H2 文件库不支持多进程同时写；SQLite 使用单连接串行化，只适合单进程、低并发部署。
 - 环境隔离覆盖 HTTP / 方法 / MQ 规则与缓存 key；MQ Topic 与消息记录仍为项目级容器。缓存按 `(project, environment, key)` 唯一，切换环境互不影响。
 - **历史应急全停无法批量解除**：升级前记录的 `EMERGENCY_STOP` 只保存了停用条数，没有保存规则 id，因此「解除全停」按钮会显示 0 并在旁提示原因，需要到规则列表中逐条手动启用；升级后新发起的应急全停会保存规则明细，可正常一键解除。
 - 环境编码创建后不可改；如需更换编码请新建环境并迁移规则（当前不提供一键迁移）。

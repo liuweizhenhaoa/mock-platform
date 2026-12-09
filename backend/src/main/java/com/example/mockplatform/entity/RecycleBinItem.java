@@ -1,6 +1,8 @@
 package com.example.mockplatform.entity;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -47,7 +49,7 @@ public class RecycleBinItem {
     @Column(name = "resource_name", nullable = false, length = 256)
     private String resourceName;
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(nullable = false)
     private String snapshot;
 

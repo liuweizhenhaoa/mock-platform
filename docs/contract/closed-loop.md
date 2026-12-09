@@ -21,9 +21,10 @@
 
 ## 2. 参与方与现状模型
 
-### 2.1 mock-platform（Java 17 / Spring Boot 3.3.5 / H2）
+### 2.1 mock-platform（Java 17 / Spring Boot 3.3.5）
 
-- 路径：`/Users/evans/code/ai/mock-platform`（branch `ui/refresh`，head `336d5a3`）
+- 路径：本仓 `mock-platform/`（branch `main`；具体 head 以 `git log` 为准）
+- 运行库：H2 文件库（默认）、PostgreSQL 16（`postgres` profile，已实测）、SQLite（`sqlite` profile，已实测）；MySQL（`mysql` profile）保留配置但未在真实实例验收。三库差异与限制见 `docs/porting.md`。
 - 常驻端口：后端 `127.0.0.1:8081`、前端 `5173`（本轮未触碰）
 - 层次：`Project (code)` → `Environment (code, isDefault)` → `HttpMockRule`
 - HTTP 规则可匹配：`method` / `path`（段级通配）/ `matchHeaders` / `matchQuery` / `bodyMatchType+bodyMatchValue`；可配置 `statusCode`、`contentType`、`responseBody`、`responseHeaders`、`delayMs (0..60000)`、`priority`、`enabled`、`expiresAt`（不传 `permanent=true` 默认 24h）
@@ -33,7 +34,7 @@
 
 ### 2.2 check-platform（Python 3.12 / FastAPI / SQLAlchemy / SQLite 元数据库）
 
-- 路径：`/Users/evans/code/ai/check-platform-http`（worktree branch `feature/contract-v02`；主工作区 `check-platform` 未改动）
+- 路径：本仓 `check-platform-http-rulever/`（branch `main`；具体 head 以 `git log` 为准）
 - 常驻端口：`127.0.0.1:8000`（本轮未触碰）
 - 层次：`DataSource (name, env, kind, url)` → `Dataset (SQL 模板 / HTTP JSONPath, columns)` → `CheckCase` → `RuleVersion` → `Job` → `Run (run_uid, scenario_key, trace_ids)` → `RunDiff`
 - 数据源支持：`sqlite` / `postgresql` / **`http_json`**（精确 host:port allowlist、禁重定向/代理、元数据地址拒绝）
@@ -209,7 +210,7 @@ HTTP 数据源要求精确 `host:port` allowlist、禁重定向/代理、拒绝�
 
 ## 6. mock 命中证据 schema
 
-来自 `InvocationLog`（H2 表 `invocation_logs`）与 `GET /api/projects/{projectId}/logs`：
+来自 `InvocationLog`（表 `invocation_logs`）与 `GET /api/projects/{projectId}/logs`：
 
 | 字段 | 类型 | 含义 | 实测 |
 |---|---|---|---|
@@ -270,7 +271,7 @@ CSV 导出在原有“规则 ID / 规则名称”后新增“规则版本ID / �
 
 ### 7.4 保留期
 
-check run 默认 90 天、diff 默认 30 天（`RUN_RETENTION_DAYS` / `RUN_DIFF_RETENTION_DAYS`），每日 03:30 清理。`run_uid` 一旦被清理，同 key 再请求返回 `410`（原 run 已不存在）。mock 的 HTTP/METHOD/MQ/CACHE 调用日志（含 Agent METHOD 命中）默认保留 90 天（`MOCK_LOG_RETENTION_DAYS` / `mock.logs.retention-days` 可配置），每日 03:30 自动清理（`MOCK_LOG_CLEANUP_CRON`，默认 `0 30 3 * * *`；`MOCK_LOG_CLEANUP_ENABLED` 可关闭），按 `MOCK_LOG_CLEANUP_BATCH_SIZE`（默认 1000）分批删除、每批独立事务且幂等；只删除 `invocation_logs`（严格 `created_at < now - N 天`，恰好 N 天保留），不删除 `activity_events`、规则、项目或版本数据。清理结果写入 `log_retention_runs` 审计，可通过 `GET /api/maintenance/logs/retention` 查询、`POST /api/maintenance/logs/cleanup` 手动触发。mock 当前受支持运行库为 H2（默认）与 MySQL（可选）；SQLite/PostgreSQL 的 `@Lob` 映射未适配，不视为受支持。
+check run 默认 90 天、diff 默认 30 天（`RUN_RETENTION_DAYS` / `RUN_DIFF_RETENTION_DAYS`），每日 03:30 清理。`run_uid` 一旦被清理，同 key 再请求返回 `410`（原 run 已不存在）。mock 的 HTTP/METHOD/MQ/CACHE 调用日志（含 Agent METHOD 命中）默认保留 90 天（`MOCK_LOG_RETENTION_DAYS` / `mock.logs.retention-days` 可配置），每日 03:30 自动清理（`MOCK_LOG_CLEANUP_CRON`，默认 `0 30 3 * * *`；`MOCK_LOG_CLEANUP_ENABLED` 可关闭），按 `MOCK_LOG_CLEANUP_BATCH_SIZE`（默认 1000）分批删除、每批独立事务且幂等；只删除 `invocation_logs`（严格 `created_at < now - N 天`，恰好 N 天保留），不删除 `activity_events`、规则、项目或版本数据。清理结果写入 `log_retention_runs` 审计，可通过 `GET /api/maintenance/logs/retention` 查询、`POST /api/maintenance/logs/cleanup` 手动触发。mock 当前已验证运行库为 H2（默认）、PostgreSQL 16（`postgres` profile）与 SQLite（`sqlite` profile）；MySQL（`mysql` profile）保留但未在真实实例验收。PostgreSQL/SQLite 的差异与限制见 §13 与 `docs/porting.md`。
 
 ---
 
@@ -392,8 +393,9 @@ grep -n 'api_run_report' /Users/evans/code/ai/check-platform-http/app/main.py
 
 ## 13. 未做/未验证（如实记录）
 
-- **已验证（2026-12-09）**：mock 的 `invocation_logs` 保留/清理策略——默认 90 天（`MOCK_LOG_RETENTION_DAYS` / `mock.logs.retention-days` 可配置），每日 03:30 自动清理（`MOCK_LOG_CLEANUP_CRON` 默认 `0 30 3 * * *`，可用 `MOCK_LOG_CLEANUP_ENABLED` 关闭），按 `MOCK_LOG_CLEANUP_BATCH_SIZE`（默认 1000）分批删除、每批独立事务、可重复执行；只删 `invocation_logs`，不删 `activity_events`/规则/项目/版本，审计写入 `log_retention_runs`。mock 受支持运行库为 H2（默认）/MySQL（可选）；SQLite/PostgreSQL 的 `@Lob` 映射未适配。
-- 未连接真实 PostgreSQL 实例跑迁移；已用 `column_ddl_for_dialect` 覆盖 boolean DDL 并保持 SQLAlchemy 方言中立，仍需在 PG 预发环境做一次 `migrate` 验收。
+- **已验证（2026-12-09）**：mock 的 `invocation_logs` 保留/清理策略——默认 90 天（`MOCK_LOG_RETENTION_DAYS` / `mock.logs.retention-days` 可配置），每日 03:30 自动清理（`MOCK_LOG_CLEANUP_CRON` 默认 `0 30 3 * * *`，可用 `MOCK_LOG_CLEANUP_ENABLED` 关闭），按 `MOCK_LOG_CLEANUP_BATCH_SIZE`（默认 1000）分批删除、每批独立事务、可重复执行；只删 `invocation_logs`，不删 `activity_events`/规则/项目/版本，审计写入 `log_retention_runs`。
+- **已验证（2026-12-09）**：mock 三运行库——H2（默认）、PostgreSQL 16、SQLite 均跑通 `scripts/verify-all.sh`（28/28）以及 LOB/trace/规则版本/活动审计/日志清理；PostgreSQL 的 LOB 列 `oid_columns=0`，SQLite 使用 WAL + 单连接串行化，调用日志在 SQLite 上加入调用方事务以避免 `SQLITE_BUSY_SNAPSHOT`。SQLite 旧库不支持 `ALTER COLUMN ... SET NOT NULL` / `DROP CONSTRAINT`，这两类迁移会跳过，新库由 `ddl-auto` 建表；MySQL profile 仍未在真实实例验收。
+- check 的 PostgreSQL 元数据库迁移与备份/恢复已在临时 `postgres:16-alpine` 验证（2026-12-07/08，见 check `README.md`）；默认 pytest 仍走临时 SQLite，生产预发环境建议再执行一次 `migrate` 验收。
 - **已验证（2026-12-09）**：check `agg` / `checksum` 两种模式已在隔离实例实测——agg 预置差异场景 fail（3 组、metric_mismatch 5），同数据通过；checksum 左右差异 6（3 组校验和不一致 + 缺行），同数据 100 组全部一致；结论与 `full_diff` 口径一致。
 - **已验证（2026-12-09）**：真实 PostgreSQL 数据源（临时 `postgres:16-alpine`、只读账号）已跑通 run + diff；与 SQLite 同数据对比，`diff_count`、`diff_stats`、`diff.csv` 行数与左右行数完全一致，相同数据 diff=0。
 - **已验证（2026-12-09）**：mock 的 MQ / Cache / Java Agent **不参与**本闭环的 mock 证据链。代码事实：`MqService` 发布只返回 `PublishResponse(produced, replies)`，`CacheService` 只写 `CACHE` 日志，二者都不向调用方返回 trace；Java Agent 的 `POST /api/agent/hits` 由 `AgentController.hit()` 调用 `recordDetailed` 生成 trace 后仅落 `METHOD` 日志（响应丢弃），且该路径不写 `ruleVersionId/ruleVersion`。只有 HTTP 命中在响应头返回 `X-Mock-Trace-Id` / `X-Mock-Rule-Id` / `X-Mock-Rule-Version`，check 才能把它们写入 `trace_ids` 与 `mock_evidence.rule_versions`。详见 `evidence/mock-mq-cache-agent.md`。

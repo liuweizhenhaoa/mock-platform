@@ -1,6 +1,8 @@
 package com.example.mockplatform.entity;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -95,22 +97,22 @@ public class InvocationLog {
      * JSON diagnostics: every candidate rule and the exact condition(s) it failed. Kept as a
      * separate detail payload so list pages can render without parsing it.
      */
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     private String diagnostics;
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "request_headers")
     private String requestHeaders;
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "request_body")
     private String requestBody;
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "request_summary")
     private String requestSummary;
 
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "response_summary")
     private String responseSummary;
 

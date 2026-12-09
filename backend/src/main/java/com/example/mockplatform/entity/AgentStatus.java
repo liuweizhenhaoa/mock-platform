@@ -1,6 +1,8 @@
 package com.example.mockplatform.entity;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -63,7 +65,7 @@ public class AgentStatus {
      * Raw ruleStatuses JSON from the latest heartbeat. Kept as JSON because it is a snapshot
      * display value; per-rule validation state is also projected onto mock_method_rules.
      */
-    @Lob
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "rule_statuses_json")
     private String ruleStatusesJson;
 
