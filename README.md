@@ -79,7 +79,9 @@ mock-platform/
 │   ├── verify-user-isolation.sh # 用户隔离/个人环境/共享环境授权验收（需认证实例 + 第二账号）
 │   ├── verify-agent-status.sh  # 心跳/在线离线/规则校验验收（临时 8083）
 │   ├── verify-annotation-mock.sh # @Mock 注解自动发现验收（临时 8086 + 可选 UI 冒烟）
-│   └── verify-annotation-ui.mjs  # @Mock 草稿确认的 1280x800 UI 冒烟（CDP）
+│   ├── verify-annotation-ui.mjs  # @Mock 草稿确认的 1280x800 UI 冒烟（CDP）
+│   ├── ui_instance_filter_smoke.sh # 调用日志实例筛选隔离 UI 冒烟（随机端口 + 临时 H2）
+│   └── verify-instance-filter-ui.mjs # 实例筛选/清空/详情实例展示的 CDP 断言
 ├── backend/
 │   └── src/main/java/com/example/mockplatform/
 │       ├── controller/     # REST 接口 + /mock 统一入口
@@ -1200,6 +1202,19 @@ cd /path/to/mock-platform
 - MQ：有规则自动回复时记录 `ruleId`/耗时；无规则命中记录 `NO_RULE_MATCH`；消费记录耗时；
 - CACHE：SET/GET 耗时非 0；缺失 `KEY_NOT_FOUND`、过期 `EXPIRED`；
 - Logs API 的 `type`、`matched` 过滤与新字段返回；日志中不出现 `Authorization`、`password` 明文。
+
+### 11.3.1 调用日志实例筛选 UI 冒烟
+
+```bash
+cd /path/to/mock-platform
+mvn -DskipTests package                 # 生成后端 jar
+cd frontend && npm ci && npm run build && cd ..
+UI_SHOT_DIR=/tmp/instance-filter-shots ./scripts/ui_instance_filter_smoke.sh
+```
+
+脚本用随机回环端口启动临时 H2 后端，先以 `ui-node-a` 写入 2 条未命中日志，再以 `ui-node-b` 重启同一库写入 1 条；随后用 `vite preview` 提供 `frontend/dist`，通过独立 Chrome profile 和 CDP 断言：初始 3 条、按实例分别筛出 2/1 条、未知实例空态、清空恢复 3 条、详情展示 `ui-node-b`。不触碰 5173/8081/8000/8765，结束后删除临时库、日志和浏览器 profile。
+
+没有 Chrome/Chromium 或 CDP 启动失败时打印 `SKIP` 并退出 0，便于接入 best-effort CI；`.github/workflows/ui-instance-filter-smoke.yml` 以独立 workflow 和 `continue-on-error` 运行，不影响主门禁。
 
 ### 11.4 密码与敏感信息加固验收
 
