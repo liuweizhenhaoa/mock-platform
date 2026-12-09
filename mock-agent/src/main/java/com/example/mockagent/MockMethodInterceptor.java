@@ -17,6 +17,10 @@ public final class MockMethodInterceptor {
     public static Object intercept(@Origin Method method,
                                    @AllArguments Object[] args,
                                    @SuperCall Callable<?> original) throws Exception {
+        // Production gate: never mock, even if a stale rule is still in memory.
+        if (!MockGate.isAllowed()) {
+            return original.call();
+        }
         long startedAt = System.nanoTime();
         RuleRegistry.MatchOutcome outcome = RuleRegistry.matchOutcome(method, args);
         MethodRule rule = outcome.rule();

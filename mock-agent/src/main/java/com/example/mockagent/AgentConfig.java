@@ -38,9 +38,13 @@ public final class AgentConfig {
     private final int heartbeatSeconds;
     private final String environment;
     private final String agentId;
+    private final boolean httpIntercept;
+    private final String httpInterceptClients;
+    private final int httpInterceptTimeoutMs;
 
     private AgentConfig(boolean enabled, String server, String projectCode, int refreshSeconds,
-                        int heartbeatSeconds, String environment, String agentId) {
+                        int heartbeatSeconds, String environment, String agentId,
+                        boolean httpIntercept, String httpInterceptClients, int httpInterceptTimeoutMs) {
         this.enabled = enabled;
         this.server = server;
         this.projectCode = projectCode;
@@ -48,6 +52,9 @@ public final class AgentConfig {
         this.heartbeatSeconds = heartbeatSeconds;
         this.environment = environment;
         this.agentId = agentId;
+        this.httpIntercept = httpIntercept;
+        this.httpInterceptClients = httpInterceptClients;
+        this.httpInterceptTimeoutMs = httpInterceptTimeoutMs;
     }
 
     public static AgentConfig parse(String args) {
@@ -80,7 +87,10 @@ public final class AgentConfig {
                 Math.max(0, parseInt(values.get("refreshSeconds"), 3)),
                 clampHeartbeat(parseInt(values.get("heartbeatSeconds"), 10)),
                 values.getOrDefault("environment", "").trim(),
-                values.getOrDefault("agentId", "").trim());
+                values.getOrDefault("agentId", "").trim(),
+                parseBoolean(values.get("httpIntercept"), true, "httpIntercept"),
+                normalizeClients(values.get("httpInterceptClients")),
+                clampHttpTimeout(parseInt(values.get("httpInterceptTimeoutMs"), 3000)));
     }
 
     /**
@@ -109,6 +119,9 @@ public final class AgentConfig {
         values.put("heartbeatSeconds", "10");
         values.put("environment", "");
         values.put("agentId", "");
+        values.put("httpIntercept", "true");
+        values.put("httpInterceptClients", "resttemplate,okhttp,apache4,apache5,feign");
+        values.put("httpInterceptTimeoutMs", "3000");
         return values;
     }
 
@@ -150,6 +163,10 @@ public final class AgentConfig {
         apply(values, "agentId", env.get("MOCK_AGENT_AGENT_ID"));
         apply(values, "refreshSeconds", env.get("MOCK_AGENT_REFRESH_SECONDS"));
         apply(values, "heartbeatSeconds", env.get("MOCK_AGENT_HEARTBEAT_SECONDS"));
+        apply(values, "httpIntercept", firstNonBlank(env.get("MOCK_AGENT_HTTP_INTERCEPT"),
+                env.get("MOCK_AGENT_HTTP_MOCK")));
+        apply(values, "httpInterceptClients", env.get("MOCK_AGENT_HTTP_INTERCEPT_CLIENTS"));
+        apply(values, "httpInterceptTimeoutMs", env.get("MOCK_AGENT_HTTP_INTERCEPT_TIMEOUT_MS"));
     }
 
     private static void applyAll(Map<String, String> values, Map<String, String> source, String origin) {
@@ -187,6 +204,9 @@ public final class AgentConfig {
             case "agentid", "agent", "agent_id" -> "agentId";
             case "refreshseconds", "refresh_seconds", "refresh" -> "refreshSeconds";
             case "heartbeatseconds", "heartbeat_seconds", "heartbeat" -> "heartbeatSeconds";
+            case "httpintercept", "http_intercept", "httpmock", "http_mock" -> "httpIntercept";
+            case "httpinterceptclients", "http_intercept_clients", "httpclients" -> "httpInterceptClients";
+            case "httpintercepttimeoutms", "http_intercept_timeout_ms", "httptimeoutms" -> "httpInterceptTimeoutMs";
             case "config", "configfile", "config_file" -> "config";
             default -> null;
         };
@@ -231,6 +251,29 @@ public final class AgentConfig {
 
     private static int clampHeartbeat(int value) {
         return Math.min(3600, Math.max(1, value));
+    }
+
+    private static int clampHttpTimeout(int value) {
+        return Math.min(60000, Math.max(100, value));
+    }
+
+    /** Comma separated client ids; blanks collapse so callers can test membership directly. */
+    private static String normalizeClients(String value) {
+        if (value == null || value.isBlank()) {
+            return "";
+        }
+        StringBuilder builder = new StringBuilder();
+        for (String part : value.split(",")) {
+            String trimmed = part.trim().toLowerCase(Locale.ROOT);
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            if (builder.length() > 0) {
+                builder.append(',');
+            }
+            builder.append(trimmed);
+        }
+        return builder.toString();
     }
 
     private static String firstNonBlank(String... values) {
@@ -320,6 +363,44 @@ public final class AgentConfig {
         }
     }
 
+    /** Master switch for rewriting outbound HTTP calls; off means pure pass-through. */
+    public boolean isHttpIntercept() {
+        return httpIntercept;
+    }
+
+    /** Lower-case comma separated client ids enabled for instrumentation. */
+    public String getHttpInterceptClients() {
+        return httpInterceptClients;
+    }
+
+    public boolean isClientEnabled(String clientId) {
+        if (httpInterceptClients == null || httpInterceptClients.isBlank()) {
+            return false;
+        }
+        for (String part : httpInterceptClients.split(",")) {
+            if (part.trim().equals(clientId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public int getHttpInterceptTimeoutMs() {
+        return httpInterceptTimeoutMs;
+    }
+
+    /**
+     * Fallback production detection for platforms that predate the {@code X-Mock-Allowed}
+     * signal. The platform header always wins when present.
+     */
+    public boolean isProductionEnvironment() {
+        if (environment == null) {
+            return false;
+        }
+        String normalized = environment.trim().toLowerCase(Locale.ROOT);
+        return "prod".equals(normalized) || "production".equals(normalized);
+    }
+
     @Override
     public String toString() {
         return "enabled=" + enabled
@@ -328,6 +409,9 @@ public final class AgentConfig {
                 + ", environment=" + (environment == null || environment.isBlank() ? "<default>" : environment)
                 + ", agentId=" + (agentId == null || agentId.isBlank() ? "<derived>" : agentId)
                 + ", refreshSeconds=" + refreshSeconds
-                + ", heartbeatSeconds=" + heartbeatSeconds;
+                + ", heartbeatSeconds=" + heartbeatSeconds
+                + ", httpIntercept=" + httpIntercept
+                + ", httpInterceptClients=" + httpInterceptClients
+                + ", httpInterceptTimeoutMs=" + httpInterceptTimeoutMs;
     }
 }

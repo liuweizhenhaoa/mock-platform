@@ -45,19 +45,21 @@ public final class MockAgent {
         // daemon thread, never premain / business startup.
         AgentStatusReporter.start(config);
         RuleRegistry.loadWithRetry(config);
+        com.example.mockagent.http.HttpForwarder.configure(config);
+        com.example.mockagent.http.HttpRuleRegistry.loadWithRetry(config);
 
         AnnotationScanner.ScanResult scanResult = AnnotationScanner.scan();
         annotationMethods = scanResult.methodsByClass();
 
         Set<String> classNames = new LinkedHashSet<>(RuleRegistry.classNames());
         classNames.addAll(scanResult.methodsByClass().keySet());
-        if (classNames.isEmpty()) {
-            log("no method rules or @Mock annotations found, skipping class transformation");
+        if (classNames.isEmpty() && !config.isHttpIntercept()) {
+            log("no method rules, @Mock annotations or outbound HTTP intercept to install");
             return;
         }
 
         try {
-            new AgentBuilder.Default()
+            AgentBuilder builder = new AgentBuilder.Default()
                     .with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION)
                     .ignore(ElementMatchers.nameStartsWith("net.bytebuddy.")
                             .or(ElementMatchers.nameStartsWith("com.example.mockagent."))
@@ -72,12 +74,15 @@ public final class MockAgent {
                             INSTRUMENTED_CLASSES.add(typeDescription.getName());
                             AgentStatusReporter.setInstrumentedClasses(INSTRUMENTED_CLASSES.size());
                         }
-                    })
-                    .type(ElementMatchers.namedOneOf(classNames.toArray(String[]::new)))
-                    .transform(new RuleTransformer())
-                    .installOn(instrumentation);
+                    });
+            if (!classNames.isEmpty()) {
+                builder = builder.type(ElementMatchers.namedOneOf(classNames.toArray(String[]::new)))
+                        .transform(new RuleTransformer());
+            }
+            builder = com.example.mockagent.http.HttpInterceptInstaller.install(builder, config);
+            builder.installOn(instrumentation);
             RuleRegistry.startRefreshThread();
-            log("installed on classes " + classNames);
+            log("installed (method classes " + classNames.size() + ")");
             // Annotation drafts are reported after weaving so confirming one on the platform can
             // take effect on the next rule refresh without restarting the business JVM.
             AnnotationReporter.start(config, scanResult);
@@ -89,7 +94,7 @@ public final class MockAgent {
         }
     }
 
-    static void log(String message) {
+    public static void log(String message) {
         System.err.println("[mock-agent] " + message);
     }
 

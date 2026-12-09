@@ -74,6 +74,14 @@ public final class RuleRegistry {
     }
 
     public static List<MethodRule> fetchRules(AgentConfig agentConfig) throws Exception {
+        return fetchResult(agentConfig).rules();
+    }
+
+    /** One fetch result: the parsed rules plus the platform's production verdict. */
+    record FetchResult(List<MethodRule> rules, boolean allowed, String reason) {
+    }
+
+    static FetchResult fetchResult(AgentConfig agentConfig) throws Exception {
         String url = rulesUrl(agentConfig);
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(3))
@@ -82,9 +90,14 @@ public final class RuleRegistry {
         if (response.statusCode() != 200) {
             throw new IllegalStateException("platform returned HTTP " + response.statusCode());
         }
+        String allowedHeader = response.headers().firstValue("X-Mock-Allowed").orElse(null);
+        boolean allowed = allowedHeader == null
+                ? !agentConfig.isProductionEnvironment()
+                : Boolean.parseBoolean(allowedHeader.trim());
+        String reason = response.headers().firstValue("X-Mock-Reason").orElse(null);
         List<MethodRule> parsed = MAPPER.readValue(response.body(), new TypeReference<List<MethodRule>>() {
         });
-        return parsed == null ? List.of() : parsed;
+        return new FetchResult(parsed == null ? List.of() : parsed, allowed, reason);
     }
 
     /** Builds the rule-fetch URL; the configured environment is always the target environment. */
@@ -106,12 +119,12 @@ public final class RuleRegistry {
         int attempts = 10;
         for (int i = 1; i <= attempts; i++) {
             try {
-                List<MethodRule> fetched = fetchRules(agentConfig);
+                FetchResult result = fetchResult(agentConfig);
                 // Do not load rule classes here: validation happens after instrumentation is
                 // installed, otherwise target classes are loaded before the agent can weave them.
-                setRules(fetched);
-                AgentStatusReporter.recordRefresh(fetched, List.of());
-                MockAgent.log("loaded " + fetched.size() + " method rule(s) from " + agentConfig.getServer());
+                apply(result);
+                AgentStatusReporter.recordRefresh(rules, List.of());
+                MockAgent.log("loaded " + rules.size() + " method rule(s) from " + agentConfig.getServer());
                 return;
             } catch (Exception e) {
                 MockAgent.log("rule fetch attempt " + i + "/" + attempts + " failed: " + e.getMessage());
@@ -124,12 +137,29 @@ public final class RuleRegistry {
     }
 
     /**
+     * Applies a fetch result, including the production verdict: when the platform forbids mocking
+     * the cache is dropped and the gate stops every method mock, even stale woven classes.
+     */
+    static void apply(FetchResult result) {
+        if (!result.allowed()) {
+            setRules(List.of());
+            MockGate.methodVerdict(false, result.reason());
+            MockAgent.log("method mocking disabled for this environment"
+                    + (result.reason() == null ? "" : " (" + result.reason() + ")")
+                    + "; cached method rules cleared");
+            return;
+        }
+        setRules(result.rules());
+        MockGate.methodVerdict(true, null);
+    }
+
+    /**
      * Replaces the active rules, validates class/method existence against this JVM's classpath,
      * and triggers an immediate heartbeat so the platform sees both the rule count and each
      * rule's validation result without waiting for the next heartbeat period.
      */
-    private static void applyFetchedRules(List<MethodRule> fetched) {
-        setRules(fetched);
+    private static void applyFetchedRules(FetchResult fetched) {
+        apply(fetched);
         validateAndReport();
     }
 
@@ -151,10 +181,11 @@ public final class RuleRegistry {
             while (!Thread.currentThread().isInterrupted()) {
                 sleep(interval * 1000L);
                 try {
-                    applyFetchedRules(fetchRules(config));
+                    applyFetchedRules(fetchResult(config));
                 } catch (Exception e) {
                     MockAgent.log("rule refresh failed: " + e.getMessage());
                 }
+                com.example.mockagent.http.HttpRuleRegistry.refresh(config);
             }
         }, "mock-agent-refresh");
         thread.setDaemon(true);
