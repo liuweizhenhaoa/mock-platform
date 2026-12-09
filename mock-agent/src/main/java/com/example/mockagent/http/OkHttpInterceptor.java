@@ -42,18 +42,25 @@ public final class OkHttpInterceptor {
                                  @AllArguments Object[] args,
                                  @SuperCall Callable<?> original) throws Exception {
         Object call = original.call();
-        if (!HttpForwarder.active() || args == null || args.length < 1 || args[0] == null
-                || call == null) {
+        return wrapCall(call, args == null || args.length < 1 ? null : args[0]);
+    }
+
+    /**
+     * Wraps a real {@code Call} returned by {@code newCall}. Shared with {@link OkHttpAdvice},
+     * whose final-method advice cannot use MethodDelegation.
+     */
+    public static Object wrapCall(Object call, Object request) {
+        if (!HttpForwarder.active() || request == null || call == null) {
             return call;
         }
         try {
-            ClassLoader loader = args[0].getClass().getClassLoader();
+            ClassLoader loader = request.getClass().getClassLoader();
             Class<?> callInterface = Class.forName("okhttp3.Call", false, loader);
             if (!callInterface.isInstance(call)) {
                 return call;
             }
             return Proxy.newProxyInstance(loader, new Class<?>[]{callInterface},
-                    new MockCall(call, args[0]));
+                    new MockCall(call, request));
         } catch (Throwable t) {
             warnOnce("unable to wrap OkHttp call: " + t);
             return call;

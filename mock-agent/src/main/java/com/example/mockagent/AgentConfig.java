@@ -125,7 +125,7 @@ public final class AgentConfig {
         values.put("environment", "");
         values.put("agentId", "");
         values.put("httpIntercept", "true");
-        values.put("httpInterceptClients", "resttemplate,okhttp,apache4,apache5,feign");
+        values.put("httpInterceptClients", "resttemplate,okhttp,apache4,apache5,feign,webclient");
         values.put("httpInterceptTimeoutMs", "3000");
         values.put("httpInterceptMaxResponseBytes", String.valueOf(4 * 1024 * 1024));
         return values;

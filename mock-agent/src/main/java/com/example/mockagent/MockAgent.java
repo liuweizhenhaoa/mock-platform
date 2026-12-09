@@ -74,6 +74,12 @@ public final class MockAgent {
                             INSTRUMENTED_CLASSES.add(typeDescription.getName());
                             AgentStatusReporter.setInstrumentedClasses(INSTRUMENTED_CLASSES.size());
                         }
+
+                        @Override
+                        public void onError(String typeName, ClassLoader classLoader,
+                                            JavaModule module, boolean loaded, Throwable throwable) {
+                            log("instrumentation failed for " + typeName + ": " + throwable);
+                        }
                     });
             if (!classNames.isEmpty()) {
                 builder = builder.type(ElementMatchers.namedOneOf(classNames.toArray(String[]::new)))
@@ -81,6 +87,7 @@ public final class MockAgent {
             }
             builder = com.example.mockagent.http.HttpInterceptInstaller.install(builder, config);
             builder.installOn(instrumentation);
+            com.example.mockagent.http.HttpInterceptInstaller.installOkHttp(config, instrumentation);
             RuleRegistry.startRefreshThread();
             log("installed (method classes " + classNames.size() + ")");
             // Annotation drafts are reported after weaving so confirming one on the platform can

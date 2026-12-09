@@ -549,10 +549,20 @@ curl -i -X POST http://localhost:8081/mock/DEMO/orders \
 | 客户端 | 织入点 | 实测版本 |
 | --- | --- | --- |
 | Spring `RestTemplate` | 具体 `ClientHttpRequestFactory.createRequest`（不织 `InterceptingClientHttpRequestFactory`） | Spring 5.3.39、6.1.14 |
+| Spring `RestClient`（6.1+） | 与 RestTemplate 共用同一织入点；默认 `JdkClientHttpRequestFactory` 也是具体工厂 | Spring 6.1.14 |
+| Spring `WebClient` | 默认 `ExchangeFunctions$DefaultExchangeFunction.exchange(ClientRequest)`，同步 `.block()` 与异步订阅都经过这里 | Spring 6.1.14 + Reactor Netty |
 | OkHttp | `OkHttpClient.newCall` | 3.14.9、4.12.0 |
 | Apache HttpClient 4.x | `InternalHttpClient` / `MinimalHttpClient.doExecute` | 4.5.13 |
 | Apache HttpClient 5.x | `InternalHttpClient` / `MinimalHttpClient.doExecute` | 5.3.1 |
 | Feign | 任意具体 `feign.Client.execute(Request, Options)` | feign-core 12.1（`Client.Default` + 自定义实现） |
+| JDK `java.net.http.HttpClient` | 不支持 | — |
+
+各客户端说明：
+
+- **RestClient** 不需要单独的织入点：它最终仍调用具体 `ClientHttpRequestFactory.createRequest`，与 RestTemplate 完全同语义。因此 `httpInterceptClients` 里关闭 `resttemplate` 会同时关闭 RestClient；自定义 `ClientHttpRequestFactory` 只要不是 `InterceptingClientHttpRequestFactory` 也会被覆盖。
+- **WebClient** 织入默认 `DefaultExchangeFunction.exchange`，这是连接器真正发包前最后一个仍保留 method、URI、headers 和 body inserter 的稳定位置。同步 `.block()` 与异步 `.subscribe()` 走同一个入口：命中时返回构造好的 `ClientResponse`，不订阅真实 exchange；未命中时原样执行原 `Mono`。转发是阻塞调用，统一放到 Reactor `boundedElastic`，避免占用 Netty event loop。需要 body 匹配时会重放 `ClientRequest.writeTo` 做快照，原请求仍由 WebClient 发出；body 不可安全重放时直接透传。响应同样受 4 MB 上限和流式类型回退约束。
+- **OkHttp** 使用独立的 `AgentBuilder` + `REDEFINE` + `Advice`：`OkHttpClient` 含有 Kotlin 生成的、不是合法 Java 标识符的 `-deprecated_dispatcher()`，ByteBuddy 在 rebase/redefine 时会校验并拒绝；关闭 `TypeValidation` 后仅改写 `newCall` 方法体即可，不改类格式。
+- **JDK `HttpClient` 未支持**：其实现类位于 `jdk.internal.net.http`，默认模块不导出；请求、body publisher 构造后不可变，也没有稳定的公开拦截回调。直接织入内部实现会随 JDK 版本失效。需要 JDK 自带客户端时，请改用 RestTemplate、RestClient、WebClient 或 OkHttp，这些路径均已实测。
 
 工作方式与回退：
 
@@ -561,18 +571,29 @@ curl -i -X POST http://localhost:8081/mock/DEMO/orders \
 - 转发使用独立 JDK `HttpClient` 且有线程级转发标记；发往平台自身 origin 的请求（包括业务代码直接调用平台）永远透传，避免递归改写。
 - 响应默认最多缓冲 **4 MB**（`httpInterceptMaxResponseBytes`，可配置范围 1 KB–64 MB）。`Content-Length` 超限、分块响应读取超限，或响应类型为 `text/event-stream` / `application/stream+json` / `application/x-ndjson` 时，不使用该 Mock，回退执行原请求。大响应/流式场景会以真实链路结果为准。
 - `RestTemplateBuilder.defaultHeader(...)` 等工厂层追加的 header 在改写时可见；有应用拦截器时，拦截器先执行，再匹配并决定是否 Mock。Feign 自定义实现若底层又是已织入的 OkHttp/Apache，本地命中会短路 delegate，不会重复访问平台。
-- 未实测覆盖：Spring `WebClient`/`RestClient`、JDK `HttpClient`、异步 HTTP 客户端和自定义传输实现内部自行改写 URI 的场景；这些客户端的请求不会被本功能拦截。
+- 未覆盖：自定义 `ExchangeFunction`/自定义传输层在进入织入点前自行改写 URI、以及完全自研的 HTTP 客户端；JDK `HttpClient` 不支持（原因见上）。异步客户端（如 WebClient）命中判断虽在异步链路上执行，但平台确认本身是阻塞调用，已统一移到 `boundedElastic`。
 
-兼容性回归命令（切换版本时必须 `clean`，避免 Spring 5/6 响应类型描述符混用）：
+兼容性与端到端回归命令（切换版本时必须 `clean`，避免 Spring 5/6 响应类型描述符混用）：
 
 ```bash
-# 默认 Spring 6.1.14 + OkHttp 4.12.0
+# 全量单元/集成测试（默认 Spring 6.1.14 + OkHttp 4.12.0）
+mvn -B clean test
+# 默认客户端兼容性
 mvn -B -pl mock-agent -am clean test
-# Spring 5.3
+# Spring 5.3（RestClient 测试自动跳过）
 mvn -B -pl mock-agent -am clean test -Dspring.version=5.3.39
 # OkHttp 3.x（不要用 -Dokhttp.version，Spring Boot BOM 会因此找不到 3.x 的 okhttp-bom）
 mvn -B -pl mock-agent -am clean test -Dokhttp.compat.version=3.14.9
 ```
+
+真实 `-javaagent` 端到端验证（独立 JVM + 隔离端口平台 + 本地真实下游）：
+
+```bash
+# 先构建；或先执行 mvn -DskipTests package 再省略 E2E_BUILD
+E2E_BUILD=1 ./scripts/verify-http-outbound-e2e.sh
+```
+
+脚本会自行选择空闲端口启动后端（内存 H2、关闭鉴权）、Python 下游和两个业务 JVM，验证 RestTemplate、OkHttp、RestClient（默认 JDK 工厂）与 WebClient（默认 ExchangeFunction）的命中改写与未命中透传、Mock 路径不落到下游、生产环境 `X-Mock-Allowed: false` 以及生产调用仍走真实链路。结束后清理所有子进程，不影响常驻的 8081/5173。
 
 ### 6.6 生产环境禁 Mock（平台 + 探针双侧）
 
@@ -639,7 +660,7 @@ java -javaagent:mock-agent/target/mock-agent.jar=server=http://localhost:8081,pr
 | `refreshSeconds` | `3` | 规则刷新周期；`0` 表示只在启动时拉取一次 |
 | `heartbeatSeconds` | `10` | 心跳周期，范围 1–3600 秒；启动立即上报一次，之后按周期上报 |
 | `httpIntercept` | `true` | 出站 HTTP 拦截总开关；`false` 时不织入任何 HTTP 客户端 |
-| `httpInterceptClients` | `resttemplate,okhttp,apache4,apache5,feign` | 启用的客户端列表，逗号分隔；只影响启动时织入哪些客户端 |
+| `httpInterceptClients` | `resttemplate,okhttp,apache4,apache5,feign,webclient` | 启用的客户端列表，逗号分隔；只影响启动时织入哪些客户端。RestClient 由 `resttemplate` 开关控制 |
 | `httpInterceptTimeoutMs` | `3000` | 转发到 Mock 平台的超时，范围 100–60000 ms；超时按未命中透传 |
 | `httpInterceptMaxResponseBytes` | `4194304`（4 MB） | Mock 响应缓冲上限，范围 1 KB–64 MB；超限或流式响应回退真实请求 |
 

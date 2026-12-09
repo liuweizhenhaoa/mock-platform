@@ -3,14 +3,18 @@ package com.example.mockagent.http;
 import com.example.mockagent.AgentConfig;
 import com.example.mockagent.MockAgent;
 import net.bytebuddy.agent.builder.AgentBuilder;
+import net.bytebuddy.asm.Advice;
 import net.bytebuddy.description.method.MethodDescription;
 import net.bytebuddy.description.type.TypeDescription;
+import net.bytebuddy.dynamic.DynamicType;
 import net.bytebuddy.implementation.MethodDelegation;
 import net.bytebuddy.matcher.ElementMatcher;
+import net.bytebuddy.utility.JavaModule;
 
 import static net.bytebuddy.matcher.ElementMatchers.hasSuperType;
 import static net.bytebuddy.matcher.ElementMatchers.isAbstract;
 import static net.bytebuddy.matcher.ElementMatchers.isInterface;
+import static net.bytebuddy.matcher.ElementMatchers.nameStartsWith;
 import static net.bytebuddy.matcher.ElementMatchers.named;
 import static net.bytebuddy.matcher.ElementMatchers.namedOneOf;
 import static net.bytebuddy.matcher.ElementMatchers.not;
@@ -46,10 +50,10 @@ public final class HttpInterceptInstaller {
                     RestTemplateInterceptor.class);
         }
         if (config.isClientEnabled("okhttp")) {
-            builder = transform(builder,
-                    namedOneOf("okhttp3.OkHttpClient"),
-                    named("newCall").and(takesArguments(1)),
-                    OkHttpInterceptor.class);
+            // Installed separately with REDEFINE: OkHttpClient contains a Kotlin synthetic method
+            // whose name ("-deprecated_dispatcher") is not a Java identifier, which ByteBuddy
+            // rejects while rebasing. Advice needs no format changes, so REDEFINE is sufficient.
+            // See installOkHttp below.
         }
         if (config.isClientEnabled("apache4")) {
             builder = transform(builder,
@@ -74,8 +78,60 @@ public final class HttpInterceptInstaller {
                     named("execute").and(takesArguments(2)),
                     FeignInterceptor.class);
         }
+        if (config.isClientEnabled("webclient")) {
+            // The default ExchangeFunction is the last stable point before WebClient opens a
+            // connection, and it still carries headers plus the body inserter. Match the class
+            // rather than the interface so user filters/wrappers are not matched twice.
+            builder = transform(builder,
+                    named("org.springframework.web.reactive.function.client.ExchangeFunctions$DefaultExchangeFunction"),
+                    named("exchange").and(takesArguments(1)),
+                    WebClientInterceptor.class);
+        }
         MockAgent.log("outbound HTTP intercept clients: " + config.getHttpInterceptClients());
         return builder;
+    }
+
+    /**
+     * Installs OkHttp instrumentation in a second AgentBuilder that uses {@code REDEFINE}.
+     *
+     * <p>{@code OkHttpClient} contains a Kotlin synthetic method whose name is not a Java
+     * identifier; ByteBuddy refuses to rebase such a class. Advice only rewrites the existing
+     * method body, so redefinition is enough and keeps the class format unchanged.</p>
+     */
+    public static void installOkHttp(AgentConfig config,
+                                     java.lang.instrument.Instrumentation instrumentation) {
+        if (!config.isHttpIntercept() || !config.isClientEnabled("okhttp")) {
+            return;
+        }
+        new AgentBuilder.Default(new net.bytebuddy.ByteBuddy()
+                .with(net.bytebuddy.dynamic.scaffold.TypeValidation.DISABLED))
+                .with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION)
+                .with(AgentBuilder.TypeStrategy.Default.REDEFINE)
+                .ignore(nameStartsWith("net.bytebuddy.")
+                        .or(nameStartsWith("com.example.mockagent."))
+                        .or(nameStartsWith("com.fasterxml.jackson.")))
+                .type(named("okhttp3.OkHttpClient"))
+                .transform((builder, typeDescription, classLoader, javaModule, protectionDomain) ->
+                        builder.visit(Advice.to(OkHttpAdvice.class)
+                                .on(named("newCall").and(takesArguments(1)))))
+                .with(new AgentBuilder.Listener.Adapter() {
+                    @Override
+                    public void onTransformation(TypeDescription typeDescription,
+                                                 ClassLoader classLoader,
+                                                 JavaModule module,
+                                                 boolean loaded,
+                                                 DynamicType dynamicType) {
+                        MockAgent.log("woven okhttp3.OkHttpClient#newCall");
+                    }
+
+                    @Override
+                    public void onError(String typeName, ClassLoader classLoader,
+                                        JavaModule module, boolean loaded, Throwable throwable) {
+                        MockAgent.log("okhttp instrumentation failed for " + typeName + ": "
+                                + throwable);
+                    }
+                })
+                .installOn(instrumentation);
     }
 
     /**

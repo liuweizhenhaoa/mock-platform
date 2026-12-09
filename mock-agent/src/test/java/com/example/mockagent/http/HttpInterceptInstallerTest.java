@@ -34,6 +34,22 @@ class HttpInterceptInstallerTest {
                 String.class)).isFalse();
     }
 
+    /**
+     * RestClient's own default factory on Spring 6.1 is the JDK HttpClient factory. It is only
+     * present on that line, so the Spring 5.3 compatibility run skips the assertion.
+     */
+    @Test
+    void restTemplateMatcherCoversTheJdkFactoryUsedByRestClient() throws Exception {
+        try {
+            Class<?> jdkFactory = Class.forName(
+                    "org.springframework.http.client.JdkClientHttpRequestFactory");
+            assertThat(matches(HttpInterceptInstaller.restTemplateFactoryMatcher(),
+                    jdkFactory)).isTrue();
+        } catch (ClassNotFoundException ignored) {
+            // Spring 5.3 has no RestClient and no JDK request factory.
+        }
+    }
+
     private boolean matches(net.bytebuddy.matcher.ElementMatcher<TypeDescription> matcher,
                             Class<?> type) {
         return matcher.matches(TypeDescription.ForLoadedType.of(type));
