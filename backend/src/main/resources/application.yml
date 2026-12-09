@@ -70,6 +70,16 @@ mock:
       cron: "${MOCK_LOG_CLEANUP_CRON:0 30 3 * * *}"
       # Each batch commits independently; 1..N is clamped in LogRetentionService.
       batch-size: ${MOCK_LOG_CLEANUP_BATCH_SIZE:1000}
+  # Opt-in request idempotency for HTTP mocks. Only requests carrying an
+  # Idempotency-Key header create a claim; requests without one keep the
+  # original path and response contract exactly.
+  idempotency:
+    ttl-hours: ${MOCK_IDEMPOTENCY_TTL_HOURS:24}
+    # How long a duplicate waits for the in-flight owner before returning 409.
+    wait-seconds: ${MOCK_IDEMPOTENCY_WAIT_SECONDS:5}
+    # Pending-claim lease. A live owner renews it every heartbeat.
+    lease-seconds: ${MOCK_IDEMPOTENCY_LEASE_SECONDS:90}
+    heartbeat-seconds: ${MOCK_IDEMPOTENCY_HEARTBEAT_SECONDS:30}
 
 springdoc:
   swagger-ui:

@@ -16,6 +16,9 @@ public class JsonSupport {
 
     private static final TypeReference<LinkedHashMap<String, String>> STRING_MAP = new TypeReference<>() {
     };
+    private static final TypeReference<LinkedHashMap<String, List<String>>> STRING_LIST_MAP =
+            new TypeReference<>() {
+            };
 
     private final ObjectMapper objectMapper;
 
@@ -53,6 +56,17 @@ public class JsonSupport {
             return objectMapper.readValue(json, STRING_MAP);
         } catch (JsonProcessingException e) {
             throw new IllegalArgumentException("Invalid JSON object: " + e.getOriginalMessage());
+        }
+    }
+
+    public Map<String, List<String>> readStringListMap(String json) {
+        if (json == null || json.isBlank()) {
+            return Map.of();
+        }
+        try {
+            return objectMapper.readValue(json, STRING_LIST_MAP);
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("Invalid JSON header map: " + e.getOriginalMessage());
         }
     }
 

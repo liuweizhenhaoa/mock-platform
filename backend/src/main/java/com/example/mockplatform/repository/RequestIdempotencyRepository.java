@@ -1,0 +1,97 @@
+package com.example.mockplatform.repository;
+
+import com.example.mockplatform.entity.RequestIdempotency;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.Optional;
+
+public interface RequestIdempotencyRepository extends JpaRepository<RequestIdempotency, Long> {
+
+    Optional<RequestIdempotency> findByProjectIdAndEnvironmentAndIdemKey(
+            Long projectId, String environment, String idemKey);
+
+    /**
+     * Atomically take over an expired pending claim. The conditional WHERE is
+     * re-checked by the database, so among concurrent contenders exactly one
+     * wins; losers re-read the now-live row and wait for its response.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Transactional
+    @Query("update RequestIdempotency r set r.fingerprint = :fingerprint, "
+            + "r.createdAt = :now, r.expiresAt = :expiresAt, "
+            + "r.leaseExpiresAt = :leaseExpiresAt, r.heartbeatAt = :now, "
+            + "r.attempt = r.attempt + 1, r.responseStatus = null, "
+            + "r.responseHeaders = null, r.responseBody = null, r.completedAt = null "
+            + "where r.id = :id and r.completedAt is null "
+            + "and (r.leaseExpiresAt is null or r.leaseExpiresAt <= :now)")
+    int takeover(@Param("id") Long id,
+                 @Param("fingerprint") String fingerprint,
+                 @Param("now") Instant now,
+                 @Param("expiresAt") Instant expiresAt,
+                 @Param("leaseExpiresAt") Instant leaseExpiresAt);
+
+    /**
+     * Recycle a fulfilled claim whose answer TTL lapsed. This is the analogue
+     * of check's insert-conflict branch for an expired completed claim; the
+     * attempt restarts at 1 because this is a new request, not a takeover.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Transactional
+    @Query("update RequestIdempotency r set r.fingerprint = :fingerprint, "
+            + "r.createdAt = :now, r.expiresAt = :expiresAt, "
+            + "r.leaseExpiresAt = :leaseExpiresAt, r.heartbeatAt = :now, "
+            + "r.attempt = 1, r.responseStatus = null, r.responseHeaders = null, "
+            + "r.responseBody = null, r.completedAt = null "
+            + "where r.id = :id and r.completedAt is not null and r.expiresAt <= :now")
+    int recycleExpired(@Param("id") Long id,
+                       @Param("fingerprint") String fingerprint,
+                       @Param("now") Instant now,
+                       @Param("expiresAt") Instant expiresAt,
+                       @Param("leaseExpiresAt") Instant leaseExpiresAt);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Transactional
+    @Query("update RequestIdempotency r set r.heartbeatAt = :now, "
+            + "r.leaseExpiresAt = :leaseExpiresAt "
+            + "where r.id = :id and r.attempt = :attempt and r.completedAt is null")
+    int heartbeat(@Param("id") Long id,
+                  @Param("attempt") int attempt,
+                  @Param("now") Instant now,
+                  @Param("leaseExpiresAt") Instant leaseExpiresAt);
+
+    /**
+     * Publish the response. The {@code attempt} guard means a worker that lost
+     * its lease can never overwrite the response of the worker that took over.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Transactional
+    @Query("update RequestIdempotency r set r.responseStatus = :status, "
+            + "r.responseHeaders = :headers, r.responseBody = :body, "
+            + "r.completedAt = :now, r.heartbeatAt = :now, r.leaseExpiresAt = null "
+            + "where r.id = :id and r.attempt = :attempt and r.completedAt is null")
+    int complete(@Param("id") Long id,
+                 @Param("attempt") int attempt,
+                 @Param("status") int status,
+                 @Param("headers") String headers,
+                 @Param("body") String body,
+                 @Param("now") Instant now);
+
+    /**
+     * Give up an unfulfilled claim immediately after an unexpected failure so
+     * a retry can take over at once instead of waiting for the lease to lapse.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Transactional
+    @Query("update RequestIdempotency r set r.heartbeatAt = :now, "
+            + "r.leaseExpiresAt = :leaseExpiresAt "
+            + "where r.id = :id and r.attempt = :attempt and r.completedAt is null")
+    int release(@Param("id") Long id,
+                @Param("attempt") int attempt,
+                @Param("now") Instant now,
+                @Param("leaseExpiresAt") Instant leaseExpiresAt);
+}

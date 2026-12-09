@@ -55,19 +55,22 @@ public class HttpMockService {
     private final LogService logService;
     private final JsonSupport jsonSupport;
     private final ProjectService projectService;
+    private final RequestIdempotencyService requestIdempotencyService;
 
     public HttpMockService(ProjectRepository projectRepository,
                            HttpMockRuleRepository ruleRepository,
                            RuleVersionRepository ruleVersionRepository,
                            LogService logService,
                            JsonSupport jsonSupport,
-                           ProjectService projectService) {
+                           ProjectService projectService,
+                           RequestIdempotencyService requestIdempotencyService) {
         this.projectRepository = projectRepository;
         this.ruleRepository = ruleRepository;
         this.ruleVersionRepository = ruleVersionRepository;
         this.logService = logService;
         this.jsonSupport = jsonSupport;
         this.projectService = projectService;
+        this.requestIdempotencyService = requestIdempotencyService;
     }
 
     public ResponseEntity<byte[]> handle(String projectCode, HttpServletRequest request) {
@@ -153,15 +156,125 @@ public class HttpMockService {
                 .toList();
         rules = orderBySpecificity(rules);
 
-        // The 4KB prefix is enough for logging and body-less rules. Only fetch the rest when a
-        // rule actually inspects the body, which keeps large payloads out of memory otherwise.
-        if (rules.stream().anyMatch(rule -> bodySpecificity(rule) > 0)
-                && mayHaveUnreadBody(request, rawBody)) {
+        String idemKey;
+        try {
+            idemKey = requestIdempotencyService.normalizeKey(
+                    request.getHeader(RequestIdempotencyService.IDEMPOTENCY_KEY_HEADER));
+        } catch (RequestIdempotencyService.InvalidIdempotencyKeyException e) {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("matched", false);
+            payload.put("reason", "IDEMPOTENCY_KEY_INVALID");
+            payload.put("message", e.getMessage());
+            payload.put("project", projectCode);
+            return error(HttpStatus.BAD_REQUEST, payload);
+        }
+
+        if (idemKey == null) {
+            // Original path: only rules that inspect the body pay for the full read.
+            if (rules.stream().anyMatch(rule -> bodySpecificity(rule) > 0)
+                    && mayHaveUnreadBody(request, rawBody)) {
+                rawBody = readRemainingBody(request, rawBody, MAX_BODY_BYTES + 1);
+                requestBody = new BodyContext(rawBody, jsonSupport);
+                body = LogSanitizer.body(request.getContentType(), rawBody);
+            }
+            return dispatch(project, environmentCode, rules, request, method, path, queryString,
+                    safeQuery, headers, body, requestBody, startedAt, remoteIp, target);
+        }
+
+        // Opt-in idempotency: the fingerprint must cover the full (capped) body, not only the
+        // 4KB log preview, otherwise two different payloads could share a key unnoticed.
+        if (mayHaveUnreadBody(request, rawBody)) {
             rawBody = readRemainingBody(request, rawBody, MAX_BODY_BYTES + 1);
             requestBody = new BodyContext(rawBody, jsonSupport);
             body = LogSanitizer.body(request.getContentType(), rawBody);
         }
+        String fingerprint = requestIdempotencyService.fingerprint(method, path, queryString,
+                request.getContentType(), request.getContentLengthLong(), rawBody);
+        return dispatchIdempotent(project, environmentCode, idemKey, fingerprint, rules, request,
+                method, path, queryString, safeQuery, headers, body, requestBody, startedAt,
+                remoteIp, target);
+    }
 
+    private ResponseEntity<byte[]> dispatchIdempotent(Project project, String environmentCode,
+                                                      String idemKey, String fingerprint,
+                                                      List<HttpMockRule> rules,
+                                                      HttpServletRequest request,
+                                                      String method, String path, String queryString,
+                                                      String safeQuery, String headers, String body,
+                                                      BodyContext requestBody, long startedAt,
+                                                      String remoteIp, String target) {
+        RequestIdempotencyService.AcquireResult result = requestIdempotencyService.acquire(
+                project.getId(), environmentCode, idemKey, fingerprint);
+        switch (result.status()) {
+            case REPLAY -> {
+                return replay(result);
+            }
+            case CONFLICT -> {
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("matched", false);
+                payload.put("reason", "IDEMPOTENCY_KEY_REUSED");
+                payload.put("message", result.message());
+                payload.put("project", project.getCode());
+                payload.put("environment", environmentCode);
+                return error(HttpStatus.CONFLICT, payload);
+            }
+            case IN_PROGRESS -> {
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("matched", false);
+                payload.put("reason", "IDEMPOTENCY_IN_PROGRESS");
+                payload.put("message", result.message());
+                payload.put("project", project.getCode());
+                payload.put("environment", environmentCode);
+                return withHeader(error(HttpStatus.CONFLICT, payload), "Retry-After", "1");
+            }
+            case OWNED -> {
+                RequestIdempotencyService.Claim claim = result.claim();
+                try (RequestIdempotencyService.Lease lease =
+                             requestIdempotencyService.startLease(claim)) {
+                    try {
+                        ResponseEntity<byte[]> response = dispatch(project, environmentCode, rules,
+                                request, method, path, queryString, safeQuery, headers, body,
+                                requestBody, startedAt, remoteIp, target);
+                        requestIdempotencyService.complete(claim, response);
+                        return withHeader(response, RequestIdempotencyService.ATTEMPT_HEADER,
+                                String.valueOf(claim.attempt()));
+                    } catch (RuntimeException e) {
+                        requestIdempotencyService.release(claim);
+                        throw e;
+                    }
+                }
+            }
+            default -> throw new IllegalStateException("Unhandled idempotency status " + result.status());
+        }
+    }
+
+    private ResponseEntity<byte[]> replay(RequestIdempotencyService.AcquireResult result) {
+        RequestIdempotencyService.StoredResponse stored = result.response();
+        HttpHeaders responseHeaders = new HttpHeaders();
+        stored.headers().forEach((name, values) ->
+                responseHeaders.put(name, new ArrayList<>(values)));
+        ResponseEntity<byte[]> response = ResponseEntity.status(stored.status())
+                .headers(responseHeaders)
+                .body(stored.body() == null ? null : stored.body().getBytes(StandardCharsets.UTF_8));
+        response = withHeader(response, RequestIdempotencyService.REPLAY_HEADER, "true");
+        return withHeader(response, RequestIdempotencyService.ATTEMPT_HEADER,
+                String.valueOf(result.attempt()));
+    }
+
+    private ResponseEntity<byte[]> withHeader(ResponseEntity<byte[]> response,
+                                              String name, String value) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.putAll(response.getHeaders());
+        headers.set(name, value);
+        return new ResponseEntity<>(response.getBody(), headers, response.getStatusCode());
+    }
+
+    private ResponseEntity<byte[]> dispatch(Project project, String environmentCode,
+                                            List<HttpMockRule> rules, HttpServletRequest request,
+                                            String method, String path, String queryString,
+                                            String safeQuery, String headers, String body,
+                                            BodyContext requestBody, long startedAt,
+                                            String remoteIp, String target) {
         String missReason = "NO_RULE";
         for (HttpMockRule rule : rules) {
             if (matches(rule, request, path, requestBody)) {
@@ -189,7 +302,7 @@ public class HttpMockService {
         payload.put("missReason", missReason);
         payload.put("environment", environmentCode);
         payload.put("message", "No mock rule matched this request");
-        payload.put("project", projectCode);
+        payload.put("project", project.getCode());
         payload.put("method", method);
         payload.put("path", path);
         payload.put("traceId", traceId);
