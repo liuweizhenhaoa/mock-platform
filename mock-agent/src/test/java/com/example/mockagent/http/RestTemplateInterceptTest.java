@@ -9,9 +9,10 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.client.ClientHttpRequest;
 import org.springframework.http.client.ClientHttpResponse;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestTemplate;
 
-import java.lang.reflect.Method;
+import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
@@ -118,6 +119,66 @@ class RestTemplateInterceptTest {
         assertThat(env.downstreamHits.get()).isEqualTo(1);
     }
 
+    /**
+     * RestTemplateBuilder.defaultHeader is implemented as an interceptor. The final request is
+     * created by the concrete factory after the interceptor chain has run, so wrapping the
+     * factory (not HttpAccessor) is what makes this header visible to rule matching.
+     */
+    @Test
+    void factoryLevelHeadersAreVisibleOnARewrite() throws Exception {
+        HttpRuleRegistry.setRules(List.of(
+                HttpTestSupport.rule(env.downstreamTargetHost(), "/api/users/1", "GET",
+                        Map.of("X-Default", "builder-value"), Map.of(), "NONE", null)));
+
+        RestTemplate template = new RestTemplate();
+        template.setRequestFactory(new InstrumentedFactory());
+        template.getInterceptors().add((request, body, execution) -> {
+            request.getHeaders().add("X-Default", "builder-value");
+            return execution.execute(request, body);
+        });
+
+        String response = template.getForObject(env.downstreamUrl() + "/api/users/1",
+                String.class);
+
+        assertThat(response).isEqualTo("{\"mocked\":true}");
+        assertThat(env.mockHits.get()).isEqualTo(1);
+        assertThat(env.downstreamHits.get()).isZero();
+        assertThat(env.lastMockHeaders.entrySet().stream()
+                .filter(entry -> entry.getKey().equalsIgnoreCase("X-Default"))
+                .flatMap(entry -> entry.getValue().stream())
+                .toList()).contains("builder-value");
+    }
+
+    @Test
+    void responseAboveTheCapFallsBackToTheRealService() throws Exception {
+        HttpForwarder.configure(env.configWithResponseLimit("dev", 1024));
+        HttpRuleRegistry.setRules(List.of(
+                HttpTestSupport.rule(env.downstreamTargetHost(), "/api/users/1", "GET")));
+        env.chunkedResponses = true;
+        env.mockBody = "x".repeat(4096);
+
+        ClientHttpResponse response = execute(env.downstreamUrl() + "/api/users/1",
+                HttpMethod.GET, null);
+
+        assertThat(body(response)).isEqualTo("REAL");
+        assertThat(env.mockHits.get()).isEqualTo(1);
+        assertThat(env.downstreamHits.get()).isEqualTo(1);
+    }
+
+    @Test
+    void streamingResponseFallsBackToTheRealService() throws Exception {
+        HttpRuleRegistry.setRules(List.of(
+                HttpTestSupport.rule(env.downstreamTargetHost(), "/api/users/1", "GET")));
+        env.mockContentType = "text/event-stream";
+        env.mockBody = "data: first\n\n";
+
+        ClientHttpResponse response = execute(env.downstreamUrl() + "/api/users/1",
+                HttpMethod.GET, null);
+
+        assertThat(body(response)).isEqualTo("REAL");
+        assertThat(env.downstreamHits.get()).isEqualTo(1);
+    }
+
     @FunctionalInterface
     private interface BodyWriter {
         void write(ClientHttpRequest request) throws Exception;
@@ -125,14 +186,11 @@ class RestTemplateInterceptTest {
 
     private ClientHttpResponse execute(String url, HttpMethod method,
                                        BodyWriter writer) throws Exception {
-        RestTemplate template = new RestTemplate();
-        Method createRequest = org.springframework.http.client.support.HttpAccessor.class.getDeclaredMethod(
-                "createRequest", URI.class, HttpMethod.class);
-        createRequest.setAccessible(true);
         URI uri = URI.create(url);
-        ClientHttpRequest real = (ClientHttpRequest) createRequest.invoke(template, uri, method);
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        ClientHttpRequest real = factory.createRequest(uri, method);
         ClientHttpRequest request = (ClientHttpRequest) RestTemplateInterceptor.createRequest(
-                createRequest, new Object[]{uri, method}, () -> real);
+                null, new Object[]{uri, method}, () -> real);
         if (writer != null) {
             writer.write(request);
         }
@@ -141,5 +199,21 @@ class RestTemplateInterceptTest {
 
     private String body(ClientHttpResponse response) throws Exception {
         return new String(response.getBody().readAllBytes(), StandardCharsets.UTF_8);
+    }
+
+    /** Stand-in for the ByteBuddy weave around the concrete factory's createRequest. */
+    private static final class InstrumentedFactory extends SimpleClientHttpRequestFactory {
+        @Override
+        public ClientHttpRequest createRequest(URI uri, HttpMethod httpMethod) throws IOException {
+            ClientHttpRequest real = super.createRequest(uri, httpMethod);
+            try {
+                return (ClientHttpRequest) RestTemplateInterceptor.createRequest(
+                        null, new Object[]{uri, httpMethod}, () -> real);
+            } catch (IOException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IOException(e);
+            }
+        }
     }
 }

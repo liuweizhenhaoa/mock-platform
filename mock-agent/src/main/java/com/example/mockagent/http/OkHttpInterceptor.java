@@ -133,6 +133,9 @@ public final class OkHttpInterceptor {
             }
             try {
                 URI uri = urlOf(request);
+                if (HttpForwarder.isPlatformUri(uri)) {
+                    return null;
+                }
                 String method = String.valueOf(reflective(request, "method"));
                 Map<String, List<String>> headers = headersOf(request);
                 byte[] body = null;

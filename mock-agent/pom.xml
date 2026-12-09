@@ -13,6 +13,15 @@
     <artifactId>mock-agent</artifactId>
     <name>mock-agent</name>
 
+    <properties>
+        <!-- Override on the command line to exercise compatibility, e.g.
+             -Dspring.version=5.3.39 or -Dokhttp.compat.version=3.14.9.
+             Do not reuse Boot's "okhttp.version": it also selects okhttp-bom,
+             and no 3.x BOM exists. -->
+        <spring.version>6.1.14</spring.version>
+        <okhttp.compat.version>4.12.0</okhttp.compat.version>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>com.example</groupId>
@@ -45,16 +54,36 @@
             <scope>test</scope>
         </dependency>
         <!-- Test-only client libraries: interceptors themselves are reflection-only. -->
+        <!-- Explicit versions keep a Spring 5.3 compatibility run from mixing jars via the
+             Spring Boot BOM, which would otherwise manage spring-core/beans to 6.x. -->
         <dependency>
             <groupId>org.springframework</groupId>
             <artifactId>spring-web</artifactId>
-            <version>6.1.14</version>
+            <version>${spring.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-core</artifactId>
+            <version>${spring.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-beans</artifactId>
+            <version>${spring.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-jcl</artifactId>
+            <version>${spring.version}</version>
             <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>com.squareup.okhttp3</groupId>
             <artifactId>okhttp</artifactId>
-            <version>4.12.0</version>
+            <version>${okhttp.compat.version}</version>
             <scope>test</scope>
         </dependency>
         <dependency>

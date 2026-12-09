@@ -8,8 +8,12 @@ import net.bytebuddy.description.type.TypeDescription;
 import net.bytebuddy.implementation.MethodDelegation;
 import net.bytebuddy.matcher.ElementMatcher;
 
+import static net.bytebuddy.matcher.ElementMatchers.hasSuperType;
+import static net.bytebuddy.matcher.ElementMatchers.isAbstract;
+import static net.bytebuddy.matcher.ElementMatchers.isInterface;
 import static net.bytebuddy.matcher.ElementMatchers.named;
 import static net.bytebuddy.matcher.ElementMatchers.namedOneOf;
+import static net.bytebuddy.matcher.ElementMatchers.not;
 import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
 
 /**
@@ -31,10 +35,13 @@ public final class HttpInterceptInstaller {
             return builder;
         }
         if (config.isClientEnabled("resttemplate")) {
-            // createRequest is declared on HttpAccessor (the common base of RestTemplate), not
-            // on RestTemplate itself; weaving the base covers every RestTemplate subclass.
+            // Weave the concrete request factories, not HttpAccessor. With interceptors
+            // configured (for example RestTemplateBuilder.defaultHeader), Spring creates the
+            // final request inside InterceptingClientHttpRequestExecution after the interceptor
+            // chain has run. Wrapping the factory request means the header/body snapshot at
+            // execute() already contains those factory-level mutations.
             builder = transform(builder,
-                    named("org.springframework.http.client.support.HttpAccessor"),
+                    restTemplateFactoryMatcher(),
                     named("createRequest").and(takesArguments(2)),
                     RestTemplateInterceptor.class);
         }
@@ -59,13 +66,35 @@ public final class HttpInterceptInstaller {
                     Apache5Interceptor.class);
         }
         if (config.isClientEnabled("feign")) {
+            // Any concrete feign.Client implementation, not just the built-in Default client.
+            // Custom clients on OkHttp/Apache are also covered by their own interceptors; the
+            // local matcher decides once and a hit short-circuits the delegate.
             builder = transform(builder,
-                    named("feign.Client$Default"),
+                    feignClientMatcher(),
                     named("execute").and(takesArguments(2)),
                     FeignInterceptor.class);
         }
         MockAgent.log("outbound HTTP intercept clients: " + config.getHttpInterceptClients());
         return builder;
+    }
+
+    /**
+     * Concrete Spring request factories. {@code InterceptingClientHttpRequestFactory} is
+     * deliberately excluded: it must run the application's interceptors before we decide.
+     */
+    static ElementMatcher.Junction<TypeDescription> restTemplateFactoryMatcher() {
+        return hasSuperType(named("org.springframework.http.client.ClientHttpRequestFactory"))
+                .and(not(isInterface()))
+                .and(not(isAbstract()))
+                .and(not(named("org.springframework.http.client.InterceptingClientHttpRequestFactory")));
+    }
+
+    /**
+     * Any concrete implementation of {@code feign.Client}. The interface itself and abstract
+     * bases are skipped; only classes with a concrete {@code execute(Request, Options)} matter.
+     */
+    static ElementMatcher.Junction<TypeDescription> feignClientMatcher() {
+        return hasSuperType(named("feign.Client")).and(not(isInterface())).and(not(isAbstract()));
     }
 
     private static AgentBuilder transform(AgentBuilder builder,

@@ -20,13 +20,16 @@ import java.util.Map;
 import java.util.concurrent.Callable;
 
 /**
- * RestTemplate interception at {@code createRequest(URI, HttpMethod)}.
+ * RestTemplate interception at the concrete {@code ClientHttpRequestFactory.createRequest}.
  *
- * <p>The real {@code ClientHttpRequest} is created but not executed: the callback writes into our
- * recording buffer, and {@code execute()} either returns a synthesized {@code ClientHttpResponse}
- * (local rule matched and the platform confirmed a hit) or replays the recorded body onto the real
- * request and executes it. This keeps RestTemplate's own error handler and response extractor in
- * charge, so mocked 4xx/5xx responses behave exactly like real ones.</p>
+ * <p>The real {@code ClientHttpRequest} is created but not executed: the callback and any
+ * application interceptors write into our recording buffer, and {@code execute()} either returns
+ * a synthesized {@code ClientHttpResponse} (local rule matched and the platform confirmed a hit)
+ * or replays the recorded body onto the real request and executes it. Wrapping at the factory
+ * (not {@code HttpAccessor}) means headers added by {@code RestTemplateBuilder.defaultHeader} or
+ * {@code additionalInterceptors} are present when the request is matched. This keeps
+ * RestTemplate's own error handler and response extractor in charge, so mocked 4xx/5xx responses
+ * behave exactly like real ones.</p>
  *
  * <p>Reflection-only: the interceptor has no compile-time link to Spring classes, so it can be
  * woven into Spring Boot fat jars whose libraries live in a child class loader.</p>
@@ -54,7 +57,7 @@ public final class RestTemplateInterceptor {
         }
         URI uri = (URI) args[0];
         String httpMethod = String.valueOf(args[1]);
-        if (!HttpRuleRegistry.hasTarget(httpMethod, uri)) {
+        if (HttpForwarder.isPlatformUri(uri) || !HttpRuleRegistry.hasTarget(httpMethod, uri)) {
             return original.call();
         }
         Object delegate = original.call();

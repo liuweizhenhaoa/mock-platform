@@ -4,6 +4,9 @@ import com.example.mockagent.AgentConfig;
 import com.example.mockagent.MockAgent;
 import com.example.mockagent.MockGate;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -46,6 +49,13 @@ public final class HttpForwarder {
 
     private static volatile AgentConfig config;
 
+    /**
+     * Guards against a client used by the forwarding path being intercepted recursively. The
+     * forwarder itself uses the JDK HTTP client, but custom Feign/OkHttp transports are opaque to
+     * us; this flag makes that safety property explicit.
+     */
+    private static final ThreadLocal<Boolean> FORWARDING = ThreadLocal.withInitial(() -> false);
+
     private HttpForwarder() {
     }
 
@@ -64,7 +74,46 @@ public final class HttpForwarder {
     /** Master switch plus the production gate; both must allow mocking. */
     public static boolean active() {
         AgentConfig current = config;
-        return current != null && current.isHttpIntercept() && MockGate.isAllowed();
+        return current != null && current.isHttpIntercept() && MockGate.isAllowed()
+                && !isForwarding();
+    }
+
+    public static boolean isForwarding() {
+        return Boolean.TRUE.equals(FORWARDING.get());
+    }
+
+    /**
+     * True when {@code uri} points at the mock platform itself. Business calls to the platform
+     * must never be rewritten, otherwise a rule targeting the platform origin would recurse.
+     */
+    public static boolean isPlatformUri(URI uri) {
+        AgentConfig current = config;
+        if (current == null || uri == null || current.getServer() == null) {
+            return false;
+        }
+        try {
+            URI base = URI.create(current.getServer());
+            if (uri.getHost() == null || base.getHost() == null) {
+                return false;
+            }
+            if (!uri.getHost().equalsIgnoreCase(base.getHost())) {
+                return false;
+            }
+            String scheme = base.getScheme() == null ? "http" : base.getScheme();
+            if (!scheme.equalsIgnoreCase(uri.getScheme())) {
+                return false;
+            }
+            return effectivePort(base) == effectivePort(uri);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static int effectivePort(URI uri) {
+        if (uri.getPort() != -1) {
+            return uri.getPort();
+        }
+        return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
     }
 
     public static boolean needsBody(String method, URI uri, Map<String, List<String>> headers) {
@@ -76,7 +125,8 @@ public final class HttpForwarder {
      * execute the original request. Never throws.
      */
     public static ForwardedResponse forward(Request request) {
-        if (!active() || request == null || request.uri() == null) {
+        if (!active() || request == null || request.uri() == null
+                || isPlatformUri(request.uri())) {
             return null;
         }
         AgentConfig current = config;
@@ -86,26 +136,56 @@ public final class HttpForwarder {
                 return null;
             }
             HttpRequest platformRequest = buildRequest(current, request);
-            HttpResponse<byte[]> response = CLIENT.send(platformRequest,
-                    HttpResponse.BodyHandlers.ofByteArray());
-            String marker = firstHeader(response, "X-Mock-Result");
-            if (!"HIT".equalsIgnoreCase(marker)) {
-                // No rule matched on the platform (or the platform blocked the call). The agent's
-                // local match was a stale superset; behaving as a miss keeps the app correct.
-                if (marker != null || response.statusCode() != 404) {
-                    logThrottled("platform did not confirm a mock hit (" + response.statusCode()
-                            + "), passing through");
-                }
-                return null;
+            HttpResponse<InputStream> response;
+            FORWARDING.set(true);
+            try {
+                // Stream rather than ofByteArray: a mocked response can be arbitrarily large and
+                // must not be buffered before we know its size.
+                response = CLIENT.send(platformRequest,
+                        HttpResponse.BodyHandlers.ofInputStream());
+            } finally {
+                FORWARDING.set(false);
             }
-            Map<String, List<String>> headers = new LinkedHashMap<>();
-            response.headers().map().forEach((name, values) -> {
-                if (!isHopByHop(name)) {
-                    headers.put(name, new ArrayList<>(values));
+            try (InputStream in = response.body()) {
+                String marker = firstHeader(response, "X-Mock-Result");
+                if (!"HIT".equalsIgnoreCase(marker)) {
+                    // No rule matched on the platform (or the platform blocked the call). The
+                    // agent's local match was a stale superset; behaving as a miss keeps the app
+                    // correct.
+                    if (marker != null || response.statusCode() != 404) {
+                        logThrottled("platform did not confirm a mock hit ("
+                                + response.statusCode() + "), passing through");
+                    }
+                    return null;
                 }
-            });
-            return new ForwardedResponse(response.statusCode(), reasonPhrase(response.statusCode()),
-                    headers, response.body());
+                String contentType = firstHeader(response, "Content-Type");
+                if (isStreaming(contentType)) {
+                    logThrottled("platform returned a streaming response, passing through");
+                    return null;
+                }
+                long declared = contentLength(response);
+                if (declared > current.getHttpInterceptMaxResponseBytes()) {
+                    logThrottled("platform response is " + declared
+                            + " bytes, above the " + current.getHttpInterceptMaxResponseBytes()
+                            + "-byte cap; passing through");
+                    return null;
+                }
+                byte[] body = readCapped(in, current.getHttpInterceptMaxResponseBytes());
+                if (body == null) {
+                    logThrottled("platform response exceeded the "
+                            + current.getHttpInterceptMaxResponseBytes()
+                            + "-byte cap; passing through");
+                    return null;
+                }
+                Map<String, List<String>> headers = new LinkedHashMap<>();
+                response.headers().map().forEach((name, values) -> {
+                    if (!isHopByHop(name)) {
+                        headers.put(name, new ArrayList<>(values));
+                    }
+                });
+                return new ForwardedResponse(response.statusCode(),
+                        reasonPhrase(response.statusCode()), headers, body);
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
@@ -113,6 +193,47 @@ public final class HttpForwarder {
             logThrottled("unable to reach mock platform, passing through: " + e.getMessage());
             return null;
         }
+    }
+
+    private static boolean isStreaming(String contentType) {
+        if (contentType == null) {
+            return false;
+        }
+        String normalized = contentType.toLowerCase(Locale.ROOT).trim();
+        return normalized.startsWith("text/event-stream")
+                || normalized.startsWith("application/stream+json")
+                || normalized.startsWith("application/x-ndjson");
+    }
+
+    private static long contentLength(HttpResponse<?> response) {
+        String value = firstHeader(response, "Content-Length");
+        if (value == null) {
+            return -1L;
+        }
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException e) {
+            return -1L;
+        }
+    }
+
+    /** Reads at most {@code max} bytes; returns null as soon as the limit is exceeded. */
+    private static byte[] readCapped(InputStream in, int max) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(max, 8192));
+        byte[] buffer = new byte[8192];
+        int total = 0;
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            if (read == 0) {
+                continue;
+            }
+            total += read;
+            if (total > max) {
+                return null;
+            }
+            out.write(buffer, 0, read);
+        }
+        return out.toByteArray();
     }
 
     private static HttpRequest buildRequest(AgentConfig current, Request request) {

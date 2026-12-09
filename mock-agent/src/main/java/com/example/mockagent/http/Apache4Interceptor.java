@@ -41,7 +41,7 @@ public final class Apache4Interceptor {
         Object request = args[1];
         try {
             URI uri = effectiveUri(target, request);
-            if (uri == null) {
+            if (uri == null || HttpForwarder.isPlatformUri(uri)) {
                 return original.call();
             }
             Object requestLine = reflective(request, "getRequestLine");
@@ -90,7 +90,7 @@ public final class Apache4Interceptor {
             return null;
         }
         String scheme = String.valueOf(reflective(target, "getSchemeName"));
-        String host = String.valueOf(reflective(target, "getHostName"));
+        String host = authorityHost(String.valueOf(reflective(target, "getHostName")));
         int port = (Integer) reflective(target, "getPort");
         StringBuilder url = new StringBuilder(scheme).append("://").append(host);
         if (port > 0) {
@@ -341,6 +341,16 @@ public final class Apache4Interceptor {
             }
         }
         return false;
+    }
+
+    private static String authorityHost(String host) {
+        if (host == null || host.isEmpty()) {
+            return host;
+        }
+        if (host.contains(":") && !host.startsWith("[")) {
+            return "[" + host + "]";
+        }
+        return host;
     }
 
     private static Object reflective(Object target, String name) throws Exception {

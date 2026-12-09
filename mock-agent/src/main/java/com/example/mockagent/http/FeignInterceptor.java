@@ -14,11 +14,14 @@ import java.util.Map;
 import java.util.concurrent.Callable;
 
 /**
- * Feign interception at {@code feign.Client.Default.execute(Request, Options)}.
+ * Feign interception at any concrete {@code feign.Client.execute(Request, Options)}.
  *
- * <p>{@code Client.Default} is Feign's built-in transport; Feign on OkHttp/Apache is covered by
- * those client interceptors because the final (interceptor-mutated) request reaches them. Custom
- * {@code feign.Client} implementations are not instrumented.</p>
+ * <p>The installer matches every implementation, not just Feign's built-in {@code Client.Default}:
+ * custom clients, clients delegating to OkHttp/Apache and decorators all reach {@code execute}.
+ * A local hit short-circuits the delegate, so a Feign client that wraps another instrumented
+ * transport does not perform a second platform call. Requests whose URI is the platform origin
+ * itself are always passed through, which makes recursion impossible even when an application
+ * uses a Feign client to call the mock platform directly.</p>
  */
 public final class FeignInterceptor {
 
@@ -38,6 +41,9 @@ public final class FeignInterceptor {
             String method = String.valueOf(requestClass.getMethod("method").invoke(request));
             String url = (String) requestClass.getMethod("url").invoke(request);
             URI uri = URI.create(url);
+            if (HttpForwarder.isPlatformUri(uri)) {
+                return original.call();
+            }
             Map<String, List<String>> headers = headersOf(request, requestClass);
             byte[] body = (byte[]) requestClass.getMethod("body").invoke(request);
 

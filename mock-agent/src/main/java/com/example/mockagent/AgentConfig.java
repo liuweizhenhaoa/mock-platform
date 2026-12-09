@@ -41,10 +41,12 @@ public final class AgentConfig {
     private final boolean httpIntercept;
     private final String httpInterceptClients;
     private final int httpInterceptTimeoutMs;
+    private final int httpInterceptMaxResponseBytes;
 
     private AgentConfig(boolean enabled, String server, String projectCode, int refreshSeconds,
                         int heartbeatSeconds, String environment, String agentId,
-                        boolean httpIntercept, String httpInterceptClients, int httpInterceptTimeoutMs) {
+                        boolean httpIntercept, String httpInterceptClients, int httpInterceptTimeoutMs,
+                        int httpInterceptMaxResponseBytes) {
         this.enabled = enabled;
         this.server = server;
         this.projectCode = projectCode;
@@ -55,6 +57,7 @@ public final class AgentConfig {
         this.httpIntercept = httpIntercept;
         this.httpInterceptClients = httpInterceptClients;
         this.httpInterceptTimeoutMs = httpInterceptTimeoutMs;
+        this.httpInterceptMaxResponseBytes = httpInterceptMaxResponseBytes;
     }
 
     public static AgentConfig parse(String args) {
@@ -90,7 +93,9 @@ public final class AgentConfig {
                 values.getOrDefault("agentId", "").trim(),
                 parseBoolean(values.get("httpIntercept"), true, "httpIntercept"),
                 normalizeClients(values.get("httpInterceptClients")),
-                clampHttpTimeout(parseInt(values.get("httpInterceptTimeoutMs"), 3000)));
+                clampHttpTimeout(parseInt(values.get("httpInterceptTimeoutMs"), 3000)),
+                clampResponseBytes(parseInt(values.get("httpInterceptMaxResponseBytes"),
+                        4 * 1024 * 1024)));
     }
 
     /**
@@ -122,6 +127,7 @@ public final class AgentConfig {
         values.put("httpIntercept", "true");
         values.put("httpInterceptClients", "resttemplate,okhttp,apache4,apache5,feign");
         values.put("httpInterceptTimeoutMs", "3000");
+        values.put("httpInterceptMaxResponseBytes", String.valueOf(4 * 1024 * 1024));
         return values;
     }
 
@@ -167,6 +173,8 @@ public final class AgentConfig {
                 env.get("MOCK_AGENT_HTTP_MOCK")));
         apply(values, "httpInterceptClients", env.get("MOCK_AGENT_HTTP_INTERCEPT_CLIENTS"));
         apply(values, "httpInterceptTimeoutMs", env.get("MOCK_AGENT_HTTP_INTERCEPT_TIMEOUT_MS"));
+        apply(values, "httpInterceptMaxResponseBytes",
+                env.get("MOCK_AGENT_HTTP_INTERCEPT_MAX_RESPONSE_BYTES"));
     }
 
     private static void applyAll(Map<String, String> values, Map<String, String> source, String origin) {
@@ -207,6 +215,8 @@ public final class AgentConfig {
             case "httpintercept", "http_intercept", "httpmock", "http_mock" -> "httpIntercept";
             case "httpinterceptclients", "http_intercept_clients", "httpclients" -> "httpInterceptClients";
             case "httpintercepttimeoutms", "http_intercept_timeout_ms", "httptimeoutms" -> "httpInterceptTimeoutMs";
+            case "httpinterceptmaxresponsebytes", "http_intercept_max_response_bytes",
+                    "httpmaxresponsebytes", "maxresponsebytes" -> "httpInterceptMaxResponseBytes";
             case "config", "configfile", "config_file" -> "config";
             default -> null;
         };
@@ -255,6 +265,11 @@ public final class AgentConfig {
 
     private static int clampHttpTimeout(int value) {
         return Math.min(60000, Math.max(100, value));
+    }
+
+    /** Responses above this size are not buffered; the real call is used instead. */
+    private static int clampResponseBytes(int value) {
+        return Math.min(64 * 1024 * 1024, Math.max(1024, value));
     }
 
     /** Comma separated client ids; blanks collapse so callers can test membership directly. */
@@ -389,6 +404,10 @@ public final class AgentConfig {
         return httpInterceptTimeoutMs;
     }
 
+    public int getHttpInterceptMaxResponseBytes() {
+        return httpInterceptMaxResponseBytes;
+    }
+
     /**
      * Fallback production detection for platforms that predate the {@code X-Mock-Allowed}
      * signal. The platform header always wins when present.
@@ -412,6 +431,7 @@ public final class AgentConfig {
                 + ", heartbeatSeconds=" + heartbeatSeconds
                 + ", httpIntercept=" + httpIntercept
                 + ", httpInterceptClients=" + httpInterceptClients
-                + ", httpInterceptTimeoutMs=" + httpInterceptTimeoutMs;
+                + ", httpInterceptTimeoutMs=" + httpInterceptTimeoutMs
+                + ", httpInterceptMaxResponseBytes=" + httpInterceptMaxResponseBytes;
     }
 }

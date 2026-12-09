@@ -47,6 +47,26 @@ class HttpRuleRegistryTest {
                 URI.create("https://pay.example.com/x"))).isTrue();
         assertThat(HttpRuleRegistry.hostMatches("*.example.com",
                 URI.create("https://example.com/x"))).isFalse();
+        assertThat(HttpRuleRegistry.hostMatches("*.example.com:8443",
+                URI.create("https://pay.example.com:8443/x"))).isTrue();
+        assertThat(HttpRuleRegistry.hostMatches("*.example.com:8443",
+                URI.create("https://pay.example.com/x"))).isFalse();
+        assertThat(HttpRuleRegistry.hostMatches("*.example.com",
+                URI.create("https://pay.example.com:8443/x"))).isTrue();
+    }
+
+    @Test
+    void hostMatchSupportsBracketedIpv6LiteralsAndPorts() {
+        assertThat(HttpRuleRegistry.hostMatches("[::1]",
+                URI.create("http://[::1]:8080/x"))).isTrue();
+        assertThat(HttpRuleRegistry.hostMatches("[::1]:8080",
+                URI.create("http://[::1]:8080/x"))).isTrue();
+        assertThat(HttpRuleRegistry.hostMatches("[::1]:8080",
+                URI.create("http://[::1]:9090/x"))).isFalse();
+        assertThat(HttpRuleRegistry.hostMatches("[::1]",
+                URI.create("http://[::2]/x"))).isFalse();
+        assertThat(HttpRuleRegistry.hostMatches("[2001:db8::1]:443",
+                URI.create("https://[2001:db8::1]/x"))).isTrue();
     }
 
     @Test

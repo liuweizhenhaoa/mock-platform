@@ -86,8 +86,9 @@ class OkHttpInterceptTest {
         HttpRuleRegistry.setRules(List.of(
                 HttpTestSupport.rule(env.downstreamTargetHost(), "/api/orders", "POST",
                         java.util.Map.of(), java.util.Map.of(), "CONTAINS", "needle")));
+        // Old argument order is the only form available in both OkHttp 3.x and 4.x.
         okhttp3.RequestBody body = okhttp3.RequestBody.create(
-                "payload with needle", okhttp3.MediaType.parse("application/json"));
+                okhttp3.MediaType.parse("application/json"), "payload with needle");
         Request request = new Request.Builder()
                 .url(env.downstreamUrl() + "/api/orders").post(body).build();
 

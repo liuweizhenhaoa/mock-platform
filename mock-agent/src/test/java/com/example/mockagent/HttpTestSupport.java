@@ -39,6 +39,9 @@ public class HttpTestSupport implements AutoCloseable {
     public volatile String mockResult = "HIT";
     public volatile int mockStatus = 200;
     public volatile String mockBody = "{\"mocked\":true}";
+    public volatile String mockContentType = "application/json";
+    /** When true, responses use chunked transfer encoding and therefore no Content-Length. */
+    public volatile boolean chunkedResponses = false;
 
     public final AtomicInteger mockHits = new AtomicInteger();
     public final AtomicInteger downstreamHits = new AtomicInteger();
@@ -77,11 +80,20 @@ public class HttpTestSupport implements AutoCloseable {
     }
 
     public AgentConfig configWithPlatform(String baseUrl, String environment) {
-        String options = "base_url=" + baseUrl + ",project=DEMO";
+        return config(baseUrl, environment, 4 * 1024 * 1024);
+    }
+
+    public AgentConfig config(String baseUrl, String environment, int maxResponseBytes) {
+        String options = "base_url=" + baseUrl + ",project=DEMO"
+                + ",httpInterceptMaxResponseBytes=" + maxResponseBytes;
         if (environment != null) {
             options += ",environment=" + environment;
         }
         return AgentConfig.parse(options, Map.of());
+    }
+
+    public AgentConfig configWithResponseLimit(String environment, int maxResponseBytes) {
+        return config(platformUrl(), environment, maxResponseBytes);
     }
 
     private void handlePlatform(HttpExchange exchange) throws IOException {
@@ -141,8 +153,9 @@ public class HttpTestSupport implements AutoCloseable {
             exchange.getResponseHeaders().set("X-Mock-Result", mockResultHeader);
         }
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        exchange.getResponseHeaders().set("Content-Type", "application/json");
-        exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
+        exchange.getResponseHeaders().set("Content-Type", mockContentType);
+        long length = bytes.length == 0 ? -1 : (chunkedResponses ? 0 : bytes.length);
+        exchange.sendResponseHeaders(status, length);
         try (OutputStream out = exchange.getResponseBody()) {
             out.write(bytes);
         }

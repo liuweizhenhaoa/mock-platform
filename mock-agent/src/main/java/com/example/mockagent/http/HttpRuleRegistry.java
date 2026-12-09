@@ -147,7 +147,8 @@ public final class HttpRuleRegistry {
     // ------------------------------------------------------------------ matching
 
     /** True when at least one rule could match only after inspecting the request body. */
-    public static boolean needsBody(String method, URI uri, Map<String, List<String>> headers) {        for (AgentHttpRule rule : rules) {
+    public static boolean needsBody(String method, URI uri, Map<String, List<String>> headers) {
+        for (AgentHttpRule rule : rules) {
             if (!nonBodyMatches(rule, method, uri, headers)) {
                 continue;
             }
@@ -202,7 +203,42 @@ public final class HttpRuleRegistry {
         String rule = pattern.trim().toLowerCase(Locale.ROOT);
         String host = uri.getHost().toLowerCase(Locale.ROOT);
         if (rule.startsWith("*.")) {
-            return host.endsWith(rule.substring(1)) && host.length() > rule.length() - 1;
+            String suffix = rule;
+            Integer rulePort = null;
+            int colon = rule.lastIndexOf(':');
+            if (colon > 0) {
+                try {
+                    rulePort = Integer.parseInt(rule.substring(colon + 1));
+                } catch (NumberFormatException e) {
+                    return false;
+                }
+                suffix = rule.substring(0, colon);
+            }
+            if (!host.endsWith(suffix.substring(1)) || host.length() <= suffix.length() - 1) {
+                return false;
+            }
+            return rulePort == null || effectivePort(uri) == rulePort;
+        }
+        if (rule.startsWith("[")) {
+            // Java's URI.getHost() keeps the brackets for IPv6, e.g. [::1].
+            int close = rule.indexOf(']');
+            if (close < 0) {
+                return false;
+            }
+            String ruleHost = rule.substring(0, close + 1);
+            String suffix = rule.substring(close + 1);
+            if (suffix.isEmpty()) {
+                return ruleHost.equals(host);
+            }
+            if (!suffix.startsWith(":")) {
+                return false;
+            }
+            try {
+                int rulePort = Integer.parseInt(suffix.substring(1));
+                return ruleHost.equals(host) && effectivePort(uri) == rulePort;
+            } catch (NumberFormatException e) {
+                return false;
+            }
         }
         int colon = rule.lastIndexOf(':');
         if (colon > 0 && rule.indexOf(':') == colon) {
