@@ -324,10 +324,10 @@ check run 默认 90 天、diff 默认 30 天（`RUN_RETENTION_DAYS` / `RUN_DIFF_
 ## 11. 后续必改（v0.3 之后）
 
 1. **~~mock 证据版本化（G7）~~**：v0.3 已完成——mock 响应头/命中日志固定版本号，check 写入 run 快照并在 report 输出 `mock_evidence.rule_versions[]`。
-2. **多 worker 幂等恢复**：当前未完成占位依赖 TTL 过期后接管；建议增加租约/心跳与显式 `attempt` 字段，避免进程崩溃后 24h 内无法重试。
-3. **~~run 列表版本号（G9）~~**：已实现（2026-12-09）——列表单次批量 join `RuleVersion`，输出 `rule_version_no/status`，减少消费方逐条读详情；现有字段保持不变。
-4. **证据留存（G8）**：明确 run/diff/mock 日志的审计周期，提供归档导出；diff 默认 30 天不足以覆盖季度审计。
-5. **前端录入**：数据源/数据集/报告的 v0.2/v0.3 字段（scenario_key、environment、trace_ids、mock_evidence、rule_versions）尚未进入表单，本轮按要求不做。
+2. **~~多 worker 幂等恢复~~**：**已实现（2026-12-09）**——claim 增加 `lease_expires_at` / `heartbeat_at` / `attempt`；执行线程按 `IDEMPOTENCY_HEARTBEAT_SECONDS` 续租，进程崩溃后租约过期即可被下一次同键请求用条件 `UPDATE` 原地接管，`attempt` 递增并写 run 审计 `takeover`；SQLite 与 PostgreSQL 迁移均补列与租约索引。`GET /api/idempotency/claims`（operator）按 `run_uid` 或最近时间窗口只读查询 attempt、租约、心跳与接管状态，不返回 `idem_key` / `fingerprint`。
+3. **~~run 列表版本号（G9）~~**：**已实现（2026-12-09）**——列表单次批量 join `RuleVersion`，输出 `rule_version_no/status`，减少消费方逐条读详情；现有字段保持不变。
+4. **~~证据留存（G8）~~**：**已实现（2026-12-09）**——run 90 天、diff 30 天；`DIFF_RETENTION_REQUIRE_ARCHIVE=1` 下先写 `archived_at` 再删除，含未归档 diff 的 run 整条跳过；`RETENTION_AUTO_ARCHIVE=1` 在每轮清理前调用归档导出，失败则整轮跳过并记录 `archive_failures` / `archive_error` / 审计与告警。`POST /api/archive/export` 与 `python -m app.archive` 输出与 §5/§6 对齐的 ZIP（`manifest.json`、`runs.csv`、`diffs.csv`、`mock_evidence.json`），支持 `run_ids`、日期窗、`case_id`、结论与触发方式筛选；mock 日志保留策略仍未核实（见 §13）。
+5. **~~前端录入~~**：**已实现（2026-12-09）**——dry-run 对话框提交 `scenario_key` / `environment`（由 `RunRequest` 承接）；run 详情展示场景、环境、`trace_ids`、规则快照与 `mock_evidence.rule_versions`，并提供按当前筛选或选中 run 的归档导出入口。数据源/数据集表单不新增契约未定义的字段，证据展示保持只读。
 
 ### 11.1 已完成的 v0.2 验收
 
@@ -371,6 +371,8 @@ check run 默认 90 天、diff 默认 30 天（`RUN_RETENTION_DAYS` / `RUN_DIFF_
 | `evidence/m2-loop/06-mock-logs.json` | 按 trace/run 关联的 mock 证据 |
 | `evidence/m2-loop/07-report.json` / `08-report.md` | 合并报告 |
 | `evidence/m2-loop/09-port-guard.txt` / `10-commands.txt` | 常驻端口未变、可复现命令 |
+| `evidence/mock-mq-cache-agent.md` | MQ / Cache / Java Agent 不参与证据链的代码事实与结论 |
+| `evidence/ui-archive/` | 归档导出入口与 run 详情证据卡片截图 |
 
 M2 一键复现：
 
@@ -394,5 +396,5 @@ grep -n 'api_run_report' /Users/evans/code/ai/check-platform-http/app/main.py
 - 未连接真实 PostgreSQL 实例跑迁移；已用 `column_ddl_for_dialect` 覆盖 boolean DDL 并保持 SQLAlchemy 方言中立，仍需在 PG 预发环境做一次 `migrate` 验收。
 - **已验证（2026-12-09）**：check `agg` / `checksum` 两种模式已在隔离实例实测——agg 预置差异场景 fail（3 组、metric_mismatch 5），同数据通过；checksum 左右差异 6（3 组校验和不一致 + 缺行），同数据 100 组全部一致；结论与 `full_diff` 口径一致。
 - **已验证（2026-12-09）**：真实 PostgreSQL 数据源（临时 `postgres:16-alpine`、只读账号）已跑通 run + diff；与 SQLite 同数据对比，`diff_count`、`diff_stats`、`diff.csv` 行数与左右行数完全一致，相同数据 diff=0。
-- 未验证 mock 的 MQ / Cache / Java Agent 与本闭环的关系。
-- 未做页面截图；证据以命令与 API 返回为准。
+- **已验证（2026-12-09）**：mock 的 MQ / Cache / Java Agent **不参与**本闭环的 mock 证据链。代码事实：`MqService` 发布只返回 `PublishResponse(produced, replies)`，`CacheService` 只写 `CACHE` 日志，二者都不向调用方返回 trace；Java Agent 的 `POST /api/agent/hits` 由 `AgentController.hit()` 调用 `recordDetailed` 生成 trace 后仅落 `METHOD` 日志（响应丢弃），且该路径不写 `ruleVersionId/ruleVersion`。只有 HTTP 命中在响应头返回 `X-Mock-Trace-Id` / `X-Mock-Rule-Id` / `X-Mock-Rule-Version`，check 才能把它们写入 `trace_ids` 与 `mock_evidence.rule_versions`。详见 `evidence/mock-mq-cache-agent.md`。
+- **已验证（2026-12-09）**：控制台归档导出入口与 run 详情证据卡片截图见 `evidence/ui-archive/runs-list-archive-export.png`、`evidence/ui-archive/run-detail-evidence-card.png`。
