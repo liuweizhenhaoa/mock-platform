@@ -63,7 +63,7 @@ public class SchemaMigrations implements ApplicationRunner {
                     "UPDATE mock_method_rules SET validation_status = 'UNVERIFIED' "
                             + "WHERE validation_status IS NULL OR validation_status = ''");
             jdbcTemplate.update(
-                    "UPDATE mock_method_rules SET validation_message = '等待 Agent 校验' "
+                    "UPDATE mock_method_rules SET validation_message = '等待探针校验' "
                             + "WHERE validation_message IS NULL");
             if (updated > 0) {
                 log.info("Normalized {} legacy method rules to validationStatus=UNVERIFIED", updated);
@@ -72,6 +72,9 @@ public class SchemaMigrations implements ApplicationRunner {
             log.debug("mock_method_rules validation backfill skipped: {}", e.getMessage());
         }
 
+            jdbcTemplate.update(
+                    "UPDATE mock_method_rules SET validation_message = '等待探针校验' "
+                            + "WHERE validation_message = '等待 Agent 校验'");
         // Annotation discovery columns: legacy rules are hand-written and already confirmed.
         try {
             int updated = jdbcTemplate.update(

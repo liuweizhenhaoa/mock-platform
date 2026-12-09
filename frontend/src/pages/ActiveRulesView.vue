@@ -284,7 +284,7 @@ function formatTime(value) {
           <template #default="{ row }">
             <el-tooltip
               v-if="row.source === 'ANNOTATION'"
-              :content="`注解 ${row.annotationKey || '-'} · Agent ${row.agentId || '-'}`"
+              :content="`注解 ${row.annotationKey || '-'} · 探针 ${row.agentId || '-'}`"
               placement="top"
             >
               <el-tag size="small" type="info">注解</el-tag>

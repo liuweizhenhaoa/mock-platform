@@ -15,7 +15,7 @@
 
 - JDK 17 或更高（构建目标字节码为 17；实测 JDK 21）。
 - Maven 3.9。
-- Node.js 20/22 + npm 10（仅前端需要；后端和 Agent 不依赖 Node）。
+- Node.js 20/22 + npm 10（仅前端需要；后端和探针不依赖 Node）。
 - 可选：PostgreSQL 16、SQLite JDBC（已在 Maven 依赖中）、MySQL 8。
 - 默认只绑定回环地址 `127.0.0.1`；非回环且无认证配置时进程会拒绝启动。
 
@@ -116,7 +116,7 @@ java -jar backend/target/mock-platform-backend.jar
 | `MOCK_LOG_CLEANUP_ENABLED` | `true` | 每日自动清理开关 |
 | `MOCK_LOG_CLEANUP_CRON` | `0 30 3 * * *` | 清理计划 |
 | `MOCK_LOG_CLEANUP_BATCH_SIZE` | `1000` | 每批删除行数，每批独立事务 |
-| `MOCK_AGENT_OFFLINE_AFTER_SECONDS` | `0` | 0 表示按 Agent 心跳推导离线 TTL |
+| `MOCK_AGENT_OFFLINE_AFTER_SECONDS` | `0` | 0 表示按探针心跳推导离线 TTL |
 
 活动审计 `activity_events` 不参与日志保留清理，只随项目删除。
 
@@ -143,7 +143,7 @@ java -jar backend/target/mock-platform-backend.jar
 - 项目默认没有 webhook；只有项目显式配置 `webhookUrl` 才会推送。
 - 没有默认 Maven/npm 镜像；`start.sh` 默认不安装前端依赖。
 - 后端默认只监听 `127.0.0.1`，CORS 只允许本机端口。
-- Agent 只连接配置的 `base_url`，不访问外部服务。
+- 探针只连接配置的 `base_url`，不访问外部服务。
 - 企业登录/SSO 不在本项目范围内。
 
 ## 8. 已知不支持/边界

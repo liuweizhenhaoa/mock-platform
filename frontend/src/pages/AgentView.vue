@@ -76,7 +76,7 @@ async function load() {
   } catch (error) {
     agents.value = []
     rules.value = []
-    loadError.value = describeApiError(error, 'Agent 状态加载失败')
+    loadError.value = describeApiError(error, '探针状态加载失败')
   } finally {
     loading.value = false
   }
@@ -100,8 +100,8 @@ async function revalidate() {
     const { data } = await revalidateAgents(store.currentId, environmentCode.value)
     ElMessage.success(
       hasAgent.value
-        ? `已请求重新校验 ${data.requested} 条规则，Agent 下一轮刷新（约 3 秒）后更新`
-        : `已标记 ${data.requested} 条规则待校验；当前环境无 Agent，接入后自动上报`
+        ? `已请求重新校验 ${data.requested} 条规则，探针下一轮刷新（约 3 秒）后更新`
+        : `已标记 ${data.requested} 条规则待校验；当前环境无探针，接入后自动上报`
     )
     await load()
   } catch (error) {
@@ -123,7 +123,7 @@ function formatTime(value) {
 <template>
   <div class="page">
     <PageHeader
-      title="Agent 接入"
+      title="探针接入"
       :subtitle="project
         ? `${project.name} (${project.code})${environment ? ` / ${environment.name} (${environment.code})` : ''}`
         : '通过 javaagent 上报心跳并校验方法规则'"
@@ -136,7 +136,7 @@ function formatTime(value) {
 
     <ErrorState
       v-if="loadError"
-      title="Agent 状态加载失败"
+      title="探针状态加载失败"
       :message="loadError"
       @retry="load"
       style="margin-bottom: 16px"
@@ -149,7 +149,7 @@ function formatTime(value) {
       type="info"
       :closable="false"
       show-icon
-      title="当前环境还没有 Agent 心跳"
+      title="当前环境还没有探针心跳"
       description="这不等于规则校验失败。启动下面的 javaagent 后，规则状态会自动变为已校验。"
       style="margin-bottom: 16px"
     />
@@ -158,8 +158,8 @@ function formatTime(value) {
       type="warning"
       :closable="false"
       show-icon
-      title="Agent 最近心跳已超时"
-      description="规则不会显示为永久“待验证”，可点击“重新校验规则”在 Agent 恢复后重试。"
+      title="探针最近心跳已超时"
+      description="规则不会显示为永久“待验证”，可点击“重新校验规则”在探针恢复后重试。"
       style="margin-bottom: 16px"
     />
 
@@ -186,9 +186,9 @@ function formatTime(value) {
       <el-col :xs="24" :md="10">
         <el-card shadow="never" class="section-card">
           <template #header>
-            <div class="card-head"><b>当前环境 Agent</b></div>
+            <div class="card-head"><b>当前环境探针</b></div>
           </template>
-          <EmptyState v-if="!environmentAgents.length" plain title="暂无 Agent 上报" description="启动启动命令中的 javaagent 后，这里会出现心跳信息。" />
+          <EmptyState v-if="!environmentAgents.length" plain title="暂无探针上报" description="启动启动命令中的 javaagent 后，这里会出现心跳信息。" />
           <div v-for="agent in environmentAgents" :key="agent.id" class="agent-row">
             <div class="agent-row-head">
               <b class="mono">{{ agent.agentId }}</b>

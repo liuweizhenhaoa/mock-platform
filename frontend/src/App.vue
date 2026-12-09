@@ -23,10 +23,10 @@ let badgeTimer = null
 const agentOffline = computed(() => agentState.value === 'offline')
 const agentStatusText = computed(() => {
   if (agentState.value === 'online') {
-    return `${onlineAgentCount.value} 个 Agent 在线`
+    return `${onlineAgentCount.value} 个探针在线`
   }
-  if (agentState.value === 'offline') return '当前环境 Agent 离线'
-  return '当前环境未接入 Agent'
+  if (agentState.value === 'offline') return '当前环境探针离线'
+  return '当前环境未接入探针'
 })
 const agentStatusClass = computed(() => `is-${agentState.value}`)
 const userInitial = computed(() => (auth.displayName || '本机用户').slice(0, 1).toUpperCase())
@@ -64,7 +64,7 @@ const SECTION_LABELS = {
   cache: '缓存 Mock',
   logs: '调用日志',
   debug: '调试台',
-  agent: 'Agent 接入',
+  agent: '探针接入',
   'active-rules': '生效中的 Mock',
   activity: '活动流',
   recycle: '回收站'
@@ -120,7 +120,7 @@ const menuGroups = computed(() => [
     title: '接入调试',
     items: [
       { key: 'debug', label: '调试台' },
-      { key: 'agent', label: 'Agent 接入', badgeText: agentOffline.value ? '离线' : '' }
+      { key: 'agent', label: '探针接入', badgeText: agentOffline.value ? '离线' : '' }
     ]
   }
 ])

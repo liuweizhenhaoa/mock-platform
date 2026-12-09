@@ -290,7 +290,7 @@ curl -s -b "$COOKIE" "$BASE/api/projects"
 curl -s -b "$COOKIE" "$BASE/api/projects/1/environments" | jq '.[] | {id,code,name,owner,isDefault}'
 ```
 
-接入侧不需要任何凭证：Agent 用配置文件声明 `base_url` / `project` / `environment`；HTTP 调用用 `X-Mock-Env` 选择环境。Token 相关接口（`/tokens`、`.../mock-token`、`.../agent-token`）已删除，`MOCK_REQUIRE_AGENT_TOKEN` 等开关一并废弃；存量列保留为只读废弃位，见 [迁移说明](docs/token-removal-migration.md)。
+接入侧不需要任何凭证：探针用配置文件声明 `base_url` / `project` / `environment`；HTTP 调用用 `X-Mock-Env` 选择环境。Token 相关接口（`/tokens`、`.../mock-token`、`.../agent-token`）已删除，`MOCK_REQUIRE_AGENT_TOKEN` 等开关一并废弃；存量列保留为只读废弃位，见 [迁移说明](docs/token-removal-migration.md)。
 
 后续章节的 `/api/**` curl 在认证模式下默认已执行上面的登录并带上 `-b "$COOKIE"`；本机免登录模式无需 cookie。`/mock/**` 与健康检查两种模式都无需登录。
 
@@ -331,7 +331,7 @@ curl -s -b "$COOKIE" "$BASE/api/projects/1/environments" | jq '.[] | {id,code,na
      -cp ... com.example.YourMain
    ```
 
-   `refreshSeconds=0` 表示仅启动时拉取一次。`environment` 决定规则加载与数据落点，缺省为项目默认环境。Agent 启动即上报心跳，项目页可看到在线状态、PID/主机、加载规则数和规则校验失败清单。
+   `refreshSeconds=0` 表示仅启动时拉取一次。`environment` 决定规则加载与数据落点，缺省为项目默认环境。探针启动即上报心跳，项目页可看到在线状态、PID/主机、加载规则数和规则校验失败清单。
 
 6. **MQ / 缓存 Mock**：在「消息 Mock」「缓存 Mock」页创建 Topic/规则、读写缓存。当前仅提供 REST 模拟（无 Kafka/Redis SDK 适配），业务代码可通过一层轻量 Adapter 把本地发送/读取切换到平台 REST 接口。
 
@@ -349,7 +349,7 @@ curl -s -b "$COOKIE" "$BASE/api/projects/1/environments" | jq '.[] | {id,code,na
 - **严格隔离**：请求环境 A 只匹配 `environmentId=A` 的 HTTP / 方法 / MQ 规则与缓存 key，不做默认环境兜底，也没有“所有环境生效”的全局规则。新建规则默认归属当前环境，`environmentId` 必须属于当前项目且非空。
 - **存量数据**：启动时自动把 `environmentId` 为空或不属于本项目的规则（含 MQ 规则、缓存 key）迁移到项目默认环境，并补齐缺失的默认环境。
 - **删除保护**：默认环境不可删除；删除其他环境前检查 HTTP / 方法 / MQ 规则与缓存 key 引用，存在引用返回 409 并给出数量，无引用才允许删除，不会留下悬空 `environmentId`。
-- **Agent**：方法规则只加载 Agent 参数 `environment` 对应环境的规则；未传时使用默认环境，环境不存在时规则拉取/心跳返回明确错误。
+- **探针**：方法规则只加载探针参数 `environment` 对应环境的规则；未传时使用默认环境，环境不存在时规则拉取/心跳返回明确错误。
 - **MQ / 缓存**：Topic 与消息记录仍为项目级容器；自动回复规则与缓存 key 随环境隔离，同名规则/key 可在不同环境共存，未知环境 404 不回落。缓存条目唯一约束为 `(project_id, environment_id, cache_key)`。
 
 ---
@@ -364,7 +364,7 @@ curl -s -b "$COOKIE" "$BASE/api/projects/1/environments" | jq '.[] | {id,code,na
 - **个人环境**：编码 `dev-{username}`，`visibility=PRIVATE`。项目编辑者首次列环境时懒创建；项目 owner 通过 `POST /api/projects/{id}/environments/personal` 显式创建（幂等）。其他成员在列表中看不到，直接访问返回 404；个人环境不可授权、不参与导出。项目 owner 可读写成员的个人环境，用于排障。
 - **共享环境写权限**：创建共享环境、删除环境、改名、授权仅项目 owner；环境 owner 可管理自己拥有的共享环境。环境不可见 = 404，可见但权限不足 = 403，未知环境编码仍为 404 且不回落默认。
 - **可观测数据**：HTTP / 方法 / MQ 规则、缓存 key、调用日志、统计、活动流、规则版本、回收站均按当前用户可见环境过滤；项目 owner 与 ADMIN 看全部。MQ Topic 与消息记录仍为项目级。
-- **接入侧**：不再有项目级/环境级 Token；Agent 以 `project + environment` 配置声明归属，HTTP 以 `X-Mock-Env` 选环境。
+- **接入侧**：不再有项目级/环境级 Token；探针以 `project + environment` 配置声明归属，HTTP 以 `X-Mock-Env` 选环境。
 - **成员 API**：`/api/projects/{id}/members`（CRUD）、`/api/projects/{id}/environments/{envId}/members`（共享环境授权 CRUD）。移除成员会同步清理其全部环境授权。
 - **验收**：认证实例（含 `MOCK_USER_USER` / `MOCK_USER_PASSWORD`）上运行 `BASE_URL=http://127.0.0.1:8083 bash scripts/verify-user-isolation.sh`，覆盖允许与拒绝两类路径。
 
@@ -374,8 +374,8 @@ curl -s -b "$COOKIE" "$BASE/api/projects/1/environments" | jq '.[] | {id,code,na
 
 Token 子系统已整体移除：不再生成、展示、轮换或校验 Token，也不再有 `MOCK_REQUIRE_AGENT_TOKEN` 开关。
 
-- **Agent 声明**：接入方在配置文件（或启动参数/环境变量）中声明 `base_url`、`project`、`environment`、`enabled`，可选 `agentId`。平台按 `project` 定位项目、按 `environment` 落数据；未知环境编码返回 404，不回落默认。
-- **无凭证**：Agent 请求不带 `token` 参数、不带 `X-Agent-Token`；即使配置里残留旧的 `token=...` / `agentToken=...`，Agent 也只是忽略并打印一次提示，不会发送。
+- **探针声明**：接入方在配置文件（或启动参数/环境变量）中声明 `base_url`、`project`、`environment`、`enabled`，可选 `agentId`。平台按 `project` 定位项目、按 `environment` 落数据；未知环境编码返回 404，不回落默认。
+- **无凭证**：探针请求不带 `token` 参数、不带 `X-Agent-Token`；即使配置里残留旧的 `token=...` / `agentToken=...`，探针也只是忽略并打印一次提示，不会发送。
 - **HTTP Mock**：不再校验 `X-Mock-Token`；环境隔离只依赖 `X-Mock-Env`。请只在可信内网暴露平台；公网访问必须在网关/反代层叠加认证。
 - **身份边界**：项目/环境归属来自内网与配置声明，不是密码学凭证。不要将 `/mock/**` 与 `/api/agent/**` 直接暴露到公网。
 - **存量数据**：数据库中的 `mock_token` / `agent_token` 等列保留但不再读写（`@Deprecated` + `@JsonIgnore`），未做物理删列；旧值不参与任何校验。完整清单与回滚/清理建议见 [docs/token-removal-migration.md](docs/token-removal-migration.md)。
@@ -514,7 +514,7 @@ curl -i -X POST http://localhost:8081/mock/DEMO/orders \
 
 ---
 
-## 7. Java 方法 Mock（Agent）
+## 7. Java 方法 Mock（探针）
 
 ### 7.1 配置规则
 
@@ -536,10 +536,10 @@ curl -b "$COOKIE" -X POST http://localhost:8081/api/projects/1/method-rules \
 
 - `argMatchType`：`NONE` / `EQUALS` / `CONTAINS` / `REGEX`。
 - 参数文本：单参数取 `String.valueOf(arg)`；多参数取 JSON 数组文本。
-- `returnJson` 必须是合法 JSON；Agent 用 Jackson 转换为方法真实返回类型。
+- `returnJson` 必须是合法 JSON；探针用 Jackson 转换为方法真实返回类型。
 - 同一类/方法配置多条时按 `priority` 降序生效。
 
-### 7.2 使用 Agent
+### 7.2 使用探针
 
 ```bash
 cd /path/to/mock-platform
@@ -555,11 +555,11 @@ java -javaagent:mock-agent/target/mock-agent.jar=server=http://localhost:8081,pr
   -cp demo-app/target/classes com.example.demo.DemoMain
 ```
 
-Agent 参数（`-javaagent:...=` 后以逗号分隔）：
+探针参数（`-javaagent:...=` 后以逗号分隔）：
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `enabled` | `true` | `false` 时 Agent 完全 no-op：不拉规则、不织入、不上报心跳/注解/命中 |
+| `enabled` | `true` | `false` 时探针完全 no-op：不拉规则、不织入、不上报心跳/注解/命中 |
 | `base_url` / `server` | `http://localhost:8081` | 平台地址；规则拉取、心跳、注解与命中上报都走它 |
 | `config` / `configFile` | `MOCK_AGENT_CONFIG` | Java `.properties` 配置文件路径；文件键名与下表一致（也可写 `base_url`/`project`） |
 | `project` / `projectCode` | `DEMO` | 拉取哪个项目的规则 |
@@ -601,7 +601,7 @@ java -javaagent:mock-agent/target/mock-agent.jar=config=/etc/mock-agent.properti
 
 1. 直接删除 `token=` / `agentToken=` 与 `MOCK_AGENT_TOKEN`；新旧代码都会忽略它们。
 2. 确认 `project` / `environment` 与目标项目环境一致，这是唯一的归属声明。
-3. 平台若同时升级，旧版本 Agent 仍可带 token 接入新版平台（token 被忽略），可分批升级。
+3. 平台若同时升级，旧版本探针仍可带 token 接入新版平台（token 被忽略），可分批升级。
 
 Demo 预期输出（节选）：
 
@@ -618,10 +618,10 @@ Demo 预期输出（节选）：
 说明：
 
 - 静态方法与实例方法均支持；未命中规则或返回值转换失败时回退调用原方法。
-- Agent 启动时按规则中的类名/方法名织入；修改已有方法的匹配条件或返回值可按 `refreshSeconds` 热更新；新增类或给已织入类新增方法需要重启业务 JVM。
+- 探针启动时按规则中的类名/方法名织入；修改已有方法的匹配条件或返回值可按 `refreshSeconds` 热更新；新增类或给已织入类新增方法需要重启业务 JVM。
 - 命中会上报 `METHOD` 类型调用日志，可在“调用日志”页查看。
 
-Agent 相关 API（无需 Token，按请求体/查询参数中的 `projectCode` + `environment` 定位）：
+探针相关 API（无需 Token，按请求体/查询参数中的 `projectCode` + `environment` 定位）：
 
 ```bash
 curl 'http://localhost:8081/api/agent/rules?projectCode=DEMO&environment=default'
@@ -633,13 +633,13 @@ curl -X POST http://localhost:8081/api/agent/hits \
 
 `environment` 缺省为项目默认环境；未知项目 404、未知环境 404。请求即使带 `X-Agent-Token` / `?token=` 也会被忽略。
 
-### 7.3 Agent 心跳与规则校验（P0-5）
+### 7.3 探针心跳与规则校验（P0-5）
 
-Agent 启动后立即向 `POST /api/agent/heartbeat` 上报，之后按 `heartbeatSeconds` 周期上报；请求只携带配置声明的 `projectCode` 与 `environment`，无需 Token。心跳失败（网络错误、404、超时等）只写本地日志，不抛出异常、不影响业务方法返回，也不会阻断启动；心跳线程是 daemon 线程。
+探针启动后立即向 `POST /api/agent/heartbeat` 上报，之后按 `heartbeatSeconds` 周期上报；请求只携带配置声明的 `projectCode` 与 `environment`，无需 Token。心跳失败（网络错误、404、超时等）只写本地日志，不抛出异常、不影响业务方法返回，也不会阻断启动；心跳线程是 daemon 线程。
 
 心跳字段：`projectCode`、`agentId`（每个 JVM 一个 UUID）、`pid`、`hostname`、`startedAt`、`lastRefreshAt`、`heartbeatSeconds`、`loadedRules`、`instrumentedClasses`、`version`、`environment`、`ruleStatuses[]`（`ruleId` / `status` / `message`）。
 
-平台按 `(projectId, agentId)` 保存 `AgentStatus`，`GET /api/projects/{id}/agents` 返回当前项目的 Agent 列表（需登录且校验项目 owner）：
+平台按 `(projectId, agentId)` 保存 `AgentStatus`，`GET /api/projects/{id}/agents` 返回当前项目的探针列表（需登录且校验项目 owner）：
 
 | 字段 | 含义 |
 | --- | --- |
@@ -647,22 +647,22 @@ Agent 启动后立即向 `POST /api/agent/heartbeat` 上报，之后按 `heartbe
 | `offlineReason` | 在线为空；离线为 `HEARTBEAT_TIMEOUT`；无任何记录时列表为空（UI 显示“未接入/从未上报”） |
 | `ttlSeconds` | 默认 `3 × heartbeatSeconds`；设置 `MOCK_AGENT_OFFLINE_AFTER_SECONDS`（配置项 `mock.agent.offline-after-seconds`）为正数时覆盖 |
 | `lastHeartbeatAgeSeconds` | 距最后一次心跳的秒数 |
-| `loadedRules` / `instrumentedClasses` | Agent 已加载的规则数 / 已实际织入的类数 |
+| `loadedRules` / `instrumentedClasses` | 探针已加载的规则数 / 已实际织入的类数 |
 | `pid` / `host` / `version` | JVM 进程号、主机名、agent jar 版本 |
 | `ruleStatuses` | 最近一次上报的逐规则校验结果 |
 
 **在线判定**：默认 3 个心跳周期没有上报即离线（默认 10 秒周期 → 30 秒 TTL）。离线分为两种情况：从未收到任何心跳时接口返回空数组，UI 显示“未接入/从未上报”；收到过心跳但超时则返回 `offlineReason=HEARTBEAT_TIMEOUT`，UI 显示最后心跳时间和“心跳超时”。
 
-**规则校验**：方法规则保存时平台只做格式校验（必填、正则、`returnJson` 合法性），不访问业务 classpath，也**不会因为 Agent 离线而拒绝保存**。新规则或修改后的规则立即重置为：
+**规则校验**：方法规则保存时平台只做格式校验（必填、正则、`returnJson` 合法性），不访问业务 classpath，也**不会因为探针离线而拒绝保存**。新规则或修改后的规则立即重置为：
 
-- `validationStatus=UNVERIFIED`，`validationMessage=等待 Agent 校验`，`validatedAt=null`。
+- `validationStatus=UNVERIFIED`，`validationMessage等待探针校验`，`validatedAt=null`。
 
-在线 Agent 在启动或每次刷新规则后，用目标 JVM 的 ClassLoader 检查类、方法是否存在，并随心跳上报；平台按 `ruleId` 回填：
+在线探针在启动或每次刷新规则后，用目标 JVM 的 ClassLoader 检查类、方法是否存在，并随心跳上报；平台按 `ruleId` 回填：
 
-| `validationStatus` | Agent `status` | 含义 |
+| `validationStatus` | 探针 `status` | 含义 |
 | --- | --- | --- |
 | `VALID` | `LOADED` | 类与方法存在，规则已加载 |
-| `INVALID` | `CLASS_NOT_FOUND` | Agent classpath 中不存在该类 |
+| `INVALID` | `CLASS_NOT_FOUND` | 探针 classpath 中不存在该类 |
 | `INVALID` | `METHOD_NOT_FOUND` | 类存在，但不存在该名字的方法 |
 | `INVALID` | `ARG_TYPE_MISMATCH` | 方法存在，但没有任何重载能接受规则的参数匹配值（启发式，见下） |
 | `INVALID` | `VALIDATION_ERROR` | 其他反射/链接异常 |
@@ -673,13 +673,13 @@ Agent 启动后立即向 `POST /api/agent/heartbeat` 上报，之后按 `heartbe
 - `EQUALS`：匹配值若是 JSON 数组（以 `[` 开头且可解析），则要求存在参数个数等于数组长度的重载；否则要求存在 1 个参数的重载（0 参数和多参数方法无法产生该文本）；
 - `CONTAINS` / `REGEX`：参数文本可能是单个参数值或多参数 JSON 数组，只要存在至少 1 个参数的重载即可；`REGEX` 额外允许仅 0 参数的重载在正则能匹配空串时通过。
 
-校验状态在「方法 Mock」列表中显示徽标，编辑弹窗显示规则 ID、类/方法、状态、原因和最后上报时间；失败清单在「项目 / 环境」页展示类名、方法、原因、最后上报时间，支持按当前项目过滤和关键字搜索。**Agent 未接入或离线时，界面统一显示“未接入/离线，无法校验”，即使历史上报过 `LOADED` 也不会显示为当前通过。**
+校验状态在「方法 Mock」列表中显示徽标，编辑弹窗显示规则 ID、类/方法、状态、原因和最后上报时间；失败清单在「项目 / 环境」页展示类名、方法、原因、最后上报时间，支持按当前项目过滤和关键字搜索。**探针未接入或离线时，界面统一显示“未接入/离线，无法校验”，即使历史上报过 `LOADED` 也不会显示为当前通过。**
 
-> 校验只针对启动/刷新时 Agent 收到的启用规则。禁用规则不参与上报；重新启用或修改后会先回到 `UNVERIFIED`，由下一次刷新回填。多个 Agent 同时连接同一项目时，`mock_method_rules` 保存最后一次上报结果，不做按 Agent 的聚合；UI 的在线判断为“至少一个 Agent 在线”。
+> 校验只针对启动/刷新时探针收到的启用规则。禁用规则不参与上报；重新启用或修改后会先回到 `UNVERIFIED`，由下一次刷新回填。多个探针同时连接同一项目时，`mock_method_rules` 保存最后一次上报结果，不做按探针的聚合；UI 的在线判断为“至少一个探针在线”。
 
 ### 7.4 `@Mock` 注解自动发现（草稿确认制）
 
-业务侧只需给类或方法加 `@Mock`，Agent 启动时会扫描 classpath 中的注解并上报平台，平台为每个方法生成一条**未启用草稿**；人工在「方法 Mock」页确认返回值并启用后才参与命中。注解依赖位于独立模块 `mock-annotations`：
+业务侧只需给类或方法加 `@Mock`，探针启动时会扫描 classpath 中的注解并上报平台，平台为每个方法生成一条**未启用草稿**；人工在「方法 Mock」页确认返回值并启用后才参与命中。注解依赖位于独立模块 `mock-annotations`：
 
 ```xml
 <dependency>
@@ -709,7 +709,7 @@ public class UserFacade {
 
 **扫描与上报**
 
-- Agent 在 `premain` 阶段扫描 `java.class.path` 中的字节码（目录与 jar），只解析注解元数据，**不上传源码或方法体**；上报字段仅包含类名、方法名、签名、参数类型、返回类型、`environment`、`agentId` 和注解里可选的返回 JSON。
+- 探针在 `premain` 阶段扫描 `java.class.path` 中的字节码（目录与 jar），只解析注解元数据，**不上传源码或方法体**；上报字段仅包含类名、方法名、签名、参数类型、返回类型、`environment`、`agentId` 和注解里可选的返回 JSON。
 - `@Mock` 标在类上时，该类所有声明方法（跳过构造器、静态初始化块、桥接/抽象/原生方法）都生成草稿；方法级注解优先，注解值也以方法级为准。
 - 上报接口：`POST /api/agent/annotations`，请求体中的 `projectCode` + `environment` 决定归属与检查环境；无 Token。请求体示例：
 
@@ -731,17 +731,17 @@ public class UserFacade {
 
 **草稿规则**
 
-- 新草稿固定为 `source=ANNOTATION`、`enabled=false`、`validationStatus=UNVERIFIED`、`annotationState=ACTIVE`、`annotationConfirmed=false`，因此不参与 Agent 规则下发，也不会命中。
+- 新草稿固定为 `source=ANNOTATION`、`enabled=false`、`validationStatus=UNVERIFIED`、`annotationState=ACTIVE`、`annotationConfirmed=false`，因此不参与探针规则下发，也不会命中。
 - 默认返回值按返回类型生成占位：对象/未知类型 `{}`、数组与集合 `[]`、`String` `""`、`char` `" "`、`boolean` `false`、数字 `0`、`void` `null`；若注解里带了合法 JSON，则直接作为初始值并标记 `annotationValueProvided=true`。
 - 唯一键：`project + environment + agent + class + method + paramTypes`（平台另有 `annotationKey` 唯一索引）。重复启动、重复扫描只刷新 `lastReportedAt`/签名/返回类型，不重复建行，也**不覆盖用户已确认或已编辑的返回值**。
-- `owner` 记录的是 Agent 身份而非登录用户：默认由 `host + projectCode + environment + 主类` 派生稳定 `agentId`（重启不变，便于识别注解移除），也可在 Agent 参数中显式传 `agentId=`。心跳仍使用每个 JVM 独立的 UUID，两者互不影响。
-- 多 Agent 上报同一逻辑规则时合并为一行，保留最后上报者与时间；不会按 Agent 复制规则。
+- `owner` 记录的是探针身份而非登录用户：默认由 `host + projectCode + environment + 主类` 派生稳定 `agentId`（重启不变，便于识别注解移除），也可在探针参数中显式传 `agentId=`。心跳仍使用每个 JVM 独立的 UUID，两者互不影响。
+- 多个探针上报同一逻辑规则时合并为一行，保留最后上报者与时间；不会按探针复制规则。
 
 **确认、启用与保护**
 
-- UI 的「确认/编辑」弹窗会锁定环境、类名、方法名与参数匹配（均由代码决定），并展示来源 `@Mock`、Agent 身份、签名与“未确认草稿”提示。
+- UI 的「确认/编辑」弹窗会锁定环境、类名、方法名与参数匹配（均由代码决定），并展示来源 `@Mock`、探针身份、签名与“未确认草稿”提示。
 - 未确认草稿不能直接启用：不传 `confirmAnnotation=true` 返回 400「注解草稿需人工确认返回值后才能启用」；确认了但仍使用生成占位值返回 400「请先填写确认后的返回值」；两者都满足后才允许 `enabled=true`。
-- 保存草稿（`confirmAnnotation` 为空/false）只更新内容，不改变启用状态；确认并启用后，Agent 在下一次规则刷新（`refreshSeconds>0`）或重启时生效。
+- 保存草稿（`confirmAnnotation` 为空/false）只更新内容，不改变启用状态；确认并启用后，探针在下一次规则刷新（`refreshSeconds>0`）或重启时生效。
 
 **注解移除（孤立规则）**
 
@@ -750,7 +750,7 @@ public class UserFacade {
 
 **与手工规则冲突**
 
-- 同一 `class#method` 已存在手工规则时，不新建注解行，而是给手工规则打上 `annotationState=CONFLICT`、Agent/签名/上报时间等关联信息，并保持手工规则的返回值、启用状态与匹配条件不变；UI 展示“与手工规则冲突”，提示人工决定保留手工规则还是删除后重新扫描。
+- 同一 `class#method` 已存在手工规则时，不新建注解行，而是给手工规则打上 `annotationState=CONFLICT`、探针/签名/上报时间等关联信息，并保持手工规则的返回值、启用状态与匹配条件不变；UI 展示“与手工规则冲突”，提示人工决定保留手工规则还是删除后重新扫描。
 - 手工规则若修改类名/方法名或环境，平台会自动清除该关联，避免指向错误方法。
 
 **限制**
@@ -758,7 +758,7 @@ public class UserFacade {
 - 扫描只发生在业务 JVM 启动时：**新增或删除 `@Mock` 方法后必须重启业务 JVM** 才会被发现；平台不会热加载 classpath。
 - 注解值必须是合法 JSON 且能按返回类型反序列化；非法值会回退为占位草稿，仍需人工填写确认。
 - 默认稳定 `agentId` 包含主机名与主类；同一台机器上多个业务进程若主类、项目、环境都相同，会共享一个注解身份，建议显式传 `agentId=` 区分。
-- 注解规则启用后与手工方法规则使用同一套匹配逻辑；参数类型以 Agent 上报的 `paramTypes` 精确定位重载，平台不允许修改。
+- 注解规则启用后与手工方法规则使用同一套匹配逻辑；参数类型以探针上报的 `paramTypes` 精确定位重载，平台不允许修改。
 - 草稿只存在于平台数据库；删除项目/环境会级联清理规则，删除注解不会删除平台规则。
 
 ---
@@ -904,7 +904,7 @@ curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache?environm
 
 #### 保留与清理
 
-本版本之前 `invocation_logs` **没有保留期和清理任务**：四类 Mock 日志（HTTP / METHOD / MQ / CACHE，其中 Agent 命中也是 METHOD）会一直增长，只有删除项目时才由 `ProjectService.delete` 级联删除。`activity_events`（活动流/审计）同样没有时间清理，只在删除项目时级联删除。
+本版本之前 `invocation_logs` **没有保留期和清理任务**：四类 Mock 日志（HTTP / METHOD / MQ / CACHE，其中探针命中也是 METHOD）会一直增长，只有删除项目时才由 `ProjectService.delete` 级联删除。`activity_events`（活动流/审计）同样没有时间清理，只在删除项目时级联删除。
 
 现在默认按 90 天保留 `invocation_logs`：
 
@@ -940,7 +940,7 @@ curl -b cookie.txt "http://127.0.0.1:8081/api/projects/1/logs?type=HTTP&matched=
 - 到期由后台每分钟扫描一次自动停用并写活动流；同时规则匹配前会过滤已过期规则，不存在“过期后最多再服务 60 秒”的窗口。
 - 剩余 10 分钟内到期的规则在「生效中的 Mock」和概览上提示续期。
 - **HTTP 停用/到期**：命中该路径返回 `404 NO_RULE`，**不会回落真实接口**；恢复默认同样是无规则，不代理。
-- **方法停用/到期**：Agent 放行真实方法；没有规则时同样调用真实方法。
+- **方法停用/到期**：探针放行真实方法；没有规则时同样调用真实方法。
 - 删除单条 HTTP/方法/MQ 规则进入回收站保留 30 天；删除与停用都会弹出 5 秒撤销通知。
 
 **身份字段（认证 / 免登录共用）**
@@ -1021,7 +1021,7 @@ MOCK_SKIP_PASSWORD_CHANGE=true \
 - 错误密码 → 401，正确登录 → 200，会话 `/api/auth/me` 可用且 `mode=authenticated`；
 - 第二账号无法读取/修改他人项目的规则、统计（403/404）；
 - `createdBy` / `updatedBy` 记录真实操作人（项目、规则）；
-- Agent 接入：无 Token 请求（心跳、规则拉取、注解、命中）均 200；按 `environment` 正确落数据；未知环境 404；请求里残留 `X-Agent-Token` 不会改变归属；
+- 探针接入：无 Token 请求（心跳、规则拉取、注解、命中）均 200；按 `environment` 正确落数据；未知环境 404；请求里残留 `X-Agent-Token` 不会改变归属；
 - `/mock/**` 不再要求 `X-Mock-Token`；`X-Mock-Env` 决定环境，未知环境 404；
 - 非法 Origin 的 CORS 预检被拒，`http://localhost:5173` 被允许；
 - 后端只监听 `127.0.0.1`，不监听 `*`。
@@ -1072,7 +1072,7 @@ cd /path/to/mock-platform
 脚本只依赖 `bash` + `curl`，JSON 断言优先用 `jq`，没有 `jq` 时自动改用 `python3`；不使用 GNU `date`，可直接在 macOS 运行。覆盖：
 
 - HTTP：命中时 `ruleId`/`ruleName`/耗时（含 delay）、请求头与请求体脱敏；未命中 `NO_RULE`；请求头不匹配 `HEADERS_MISMATCH`；
-- METHOD：Agent 命中上报 `ruleId`/`ruleName`/耗时；`getUser("999")` 产生 `ARGS_MISMATCH`；临时规则返回不可反序列化的 JSON 时记录 `CONVERSION_FAILED` 且仍回退真实方法；
+- METHOD：探针命中上报 `ruleId`/`ruleName`/耗时；`getUser("999")` 产生 `ARGS_MISMATCH`；临时规则返回不可反序列化的 JSON 时记录 `CONVERSION_FAILED` 且仍回退真实方法；
 - MQ：有规则自动回复时记录 `ruleId`/耗时；无规则命中记录 `NO_RULE_MATCH`；消费记录耗时；
 - CACHE：SET/GET 耗时非 0；缺失 `KEY_NOT_FOUND`、过期 `EXPIRED`；
 - Logs API 的 `type`、`matched` 过滤与新字段返回；日志中不出现 `Authorization`、`password` 明文。
@@ -1111,20 +1111,20 @@ BASE_URL=http://127.0.0.1:8083 ./scripts/verify-http-completeness.sh
 - `responseHeaders` 中的 `X-Mock-Rule-Id` 被忽略，平台值不被覆盖；`Content-Type` 以顶层字段为准；
 - 404 响应不带规则响应头；日志含命中 `ruleId` 与未命中 `missReason`。
 
-### 11.6 Agent 状态与规则校验验收
+### 11.6 探针状态与规则校验验收
 
 ```bash
 cd /path/to/mock-platform
 ./scripts/verify-agent-status.sh
 ```
 
-脚本自动在 `127.0.0.1:8083` 启动独立 H2 临时实例（`MOCK_SKIP_PASSWORD_CHANGE=true`，`mock.agent.offline-after-seconds=4`），启动长驻 demo Agent，结束后清理，不影响 8081。覆盖：
+脚本自动在 `127.0.0.1:8083` 启动独立 H2 临时实例（`MOCK_SKIP_PASSWORD_CHANGE=true`，`mock.agent.offline-after-seconds=4`），启动长驻 demo 探针，结束后清理，不影响 8081。覆盖：
 
 - 启动前 `GET /api/projects/{id}/agents` 为空（从未上报）；启动后在线、PID 与 JVM 一致、hostname/version、`loadedRules` 与 `instrumentedClasses` 正确；
 - 心跳无 Token：正常 200；未知 `projectCode` → 404；未知 `environment` → 404；
 - 种子规则 → `VALID/LOADED`；错误类名 → `CLASS_NOT_FOUND`；错误方法名 → `METHOD_NOT_FOUND`；`EQUALS [1,2]` 打到单参数方法 → `ARG_TYPE_MISMATCH`；
 - 修改规则立即返回 `UNVERIFIED` 且清空旧结果，下一个心跳恢复 `VALID/LOADED`；
-- 停止 Agent 后按 TTL 变为离线，`offlineReason=HEARTBEAT_TIMEOUT`，最后心跳时间与规则状态仍保留。
+- 停止探针后按 TTL 变为离线，`offlineReason=HEARTBEAT_TIMEOUT`，最后心跳时间与规则状态仍保留。
 
 ### 11.7 环境隔离验收
 
@@ -1200,17 +1200,17 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 
 脚本不读取 `BASE_URL`，始终使用临时实例，覆盖 101 项检查：
 
-- Agent 启动扫描 7 个注解方法，生成 7 条 `source=ANNOTATION` 草稿；全部 `enabled=false`、`UNVERIFIED`、`ACTIVE`，带稳定 `agentId` 与 `annotationKey`；
+- 探针启动扫描 7 个注解方法，生成 7 条 `source=ANNOTATION` 草稿；全部 `enabled=false`、`UNVERIFIED`、`ACTIVE`，带稳定 `agentId` 与 `annotationKey`；
 - 占位值按返回类型生成（对象 `{}`、boolean `false`、int `0`、String `""`），注解提供的 JSON 原样保留并标记 `annotationValueProvided=true`；
 - 上报/规则 JSON 不含源码或方法体；`GET /api/agent/rules` 不返回禁用草稿；
-- 未确认启用、确认但仍用占位值均返回 400；编辑并确认后启用成功，Agent 下一次刷新即命中；
+- 未确认启用、确认但仍用占位值均返回 400；编辑并确认后启用成功，探针下一次刷新即命中；
 - 重载方法按 `paramTypes` 只 mock 被确认的 `overloaded(int)`，`overloaded(String)` 保持真实；类级注解只命中已确认方法；
 - 重启幂等：`created=0`、`refreshed=7`、规则数不变、已确认返回值不被覆盖；
-- 第二个 Agent 上报同一批规则时合并，不重复建行，最后上报者成为 owner；
+- 第二个探针上报同一批规则时合并，不重复建行，最后上报者成为 owner；
 - 手工规则同 `class#method` 时标记 `CONFLICT`，不新建重复行、不覆盖手工返回值；
 - `environment=dev` 的扫描只落在 dev，默认环境仍是 7 条；
 - 无 Token 上报 200，未知项目 404，空注解列表因 `@NotEmpty` 返回 400；
-- 真实编译“删除一个 `@Mock`”的类并重启 Agent 后，该规则变 `ORPHANED` 且禁止启用；恢复注解后回到 `ACTIVE`、清空 `orphanedAt`；
+- 真实编译“删除一个 `@Mock`”的类并重启探针后，该规则变 `ORPHANED` 且禁止启用；恢复注解后回到 `ACTIVE`、清空 `orphanedAt`；
 - 可选 UI 冒烟：在 1280x800 下打开 `classLevelNumber` 草稿，验证 6 个只读字段、草稿警告、占位值确认拦截、填写 `42` 后确认启用，并观察业务 JVM 输出 `classNumber=42`；截图保存在临时目录。
 
 ### 11.11 已知限制（MVP 范围）
@@ -1219,18 +1219,18 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - 审计字段 `createdBy` / `updatedBy` 为只读展示，不支持编辑；本机免登录模式记录 `local`，认证模式记录真实用户，启动回填按当前模式使用 `local` 或管理员账号。
 - **本机免登录模式没有跨用户 / 跨项目授权边界**：任何能访问该端口的人都能读写全部项目；仅适合本机单用户。多人或对外访问必须先配置账号并开启认证。
 - 免登录模式的 Host / `X-Forwarded-For` 拦截用于阻止常见反代绕过，但无法覆盖所有代理改写方式；需要对外访问时仍应直接启用认证，而不是依赖该拦截。
-- **接入侧没有凭证边界**：Agent 与 `/mock/**` 完全依赖配置声明与内网信任；不要把这两个入口直接暴露到公网，公网访问必须在网关/反代层叠加认证。
+- **接入侧没有凭证边界**：探针与 `/mock/**` 完全依赖配置声明与内网信任；不要把这两个入口直接暴露到公网，公网访问必须在网关/反代层叠加认证。
 - `/mock/**` 的环境只由 `X-Mock-Env` 决定；反向代理/容器场景请确认转发没有改写该请求头。未知环境仍返回 404，不回落默认。
 - 会话保存在单实例内存，重启后需重新登录；多实例部署需引入共享会话或统一网关鉴权。
 - Token 子系统已移除，但数据库列、部分验收脚本与旧文档段落仍有历史痕迹；清理节奏见 [迁移说明](docs/token-removal-migration.md)。
 - MQ 与缓存均为单进程内存 + H2 模拟，仅适用于本地/团队内开发联调；不支持多实例共享。
 - Java Agent 仅织入启动时规则涉及的类；新增类需重启业务 JVM。已加载类在 attach 时通过 retransform 生效。
 - `@Mock` 扫描只在业务 JVM 启动时执行：新增/删除注解方法必须重启业务 JVM；扫描只上传元数据，不上传源码。注解草稿默认禁用，必须人工确认返回值后才能启用；删除注解只会标为 `ORPHANED`，不会自动删除规则。
-- 导入/导出（P0-7）只覆盖手工方法规则的字段；注解规则的 `source` / `annotationState` / `agentId` / `paramTypes` 不会写入导出包，导入后会成为手工规则。跨项目迁移注解规则时，请在目标环境让 Agent 重新扫描并确认。
+- 导入/导出（P0-7）只覆盖手工方法规则的字段；注解规则的 `source` / `annotationState` / `agentId` / `paramTypes` 不会写入导出包，导入后会成为手工规则。跨项目迁移注解规则时，请在目标环境让探针重新扫描并确认。
 - 方法返回值转换基于 Jackson 尽力而为：泛型擦除、复杂泛型、无法反序列化的类型会回退真实方法；`void` 返回 `null`。
 - 方法参数匹配基于参数文本（单参数 `String.valueOf`，多参数 JSON 数组），不区分参数类型；`ARG_TYPE_MISMATCH` 只按重载参数个数做启发式判断，不解析真实参数类型/泛型。
-- Agent 状态按 `(projectId, agentId)` 保留历史；业务 JVM 重启会产生新行，旧行会继续显示但为离线，暂不自动清理。多 Agent 同一项目的规则校验结果以最后一次上报为准，不按 Agent 分别保存。
-- 心跳与命中上报失败只记录本地日志，不重试排队；Agent 离线期间平台不会把历史 `VALID` 显示为当前通过。
+- 探针状态按 `(projectId, agentId)` 保留历史；业务 JVM 重启会产生新行，旧行会继续显示但为离线，暂不自动清理。多个探针同一项目的规则校验结果以最后一次上报为准，不按探针分别保存。
+- 心跳与命中上报失败只记录本地日志，不重试排队；探针离线期间平台不会把历史 `VALID` 显示为当前通过。
 - HTTP 匹配不支持正则；请求头为包含匹配，Query 为等值匹配（均忽略大小写）；body 支持 EXACT / CONTAINS / JSON 子集，不支持 JSONPath、通配符或正则。
 - HTTP body 匹配只读取请求最多 1MB；超出后 body 规则不命中（`BODY_TOO_LARGE`），无 body 条件的规则仍可命中。
 - 每条 MQ 消息最多触发一条自动回复规则。

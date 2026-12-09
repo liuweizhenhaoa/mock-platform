@@ -99,7 +99,7 @@ const editorTitle = computed(() => {
 const editorSubtitle = computed(() => {
   const parts = []
   if (currentEnvironment.value) parts.push(`${currentEnvironment.value.name} (${currentEnvironment.value.code})`)
-  parts.push(hasAgents.value ? `${onlineAgents.value.length} 个 Agent 在线` : '当前环境未接入 Agent')
+  parts.push(hasAgents.value ? `${onlineAgents.value.length} 个探针在线` : '当前环境未接入探针')
   return parts.join(' · ')
 })
 const agentExample = computed(() =>
@@ -209,18 +209,18 @@ function validationDescriptor(rule) {
   }
   if (!hasAgents.value) {
     return {
-      label: '未接入 Agent',
+      label: '未接入探针',
       type: 'info',
       code: 'NO_AGENT',
-      detail: '当前环境没有 Agent 心跳，规则不会被标记为待验证；启动对应环境的 javaagent 后自动校验。'
+      detail: '当前环境没有探针心跳，规则不会被标记为待验证；启动对应环境的 javaagent 后自动校验。'
     }
   }
   if (!onlineAgents.value.length) {
     return {
-      label: 'Agent 离线',
+      label: '探针离线',
       type: 'info',
       code: 'AGENT_OFFLINE',
-      detail: '当前环境的 Agent 心跳超时，规则保留上次结果；可在 Agent 页重新校验。'
+      detail: '当前环境的探针心跳超时，规则保留上次结果；可在探针接入页重新校验。'
     }
   }
   if (rule.validationStatus === 'VALID') {
@@ -228,7 +228,7 @@ function validationDescriptor(rule) {
       label: '已加载',
       type: 'success',
       code: rule.validationCode || 'LOADED',
-      detail: rule.validationMessage || '类与方法已在 Agent classpath 中加载'
+      detail: rule.validationMessage || '类与方法已在探针 classpath 中加载'
     }
   }
   if (rule.validationStatus === 'INVALID') {
@@ -236,14 +236,14 @@ function validationDescriptor(rule) {
       label: validationCodeLabel(rule.validationCode),
       type: 'danger',
       code: rule.validationCode || 'VALIDATION_ERROR',
-      detail: rule.validationMessage || 'Agent 校验失败'
+      detail: rule.validationMessage || '探针校验失败'
     }
   }
   return {
     label: '待验证',
     type: 'warning',
     code: rule.validationCode || null,
-    detail: rule.validationMessage || '等待 Agent 校验'
+    detail: rule.validationMessage || '等待探针校验'
   }
 }
 
@@ -823,7 +823,7 @@ async function batchSetEnabled(enabled) {
 async function batchDelete() {
   if (!selectedRules.value.length) return
   await ElMessageBox.confirm(
-    `确定删除选中的 ${selectedRules.value.length} 条方法规则吗？删除后需 Agent 重新扫描注解才能恢复。`,
+    `确定删除选中的 ${selectedRules.value.length} 条方法规则吗？删除后需探针重新扫描注解才能恢复。`,
     '批量删除',
     { type: 'warning' }
   )
@@ -840,7 +840,7 @@ async function batchDelete() {
     <PageHeader
       title="方法 Mock"
       :subtitle="project
-        ? `Java Agent 按类名 + 方法名 + 参数匹配 · ${hasAgents ? (onlineAgents.length ? `${onlineAgents.length} 个 Agent 在线` : 'Agent 离线') : '当前环境未接入 Agent'}`
+        ? `Java Agent 按类名 + 方法名 + 参数匹配 · ${hasAgents ? (onlineAgents.length ? `${onlineAgents.length} 个探针在线` : '探针离线') : '当前环境未接入探针'}`
         : '通过 Java Agent 拦截方法调用并返回固定结果'"
     >
       <template #actions>
@@ -983,7 +983,7 @@ async function batchDelete() {
             :title="rules.length ? '没有匹配的规则' : '还没有方法 Mock 规则'"
             :description="rules.length
               ? '换个关键词，或清空搜索查看当前环境的全部规则。'
-              : '新建规则后由在线 Agent 校验类与方法；未接入 Agent 时标记为未接入，不会停在待验证。'"
+              : '新建规则后由在线探针校验类与方法；未接入探针时标记为未接入，不会停在待验证。'"
           >
             <template #actions>
               <el-button v-if="!rules.length" type="primary" @click="openCreate">新建规则</el-button>
@@ -1021,7 +1021,7 @@ async function batchDelete() {
           规则 #{{ editingRule.id }} · {{ editingRule.className }}#{{ editingRule.methodName }}
         </div>
         <div v-if="editingRule?.source === 'ANNOTATION'" class="muted mono">
-          来源：@Mock · Agent：{{ editingRule.agentId || '-' }}
+          来源：@Mock · 探针：{{ editingRule.agentId || '-' }}
         </div>
         <div v-if="editingRule?.methodSignature" class="muted mono">
           签名：{{ editingRule.methodSignature }}
@@ -1031,7 +1031,7 @@ async function batchDelete() {
         v-else
         type="info"
         :closable="false"
-        title="新建后等待 Agent 校验；环境未接入 Agent 时显示“未接入 Agent”，不会一直停在“待验证”。保存只做格式校验，在线 Agent 刷新规则后回填校验结果。"
+        title="新建后等待探针校验；环境未接入探针时显示“未接入探针”，不会一直停在“待验证”。保存只做格式校验，在线探针刷新规则后回填校验结果。"
         style="margin-bottom: 14px"
       />
       <div class="toolbar" style="margin-bottom: 12px">
@@ -1070,7 +1070,7 @@ async function batchDelete() {
               :value="environment.id"
             />
           </el-select>
-          <div class="field-hint muted">Agent 只加载其 environment 参数对应环境的规则；未传时使用默认环境。</div>
+          <div class="field-hint muted">探针只加载其 environment 参数对应环境的规则；未传时使用默认环境。</div>
         </el-form-item>
         <el-form-item label="类名" required :error="errors.className">
           <el-input
@@ -1154,7 +1154,7 @@ async function batchDelete() {
               class="mono"
               @input="errors.returnJson = ''"
             />
-            <div class="field-hint muted">Agent 用 Jackson 转为方法返回类型；返回字符串时必须带双引号，例如 "Hello"。</div>
+            <div class="field-hint muted">探针用 Jackson 转为方法返回类型；返回字符串时必须带双引号，例如 "Hello"。</div>
             <el-alert
               v-if="editingRule && isDraft(editingRule)"
               type="warning"
@@ -1166,7 +1166,7 @@ async function batchDelete() {
           <el-alert
             type="info"
             :closable="false"
-            title="方法规则停用或到期后，Agent 会放行真实方法；没有规则时同样调用真实方法。删除后进入回收站保留 30 天。"
+            title="方法规则停用或到期后，探针会放行真实方法；没有规则时同样调用真实方法。删除后进入回收站保留 30 天。"
           />
         </el-form>
       </div>

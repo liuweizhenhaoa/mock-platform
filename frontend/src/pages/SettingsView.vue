@@ -86,7 +86,7 @@ const scopeText = computed(() => {
             <small>Swagger UI</small>
           </button>
           <button type="button" class="settings-link" @click="router.push('/agent')">
-            <span>Agent 接入</span>
+            <span>探针接入</span>
             <small>启动 javaagent 并查看心跳</small>
           </button>
         </div>

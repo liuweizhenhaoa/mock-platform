@@ -88,7 +88,7 @@ public class AgentStatusService {
         for (MethodMockRule rule : rules) {
             rule.setValidationStatus("UNVERIFIED");
             rule.setValidationCode(null);
-            rule.setValidationMessage("已请求重新校验，等待 Agent 下一轮心跳");
+            rule.setValidationMessage("已请求重新校验，等待探针下一轮心跳");
             rule.setValidatedAt(null);
         }
         methodRuleRepository.saveAll(rules);
@@ -188,11 +188,11 @@ public class AgentStatusService {
 
     private static String defaultMessage(String code) {
         return switch (code) {
-            case "LOADED", "VALID" -> "类与方法已在 Agent classpath 中找到";
-            case "CLASS_NOT_FOUND" -> "Agent classpath 中不存在该类";
+            case "LOADED", "VALID" -> "类与方法已在探针 classpath 中找到";
+            case "CLASS_NOT_FOUND" -> "探针 classpath 中不存在该类";
             case "METHOD_NOT_FOUND" -> "类存在，但不存在该方法名";
             case "ARG_TYPE_MISMATCH" -> "方法存在，但重载参数与规则参数匹配方式不兼容";
-            default -> "Agent 校验失败";
+            default -> "探针校验失败";
         };
     }
 

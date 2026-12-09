@@ -80,7 +80,7 @@ public class MethodMockRule extends Auditable {
     private String validationCode;
 
     @Column(name = "validation_message", length = 1024)
-    private String validationMessage = "等待 Agent 校验";
+    private String validationMessage = "等待探针校验";
 
     @Column(name = "validated_at")
     private Instant validatedAt;

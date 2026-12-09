@@ -118,7 +118,7 @@ async function load() {
     agentsError.value = ''
   } else {
     agents.value = []
-    agentsError.value = describeApiError(agentsResult.reason, 'Agent 状态加载失败')
+    agentsError.value = describeApiError(agentsResult.reason, '探针状态加载失败')
   }
 
   if (recentResult.status === 'fulfilled') {
@@ -297,7 +297,7 @@ async function copyBaseUrl() {
       </div>
 
       <div class="metric">
-        <div class="metric-label">Agent 在线</div>
+        <div class="metric-label">探针在线</div>
         <div class="metric-value">
           <span class="metric-number">{{ onlineAgents }}</span>
         </div>

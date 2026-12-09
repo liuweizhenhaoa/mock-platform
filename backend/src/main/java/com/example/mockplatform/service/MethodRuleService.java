@@ -313,7 +313,7 @@ public class MethodRuleService {
         // the absence of an agent.
         rule.setValidationStatus("UNVERIFIED");
         rule.setValidationCode(null);
-        rule.setValidationMessage("等待 Agent 校验");
+        rule.setValidationMessage("等待探针校验");
         rule.setValidatedAt(null);
     }
 
