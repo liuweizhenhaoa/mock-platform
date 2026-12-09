@@ -8,6 +8,7 @@ import { describeApiError } from '../api/client'
 import { disableRule as apiDisableRule, enableRule, requestDisable } from '../api/collaboration'
 import { backendBaseUrl } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
+import { exportLogParams, listLogParams } from '../utils/logQuery'
 import PageHeader from '../components/ui/PageHeader.vue'
 import TableToolbar from '../components/ui/TableToolbar.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
@@ -27,6 +28,7 @@ const size = ref(20)
 const type = ref('')
 const matched = ref('')
 const traceFilter = ref(route.query.traceId || '')
+const instanceFilter = ref('')
 const loading = ref(false)
 const exporting = ref(false)
 const loadError = ref('')
@@ -60,14 +62,15 @@ async function load() {
   loading.value = true
   loadError.value = ''
   try {
-    const { data } = await listLogs(store.currentId, {
-      type: type.value || undefined,
-      matched: matched.value === '' ? undefined : matched.value === 'true',
-      environment: store.currentEnvironmentCode || undefined,
-      traceId: traceFilter.value || undefined,
+    const { data } = await listLogs(store.currentId, listLogParams({
+      type: type.value,
+      matched: matched.value,
+      environment: store.currentEnvironmentCode,
+      traceId: traceFilter.value,
+      instanceId: instanceFilter.value,
       page: page.value - 1,
       size: size.value
-    })
+    }))
     logs.value = data.content
     total.value = data.totalElements
   } catch (error) {
@@ -100,12 +103,13 @@ async function exportCsv() {
   if (!store.currentId) return
   exporting.value = true
   try {
-    const response = await exportLogs(store.currentId, {
-      type: type.value || undefined,
-      matched: matched.value === '' ? undefined : matched.value === 'true',
-      environment: store.currentEnvironmentCode || undefined,
-      traceId: traceFilter.value || undefined
-    })
+    const response = await exportLogs(store.currentId, exportLogParams({
+      type: type.value,
+      matched: matched.value,
+      environment: store.currentEnvironmentCode,
+      traceId: traceFilter.value,
+      instanceId: instanceFilter.value
+    }))
     const blob = response.data instanceof Blob
       ? response.data
       : new Blob([response.data], { type: 'text/csv;charset=utf-8' })
@@ -396,6 +400,14 @@ async function applyDisable() {
               @keyup.enter="onFilterChange"
               @clear="onFilterChange"
             />
+            <el-input
+              v-model="instanceFilter"
+              placeholder="按实例筛选"
+              clearable
+              class="instance-filter"
+              @keyup.enter="onFilterChange"
+              @clear="onFilterChange"
+            />
           </template>
           <template #right>
             <el-button size="small" :loading="exporting" @click="exportCsv">导出 CSV</el-button>
@@ -547,6 +559,10 @@ async function applyDisable() {
             </el-descriptions-item>
             <el-descriptions-item label="类型">{{ detail.type }}</el-descriptions-item>
             <el-descriptions-item label="环境">{{ detail.environment || '项目级' }}</el-descriptions-item>
+            <el-descriptions-item label="实例">
+              <span v-if="detail.instanceId" class="mono">{{ detail.instanceId }}</span>
+              <span v-else class="muted">-</span>
+            </el-descriptions-item>
             <el-descriptions-item label="来源 IP（TCP）">
               <span v-if="detail.remoteIp" class="mono">{{ detail.remoteIp }}</span>
               <span v-else class="muted">-</span>
@@ -636,6 +652,10 @@ async function applyDisable() {
 
 .trace-filter {
   width: 210px;
+}
+
+.instance-filter {
+  width: 170px;
 }
 
 .trace-link {
