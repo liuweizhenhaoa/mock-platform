@@ -647,6 +647,26 @@ mvn -B -pl mock-agent -Dtest=HttpRuleRegistryPerformanceTest,HttpRuleRegistryCon
 mvn -B -pl mock-agent -Dtest=WebClientInterceptTest test
 ```
 
+### 6.8 TradeAgent 支付场景模板与 `X-Mock-Scenario`
+
+`trade` 项目 `dev` 环境有两条互不重叠的规则组：
+
+- **基础支付规则 68–71**（`/pay`、`/refund`、`/query`、`/close`）：只按 method + path 匹配，**没有 `matchHeaders` 条件**，也不做场景分流。`X-Mock-Scenario` 对它们不生效——`POST /mock/trade/pay` 无论带不带 `X-Mock-Scenario: pay-timeout` 都命中规则 68。
+- **支付异常模板 72–75**（`/templates/pay-timeout`、`/templates/pay-5xx`、`/templates/pay-duplicate`、`/templates/pay-balance`）：每条都要求 `X-Mock-Scenario` 等于自己的场景值，路径也与基础规则不同；按 seed 语义为**停用且 permanent**，验证时先临时启用，用完恢复停用。
+
+命中模板必须同时满足方法、路径和请求头：
+
+```bash
+# 命中 72（8s 延迟），响应头 X-Mock-Rule-Id: 72
+curl -i -X POST http://127.0.0.1:8081/mock/trade/templates/pay-timeout \
+  -H 'X-Mock-Env: dev' -H 'X-Mock-Scenario: pay-timeout'
+
+# 同一路径缺少或写错 X-Mock-Scenario -> 404 HEADERS_MISMATCH
+# /mock/trade/pay 带 X-Mock-Scenario: pay-timeout -> 仍命中 68，不会命中 72
+```
+
+排障时先看响应头 `X-Mock-Rule-Id` / `X-Mock-Result`，再看调用日志的 `HEADERS_MISMATCH`：只有路径匹配但 header 不匹配才是 header 条件问题；`/pay` 与 `/templates/**` 是不同路径，不能用场景头把 `/pay` 切到模板规则。
+
 ---
 
 ## 7. Java 方法 Mock（探针）
