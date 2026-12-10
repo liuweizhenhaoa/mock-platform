@@ -34,6 +34,7 @@ import PtBadge from '../components/ui/PtBadge.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
+import { actorLabel } from '../utils/actor'
 
 const store = useProjectStore()
 const auth = useAuthStore()
@@ -233,6 +234,21 @@ function relativeTime(value) {
 
 function fullTime(value) {
   return value ? new Date(value).toLocaleString() : '暂无活动'
+}
+
+// Environment responses carry updatedAt plus the deprecated token timestamps; the environment
+// audit field updatedBy is used when present and falls back to the environment owner.
+function formatEnvTime(value) {
+  return value ? new Date(value).toLocaleString() : '-'
+}
+
+function envOperator(environment) {
+  if (environment?.updatedBy) return actorLabel(environment.updatedBy)
+  return `${actorLabel(environment?.owner)}（owner）`
+}
+
+function hasEnvKeyUpdates(environment) {
+  return Boolean(environment?.mockTokenUpdatedAt || environment?.agentTokenUpdatedAt)
 }
 
 function onProjectCommand(command, row) {
@@ -908,6 +924,23 @@ async function removeGrant(member) {
             <span v-else class="muted">-</span>
           </template>
         </el-table-column>
+        <el-table-column label="最近修改" width="250">
+          <template #default="{ row }">
+            <div class="env-modified">
+              <span>
+                {{ formatEnvTime(row.updatedAt) }}
+                <span
+                  class="muted"
+                  :title="row.updatedBy ? '最近修改人' : '环境接口未返回 updatedBy，回退显示 owner'"
+                >· {{ envOperator(row) }}</span>
+              </span>
+              <span v-if="hasEnvKeyUpdates(row)" class="env-key-times">
+                <span v-if="row.mockTokenUpdatedAt">Mock 密钥 {{ formatEnvTime(row.mockTokenUpdatedAt) }}</span>
+                <span v-if="row.agentTokenUpdatedAt">Agent 密钥 {{ formatEnvTime(row.agentTokenUpdatedAt) }}</span>
+              </span>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="操作" width="360">
           <template #default="{ row }">
             <el-button
@@ -1480,6 +1513,24 @@ async function removeGrant(member) {
 
 .muted {
   color: var(--pt-faint);
+}
+
+.env-modified {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: var(--pt-lh-sm);
+  font-size: var(--pt-font-xs);
+}
+
+.env-key-times {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  color: var(--pt-faint);
+  font-family: var(--pt-mono);
+  font-size: 10.5px;
+  line-height: 1.5;
 }
 
 .mono {
