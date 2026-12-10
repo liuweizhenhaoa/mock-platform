@@ -62,12 +62,19 @@ defineExpose({ requestClose })
     <div class="ui-drawer-inner">
       <header class="ui-drawer-head">
         <div class="ui-drawer-title-block">
-          <h3 class="ui-drawer-title">{{ title }}</h3>
-          <p v-if="subtitle" class="ui-drawer-subtitle">{{ subtitle }}</p>
+          <slot name="title">
+            <h3 class="ui-drawer-title">{{ title }}</h3>
+          </slot>
+          <p v-if="subtitle || $slots.subtitle" class="ui-drawer-subtitle">
+            <slot name="subtitle">{{ subtitle }}</slot>
+          </p>
         </div>
-        <button type="button" class="ui-drawer-close" aria-label="关闭" @click="requestClose">
-          <PtIcon name="x" :size="16" />
-        </button>
+        <div class="ui-drawer-head-actions">
+          <slot name="actions" />
+          <button type="button" class="ui-drawer-close" aria-label="关闭" @click="requestClose">
+            <PtIcon name="x" :size="16" />
+          </button>
+        </div>
       </header>
 
       <el-tabs
@@ -121,6 +128,14 @@ defineExpose({ requestClose })
 
 .ui-drawer-title-block {
   min-width: 0;
+  flex: 1;
+}
+
+.ui-drawer-head-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .ui-drawer-title {
