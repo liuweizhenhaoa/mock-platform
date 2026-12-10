@@ -238,8 +238,8 @@ function fullTime(value) {
   return value ? formatDateTime(value) : '暂无活动'
 }
 
-// Environment responses carry updatedAt plus the deprecated token timestamps; the environment
-// audit field updatedBy is used when present and falls back to the environment owner.
+// Environment responses carry updatedAt plus the audit field updatedBy; rows last changed
+// before audit columns existed have no writer yet and fall back to the environment owner.
 function formatEnvTime(value) {
   return value ? formatDateTime(value) : '-'
 }
@@ -938,7 +938,7 @@ async function removeGrant(member) {
                 {{ formatEnvTime(row.updatedAt) }}
                 <span
                   class="muted"
-                  :title="row.updatedBy ? '最近修改人' : '环境接口未返回 updatedBy，回退显示 owner'"
+                  :title="row.updatedBy ? '最近修改人' : '历史环境尚未记录修改人，回退显示 owner'"
                 >· {{ envOperator(row) }}</span>
               </span>
               <span v-if="hasEnvKeyUpdates(row)" class="env-key-times">

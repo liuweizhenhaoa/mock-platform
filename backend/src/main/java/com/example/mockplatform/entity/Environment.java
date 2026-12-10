@@ -20,7 +20,7 @@ import java.time.Instant;
 @Getter
 @Setter
 @NoArgsConstructor
-public class Environment {
+public class Environment extends Auditable {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
