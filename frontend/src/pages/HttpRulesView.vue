@@ -139,6 +139,7 @@ const previewHeaders = computed(() => {
 })
 const previewCurl = computed(() => buildCurlForForm())
 const previewCollapsed = ref(false)
+const listDrawerOpen = ref(false)
 const recentLogs = ref([])
 const recentLoading = ref(false)
 const testMatched = computed(() => Boolean(testLog.value?.matched))
@@ -510,6 +511,7 @@ async function openCreate(skipGuard = false) {
   moreOpen.value = []
   matchOpen.value = []
   responseMoreOpen.value = []
+  listDrawerOpen.value = false
   clearErrors()
   markClean()
   await nextTick()
@@ -720,6 +722,7 @@ function openEdit(rule) {
   moreOpen.value = []
   matchOpen.value = hasMatchConditions.value ? ['match'] : []
   responseMoreOpen.value = responseHeaderRows.value.length ? ['response-headers'] : []
+  listDrawerOpen.value = false
   clearErrors()
   markClean()
 }
@@ -1394,13 +1397,17 @@ function testStatusType(code) {
     </EmptyState>
 
     <div v-else class="rules-layout">
-      <aside class="rule-list-panel">
+      <div v-if="listDrawerOpen" class="list-scrim" aria-hidden="true" @click="listDrawerOpen = false" />
+      <aside class="rule-list-panel" :class="{ 'is-open': listDrawerOpen }">
         <div class="list-head">
           <div class="list-title">
             <b>规则列表</b>
             <span class="muted">{{ filteredRules.length }} / {{ rules.length }}</span>
           </div>
-          <el-button size="small" type="primary" plain :disabled="isProduction" @click="openCreate()">新建</el-button>
+          <div class="list-head-actions">
+            <el-button size="small" text class="list-close" @click="listDrawerOpen = false">关闭</el-button>
+            <el-button size="small" type="primary" plain :disabled="isProduction" @click="openCreate()">新建</el-button>
+          </div>
         </div>
 
         <el-input
@@ -1539,7 +1546,12 @@ function testStatusType(code) {
             <span>{{ entryBase }}/api/example</span>
             <span class="example-env">X-Mock-Env: {{ currentEnvironment?.code || 'dev' }}</span>
           </div>
-          <el-button type="primary" :disabled="isProduction" @click="openCreate()">新建第一条规则</el-button>
+          <div class="placeholder-actions">
+            <el-button class="list-toggle" @click="listDrawerOpen = true">
+              规则列表 · {{ filteredRules.length }}
+            </el-button>
+            <el-button type="primary" :disabled="isProduction" @click="openCreate()">新建第一条规则</el-button>
+          </div>
           <p class="placeholder-tip">停用或到期后，命中该路径的请求返回 404 NO_RULE，不会回落真实接口。</p>
         </div>
 
@@ -1564,6 +1576,9 @@ function testStatusType(code) {
               <p>{{ editorSubtitle }}</p>
             </div>
             <div class="editor-actions">
+              <el-button size="small" class="list-toggle" @click="listDrawerOpen = true">
+                规则列表 · {{ filteredRules.length }}
+              </el-button>
               <div class="editor-enable">
                 <el-switch v-model="form.enabled" size="small" :disabled="isProduction && !form.enabled" />
                 <span>{{ form.enabled ? '启用' : '停用' }}</span>
@@ -2148,6 +2163,28 @@ function testStatusType(code) {
   align-items: start;
 }
 
+.el-button.list-toggle,
+.el-button.list-close {
+  display: none;
+}
+
+.list-scrim {
+  display: none;
+}
+
+.list-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.placeholder-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 /* ---------- left rule list ---------- */
 .rule-list-panel {
   position: sticky;
@@ -2641,7 +2678,7 @@ function testStatusType(code) {
 /* ---------- editor body ---------- */
 .editor-body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 318px;
+  grid-template-columns: minmax(360px, 1fr) clamp(280px, 22vw, 318px);
   gap: 16px;
   align-items: stretch;
   padding: 16px 20px 20px;
@@ -3425,48 +3462,63 @@ function testStatusType(code) {
 }
 
 @media (max-width: 1400px) {
-  .editor-body {
-    grid-template-columns: minmax(0, 1fr) 296px;
-  }
-}
-
-@media (max-width: 1280px) {
-  .rules-layout {
-    grid-template-columns: 250px minmax(0, 1fr);
-  }
-
-  .editor-body {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .preview-rail {
-    position: static;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    align-items: start;
-  }
-}
-
-@media (max-width: 1100px) {
-  .preview-rail {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 960px) {
   .rules-layout {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .rule-list-panel {
-    position: static;
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 60;
+    width: min(340px, 88vw);
     max-height: none;
+    padding: 16px 14px;
+    border-left: none;
+    border-radius: 0 var(--pt-r-panel) var(--pt-r-panel) 0;
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition: transform 0.2s ease, visibility 0.2s ease;
   }
 
-  .rule-list {
-    max-height: 320px;
+  .rule-list-panel.is-open {
+    transform: translateX(0);
+    visibility: visible;
+    box-shadow: 16px 0 42px rgba(23, 26, 33, 0.18);
   }
 
+  .list-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    background: rgba(23, 26, 33, 0.34);
+  }
+
+  .el-button.list-toggle,
+  .el-button.list-close {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 1000px) {
+  .editor-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .preview-rail {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+
+  .recent-card {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 960px) {
   .endpoint-grid {
     grid-template-columns: 88px minmax(0, 1fr);
   }
@@ -3482,6 +3534,14 @@ function testStatusType(code) {
   .editor-savebar {
     padding-left: 13px;
     padding-right: 13px;
+  }
+
+  .preview-rail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .recent-card {
+    grid-column: auto;
   }
 
   .context-banner,

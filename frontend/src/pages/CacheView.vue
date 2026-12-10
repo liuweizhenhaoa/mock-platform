@@ -365,21 +365,21 @@ function fillSample() {
         </EmptyState>
         <template v-else>
           <el-table :data="filteredEntries" row-key="cacheKey">
-            <el-table-column prop="cacheKey" label="Key" min-width="160" fixed="left">
-              <template #default="{ row }"><span class="mono">{{ row.cacheKey }}</span></template>
+            <el-table-column prop="cacheKey" label="Key" min-width="140" fixed="left">
+              <template #default="{ row }"><span class="mono value-preview" :title="row.cacheKey">{{ row.cacheKey }}</span></template>
             </el-table-column>
-            <el-table-column label="Value" min-width="180">
+            <el-table-column label="Value" min-width="110">
               <template #default="{ row }">
                 <div class="value-preview" :title="row.value">{{ row.value }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="过期时间" width="180">
+            <el-table-column label="过期时间" width="150" show-overflow-tooltip>
               <template #default="{ row }">
                 <span v-if="row.expireAt" class="mono">{{ formatTime(row.expireAt) }}</span>
                 <StatusTag v-else status="info" label="永不过期" />
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="190" fixed="right">
+            <el-table-column label="操作" width="150" fixed="right">
               <template #default="{ row }">
                 <el-button link type="primary" @click="readEntry(row.cacheKey)">读取</el-button>
                 <el-button link type="primary" @click="editEntry(row)">载入</el-button>
@@ -427,7 +427,13 @@ function fillSample() {
   justify-content: center;
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1400px) {
+  .cache-grid {
+    grid-template-columns: 340px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 1100px) {
   .cache-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -655,7 +661,11 @@ function fillSample() {
 }
 
 .value-preview {
+  display: block;
   max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (max-width: 1080px) {

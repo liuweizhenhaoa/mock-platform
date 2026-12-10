@@ -455,7 +455,7 @@ function statusLabel(code, text) {
   min-width: 0;
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1100px) {
   .debug-grid {
     grid-template-columns: minmax(0, 1fr);
   }

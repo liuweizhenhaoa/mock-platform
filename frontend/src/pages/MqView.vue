@@ -1131,7 +1131,7 @@ function pretty(value) {
   gap: var(--pt-space-4);
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1100px) {
   .panel-grid {
     grid-template-columns: minmax(0, 1fr);
   }
