@@ -10,6 +10,7 @@ import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
+import PtIcon from '../components/ui/PtIcon.vue'
 
 const store = useProjectStore()
 const project = computed(() => store.currentProject)
@@ -26,7 +27,23 @@ const loadError = ref('')
 const result = ref(null)
 const keyword = ref('')
 const formError = ref('')
+const operation = ref('SET')
+const resultOp = ref('SET')
 const form = reactive({ key: 'demo:key', value: 'hello-cache', ttlSeconds: 0 })
+
+const commandPreview = computed(() => {
+  const key = (form.key || 'demo:key').trim()
+  if (operation.value === 'GET') return `GET ${key}`
+  if (operation.value === 'DEL') return `DEL ${key}`
+  const ttl = form.ttlSeconds > 0 ? ` EX ${form.ttlSeconds}` : ''
+  return `SET ${key} ${JSON.stringify(form.value)}${ttl}`
+})
+
+const resultTitle = computed(() => {
+  if (resultOp.value === 'SET') return '已写入缓存'
+  if (resultOp.value === 'DEL') return 'Key 已删除'
+  return result.value?.found ? '已读取缓存' : 'Key 不存在'
+})
 
 const filteredEntries = computed(() => {
   const value = keyword.value.trim().toLowerCase()
@@ -84,6 +101,7 @@ async function save() {
       { key: form.key, value: form.value, ttlSeconds: form.ttlSeconds },
       environmentCode.value
     )
+    resultOp.value = 'SET'
     result.value = { found: true, key: data.cacheKey, value: data.value, expireAt: data.expireAt }
     await loadEntries()
     ElMessage.success('已写入缓存')
@@ -100,6 +118,7 @@ async function load() {
   }
   try {
     const { data } = await getCache(store.currentId, form.key, environmentCode.value)
+    resultOp.value = 'GET'
     result.value = data
     if (!data.found) {
       ElMessage.info('Key 不存在或已过期')
@@ -113,6 +132,8 @@ async function removeKey(key) {
   await ElMessageBox.confirm(`确定删除缓存 Key「${key}」吗？`, '删除缓存', { type: 'warning' })
   try {
     await deleteCache(store.currentId, key, environmentCode.value)
+    resultOp.value = 'DEL'
+    result.value = { found: false, key, deleted: true }
     await loadEntries()
     ElMessage.success('已删除')
   } catch (error) {
@@ -120,9 +141,52 @@ async function removeKey(key) {
   }
 }
 
+function runOperation() {
+  if (operation.value === 'GET') {
+    load()
+    return
+  }
+  if (operation.value === 'DEL') {
+    if (!form.key) {
+      formError.value = '请填写 Key'
+      return
+    }
+    removeKey(form.key)
+    return
+  }
+  save()
+}
+
 function readEntry(key) {
+  operation.value = 'GET'
   form.key = key
   load()
+}
+
+function editEntry(row) {
+  operation.value = 'SET'
+  form.key = row.cacheKey
+  form.value = row.value
+  form.ttlSeconds = 0
+  formError.value = ''
+}
+
+function prettyValue(value) {
+  if (value === null || value === undefined) return ''
+  try {
+    return JSON.stringify(JSON.parse(value), null, 2)
+  } catch (error) {
+    return String(value)
+  }
+}
+
+async function copyCommand() {
+  try {
+    await navigator.clipboard.writeText(commandPreview.value)
+    ElMessage.success('命令已复制')
+  } catch (error) {
+    ElMessage.error('复制失败，请手动选择内容')
+  }
 }
 
 async function flushAll() {
@@ -150,6 +214,7 @@ function formatTime(value) {
 
 function onEntryCommand(command, row) {
   if (command === 'read') readEntry(row.cacheKey)
+  if (command === 'edit') editEntry(row)
   if (command === 'delete') removeKey(row.cacheKey)
 }
 </script>
@@ -175,36 +240,90 @@ function onEntryCommand(command, row) {
     </EmptyState>
 
     <div v-else class="cache-grid">
-      <section class="panel">
-        <h3 class="panel-title">读写操作</h3>
-        <p class="panel-hint">同名 Key 可在不同环境保存不同值，读写与清空只作用于当前环境。</p>
+      <section class="panel command-panel">
+        <header class="panel-head">
+          <div>
+            <h3 class="panel-title">读写操作</h3>
+            <p class="panel-hint">SET / GET / DEL 都只作用于当前环境</p>
+          </div>
+          <PtBadge tone="neutral">{{ entries.length }} keys</PtBadge>
+        </header>
+
+        <el-radio-group v-model="operation" size="small" class="op-switch">
+          <el-radio-button label="SET">SET</el-radio-button>
+          <el-radio-button label="GET">GET</el-radio-button>
+          <el-radio-button label="DEL">DEL</el-radio-button>
+        </el-radio-group>
+
         <el-form label-position="top" @submit.prevent>
           <el-form-item label="Key" required :error="formError">
-            <el-input v-model="form.key" class="mono" placeholder="demo:key" @input="formError = ''" />
+            <el-input
+              v-model="form.key"
+              class="mono"
+              placeholder="demo:key"
+              @input="formError = ''"
+              @keyup.enter="runOperation"
+            />
           </el-form-item>
-          <el-form-item label="Value">
-            <el-input v-model="form.value" type="textarea" :rows="4" class="mono" />
-          </el-form-item>
-          <el-form-item label="TTL(秒)">
-            <el-input-number v-model="form.ttlSeconds" :min="0" :max="8640000" class="full-width" />
-            <div class="field-hint">0 表示永不过期</div>
-          </el-form-item>
-          <div class="panel-actions">
-            <el-button type="primary" :disabled="isProduction" @click="save">SET</el-button>
-            <el-button @click="load">GET</el-button>
+          <template v-if="operation === 'SET'">
+            <el-form-item label="Value">
+              <el-input v-model="form.value" type="textarea" :rows="4" class="mono" />
+            </el-form-item>
+            <el-form-item label="TTL(秒)">
+              <el-input-number v-model="form.ttlSeconds" :min="0" :max="8640000" class="full-width" />
+              <div class="field-hint">0 表示永不过期</div>
+            </el-form-item>
+          </template>
+          <div v-else class="op-hint">
+            <PtIcon :name="operation === 'GET' ? 'search' : 'alert'" :size="14" />
+            <span v-if="operation === 'GET'">按 Key 读取当前环境的值，不存在的 Key 返回未找到。</span>
+            <span v-else>删除当前环境的这个 Key，其他环境的同名 Key 不受影响。</span>
           </div>
         </el-form>
-        <div v-if="result" class="result-block">
-          <div class="result-label">操作结果</div>
-          <pre class="json-box">{{ JSON.stringify(result, null, 2) }}</pre>
+
+        <div class="command-preview">
+          <div class="command-head">
+            <span>即将执行</span>
+            <button type="button" class="copy-command" @click="copyCommand">复制命令</button>
+          </div>
+          <pre class="command-code mono">{{ commandPreview }}</pre>
+        </div>
+
+        <div class="panel-actions">
+          <el-button
+            type="primary"
+            :disabled="operation === 'SET' && isProduction"
+            @click="runOperation"
+          >
+            {{ operation === 'SET' ? '执行 SET' : operation === 'GET' ? '执行 GET' : '执行 DEL' }}
+          </el-button>
+          <span class="action-hint muted">回车也可执行；生产环境只能读取</span>
+        </div>
+
+        <div v-if="result" class="result-card" :class="{ 'is-miss': resultOp === 'GET' && !result.found }">
+          <div class="result-head">
+            <PtBadge :tone="resultOp === 'GET' && !result.found ? 'warn' : 'ok'">{{ resultOp }}</PtBadge>
+            <b>{{ resultTitle }}</b>
+            <span class="mono muted">{{ result.key || form.key }}</span>
+          </div>
+          <pre v-if="resultOp === 'GET' && result.found" class="result-value mono">{{ prettyValue(result.value) }}</pre>
+          <p v-else-if="resultOp === 'GET'" class="result-miss">
+            Key 不存在或已过期。切到 SET 写入后立即 GET 可验证。
+          </p>
+          <div v-if="resultOp !== 'DEL'" class="result-meta">
+            过期时间：{{ result.expireAt ? formatTime(result.expireAt) : '永不过期' }}
+          </div>
         </div>
       </section>
 
       <section class="panel">
-        <div class="entries-head">
-          <h3 class="panel-title">当前环境缓存</h3>
-          <span class="muted">共 {{ entries.length }} 个 Key</span>
-        </div>
+        <header class="panel-head">
+          <div>
+            <h3 class="panel-title">当前环境缓存</h3>
+            <p class="panel-hint">同名 Key 可在不同环境保存不同值</p>
+          </div>
+          <PtBadge tone="neutral">共 {{ entries.length }} 个</PtBadge>
+        </header>
         <TableToolbar dense>
           <template #left>
             <el-input v-model="keyword" placeholder="搜索 Key 或 Value" clearable class="filter-input" />
@@ -241,14 +360,16 @@ function onEntryCommand(command, row) {
                 <StatusTag v-else status="info" label="永不过期" />
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="160" fixed="right">
+            <el-table-column label="操作" width="190" fixed="right">
               <template #default="{ row }">
                 <el-button link type="primary" @click="readEntry(row.cacheKey)">读取</el-button>
+                <el-button link type="primary" @click="editEntry(row)">载入</el-button>
                 <el-dropdown trigger="click" @command="(command) => onEntryCommand(command, row)">
                   <el-button link>更多</el-button>
                   <template #dropdown>
                     <el-dropdown-menu>
                       <el-dropdown-item command="read">读取到左侧</el-dropdown-item>
+                      <el-dropdown-item command="edit">载入并编辑</el-dropdown-item>
                       <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
                     </el-dropdown-menu>
                   </template>
@@ -268,7 +389,7 @@ function onEntryCommand(command, row) {
 <style scoped>
 .cache-grid {
   display: grid;
-  grid-template-columns: 380px minmax(0, 1fr);
+  grid-template-columns: 420px minmax(0, 1fr);
   gap: var(--pt-space-4);
   align-items: start;
 }
@@ -345,5 +466,168 @@ function onEntryCommand(command, row) {
   font-family: var(--pt-mono);
   font-size: var(--pt-font-xs);
   color: var(--pt-muted);
+}
+
+.panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--pt-space-3);
+  margin-bottom: var(--pt-space-3);
+}
+
+.panel-head .panel-title {
+  margin-bottom: 2px;
+}
+
+.panel-head .panel-hint {
+  margin-bottom: 0;
+}
+
+.command-panel {
+  position: sticky;
+  top: 16px;
+}
+
+.op-switch {
+  display: flex;
+  width: 100%;
+  margin-bottom: 14px;
+}
+
+.op-switch :deep(.el-radio-button) {
+  flex: 1;
+}
+
+.op-switch :deep(.el-radio-button__inner) {
+  width: 100%;
+  font-family: var(--pt-mono);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.op-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 0 0 14px;
+  padding: 9px 10px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 7px;
+  background: var(--pt-panel-2);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--pt-muted);
+}
+
+.command-preview {
+  margin-top: 2px;
+  padding: 9px 11px;
+  border: 1px solid var(--pt-code-line);
+  border-radius: 8px;
+  background: var(--pt-code-bg);
+}
+
+.command-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 10px;
+  color: var(--pt-faint);
+}
+
+.copy-command {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--pt-accent-text);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.copy-command:hover {
+  text-decoration: underline;
+}
+
+.command-code {
+  margin: 0;
+  color: var(--pt-code-text);
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.action-hint {
+  align-self: center;
+  font-size: 10.5px;
+}
+
+.result-card {
+  margin-top: 14px;
+  padding: 11px 12px;
+  border: 1px solid var(--pt-ok-line);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-ok-soft);
+}
+
+.result-card.is-miss {
+  border-color: var(--pt-warn-line);
+  background: var(--pt-warn-soft);
+}
+
+.result-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--pt-text);
+}
+
+.result-head .muted {
+  font-size: 10.5px;
+  word-break: break-all;
+}
+
+.result-value {
+  margin: 8px 0 0;
+  padding: 9px 10px;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--pt-code-line);
+  border-radius: 7px;
+  background: var(--pt-code-bg);
+  color: var(--pt-code-text);
+  font-size: 10.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.result-miss {
+  margin: 7px 0 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--pt-muted);
+}
+
+.result-meta {
+  margin-top: 7px;
+  font-size: 10.5px;
+  color: var(--pt-muted);
+}
+
+.value-preview {
+  max-width: 100%;
+}
+
+@media (max-width: 1080px) {
+  .command-panel {
+    position: static;
+  }
 }
 </style>
