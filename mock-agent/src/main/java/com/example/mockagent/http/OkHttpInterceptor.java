@@ -316,12 +316,20 @@ public final class OkHttpInterceptor {
         try {
             for (Method method : callback.getClass().getMethods()) {
                 if (name.equals(method.getName()) && method.getParameterCount() == 2) {
+                    // Callbacks are commonly lambdas or package-private anonymous classes; without
+                    // this the reflective call throws IllegalAccessException and the caller waits
+                    // forever for a callback that was silently dropped.
+                    if (!method.canAccess(callback)) {
+                        method.setAccessible(true);
+                    }
                     method.invoke(callback, call, value);
                     return;
                 }
             }
-        } catch (Throwable ignored) {
-            // Callback errors must never escape into the business thread.
+        } catch (Throwable t) {
+            // Callback errors must never escape into the business thread, but a dropped callback
+            // must be visible in the log.
+            warnOnce("OkHttp callback " + name + " failed: " + t);
         }
     }
 

@@ -9,12 +9,21 @@ import sys
 
 
 class Handler(BaseHTTPRequestHandler):
+    RESPONSES = {
+        "/api/e2e/sse": (b"data: real\n\n", "text/event-stream"),
+        "/api/e2e/ndjson": (b'{"real":true}\n', "application/x-ndjson"),
+        "/api/e2e/cap-length": (b"REAL-CAP-LENGTH", "text/plain"),
+        "/api/e2e/cap-chunked": (b"REAL-CAP-CHUNKED", "text/plain"),
+    }
+
     def _reply(self):
+        path = self.path.split("?", 1)[0]
         sys.stdout.write(self.path + "\n")
         sys.stdout.flush()
-        body = b"REAL"
+        body, content_type = self.RESPONSES.get(
+            path, (b"REAL", "text/plain"))
         self.send_response(200)
-        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Type", content_type)
         self.send_header("X-Downstream", "real")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

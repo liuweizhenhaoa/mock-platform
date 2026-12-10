@@ -552,8 +552,8 @@ curl -i -X POST http://localhost:8081/mock/DEMO/orders \
 | --- | --- | --- |
 | Spring `RestTemplate` | 具体 `ClientHttpRequestFactory.createRequest`（不织 `InterceptingClientHttpRequestFactory`） | Spring 5.3.39、6.1.14 |
 | Spring `RestClient`（6.1+） | 与 RestTemplate 共用同一织入点；默认 `JdkClientHttpRequestFactory` 也是具体工厂 | Spring 6.1.14 |
-| Spring `WebClient` | 默认 `ExchangeFunctions$DefaultExchangeFunction.exchange(ClientRequest)`，同步 `.block()` 与异步订阅都经过这里 | Spring 6.1.14 + Reactor Netty |
-| OkHttp | `OkHttpClient.newCall` | 3.14.9、4.12.0 |
+| Spring `WebClient` | 默认 `ExchangeFunctions$DefaultExchangeFunction.exchange(ClientRequest)`，同步 `.block()`、`Mono` 与 `Flux` 异步订阅都经过这里 | Spring 6.1.14 + Reactor Netty |
+| OkHttp | `OkHttpClient.newCall`，同步 `execute()` 与异步 `enqueue()` 都覆盖 | 3.14.9、4.12.0 |
 | Apache HttpClient 4.x | `InternalHttpClient` / `MinimalHttpClient.doExecute` | 4.5.13 |
 | Apache HttpClient 5.x | `InternalHttpClient` / `MinimalHttpClient.doExecute` | 5.3.1 |
 | Feign | 任意具体 `feign.Client.execute(Request, Options)` | feign-core 12.1（`Client.Default` + 自定义实现） |
@@ -562,8 +562,8 @@ curl -i -X POST http://localhost:8081/mock/DEMO/orders \
 各客户端说明：
 
 - **RestClient** 不需要单独的织入点：它最终仍调用具体 `ClientHttpRequestFactory.createRequest`，与 RestTemplate 完全同语义。因此 `httpInterceptClients` 里关闭 `resttemplate` 会同时关闭 RestClient；自定义 `ClientHttpRequestFactory` 只要不是 `InterceptingClientHttpRequestFactory` 也会被覆盖。
-- **WebClient** 织入默认 `DefaultExchangeFunction.exchange`，这是连接器真正发包前最后一个仍保留 method、URI、headers 和 body inserter 的稳定位置。同步 `.block()` 与异步 `.subscribe()` 走同一个入口：命中时返回构造好的 `ClientResponse`，不订阅真实 exchange；未命中时原样执行原 `Mono`。转发是阻塞调用，统一放到 Reactor `boundedElastic`，避免占用 Netty event loop。需要 body 匹配时会重放 `ClientRequest.writeTo` 做快照，原请求仍由 WebClient 发出；body 不可安全重放时直接透传。响应同样受 4 MB 上限和流式类型回退约束。
-- **OkHttp** 使用独立的 `AgentBuilder` + `REDEFINE` + `Advice`：`OkHttpClient` 含有 Kotlin 生成的、不是合法 Java 标识符的 `-deprecated_dispatcher()`，ByteBuddy 在 rebase/redefine 时会校验并拒绝；关闭 `TypeValidation` 后仅改写 `newCall` 方法体即可，不改类格式。
+- **WebClient** 织入默认 `DefaultExchangeFunction.exchange`，这是连接器真正发包前最后一个仍保留 method、URI、headers 和 body inserter 的稳定位置。同步 `.block()`、`bodyToMono().subscribe()/toFuture()` 和 `bodyToFlux()` 走同一个入口：命中时返回构造好的 `ClientResponse`，不订阅真实 exchange；未命中时原样返回/重新订阅原 `Mono`。转发是阻塞调用，统一放到 Reactor `boundedElastic`，避免占用 Netty event loop。需要 body 匹配时会重放 `ClientRequest.writeTo` 做快照，原请求仍由 WebClient 发出；body 不可安全重放时直接透传。响应同样受 4 MB 上限和流式类型回退约束。
+- **OkHttp** 使用独立的 `AgentBuilder` + `REDEFINE` + `Advice`：`OkHttpClient` 含有 Kotlin 生成的、不是合法 Java 标识符的 `-deprecated_dispatcher()`，ByteBuddy 在 rebase/redefine 时会校验并拒绝；关闭 `TypeValidation` 后仅改写 `newCall` 方法体即可，不改类格式。返回的 `Call` 代理同时覆盖同步 `execute()` 与异步 `enqueue()`；异步命中在探针线程池中回调，未命中直接委托原 `Call`，不会二次发包。回调方法通过反射调用时会先 `setAccessible(true)`，因此包级私有匿名回调和 lambda 也能收到结果。
 - **JDK `HttpClient` 未支持**：其实现类位于 `jdk.internal.net.http`，默认模块不导出；请求、body publisher 构造后不可变，也没有稳定的公开拦截回调。直接织入内部实现会随 JDK 版本失效。需要 JDK 自带客户端时，请改用 RestTemplate、RestClient、WebClient 或 OkHttp，这些路径均已实测。
 
 工作方式与回退：
@@ -571,7 +571,7 @@ curl -i -X POST http://localhost:8081/mock/DEMO/orders \
 - 探针从 `/api/agent/http-rules` 拉取**仅含 `targetHost`**的启用规则，在本地按 host、method、path、header、query、body 及平台相同的具体度顺序匹配；本地不匹配的请求直接透传，不会访问平台。
 - 候选请求会被转发到 `{base_url}/mock/{projectCode}{原 path}`，携带原 method、query、body、headers 及配置的 `X-Mock-Env`。只有平台返回 `X-Mock-Result: HIT` 才使用 Mock 响应；平台未确认命中（404/其他状态、网络错误、超时）时，客户端执行原请求。
 - 转发使用独立 JDK `HttpClient` 且有线程级转发标记；发往平台自身 origin 的请求（包括业务代码直接调用平台）永远透传，避免递归改写。
-- 响应默认最多缓冲 **4 MB**（`httpInterceptMaxResponseBytes`，可配置范围 1 KB–64 MB）。`Content-Length` 超限、分块响应读取超限，或响应类型为 `text/event-stream` / `application/stream+json` / `application/x-ndjson` 时，不使用该 Mock，回退执行原请求。大响应/流式场景会以真实链路结果为准。
+- 响应默认最多缓冲 **4 MB**（`httpInterceptMaxResponseBytes`，可配置范围 1 KB–64 MB）。平台声明 `Content-Length` 超限时在读取前直接拒绝；没有 `Content-Length` 的分块响应用 `readCapped` 读到超限立即停止；响应类型为 `text/event-stream` / `application/stream+json` / `application/x-ndjson` 时不做缓冲。以上情况都不使用该 Mock，回退执行原请求，以真实链路结果为准。
 - `RestTemplateBuilder.defaultHeader(...)` 等工厂层追加的 header 在改写时可见；有应用拦截器时，拦截器先执行，再匹配并决定是否 Mock。Feign 自定义实现若底层又是已织入的 OkHttp/Apache，本地命中会短路 delegate，不会重复访问平台。
 - 未覆盖：自定义 `ExchangeFunction`/自定义传输层在进入织入点前自行改写 URI、以及完全自研的 HTTP 客户端；JDK `HttpClient` 不支持（原因见上）。异步客户端（如 WebClient）命中判断虽在异步链路上执行，但平台确认本身是阻塞调用，已统一移到 `boundedElastic`。
 
@@ -595,7 +595,13 @@ mvn -B -pl mock-agent -am clean test -Dokhttp.compat.version=3.14.9
 E2E_BUILD=1 ./scripts/verify-http-outbound-e2e.sh
 ```
 
-脚本会自行选择空闲端口启动后端（内存 H2、关闭鉴权）、Python 下游和两个业务 JVM，验证 RestTemplate、OkHttp、RestClient（默认 JDK 工厂）与 WebClient（默认 ExchangeFunction）的命中改写与未命中透传、Mock 路径不落到下游、生产环境 `X-Mock-Allowed: false` 以及生产调用仍走真实链路。结束后清理所有子进程，不影响常驻的 8081/5173。
+脚本会自行选择空闲端口启动后端（内存 H2、关闭鉴权）、Python 下游和三个业务 JVM，覆盖：
+
+- RestTemplate、RestClient（默认 JDK 工厂）、OkHttp 同步/`enqueue()` 异步、WebClient `.block()`/`Mono`/`Flux` 的命中改写与未命中透传；Mock 命中的路径不落到下游，未命中路径恰好到达下游一次。
+- `text/event-stream`、`application/x-ndjson`、声明 `Content-Length` 超过 4 MB、分块读取超过 4 MB 四类回退；前两类走真实后端规则，后两类由 `scripts/e2e/fault_platform.py` 提供超限响应（真实后端规则表无法存/发 >4 MB body）。
+- 生产环境 `X-Mock-Allowed: false`，同步与异步调用都不改写，全部落到下游。
+
+结束后清理平台、下游和故障桩进程，不影响常驻的 8081/5173。
 
 ### 6.6 生产环境禁 Mock（平台 + 探针双侧）
 
@@ -605,6 +611,24 @@ E2E_BUILD=1 ./scripts/verify-http-outbound-e2e.sh
 - 平台拒绝生产环境的规则新建、启用与导入；直接访问 `/mock/{projectCode}/**` 也会返回 403，响应含 `"mockAllowed": false`、`"reason": "PRODUCTION_ENVIRONMENT"`，不会返回 Mock。
 - 探针侧：`/api/agent/rules` 与 `/api/agent/http-rules` 返回空数组并带 `X-Mock-Allowed: false`、`X-Mock-Reason: PRODUCTION_ENVIRONMENT`；探针清空已缓存规则并用 `MockGate` 短路所有方法/出站拦截。即使规则缓存过期或平台是旧版本，也不会在生产环境执行 Mock。
 - 这套门禁同时覆盖方法 Mock 与出站 HTTP 改写；生产环境业务请求全部走真实链路。
+
+### 6.7 出站匹配性能与并发可见性
+
+探针在规则刷新时一次性完成过滤、排序和 `List.copyOf`，之后通过 `volatile` 引用发布**不可变快照**；请求匹配只做顺序扫描与条件判断，**没有每次请求全量排序**。刷新与请求并发时，读线程要么看到旧快照，要么看到新快照，不会看到半更新的列表或两条规则集的混合。
+
+1001 条同 host/method 规则的基准（目标规则排在最后、所有规则 path 均需比较，属于偏悲观场景；JDK 21.0.8 / i7-9750H）：
+
+```text
+[http-match-benchmark] rules=1001 iterations=20000
+  p50=0.348ms p95=0.444ms p99=0.520ms
+```
+
+单次匹配 p95 约 **0.44 ms**，低于 5 ms 目标；当前没有发现需要额外缓存的热点，因此未引入会改变语义的索引优化。数字随机器、规则形态和 JIT 状态变化，仅作为本机回归基线。并发可见性测试同时运行 6 个读线程与 1 个写线程，交替发布两套规则，断言每次匹配都来自同一套快照、快照大小稳定、源列表在 `setRules` 后被外部修改也不会影响已发布快照。
+
+```bash
+# 基准 + 并发可见性（约 10 秒）
+mvn -B -pl mock-agent -Dtest=HttpRuleRegistryPerformanceTest,HttpRuleRegistryConcurrencyTest test
+```
 
 ---
 

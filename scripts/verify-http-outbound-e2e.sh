@@ -2,8 +2,10 @@
 # Real -javaagent end-to-end verification for outbound HTTP interception.
 #
 # Starts an isolated backend (in-memory H2, random loopback port), a real local downstream and a
-# separate application JVM that loads mock-agent.jar. It covers RestTemplate hit/miss, OkHttp
-# hit/miss and the production gate (platform forbids mocking -> downstream is still called).
+# separate application JVM that loads mock-agent.jar. It covers RestTemplate, RestClient, OkHttp
+# (sync + async enqueue), WebClient (blocking, Mono and Flux subscription) hit/miss, SSE and
+# NDJSON streaming fallback, the 4 MB response cap (declared Content-Length and chunked overflow)
+# and the production gate (platform forbids mocking -> downstream is still called, sync and async).
 #
 # Usage:
 #   E2E_BUILD=1 scripts/verify-http-outbound-e2e.sh
@@ -20,15 +22,18 @@ AGENT_JAR="$ROOT/mock-agent/target/mock-agent.jar"
 CP_FILE="$ROOT/mock-agent/target/e2e-cp.txt"
 HARNESS="$ROOT/scripts/e2e/HttpAgentE2e.java"
 DOWNSTREAM="$ROOT/scripts/e2e/downstream.py"
+FAULT_PLATFORM="$ROOT/scripts/e2e/fault_platform.py"
 
 PASS=0
 FAIL=0
 BACKEND_PID=""
 DOWN_PID=""
+FAULT_PID=""
 WORK_DIR="$(mktemp -d -t mock-agent-e2e.XXXXXX)"
 BACKEND_LOG="$WORK_DIR/backend.log"
 AGENT_LOG="$WORK_DIR/agent.log"
 DOWN_LOG="$WORK_DIR/downstream.log"
+FAULT_LOG="$WORK_DIR/fault-platform.log"
 
 ok() { PASS=$((PASS + 1)); echo "  [PASS] $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  [FAIL] $1"; }
@@ -46,12 +51,16 @@ check_contains() {
 cleanup() {
   if [[ -n "$BACKEND_PID" ]]; then kill "$BACKEND_PID" 2>/dev/null || true; fi
   if [[ -n "$DOWN_PID" ]]; then kill "$DOWN_PID" 2>/dev/null || true; fi
+  if [[ -n "$FAULT_PID" ]]; then kill "$FAULT_PID" 2>/dev/null || true; fi
   wait 2>/dev/null || true
   if [[ "$FAIL" -ne 0 ]]; then
     echo "  backend log: $BACKEND_LOG"
-    echo "  agent log:   $AGENT_LOG"
-    echo "  --- agent log tail ---"
-    tail -40 "$AGENT_LOG" 2>/dev/null || true
+    echo "  fault log:   $FAULT_LOG"
+    for err in "$WORK_DIR"/*.err; do
+      [[ -f "$err" ]] || continue
+      echo "  --- $(basename "$err") tail ---"
+      tail -40 "$err" 2>/dev/null || true
+    done
     return
   fi
   rm -rf "$WORK_DIR"
@@ -79,7 +88,7 @@ if [[ "${E2E_BUILD:-0}" == "1" ]]; then
   fi
 fi
 
-for file in "$BACKEND_JAR" "$AGENT_JAR" "$CP_FILE" "$HARNESS" "$DOWNSTREAM"; do
+for file in "$BACKEND_JAR" "$AGENT_JAR" "$CP_FILE" "$HARNESS" "$DOWNSTREAM" "$FAULT_PLATFORM"; do
   if [[ ! -f "$file" ]]; then
     echo "missing $file; run 'mvn -DskipTests package' or set E2E_BUILD=1" >&2
     exit 1
@@ -113,6 +122,22 @@ if [[ ! "$DOWN_PORT" =~ ^[0-9]+$ ]]; then
 fi
 DOWN="http://127.0.0.1:$DOWN_PORT"
 echo "  downstream $DOWN"
+
+# The real platform always writes Content-Length. The fault stub serves the same agent rule
+# contract but answers one mock path with a chunked >4 MB body so the read cap can be exercised.
+python3 "$FAULT_PLATFORM" "127.0.0.1:$DOWN_PORT" >"$FAULT_LOG" 2>"$WORK_DIR/fault.err" &
+FAULT_PID=$!
+for _ in $(seq 1 50); do
+  if [[ -s "$FAULT_LOG" ]]; then break; fi
+  sleep 0.1
+done
+FAULT_PORT="$(head -1 "$FAULT_LOG" 2>/dev/null)"
+if [[ ! "$FAULT_PORT" =~ ^[0-9]+$ ]]; then
+  echo "fault platform failed to start: $(cat "$WORK_DIR/fault.err" 2>/dev/null)" >&2
+  exit 1
+fi
+FAULT_BASE="http://127.0.0.1:$FAULT_PORT"
+echo "  fault stub $FAULT_BASE"
 echo "  platform   $BASE"
 
 BACKEND_PORT="$BACKEND_PORT" \
@@ -156,13 +181,13 @@ create_env() {
 }
 
 create_rule() {
-  local name="$1" path="$2" body="$3" env="$4" response id
+  local name="$1" path="$2" body="$3" env="$4" content_type="${5:-text/plain}" response id
   response="$(curl -sS -X POST "$BASE/api/projects/$PROJECT_ID/http-rules" \
     -H 'Content-Type: application/json' \
     -d "$(jq -n --arg name "$name" --arg path "$path" --arg body "$body" \
-      --arg target "127.0.0.1:$DOWN_PORT" --argjson env "$env" \
+      --arg target "127.0.0.1:$DOWN_PORT" --argjson env "$env" --arg ct "$content_type" \
       '{name:$name, path:$path, method:"GET", bodyMatchType:"NONE",
-        statusCode:200, contentType:"text/plain", responseBody:$body,
+        statusCode:200, contentType:$ct, responseBody:$body,
         delayMs:0, priority:10, enabled:true, environmentId:$env,
         permanent:true, targetHost:$target}')")"
   id="$(jq -r '.id // empty' <<<"$response")"
@@ -172,13 +197,19 @@ create_rule() {
   fi
 }
 
+
 echo "== Fixtures =="
 DEV_ENV="$(create_env e2e-dev 'E2E Dev')" || exit 1
 GATE_ENV="$(create_env e2e-gate 'E2E Gate')" || exit 1
 create_rule e2e-resttemplate /api/e2e/rt-hit MOCK-RT "$DEV_ENV" || exit 1
 create_rule e2e-okhttp /api/e2e/ok-hit MOCK-OK "$DEV_ENV" || exit 1
+create_rule e2e-okhttp-async /api/e2e/ok-async-hit MOCK-OK-ASYNC "$DEV_ENV" || exit 1
 create_rule e2e-restclient /api/e2e/rc-hit MOCK-RC "$DEV_ENV" || exit 1
 create_rule e2e-webclient /api/e2e/web-hit MOCK-WC "$DEV_ENV" || exit 1
+create_rule e2e-webclient-mono /api/e2e/web-mono-hit MOCK-WC-MONO "$DEV_ENV" || exit 1
+create_rule e2e-webclient-flux /api/e2e/web-flux-hit MOCK-WC-FLUX "$DEV_ENV" || exit 1
+create_rule e2e-sse /api/e2e/sse 'data: mocked' "$DEV_ENV" 'text/event-stream' || exit 1
+create_rule e2e-ndjson /api/e2e/ndjson '{"mocked":true}' "$DEV_ENV" 'application/x-ndjson' || exit 1
 create_rule e2e-gate /api/e2e/gate GATE-MOCK "$GATE_ENV" || exit 1
 echo "  dev env=$DEV_ENV, gate env=$GATE_ENV, rules targeted at 127.0.0.1:$DOWN_PORT"
 
@@ -187,10 +218,10 @@ mkdir -p "$WORK_DIR/classes"
 javac -cp "$CP" -d "$WORK_DIR/classes" "$HARNESS" || exit 1
 
 run_agent() {
-  local mode="$1" environment="$2" out="$3"
+  local mode="$1" environment="$2" out="$3" platform="${4:-$BASE}"
   MOCK_AGENT_HTTP_INTERCEPT_CLIENTS=resttemplate,okhttp,webclient \
-  java -javaagent:"$AGENT_JAR=base_url=$BASE,project=DEMO,environment=$environment,refreshSeconds=1" \
-    -cp "$WORK_DIR/classes:$CP" e2e.HttpAgentE2e "$mode" "$DOWN" >"$out" 2>"$AGENT_LOG"
+  java -javaagent:"$AGENT_JAR=base_url=$platform,project=DEMO,environment=$environment,refreshSeconds=1" \
+    -cp "$WORK_DIR/classes:$CP" e2e.HttpAgentE2e "$mode" "$DOWN" >"$out" 2>"$WORK_DIR/$mode.err"
 }
 
 line_value() { # KEY=value
@@ -205,27 +236,51 @@ check_eq "RestTemplate hit is rewritten" "$(line_value RT_HIT "$WORK_DIR/dev.out
 check_eq "RestTemplate miss passes through" "$(line_value RT_MISS "$WORK_DIR/dev.out")" "REAL"
 check_eq "OkHttp hit is rewritten" "$(line_value OK_HIT "$WORK_DIR/dev.out")" "MOCK-OK"
 check_eq "OkHttp miss passes through" "$(line_value OK_MISS "$WORK_DIR/dev.out")" "REAL"
+check_eq "OkHttp async hit is rewritten" "$(line_value OK_ASYNC_HIT "$WORK_DIR/dev.out")" "MOCK-OK-ASYNC"
+check_eq "OkHttp async miss passes through" "$(line_value OK_ASYNC_MISS "$WORK_DIR/dev.out")" "REAL"
 check_eq "RestClient hit is rewritten" "$(line_value RC_HIT "$WORK_DIR/dev.out")" "MOCK-RC"
 check_eq "RestClient miss passes through" "$(line_value RC_MISS "$WORK_DIR/dev.out")" "REAL"
 check_eq "WebClient hit is rewritten" "$(line_value WC_HIT "$WORK_DIR/dev.out")" "MOCK-WC"
 check_eq "WebClient miss passes through" "$(line_value WC_MISS "$WORK_DIR/dev.out")" "REAL"
-check_contains "agent reports the OkHttp weave" "$(cat "$AGENT_LOG")" "woven okhttp3.OkHttpClient#newCall"
+check_eq "WebClient Mono hit is rewritten" "$(line_value WC_MONO_HIT "$WORK_DIR/dev.out")" "MOCK-WC-MONO"
+check_eq "WebClient Mono miss passes through" "$(line_value WC_MONO_MISS "$WORK_DIR/dev.out")" "REAL"
+check_eq "WebClient Flux hit is rewritten" "$(line_value WC_FLUX_HIT "$WORK_DIR/dev.out")" "MOCK-WC-FLUX"
+check_eq "WebClient Flux miss passes through" "$(line_value WC_FLUX_MISS "$WORK_DIR/dev.out")" "REAL"
+check_eq "SSE mock falls back to the real stream" "$(line_value SSE_FALLBACK "$WORK_DIR/dev.out")" "data: real"
+check_eq "NDJSON mock falls back to the real stream" "$(line_value NDJSON_FALLBACK "$WORK_DIR/dev.out")" '{"real":true}'
+check_contains "agent reports the OkHttp weave" "$(cat "$WORK_DIR/dev.err")" "woven okhttp3.OkHttpClient#newCall"
 check_eq "mocked RestTemplate path never reached downstream" \
   "$(grep -c '^/api/e2e/rt-hit$' "$DOWN_LOG" || true)" "0"
 check_eq "mocked OkHttp path never reached downstream" \
   "$(grep -c '^/api/e2e/ok-hit$' "$DOWN_LOG" || true)" "0"
+check_eq "mocked OkHttp async path never reached downstream" \
+  "$(grep -c '^/api/e2e/ok-async-hit$' "$DOWN_LOG" || true)" "0"
 check_eq "mocked RestClient path never reached downstream" \
   "$(grep -c '^/api/e2e/rc-hit$' "$DOWN_LOG" || true)" "0"
 check_eq "mocked WebClient path never reached downstream" \
   "$(grep -c '^/api/e2e/web-hit$' "$DOWN_LOG" || true)" "0"
+check_eq "mocked WebClient Mono path never reached downstream" \
+  "$(grep -c '^/api/e2e/web-mono-hit$' "$DOWN_LOG" || true)" "0"
+check_eq "mocked WebClient Flux path never reached downstream" \
+  "$(grep -c '^/api/e2e/web-flux-hit$' "$DOWN_LOG" || true)" "0"
 check_eq "unmatched RestTemplate path reached downstream" \
   "$(grep -c '^/api/e2e/rt-miss$' "$DOWN_LOG" || true)" "1"
 check_eq "unmatched OkHttp path reached downstream" \
   "$(grep -c '^/api/e2e/ok-miss$' "$DOWN_LOG" || true)" "1"
+check_eq "unmatched OkHttp async path reached downstream" \
+  "$(grep -c '^/api/e2e/ok-async-miss$' "$DOWN_LOG" || true)" "1"
 check_eq "unmatched RestClient path reached downstream" \
   "$(grep -c '^/api/e2e/rc-miss$' "$DOWN_LOG" || true)" "1"
 check_eq "unmatched WebClient path reached downstream" \
   "$(grep -c '^/api/e2e/web-miss$' "$DOWN_LOG" || true)" "1"
+check_eq "unmatched WebClient Mono path reached downstream" \
+  "$(grep -c '^/api/e2e/web-mono-miss$' "$DOWN_LOG" || true)" "1"
+check_eq "unmatched WebClient Flux path reached downstream" \
+  "$(grep -c '^/api/e2e/web-flux-miss$' "$DOWN_LOG" || true)" "1"
+check_eq "SSE fallback reached downstream" \
+  "$(grep -c '^/api/e2e/sse$' "$DOWN_LOG" || true)" "1"
+check_eq "NDJSON fallback reached downstream" \
+  "$(grep -c '^/api/e2e/ndjson$' "$DOWN_LOG" || true)" "1"
 
 echo "== Production gate: platform forbids mocking =="
 gate_update="$(curl -sS -X PUT "$BASE/api/environments/$GATE_ENV" \
@@ -243,10 +298,33 @@ run_agent gate e2e-gate "$WORK_DIR/gate.out"
 GATE_EXIT=$?
 check_eq "production application JVM exited cleanly" "$GATE_EXIT" "0"
 check_eq "production call is not mocked" "$(line_value PROD_GATE "$WORK_DIR/gate.out")" "REAL"
-check_contains "agent logs the production block" "$(cat "$AGENT_LOG")" \
+check_eq "production async OkHttp call is not mocked" \
+  "$(line_value PROD_GATE_OK_ASYNC "$WORK_DIR/gate.out")" "REAL"
+check_eq "production WebClient Mono call is not mocked" \
+  "$(line_value PROD_GATE_WC_MONO "$WORK_DIR/gate.out")" "REAL"
+check_eq "production WebClient Flux call is not mocked" \
+  "$(line_value PROD_GATE_WC_FLUX "$WORK_DIR/gate.out")" "REAL"
+check_contains "agent logs the production block" "$(cat "$WORK_DIR/gate.err")" \
   "outbound HTTP mocking disabled for this environment"
-check_eq "production path reached downstream" \
-  "$(grep -c '^/api/e2e/gate$' "$DOWN_LOG" || true)" "1"
+check_eq "all production calls reached downstream" \
+  "$(grep -c '^/api/e2e/gate$' "$DOWN_LOG" || true)" "4"
+
+echo "== Over-4MB mocks: declared length and chunked read cap both fall back =="
+run_agent fault e2e-dev "$WORK_DIR/fault.out" "$FAULT_BASE"
+FAULT_EXIT=$?
+check_eq "fault-mode application JVM exited cleanly" "$FAULT_EXIT" "0"
+check_eq "declared >4MB mock falls back to downstream" \
+  "$(line_value CAP_LENGTH_FALLBACK "$WORK_DIR/fault.out")" "REAL-CAP-LENGTH"
+check_eq "chunked >4MB mock falls back to downstream" \
+  "$(line_value CAP_CHUNKED_FALLBACK "$WORK_DIR/fault.out")" "REAL-CAP-CHUNKED"
+check_contains "fault platform served the declared-length mock" \
+  "$(cat "$FAULT_LOG")" "/mock/DEMO/api/e2e/cap-length"
+check_contains "fault platform served the chunked mock" \
+  "$(cat "$FAULT_LOG")" "/mock/DEMO/api/e2e/cap-chunked"
+check_eq "declared >4MB fallback reached downstream" \
+  "$(grep -c '^/api/e2e/cap-length$' "$DOWN_LOG" || true)" "1"
+check_eq "chunked fallback reached downstream" \
+  "$(grep -c '^/api/e2e/cap-chunked$' "$DOWN_LOG" || true)" "1"
 
 echo
 echo "== Summary =="
@@ -254,6 +332,7 @@ echo "  passed: $PASS, failed: $FAIL"
 if [[ "$FAIL" -ne 0 ]]; then
   echo "  dev output:"; sed 's/^/    /' "$WORK_DIR/dev.out" 2>/dev/null || true
   echo "  gate output:"; sed 's/^/    /' "$WORK_DIR/gate.out" 2>/dev/null || true
+  echo "  fault output:"; sed 's/^/    /' "$WORK_DIR/fault.out" 2>/dev/null || true
   exit 1
 fi
 echo "  real -javaagent outbound E2E passed"
