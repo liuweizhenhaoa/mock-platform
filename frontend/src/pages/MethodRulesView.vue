@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, ElNotification } from '../element'
 import { useProjectStore } from '../store/project'
 import {
+  cloneMethodRule,
   createMethodRule,
   deleteMethodRule,
   listMethodRules,
@@ -48,6 +49,9 @@ const conflictVisible = ref(false)
 const pendingSave = ref(null)
 const historyVisible = ref(false)
 const historyRule = ref(null)
+const cloneVisible = ref(false)
+const cloneLoading = ref(false)
+const cloneSource = ref(null)
 const templates = ref([])
 const templateId = ref(null)
 const templateSaving = ref(false)
@@ -950,7 +954,36 @@ async function onRolledBack() {
 function onRowCommand(command, rule) {
   if (command === 'disable') disable(rule)
   else if (command === 'history') openHistory(rule)
+  else if (command === 'clone') cloneRule(rule)
   else if (command === 'delete') remove(rule)
+}
+
+function cloneRule(rule) {
+  if (!rule?.id) return
+  cloneSource.value = rule
+  cloneVisible.value = true
+}
+
+async function submitClone(enable = false) {
+  const source = cloneSource.value
+  if (!source?.id) return
+  cloneLoading.value = true
+  try {
+    const { data } = await cloneMethodRule(source.id, {
+      enabled: enable && !isProduction.value
+    })
+    cloneVisible.value = false
+    await Promise.all([loadRules(), loadAgents()])
+    const created = rules.value.find((item) => item.id === data.id)
+    if (created) openEdit(created)
+    ElMessage.success(data.enabled
+      ? `已复制并启用 ${data.className}#${data.methodName}`
+      : `已复制为停用规则 ${data.className}#${data.methodName}`)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '复制规则失败')
+  } finally {
+    cloneLoading.value = false
+  }
 }
 
 async function disable(rule) {
@@ -1336,6 +1369,7 @@ async function batchDelete() {
               <el-button size="small">更多</el-button>
               <template #dropdown>
                 <el-dropdown-menu>
+                  <el-dropdown-item command="clone">复制</el-dropdown-item>
                   <el-dropdown-item v-if="editingRule.enabled" command="disable">停用</el-dropdown-item>
                   <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
                 </el-dropdown-menu>
@@ -1605,6 +1639,34 @@ async function batchDelete() {
       <template #footer>
         <el-button @click="conflictVisible = false">取消</el-button>
         <el-button type="warning" @click="confirmForceSave">仍然创建</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="cloneVisible"
+      title="复制方法规则"
+      width="520px"
+      append-to-body
+      :close-on-click-modal="!cloneLoading"
+      @closed="cloneSource = null"
+    >
+      <p class="clone-hint">副本默认停用，不会开始拦截调用。方法规则没有独立名称，副本沿用相同的类名、方法名与参数匹配条件，以规则 ID 区分。</p>
+      <p v-if="cloneSource" class="clone-source muted">
+        复制自：<span class="mono">{{ cloneSource.className }}#{{ cloneSource.methodName }}</span>
+        <template v-if="cloneSource.argMatchValue"> · {{ cloneSource.argMatchType }} {{ cloneSource.argMatchValue }}</template>
+      </p>
+      <template #footer>
+        <el-button :disabled="cloneLoading" @click="cloneVisible = false">取消</el-button>
+        <el-button :loading="cloneLoading" @click="submitClone(false)">复制（停用）</el-button>
+        <el-button
+          type="primary"
+          :loading="cloneLoading"
+          :disabled="isProduction"
+          :title="isProduction ? '生产环境只能复制为停用规则' : '复制后立即启用'"
+          @click="submitClone(true)"
+        >
+          复制并启用
+        </el-button>
       </template>
     </el-dialog>
 
@@ -2147,5 +2209,17 @@ async function batchDelete() {
   .signature-preview .muted {
     margin-left: 0;
   }
+}
+
+.clone-hint {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--pt-text-muted, #6b7280);
+}
+
+.clone-source {
+  margin: 0;
+  font-size: 12px;
 }
 </style>

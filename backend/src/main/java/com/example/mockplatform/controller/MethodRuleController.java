@@ -1,5 +1,6 @@
 package com.example.mockplatform.controller;
 
+import com.example.mockplatform.dto.MethodRuleCloneRequest;
 import com.example.mockplatform.dto.MethodRuleRequest;
 import com.example.mockplatform.entity.MethodMockRule;
 import com.example.mockplatform.security.AccessLevel;
@@ -48,6 +49,19 @@ public class MethodRuleController {
                                  @RequestParam(defaultValue = "false") boolean force) {
         projectGuard.requireMethodRule(ruleId);
         return ruleService.update(ruleId, request, force, null);
+    }
+
+    @PostMapping("/method-rules/{ruleId}/clone")
+    @ResponseStatus(HttpStatus.CREATED)
+    public MethodMockRule clone(@PathVariable Long ruleId,
+                                @Valid @RequestBody(required = false) MethodRuleCloneRequest request) {
+        MethodMockRule source = projectGuard.requireMethodRule(ruleId);
+        Long targetEnvironmentId = request == null ? null : request.environmentId();
+        projectGuard.requireRequestedEnvironment(source.getProjectId(),
+                targetEnvironmentId == null ? source.getEnvironmentId() : targetEnvironmentId,
+                AccessLevel.EDIT);
+        return ruleService.clone(ruleId,
+                request == null ? new MethodRuleCloneRequest(null, null) : request);
     }
 
     @DeleteMapping("/method-rules/{ruleId}")

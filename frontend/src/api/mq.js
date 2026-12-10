@@ -10,6 +10,7 @@ export const listMqRules = (topicId, environment) =>
   api.get(`/mq/topics/${topicId}/rules`, { params: envParams(environment) })
 export const createMqRule = (topicId, payload) => api.post(`/mq/topics/${topicId}/rules`, payload)
 export const updateMqRule = (ruleId, payload) => api.put(`/mq/rules/${ruleId}`, payload)
+export const cloneMqRule = (ruleId, payload = {}) => api.post(`/mq/rules/${ruleId}/clone`, payload)
 export const deleteMqRule = (ruleId) => api.delete(`/mq/rules/${ruleId}`)
 
 export const publishMessage = (topicId, payload, environment) =>

@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, ElNotification } from '../element'
 import { useProjectStore } from '../store/project'
 import {
+  cloneMqRule,
   consumeMessages,
   createMqRule,
   createTopic,
@@ -86,6 +87,10 @@ const savedRuleBanner = ref(null)
 const expiryMode = ref('permanent')
 const historyVisible = ref(false)
 const historyRule = ref(null)
+const cloneVisible = ref(false)
+const cloneLoading = ref(false)
+const cloneSource = ref(null)
+const cloneName = ref('')
 
 const ruleDirty = computed(
   () => ruleDrawer.value && JSON.stringify({ ...ruleForm, expiry: expiryMode.value }) !== ruleSnapshot.value
@@ -666,6 +671,46 @@ function openHistory(rule) {
   historyVisible.value = true
 }
 
+function cloneRule(rule) {
+  if (!rule?.id) return
+  cloneSource.value = rule
+  cloneName.value = `${rule.name || '规则'} 副本`.slice(0, 128)
+  cloneVisible.value = true
+}
+
+async function submitClone(enable = false) {
+  const source = cloneSource.value
+  if (!source?.id) return
+  const name = cloneName.value.trim()
+  if (!name) {
+    ElMessage.warning('请填写副本名称')
+    return
+  }
+  cloneLoading.value = true
+  try {
+    const { data } = await cloneMqRule(source.id, {
+      name,
+      enabled: enable && !isProduction.value
+    })
+    cloneVisible.value = false
+    await loadRules()
+    const created = rules.value.find((item) => item.id === data.id)
+    if (created) ruleSelection.select(created, { history: 'replace' })
+    ElMessage.success(data.enabled
+      ? `已复制并启用「${data.name}」`
+      : `已复制为停用规则「${data.name}」`)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '复制规则失败')
+  } finally {
+    cloneLoading.value = false
+  }
+}
+
+function cloneEditingRule() {
+  const rule = rules.value.find((item) => item.id === editingRuleId.value)
+  if (rule) cloneRule(rule)
+}
+
 async function onRolledBack() {
   await loadRules()
 }
@@ -1138,6 +1183,7 @@ function pretty(value) {
         <div class="drawer-footer-note muted">
           {{ ruleForm.enabled ? '保存后立即参与命中，可用示例消息验证' : '保存为停用规则，不参与命中' }}
         </div>
+        <el-button v-if="editingRuleId" @click="cloneEditingRule">复制</el-button>
         <el-button @click="ruleDrawer = false">取消</el-button>
         <el-button
           :disabled="isProduction || !ruleForm.enabled"
@@ -1376,6 +1422,38 @@ function pretty(value) {
       </template>
     </el-dialog>
 
+
+    <el-dialog
+      v-model="cloneVisible"
+      title="复制 MQ 规则"
+      width="520px"
+      append-to-body
+      :close-on-click-modal="!cloneLoading"
+      @closed="cloneSource = null"
+    >
+      <p class="clone-hint">副本默认停用，不会开始回复消息；名称确认后再按需启用。复制内容以规则的已保存版本为准。</p>
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item label="副本名称">
+          <el-input v-model="cloneName" maxlength="128" show-word-limit />
+        </el-form-item>
+      </el-form>
+      <p v-if="cloneSource" class="clone-source muted">
+        复制自：<span class="mono">{{ cloneSource.matchType }} {{ cloneSource.matchValue || '任意消息' }}</span>
+      </p>
+      <template #footer>
+        <el-button :disabled="cloneLoading" @click="cloneVisible = false">取消</el-button>
+        <el-button :loading="cloneLoading" @click="submitClone(false)">复制（停用）</el-button>
+        <el-button
+          type="primary"
+          :loading="cloneLoading"
+          :disabled="isProduction"
+          :title="isProduction ? '生产环境只能复制为停用规则' : '复制后立即启用'"
+          @click="submitClone(true)"
+        >
+          复制并启用
+        </el-button>
+      </template>
+    </el-dialog>
 
     <RuleHistoryDrawer
       v-if="historyRule"
@@ -2083,6 +2161,18 @@ function pretty(value) {
   margin-right: auto;
   font-size: 11px;
   line-height: 16px;
+}
+
+.clone-hint {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--pt-text-muted, #6b7280);
+}
+
+.clone-source {
+  margin: 12px 0 0;
+  font-size: 12px;
 }
 
 @media (max-width: 760px) {

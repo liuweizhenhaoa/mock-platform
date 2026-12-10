@@ -3,7 +3,9 @@ package com.example.mockplatform.service;
 import com.example.mockplatform.common.ConflictException;
 import com.example.mockplatform.common.NotFoundException;
 import com.example.mockplatform.dto.AgentRule;
+import com.example.mockplatform.dto.MethodRuleCloneRequest;
 import com.example.mockplatform.dto.MethodRuleRequest;
+import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.MethodMockRule;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.entity.RecycleBinItem;
@@ -107,6 +109,47 @@ public class MethodRuleService {
         apply(rule, projectId, request, null);
         ruleRepository.save(rule);
         recordChange(rule, ActivityService.ACTION_RESTORED, summary, null);
+        return rule;
+    }
+
+    /**
+     * Copies a method rule into the same or another environment. The copy is disabled by default,
+     * is always recorded as a MANUAL rule (annotation provenance stays with the source), and keeps
+     * the concrete parameter types so overload matching does not widen accidentally.
+     */
+    @Transactional
+    public MethodMockRule clone(Long ruleId, MethodRuleCloneRequest request) {
+        MethodMockRule source = ruleRepository.findById(ruleId)
+                .orElseThrow(() -> new NotFoundException("Method rule " + ruleId + " not found"));
+        Long environmentId = request.environmentId() == null
+                ? source.getEnvironmentId()
+                : projectService.requireProjectEnvironment(source.getProjectId(), request.environmentId()).getId();
+        Environment targetEnvironment = projectService.requireProjectEnvironment(source.getProjectId(),
+                environmentId);
+        boolean enabled = request.enabled() != null && request.enabled();
+        if (targetEnvironment.isProduction()) {
+            enabled = false;
+        }
+        Instant now = Instant.now();
+        Instant expiresAt = source.getExpiresAt();
+        if (expiresAt != null && !expiresAt.isAfter(now)) {
+            expiresAt = now.plusSeconds(DEFAULT_TTL_SECONDS);
+        }
+        MethodRuleRequest copy = new MethodRuleRequest(source.getClassName(), source.getMethodName(),
+                source.getArgMatchType(), source.getArgMatchValue(), source.getReturnJson(),
+                source.getPriority(), enabled, environmentId, false, expiresAt, expiresAt == null,
+                source.getTargetIps(), source.getTargetAgentIds());
+        MethodMockRule rule = new MethodMockRule();
+        rule.setProjectId(source.getProjectId());
+        rule.setSource(AnnotationRuleService.SOURCE_MANUAL);
+        rule.setAnnotationConfirmed(true);
+        // Not an annotation rule any more, but the overload identity must survive the copy.
+        rule.setParamTypes(source.getParamTypes());
+        rule.setMethodSignature(source.getMethodSignature());
+        apply(rule, source.getProjectId(), copy, null);
+        ruleRepository.save(rule);
+        recordChange(rule, ActivityService.ACTION_CREATED,
+                "复制方法规则「" + displayName(source) + "」", null);
         return rule;
     }
 

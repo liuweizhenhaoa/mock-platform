@@ -5,10 +5,19 @@ import com.example.mockplatform.dto.EnvironmentRequest;
 import com.example.mockplatform.dto.HttpRuleCloneRequest;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.dto.ImportResult;
+import com.example.mockplatform.dto.MethodRuleCloneRequest;
+import com.example.mockplatform.dto.MethodRuleRequest;
+import com.example.mockplatform.dto.MqRuleCloneRequest;
+import com.example.mockplatform.dto.MqRuleRequest;
+import com.example.mockplatform.dto.MqTopicRequest;
 import com.example.mockplatform.dto.ProjectRequest;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.HttpMockRule;
+import com.example.mockplatform.entity.MethodMockRule;
+import com.example.mockplatform.entity.MqRule;
+import com.example.mockplatform.entity.MqTopic;
 import com.example.mockplatform.entity.Project;
+import com.example.mockplatform.repository.MethodMockRuleRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -42,6 +51,12 @@ class CloneIntegrationTest {
     private HttpRuleService httpRuleService;
     @Autowired
     private EnvironmentCloneService environmentCloneService;
+    @Autowired
+    private MqService mqService;
+    @Autowired
+    private MethodRuleService methodRuleService;
+    @Autowired
+    private MethodMockRuleRepository methodRuleRepository;
     @Autowired
     private PortabilityService portabilityService;
     @Autowired
@@ -162,6 +177,59 @@ class CloneIntegrationTest {
     }
 
     @Test
+    void mqRuleCloneCopiesConfigurationButStaysDisabled() {
+        Project project = project("MQCLONE");
+        MqTopic topic = mqService.createTopic(project.getId(), new MqTopicRequest("orders", null));
+        MqRule source = mqService.createRule(topic.getId(), new MqRuleRequest("ack", "CONTAINS", "PAID",
+                "{\"ok\":true}", 120, true, null, true, null));
+
+        MqRule clone = mqService.clone(source.getId(), new MqRuleCloneRequest(null, null, null));
+
+        assertThat(clone.getId()).isNotEqualTo(source.getId());
+        assertThat(clone.getTopicId()).isEqualTo(topic.getId());
+        assertThat(clone.getEnvironmentId()).isEqualTo(source.getEnvironmentId());
+        assertThat(clone.getName()).isEqualTo("ack（副本）");
+        assertThat(clone.getMatchType()).isEqualTo("CONTAINS");
+        assertThat(clone.getMatchValue()).isEqualTo("PAID");
+        assertThat(clone.getReplyBody()).isEqualTo(source.getReplyBody());
+        assertThat(clone.getDelayMs()).isEqualTo(120);
+        assertThat(clone.getExpiresAt()).isNull();
+        assertThat(clone.isEnabled()).isFalse();
+        assertThat(source.isEnabled()).isTrue();
+    }
+
+    @Test
+    void methodRuleCloneStaysDisabledAndDropsAnnotationProvenance() {
+        Project project = project("METHODCLONE");
+        MethodMockRule source = methodRuleService.create(project.getId(), methodRequest("OrderService",
+                "pay", "EQUALS", "\"PAID\"", true), false, null);
+        source.setSource(AnnotationRuleService.SOURCE_ANNOTATION);
+        source.setAnnotationKey("OrderService#pay");
+        source.setAgentId("agent-1");
+        source.setParamTypes("java.lang.String");
+        methodRuleRepository.save(source);
+
+        MethodMockRule clone = methodRuleService.clone(source.getId(),
+                new MethodRuleCloneRequest(null, null));
+
+        assertThat(clone.getId()).isNotEqualTo(source.getId());
+        assertThat(clone.getProjectId()).isEqualTo(project.getId());
+        assertThat(clone.getEnvironmentId()).isEqualTo(source.getEnvironmentId());
+        assertThat(clone.getClassName()).isEqualTo("OrderService");
+        assertThat(clone.getMethodName()).isEqualTo("pay");
+        assertThat(clone.getArgMatchType()).isEqualTo("EQUALS");
+        assertThat(clone.getArgMatchValue()).isEqualTo("\"PAID\"");
+        assertThat(clone.getReturnJson()).isEqualTo(source.getReturnJson());
+        assertThat(clone.getParamTypes()).isEqualTo("java.lang.String");
+        assertThat(clone.getSource()).isEqualTo(AnnotationRuleService.SOURCE_MANUAL);
+        assertThat(clone.getAnnotationKey()).isNull();
+        assertThat(clone.getAgentId()).isNull();
+        assertThat(clone.getValidationStatus()).isEqualTo("UNVERIFIED");
+        assertThat(clone.isEnabled()).isFalse();
+        assertThat(source.isEnabled()).isTrue();
+    }
+
+    @Test
     void cloneEndpointsAreWired() throws Exception {
         Project project = project("APICLONE");
         HttpMockRule rule = httpRuleService.create(project.getId(), request("api", "/api-clone", true, null));
@@ -184,6 +252,21 @@ class CloneIntegrationTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.projectCode").value(org.hamcrest.Matchers.startsWith(project.getCode() + "-")))
                 .andExpect(jsonPath("$.mode").value("clone"));
+
+        MqTopic topic = mqService.createTopic(project.getId(), new MqTopicRequest("api-topic", null));
+        MqRule mqRule = mqService.createRule(topic.getId(), new MqRuleRequest("mq-api", "ANY", null,
+                "{\"ok\":true}", 0, true, null, true, null));
+        mockMvc.perform(post("/api/mq/rules/" + mqRule.getId() + "/clone").with(loopback()))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.name").value("mq-api（副本）"))
+                .andExpect(jsonPath("$.enabled").value(false));
+
+        MethodMockRule methodRule = methodRuleService.create(project.getId(),
+                methodRequest("ApiService", "run", "NONE", null, true), false, null);
+        mockMvc.perform(post("/api/method-rules/" + methodRule.getId() + "/clone").with(loopback()))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.enabled").value(false))
+                .andExpect(jsonPath("$.source").value(AnnotationRuleService.SOURCE_MANUAL));
     }
 
     private static RequestPostProcessor loopback() {
@@ -209,5 +292,11 @@ class CloneIntegrationTest {
         return new HttpRuleRequest(name, path, "GET", null, null, "NONE", null, 200,
                 "application/json", "{\"ok\":true}", null, 0, 0, true, environmentId,
                 null, true, null, null);
+    }
+
+    private MethodRuleRequest methodRequest(String className, String methodName, String argMatchType,
+                                            String argMatchValue, boolean enabled) {
+        return new MethodRuleRequest(className, methodName, argMatchType, argMatchValue,
+                "{\"ok\":true}", 0, enabled, null, true, null, true, null, null);
     }
 }

@@ -1,6 +1,7 @@
 package com.example.mockplatform.service;
 
 import com.example.mockplatform.common.NotFoundException;
+import com.example.mockplatform.dto.MqRuleCloneRequest;
 import com.example.mockplatform.dto.MqRuleRequest;
 import com.example.mockplatform.dto.MqTopicRequest;
 import com.example.mockplatform.dto.PublishRequest;
@@ -30,6 +31,7 @@ import java.util.regex.PatternSyntaxException;
 public class MqService {
 
     public static final String RESOURCE_TYPE = "MQ_RULE";
+    private static final long DEFAULT_TTL_SECONDS = 24L * 3600;
 
     private final MqTopicRepository topicRepository;
     private final MqRuleRepository ruleRepository;
@@ -140,6 +142,41 @@ public class MqService {
         ruleRepository.save(rule);
         recordChange(rule, ActivityService.ACTION_UPDATED, versionSummary, null);
         return rule;
+    }
+
+    /**
+     * Copies an MQ rule into the same or another environment of the same project. The copy is
+     * disabled by default, gets a 「（副本）」 name unless overridden, and never starts with an
+     * already-expired deadline.
+     */
+    @Transactional
+    public MqRule clone(Long ruleId, MqRuleCloneRequest request) {
+        MqRule source = ruleRepository.findById(ruleId)
+                .orElseThrow(() -> new NotFoundException("MQ rule " + ruleId + " not found"));
+        MqTopic topic = getTopic(source.getTopicId());
+        Long environmentId = request.environmentId() == null
+                ? source.getEnvironmentId()
+                : projectService.requireProjectEnvironment(topic.getProjectId(), request.environmentId()).getId();
+        Environment targetEnvironment = projectService.requireProjectEnvironment(topic.getProjectId(),
+                environmentId);
+        boolean enabled = request.enabled() != null && request.enabled();
+        if (targetEnvironment.isProduction()) {
+            enabled = false;
+        }
+        Instant now = Instant.now();
+        Instant expiresAt = source.getExpiresAt();
+        if (expiresAt != null && !expiresAt.isAfter(now)) {
+            // An expired source must not produce an already-dead copy.
+            expiresAt = now.plusSeconds(DEFAULT_TTL_SECONDS);
+        }
+        String name = request.name() == null || request.name().isBlank()
+                ? copyName(source.getName())
+                : truncate(request.name().trim(), 128);
+        MqRuleRequest copy = new MqRuleRequest(name, source.getMatchType(), source.getMatchValue(),
+                source.getReplyBody(), source.getDelayMs(), enabled, expiresAt, expiresAt == null,
+                environmentId);
+        return createRuleInternal(topic.getId(), copy,
+                "复制 MQ 规则「" + source.getName() + "」", ActivityService.ACTION_CREATED);
     }
 
     @Transactional
@@ -364,6 +401,15 @@ public class MqService {
         return new MqRuleRequest(rule.getName(), rule.getMatchType(), rule.getMatchValue(),
                 rule.getReplyBody(), rule.getDelayMs(), rule.isEnabled(), rule.getExpiresAt(),
                 rule.getExpiresAt() == null, rule.getEnvironmentId());
+    }
+
+    private String copyName(String sourceName) {
+        String base = sourceName == null || sourceName.isBlank() ? "MQ 规则" : sourceName.trim();
+        return truncate(base, 128 - 4) + "（副本）";
+    }
+
+    private static String truncate(String value, int max) {
+        return value.length() <= max ? value : value.substring(0, max);
     }
 
     private boolean ruleMatches(MqRule rule, String content) {

@@ -1,5 +1,6 @@
 package com.example.mockplatform.controller;
 
+import com.example.mockplatform.dto.MqRuleCloneRequest;
 import com.example.mockplatform.dto.MqRuleRequest;
 import com.example.mockplatform.dto.MqTopicRequest;
 import com.example.mockplatform.dto.PublishRequest;
@@ -74,6 +75,19 @@ public class MqController {
     public MqRule updateRule(@PathVariable Long ruleId, @Valid @RequestBody MqRuleRequest request) {
         projectGuard.requireMqRule(ruleId);
         return mqService.updateRule(ruleId, request);
+    }
+
+    @PostMapping("/mq/rules/{ruleId}/clone")
+    @ResponseStatus(HttpStatus.CREATED)
+    public MqRule cloneRule(@PathVariable Long ruleId,
+                            @Valid @RequestBody(required = false) MqRuleCloneRequest request) {
+        MqRule source = projectGuard.requireMqRule(ruleId);
+        MqTopic topic = projectGuard.requireMqTopic(source.getTopicId());
+        Long targetEnvironmentId = request == null ? null : request.environmentId();
+        projectGuard.requireRequestedEnvironment(topic.getProjectId(),
+                targetEnvironmentId == null ? source.getEnvironmentId() : targetEnvironmentId,
+                AccessLevel.EDIT);
+        return mqService.clone(ruleId, request == null ? new MqRuleCloneRequest(null, null, null) : request);
     }
 
     @DeleteMapping("/mq/rules/{ruleId}")
