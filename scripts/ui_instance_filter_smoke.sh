@@ -15,6 +15,7 @@
 #   UI_EXPECT_BROWSER_VERSION     substring that `--version` must contain
 #                                 (e.g. "Google Chrome 143"); mismatch fails
 #   UI_CDP_START_ATTEMPTS         Chrome start attempts when CDP is absent (default 2)
+#   UI_CDP_START_TIMEOUT_SECONDS  per-attempt CDP wait budget (default 30)
 #   UI_CDP_RETRY_DELAY_SECONDS    delay between attempts (default 1)
 #   UI_REQUIRE_BROWSER=1          fail instead of SKIP when no CDP is available
 #
@@ -83,9 +84,12 @@ CHROME_PID=""
 CHROME_DIR="$TMP_DIR/chrome-profile"
 PROJECT_CODE="UIF$(date +%H%M%S)$$"
 CDP_START_ATTEMPTS="${UI_CDP_START_ATTEMPTS:-2}"
+CDP_START_TIMEOUT="${UI_CDP_START_TIMEOUT_SECONDS:-30}"
 CDP_RETRY_DELAY="${UI_CDP_RETRY_DELAY_SECONDS:-1}"
 [[ "$CDP_START_ATTEMPTS" =~ ^[1-9][0-9]*$ ]] || fail "UI_CDP_START_ATTEMPTS must be a positive integer"
+[[ "$CDP_START_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || fail "UI_CDP_START_TIMEOUT_SECONDS must be a positive integer"
 [[ "$CDP_RETRY_DELAY" =~ ^[0-9]+([.][0-9]+)?$ ]] || fail "UI_CDP_RETRY_DELAY_SECONDS must be a non-negative number"
+CDP_WAIT_TRIES=$((CDP_START_TIMEOUT * 2))
 
 stop_chrome() {
   if [[ -n "$CHROME_PID" ]]; then
@@ -270,7 +274,7 @@ start_chrome() {
       --user-data-dir="$CHROME_DIR" \
       about:blank >"$TMP_DIR/chrome-$attempt.log" 2>&1 &
     CHROME_PID=$!
-    if wait_http "http://127.0.0.1:$CDP_PORT/json/version" "Chrome CDP" 60; then
+    if wait_http "http://127.0.0.1:$CDP_PORT/json/version" "Chrome CDP" "$CDP_WAIT_TRIES"; then
       log "Chrome CDP ready on attempt $attempt/$CDP_START_ATTEMPTS"
       return 0
     fi

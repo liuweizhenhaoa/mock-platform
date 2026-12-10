@@ -1243,10 +1243,11 @@ UI_SHOT_DIR=/tmp/instance-filter-shots ./scripts/ui_instance_filter_smoke.sh
 需要固定浏览器版本或收紧失败条件时可用：
 
 ```bash
-# 版本不匹配直接失败；CDP 最多启动 3 次，每次间隔 2 秒
+# 版本不匹配直接失败；CDP 最多启动 3 次，每次等待 30 秒，间隔 2 秒
 UI_EXPECT_BROWSER_VERSION="Google Chrome 143" \
 UI_REQUIRE_BROWSER=1 \
 UI_CDP_START_ATTEMPTS=3 \
+UI_CDP_START_TIMEOUT_SECONDS=30 \
 UI_CDP_RETRY_DELAY_SECONDS=2 \
 UI_SHOT_DIR=/tmp/instance-filter-shots ./scripts/ui_instance_filter_smoke.sh
 ```
