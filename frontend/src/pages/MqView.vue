@@ -242,10 +242,14 @@ watch(ruleDrawer, (visible) => {
   }
 })
 
-watch(selectedTopicId, () => {
+watch(selectedTopicId, (id, previousId) => {
   editingRuleId.value = null
   ruleDrawer.value = false
-  ruleSelection.clear({ notify: false })
+  // Keep the initial ?id=... intact so a shared/reloaded rule link can still
+  // resolve after the first Topic loads. Only reset the query on an actual switch.
+  if (previousId !== null && previousId !== undefined) {
+    ruleSelection.clear({ notify: false })
+  }
 })
 
 watch(
