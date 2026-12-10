@@ -1,5 +1,7 @@
 export const EXPIRY_OPTIONS = [
-  { label: '24 小时（共享环境默认）', value: '24h' },
+  // Keep the labels neutral: new rules default to "永久", so no option may claim to be
+  // the default. The editor copies the actual default explicitly.
+  { label: '24 小时', value: '24h' },
   { label: '1 小时', value: '1h' },
   { label: '1 天', value: '1d' },
   { label: '7 天', value: '7d' },
