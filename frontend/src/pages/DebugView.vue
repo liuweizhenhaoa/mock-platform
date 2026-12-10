@@ -109,6 +109,71 @@ const bodyError = computed(() => {
   }
 })
 
+const MISS_REASON_TEXT = {
+  NO_RULE: '当前环境没有匹配规则：规则可能未创建、已停用或已过期。',
+  NO_RULE_MATCHED: '当前环境下没有规则匹配这个请求。',
+  PATH_MISMATCH: '请求路径与规则路径不一致。',
+  METHOD_MISMATCH: '请求方法与规则配置的方法不一致。',
+  QUERY_MISMATCH: '路径命中了规则，但 Query 参数条件不匹配。',
+  HEADER_MISMATCH: '请求头条件不匹配，检查是否缺少规则要求的 Header。',
+  HEADERS_MISMATCH: '请求头条件不匹配，检查是否缺少规则要求的 Header。',
+  IP_MISMATCH: '来源 IP 不在规则允许的范围内。',
+  BODY_MISMATCH: '请求体与规则配置的 Body 条件不匹配。',
+  BODY_INVALID: '请求体无法按规则要求解析。',
+  BODY_TOO_LARGE: '请求体超过规则允许的大小。',
+  ENV_NOT_FOUND: 'X-Mock-Env 环境编码不存在（编码区分大小写）。',
+  PRODUCTION_ENVIRONMENT: '当前环境标记为生产环境，平台禁止 Mock。',
+  PROJECT_NOT_FOUND: '项目编码不存在，请检查入口 URL。',
+  DELAY_INTERRUPTED: 'Mock 延迟被中断，规则没有返回预期响应。'
+}
+
+const responseJson = computed(() => {
+  const body = response.value?.body
+  if (!body) return null
+  if (typeof body === 'object') return body
+  try {
+    return JSON.parse(body)
+  } catch (error) {
+    return null
+  }
+})
+
+const mockResultHeader = computed(() => {
+  const headers = response.value?.headers || {}
+  const key = Object.keys(headers).find((name) => name.toLowerCase() === 'x-mock-result')
+  return String(key ? headers[key] : '').toLowerCase()
+})
+
+const missReasonCode = computed(() => {
+  const payload = responseJson.value
+  if (!payload || typeof payload !== 'object') return ''
+  return String(payload.missReason || payload.reason || '').toUpperCase()
+})
+
+const isMissResponse = computed(() => {
+  if (!response.value || response.value.status === 0) return false
+  // A rule may intentionally return 404; X-Mock-Result: HIT tells us it matched.
+  if (mockResultHeader.value === 'hit') return false
+  if (mockResultHeader.value === 'miss') return true
+  return response.value.status === 404
+})
+
+const missReasonText = computed(() => {
+  if (!isMissResponse.value) return ''
+  if (missReasonCode.value) {
+    return MISS_REASON_TEXT[missReasonCode.value] || `请求未命中（${missReasonCode.value}）。`
+  }
+  return response.value?.status === 404
+    ? '没有命中任何 Mock 规则；平台返回 404，未透传真实后端。'
+    : '请求没有命中 Mock 规则。'
+})
+
+const missEnvText = computed(() =>
+  activeEnvironment.value?.code
+    ? `X-Mock-Env: ${activeEnvironment.value.code}`
+    : '未设置 X-Mock-Env（会落到默认环境）'
+)
+
 const effectiveHeaders = computed(() => {
   const headers = {}
   for (const row of headerRows.value) {
@@ -264,6 +329,19 @@ function openLogs() {
   })
 }
 
+function openRelatedLogs() {
+  const path = String(form.path || '').trim()
+  router.push({
+    path: sectionPath('logs'),
+    query: {
+      type: 'HTTP',
+      ...(traceId.value ? { traceId: traceId.value } : {}),
+      ...(path ? { path } : {}),
+      returnTo: route.path
+    }
+  })
+}
+
 async function stopMatchedRule() {
   if (!matchedRule.value) return
   const rule = matchedRule.value
@@ -402,6 +480,22 @@ function statusLabel(code, text) {
             <StatusTag :status="statusType(response.status)" :label="statusLabel(response.status, response.statusText)" />
             <PtBadge v-if="traceId" tone="ok" class="mono trace-tag">{{ traceId }}</PtBadge>
             <span class="muted">耗时 {{ response.durationMs }} ms</span>
+          </div>
+          <div v-if="isMissResponse" class="miss-card" data-testid="debug-miss-card">
+            <div class="miss-head">
+              <span class="miss-kicker">未命中</span>
+              <b>请求没有命中 Mock 规则</b>
+              <code v-if="missReasonCode" class="miss-code mono">{{ missReasonCode }}</code>
+            </div>
+            <p class="miss-reason">{{ missReasonText }}</p>
+            <ol class="miss-steps">
+              <li><b>环境头</b><span>本次发送 {{ missEnvText }}</span></li>
+              <li><b>路径</b><span>请求 {{ form.path || '/' }} 是否与规则路径一致</span></li>
+              <li><b>规则状态</b><span>目标规则是否已停用或过期</span></li>
+            </ol>
+            <div class="miss-actions">
+              <el-button size="small" data-testid="debug-related-logs" @click="openRelatedLogs">查看相关日志</el-button>
+            </div>
           </div>
           <div v-if="matchedRule" class="match-banner">
             <div class="match-copy">
@@ -555,6 +649,66 @@ function statusLabel(code, text) {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.miss-card {
+  margin-bottom: var(--pt-space-3);
+  padding: var(--pt-space-3);
+  border: 1px solid var(--pt-warn-line);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-warn-soft);
+}
+
+.miss-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--pt-font-xs);
+  color: var(--pt-text);
+}
+
+.miss-kicker {
+  padding: 1px 6px;
+  border: 1px solid var(--pt-warn-line);
+  border-radius: var(--pt-r-pill);
+  color: var(--pt-warn-text);
+  font-weight: 600;
+}
+
+.miss-code {
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: var(--pt-r-sm);
+  background: var(--pt-panel);
+  color: var(--pt-warn-text);
+  font-size: 10.5px;
+}
+
+.miss-reason {
+  margin: 8px 0 0;
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-text);
+}
+
+.miss-steps {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 3px;
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-muted);
+}
+
+.miss-steps b {
+  margin-right: 5px;
+  color: var(--pt-text);
+}
+
+.miss-actions {
+  margin-top: 10px;
 }
 
 .match-banner {

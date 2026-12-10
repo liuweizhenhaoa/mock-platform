@@ -6,7 +6,8 @@ import { ElMessage, ElMessageBox, ElNotification } from '../element'
 import { useProjectStore } from '../store/project'
 import { listEnvironments } from '../api/projects'
 import { getLog, listLogs } from '../api/logs'
-import { concreteMockPath, exampleMockUrl, mockBaseUrl } from '../utils/endpoint'
+import { concreteMockPath, mockBaseUrl } from '../utils/endpoint'
+import { buildAccessSnippets } from '../utils/mockAccess'
 import { actorLabel } from '../utils/actor'
 import {
   cloneHttpRule,
@@ -99,6 +100,12 @@ const responseHeaderRows = ref([])
 const project = computed(() => store.currentProject)
 const currentEnvironment = computed(() => store.currentEnvironment)
 const isProduction = computed(() => store.isProduction)
+const defaultEnvironment = computed(() =>
+  store.environments.find((environment) => environment.isDefault) || null
+)
+const statusLineTone = computed(() =>
+  currentEnvironment.value && !currentEnvironment.value.isDefault ? 'is-warn' : ''
+)
 const entryBase = computed(() => mockBaseUrl(project.value?.code))
 const httpTemplates = computed(() => templates.value.filter((item) => item.resourceType === 'HTTP'))
 const currentRule = computed(() => rules.value.find((rule) => rule.id === editingId.value) || null)
@@ -988,12 +995,24 @@ async function save(runAfter = false, force = false) {
       rememberRule({ id: savedId })
     }
     const savedRule = rules.value.find((rule) => rule.id === savedId)
+    const snippets = buildRequestSnippets({
+      method: form.method,
+      path: form.path,
+      queryRows: queryRows.value,
+      headerRows: headerRows.value,
+      body: form.bodyMatchType !== 'NONE' ? form.bodyMatchValue : testBody.value,
+      contentType: form.contentType,
+      envId: form.environmentId,
+      targetHost: form.targetHost
+    })
     savedBanner.value = {
       id: savedId,
       name: payload.name,
       environment: envCode(form.environmentId),
       environmentName: envName(form.environmentId),
-      url: exampleMockUrl(project.value?.code, form.path),
+      environmentIsDefault: environmentFor(form.environmentId)?.isDefault === true,
+      url: snippets.url,
+      snippets,
       expiresAt: savedRule?.expiresAt || response.data?.expiresAt || null,
       enabled: Boolean(form.enabled)
     }
@@ -1143,43 +1162,48 @@ async function batchDelete() {
   ElMessage.success('已批量删除')
 }
 
-async function copyMockUrl(rule) {
-  const url = exampleMockUrl(project.value?.code, rule.path)
-  const hint = rule.environmentId ? `；请求头 X-Mock-Env: ${envCode(rule.environmentId)}` : ''
-  try {
-    await navigator.clipboard.writeText(url)
-    ElMessage.success(`已复制：${url}${hint}`)
-  } catch (error) {
-    ElMessage.info(url)
-  }
+function environmentFor(envId) {
+  return environments.value.find((environment) => environment.id === envId) || null
 }
 
-function buildCurl({ method, path, queryRows: queryConditionRows, headerRows: headerConditionRows, body, contentType, envId, targetHost }) {
-  if (!project.value) return ''
-  const requestMethod = method === 'ANY' ? 'GET' : (method || 'GET')
-  const concretePath = concreteMockPath(path)
+function buildRequestSnippets({ method, path, queryRows: queryConditionRows, headerRows: headerConditionRows, body, contentType, envId, targetHost }) {
+  if (!project.value) return { url: '', curl: '', fetch: '' }
   const query = (queryConditionRows || [])
     .filter((row) => row.name)
     .map((row) => `${encodeURIComponent(row.name)}=${encodeURIComponent(row.value ?? '')}`)
     .join('&')
-  const url = `${entryBase.value}${concretePath === '/' ? '' : concretePath}${query ? `?${query}` : ''}`
-  const lines = []
-  if (targetHost) {
-    lines.push(`# 探针拦截出站目标 ${targetHost} 的请求，平台入口如下`)
+  const environment = environmentFor(envId)
+  return buildAccessSnippets({
+    projectCode: project.value.code,
+    path,
+    query,
+    method,
+    envCode: environment?.code || envCode(envId),
+    isDefaultEnvironment: environment?.isDefault === true,
+    headers: (headerConditionRows || [])
+      .filter((row) => row.name)
+      .map((row) => ({ name: row.name, value: row.value ?? '' })),
+    body,
+    contentType,
+    note: targetHost ? `探针拦截出站目标 ${targetHost} 的请求，平台入口如下` : ''
+  })
+}
+
+function ruleSnippetOptions(rule) {
+  return {
+    method: rule.method,
+    path: rule.path,
+    queryRows: rowsFromJson(rule.matchQuery),
+    headerRows: rowsFromJson(rule.matchHeaders),
+    body: rule.bodyMatchType !== 'NONE' ? rule.bodyMatchValue : '',
+    contentType: rule.contentType,
+    envId: rule.environmentId,
+    targetHost: rule.targetHost
   }
-  lines.push(`curl -X ${requestMethod} '${url}'`)
-  const envCodeValue = envCode(envId)
-  if (envCodeValue) lines.push(`  -H 'X-Mock-Env: ${envCodeValue}'`)
-  if (contentType && requestMethod !== 'GET' && requestMethod !== 'HEAD') {
-    lines.push(`  -H 'Content-Type: ${contentType}'`)
-  }
-  for (const row of (headerConditionRows || [])) {
-    if (row.name) lines.push(`  -H '${row.name}: ${String(row.value ?? '').replace(/'/g, "'\\''")}'`)
-  }
-  if (body && requestMethod !== 'GET' && requestMethod !== 'HEAD') {
-    lines.push(`  --data-raw '${String(body).replace(/'/g, "'\\''")}'`)
-  }
-  return lines.join(' \\\n')
+}
+
+function buildCurl(options) {
+  return buildRequestSnippets(options).curl
 }
 
 function buildCurlForForm() {
@@ -1195,34 +1219,63 @@ function buildCurlForForm() {
   })
 }
 
-async function writeCurl(command, successText) {
-  if (!command) {
-    ElMessage.warning('填写项目与路径后才能生成 curl')
+function envHeaderHint(envId) {
+  const environment = environmentFor(envId)
+  if (!environment) return ''
+  return environment.isDefault
+    ? '默认环境，可省略 X-Mock-Env'
+    : `请求需带 X-Mock-Env: ${environment.code}`
+}
+
+async function writeSnippet(text, successText) {
+  if (!text) {
+    ElMessage.warning('填写项目与路径后才能生成接入片段')
     return
   }
   try {
-    await navigator.clipboard.writeText(command)
+    await navigator.clipboard.writeText(text)
     ElMessage.success(successText)
   } catch (error) {
-    ElMessage.info(command)
+    ElMessage.info(text)
   }
 }
 
+async function writeCurl(command, successText) {
+  return writeSnippet(command, successText)
+}
+
+async function copyMockUrl(rule) {
+  const { url } = buildRequestSnippets(ruleSnippetOptions(rule))
+  const hint = envHeaderHint(rule.environmentId)
+  return writeSnippet(url, `URL 已复制${hint ? `（${hint}）` : ''}`)
+}
+
 function copyCurl(rule) {
-  return writeCurl(buildCurl({
-    method: rule.method,
-    path: rule.path,
-    queryRows: rowsFromJson(rule.matchQuery),
-    headerRows: rowsFromJson(rule.matchHeaders),
-    body: rule.bodyMatchType !== 'NONE' ? rule.bodyMatchValue : '',
-    contentType: rule.contentType,
-    envId: rule.environmentId,
-    targetHost: rule.targetHost
-  }), 'curl 已复制（含 X-Mock-Env 与匹配条件）')
+  return writeSnippet(
+    buildRequestSnippets(ruleSnippetOptions(rule)).curl,
+    'curl 已复制（含 X-Mock-Env 与匹配条件）'
+  )
+}
+
+function copyFetch(rule) {
+  return writeSnippet(
+    buildRequestSnippets(ruleSnippetOptions(rule)).fetch,
+    'fetch 已复制（可直接粘贴到浏览器控制台）'
+  )
 }
 
 function copyPreviewCurl() {
   return writeCurl(previewCurl.value, 'curl 已复制，可直接在终端验证')
+}
+
+function copySavedSnippet(kind) {
+  const snippet = savedBanner.value?.snippets?.[kind]
+  const labels = {
+    url: 'URL 已复制',
+    curl: 'curl 已复制（含 X-Mock-Env）',
+    fetch: 'fetch 已复制（可直接粘贴到浏览器控制台）'
+  }
+  return writeSnippet(snippet, labels[kind] || '接入片段已复制')
 }
 
 function goLogs() {
@@ -1269,6 +1322,7 @@ function openDebug(rule) {
 function onRowCommand(command, rule) {
   if (command === 'copy-url') copyMockUrl(rule)
   else if (command === 'copy-curl') copyCurl(rule)
+  else if (command === 'copy-fetch') copyFetch(rule)
   else if (command === 'debug') openDebug(rule)
   else if (command === 'history') openVersionTab()
   else if (command === 'clone') cloneRule(rule)
@@ -1454,6 +1508,25 @@ function testStatusType(code) {
         <el-button type="primary" :disabled="!project || isProduction" @click="openCreate()">新建规则</el-button>
       </template>
     </PageHeader>
+
+    <div v-if="project && currentEnvironment" class="env-status-line" :class="statusLineTone">
+      <span class="env-status-kicker">{{ currentEnvironment.isDefault ? '默认环境' : '非默认环境' }}</span>
+      <span>
+        当前环境 <b>{{ currentEnvironment.name }}</b>
+        <code class="mono">{{ currentEnvironment.code }}</code>
+      </span>
+      <span class="env-status-sep" aria-hidden="true">·</span>
+      <span v-if="currentEnvironment.isDefault">
+        不带 <code class="mono">X-Mock-Env</code> 也落到这里
+      </span>
+      <span v-else-if="defaultEnvironment">
+        不带 <code class="mono">X-Mock-Env</code> 会落到
+        <b>{{ defaultEnvironment.name }}</b> <code class="mono">{{ defaultEnvironment.code }}</code>
+      </span>
+      <span v-else>不带 <code class="mono">X-Mock-Env</code> 会落到项目默认环境</span>
+      <span class="env-status-sep" aria-hidden="true">·</span>
+      <span>未命中返回 404，不透传真实后端</span>
+    </div>
 
     <ProductionMockAlert :environment="currentEnvironment" />
 
@@ -1690,6 +1763,7 @@ function testStatusType(code) {
                   <el-dropdown-menu>
                     <el-dropdown-item command="copy-url">复制地址</el-dropdown-item>
                     <el-dropdown-item command="copy-curl">复制 curl</el-dropdown-item>
+                    <el-dropdown-item command="copy-fetch">复制 fetch</el-dropdown-item>
                     <el-dropdown-item command="debug">去调试台</el-dropdown-item>
                     <el-dropdown-item command="history">版本历史</el-dropdown-item>
                     <el-dropdown-item command="clone" divided>复制规则</el-dropdown-item>
@@ -1735,7 +1809,9 @@ function testStatusType(code) {
               </div>
             </div>
             <div class="saved-actions">
-              <el-button size="small" @click="copyPreviewCurl">复制 curl</el-button>
+              <el-button size="small" data-testid="saved-copy-url" @click="copySavedSnippet('url')">复制 URL</el-button>
+              <el-button size="small" data-testid="saved-copy-curl" @click="copySavedSnippet('curl')">复制 curl</el-button>
+              <el-button size="small" data-testid="saved-copy-fetch" @click="copySavedSnippet('fetch')">复制 fetch</el-button>
               <el-button size="small" @click="openSavedLogs">查看日志</el-button>
               <el-button size="small" text @click="dismissSaved">收起</el-button>
             </div>
@@ -2849,6 +2925,54 @@ function testStatusType(code) {
   display: flex;
   gap: 6px;
   flex: none;
+}
+
+.env-status-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin: -6px 0 var(--pt-space-3);
+  padding: 6px 10px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-sm);
+  background: var(--pt-panel-2);
+  color: var(--pt-muted);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+}
+
+.env-status-line.is-warn {
+  border-color: var(--pt-warn-line);
+  background: var(--pt-warn-soft);
+  color: var(--pt-warn-text);
+}
+
+.env-status-line.is-warn b {
+  color: var(--pt-warn-text);
+}
+
+.env-status-kicker {
+  padding: 1px 6px;
+  border: 1px solid var(--pt-line);
+  border-radius: var(--pt-r-pill);
+  background: var(--pt-panel);
+  color: var(--pt-muted);
+  font-weight: 600;
+}
+
+.env-status-line.is-warn .env-status-kicker {
+  border-color: var(--pt-warn-line);
+  color: var(--pt-warn-text);
+}
+
+.env-status-sep {
+  color: var(--pt-faint);
+}
+
+.env-status-line code {
+  font-size: 10.5px;
+  color: inherit;
 }
 
 /* ---------- editor body ---------- */

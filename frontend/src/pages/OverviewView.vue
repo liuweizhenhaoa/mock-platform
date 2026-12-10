@@ -9,6 +9,7 @@ import { getActiveRules } from '../api/collaboration'
 import { listLogs } from '../api/logs'
 import { describeApiError } from '../api/client'
 import { mockBaseUrl, environmentHint } from '../utils/endpoint'
+import { buildAccessSnippets } from '../utils/mockAccess'
 import PageHeader from '../components/ui/PageHeader.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
@@ -67,6 +68,14 @@ const hitRate = computed(() =>
 )
 
 const mockBase = computed(() => mockBaseUrl(project.value?.code))
+const isDefaultEnvironment = computed(() => environment.value?.isDefault === true)
+const accessSnippets = computed(() => buildAccessSnippets({
+  projectCode: project.value?.code,
+  path: '/api/example',
+  method: 'GET',
+  envCode: environmentCode.value,
+  isDefaultEnvironment: isDefaultEnvironment.value
+}))
 
 function sectionPath(section) {
   if (route.meta.scoped) {
@@ -263,6 +272,25 @@ async function copyBaseUrl() {
     ElMessage.success('Mock 基地址已复制')
   } catch (error) {
     ElMessage.warning(`复制失败，请手动选择：${mockBase.value}`)
+  }
+}
+
+async function copyAccessSnippet(kind) {
+  const text = accessSnippets.value[kind]
+  if (!text) {
+    ElMessage.warning('选择项目与环境后才能生成接入片段')
+    return
+  }
+  const labels = {
+    url: 'URL 已复制',
+    curl: 'curl 已复制（含 X-Mock-Env）',
+    fetch: 'fetch 已复制（含 X-Mock-Env）'
+  }
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success(labels[kind] || '接入片段已复制')
+  } catch (error) {
+    ElMessage.warning(`复制失败，请手动选择：${text}`)
   }
 }
 </script>
@@ -491,6 +519,33 @@ async function copyBaseUrl() {
               <el-button size="small" :disabled="!mockBase" @click="copyBaseUrl">复制</el-button>
             </div>
             <p class="hint">{{ environmentHint(store.currentEnvironmentCode) }}</p>
+          </div>
+          <div class="access-snippets">
+            <div class="k">接入片段</div>
+            <div class="access-actions">
+              <el-button
+                size="small"
+                data-testid="overview-copy-url"
+                :disabled="!accessSnippets.url"
+                @click="copyAccessSnippet('url')"
+              >复制 URL</el-button>
+              <el-button
+                size="small"
+                data-testid="overview-copy-curl"
+                :disabled="!accessSnippets.curl"
+                @click="copyAccessSnippet('curl')"
+              >复制 curl</el-button>
+              <el-button
+                size="small"
+                data-testid="overview-copy-fetch"
+                :disabled="!accessSnippets.fetch"
+                @click="copyAccessSnippet('fetch')"
+              >复制 fetch</el-button>
+            </div>
+            <p class="hint">
+              示例路径 /api/example；curl 与 fetch 自动带上当前环境的
+              <code class="mono">X-Mock-Env</code>。
+            </p>
           </div>
         </section>
 
@@ -1033,6 +1088,23 @@ async function copyBaseUrl() {
   margin: var(--pt-space-2) 0 0;
   font-size: var(--pt-font-xs);
   color: var(--pt-faint);
+}
+
+.access-snippets {
+  margin-top: var(--pt-space-3);
+  padding-top: var(--pt-space-3);
+  border-top: 1px dashed var(--pt-line-soft);
+}
+
+.access-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: var(--pt-space-1);
+}
+
+.access-actions .el-button + .el-button {
+  margin-left: 0;
 }
 
 .muted {
