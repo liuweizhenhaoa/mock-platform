@@ -24,8 +24,8 @@ const router = createRouter({
     { path: '/login', name: 'login', component: LoginView, meta: { public: true } },
     { path: '/change-password', name: 'change-password', component: ChangePasswordView },
     // Global management pages.
-    { path: '/projects', name: 'projects', component: ProjectsView },
-    { path: '/settings', name: 'settings', component: SettingsView },
+    { path: '/projects', name: 'projects', component: ProjectsView, meta: { section: 'projects' } },
+    { path: '/settings', name: 'settings', component: SettingsView, meta: { section: 'settings' } },
     // '/' is resolved to the current project/environment overview by the guard.
     { path: '/', name: 'root', component: OverviewView },
     // Legacy flat routes stay available for old bookmarks and existing automation.

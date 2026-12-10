@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '../element'
 
 // Read-only list endpoints answer in well under a second on a healthy backend.
 // A shorter budget surfaces a stuck request as an error state instead of an

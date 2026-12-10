@@ -1,7 +1,8 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from './element'
+import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { useProjectStore } from './store/project'
 import { useAuthStore } from './store/auth'
 import { listAgents } from './api/projects'
@@ -68,7 +69,9 @@ const SECTION_LABELS = {
   agent: '探针接入',
   'active-rules': '生效中的 Mock',
   activity: '活动流',
-  recycle: '回收站'
+  recycle: '回收站',
+  projects: '项目与成员',
+  settings: '设置'
 }
 
 const currentSection = computed(() => {
@@ -281,9 +284,10 @@ watch(
 </script>
 
 <template>
-  <router-view v-if="isStandalone" />
+  <el-config-provider :locale="zhCn">
+    <router-view v-if="isStandalone" />
 
-  <div v-else class="pt-shell">
+    <div v-else class="pt-shell">
     <a class="skip-link" href="#main-content">跳到主内容</a>
 
     <aside class="pt-side" :class="{ 'is-open': mobileNavVisible }">
@@ -502,6 +506,7 @@ watch(
       </main>
     </div>
   </div>
+  </el-config-provider>
 </template>
 
 <style scoped>

@@ -21,5 +21,24 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 4173,
     proxy
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined
+          if (id.includes('/element-plus/')) return 'element-plus'
+          if (
+            id.includes('/@vue/')
+            || id.includes('/vue/')
+            || id.includes('/vue-router/')
+            || id.includes('/pinia/')
+          ) {
+            return 'vue-vendor'
+          }
+          return 'vendor'
+        }
+      }
+    }
   }
 })
