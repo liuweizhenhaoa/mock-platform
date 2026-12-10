@@ -26,6 +26,7 @@ import ErrorState from '../components/ui/ErrorState.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
 import DrawerForm from '../components/ui/DrawerForm.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
+import PtIcon from '../components/ui/PtIcon.vue'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -48,7 +49,8 @@ const templates = ref([])
 const templateId = ref(null)
 const templateSaving = ref(false)
 const templateManagerVisible = ref(false)
-const activeTab = ref('basic')
+const advancedOpen = ref([])
+const savedBanner = ref(null)
 const classInputRef = ref(null)
 const methodInputRef = ref(null)
 const loadError = ref('')
@@ -70,10 +72,6 @@ const extraColumns = reactive({
   returnJson: false,
   priority: false
 })
-const editorTabs = [
-  { name: 'basic', label: '基本信息' },
-  { name: 'content', label: '返回内容' }
-]
 let liveTimer = null
 let handledFromLogId = null
 let handlingNewQuery = false
@@ -139,6 +137,39 @@ const methodTemplates = computed(() => templates.value.filter((item) => item.res
 const editingValidation = computed(() =>
   editingRule.value ? validationDescriptor(editingRule.value) : null
 )
+
+const isDraftAnnotation = computed(() =>
+  Boolean(editingRule.value && isDraft(editingRule.value) && editingRule.value.annotationState !== 'ORPHANED')
+)
+
+const argMatchSummary = computed(() => {
+  if (form.argMatchType === 'NONE') return '不限制参数：同一方法的所有重载调用都会命中'
+  const label = { EQUALS: '等于', CONTAINS: '包含', REGEX: '正则' }[form.argMatchType] || form.argMatchType
+  return `${label} ${form.argMatchValue ? `“${form.argMatchValue}”` : '（尚未填写匹配值）'}`
+})
+
+const returnPreview = computed(() => {
+  const raw = (form.returnJson || '').trim()
+  if (!raw) {
+    return { invalid: true, label: '待填写', error: '返回内容不能为空', text: '' }
+  }
+  try {
+    const value = JSON.parse(raw)
+    const kind = Array.isArray(value)
+      ? '数组'
+      : value === null
+        ? 'null'
+        : ({ object: '对象', string: '字符串', number: '数字', boolean: '布尔' }[typeof value] || 'JSON')
+    return {
+      invalid: false,
+      label: kind,
+      text: JSON.stringify(value, null, 2),
+      bytes: new TextEncoder().encode(raw).length
+    }
+  } catch (error) {
+    return { invalid: true, label: 'JSON 语法错误', error: error.message, text: raw }
+  }
+})
 
 const validationCodeLabels = {
   LOADED: '已加载',
@@ -565,7 +596,6 @@ function openCreate() {
   })
   expiryMode.value = '24h'
   templateId.value = null
-  activeTab.value = 'basic'
   clearErrors()
   dialogVisible.value = true
   return true
@@ -587,7 +617,6 @@ function openEdit(rule) {
   })
   expiryMode.value = 'keep'
   templateId.value = null
-  activeTab.value = 'basic'
   clearErrors()
   dialogVisible.value = true
 }
@@ -668,7 +697,6 @@ async function validate() {
     errors.className || errors.methodName || errors.environmentId
     || errors.argMatchValue || errors.targetIps
   if (basicError || errors.returnJson) {
-    activeTab.value = basicError ? 'basic' : 'content'
     if (basicError) {
       await nextTick()
       if (errors.className) classInputRef.value?.focus()
@@ -696,11 +724,13 @@ async function save(confirmAnnotation = false, force = false) {
     targetAgentIds: (form.targetAgentIds || '').trim() || null,
     confirmAnnotation
   }
+  let savedRuleId = editingId.value
   try {
     if (editingId.value) {
       await updateMethodRule(editingId.value, payload, force)
     } else {
-      await createMethodRule(store.currentId, payload, force)
+      const { data } = await createMethodRule(store.currentId, payload, force)
+      savedRuleId = data?.id ?? null
     }
   } catch (error) {
     if (error.response?.status === 409) {
@@ -717,7 +747,40 @@ async function save(confirmAnnotation = false, force = false) {
   if (form.environmentId && form.environmentId !== store.currentEnvironmentId) {
     store.selectEnvironment(form.environmentId)
   }
-  ElMessage.success(confirmAnnotation ? '已确认并启用' : '保存成功')
+  const confirmed = Boolean(confirmAnnotation || !editingRule.value)
+  const online = onlineAgents.value.length
+  savedBanner.value = {
+    id: savedRuleId,
+    className: form.className,
+    methodName: form.methodName,
+    environmentName: envName(form.environmentId),
+    environmentCode: envCode(form.environmentId),
+    enabled,
+    argSummary: argMatchSummary.value,
+    expiresAt: expiryMode.value === 'keep'
+      ? editingRule.value?.expiresAt || null
+      : expiryPayload(expiryMode.value).expiresAt || null,
+    title: !enabled
+      ? '方法规则已保存（停用）'
+      : online
+        ? '方法规则已保存并生效'
+        : '方法规则已保存，等待探针接入',
+    note: !enabled
+      ? '停用规则不参与命中'
+      : online
+        ? `${online} 个探针在线，下一次方法调用即生效`
+        : '接入探针后自动加载'
+  }
+  ElMessage.success(confirmAnnotation ? '已确认并启用' : (enabled ? '已保存并生效' : '已保存，规则处于停用状态'))
+}
+
+function goLogs() {
+  router.push({
+    path: route.meta.scoped
+      ? `/p/${route.params.projectCode}/e/${route.params.envCode}/logs`
+      : '/logs',
+    query: { type: 'METHOD', returnTo: route.path }
+  })
 }
 
 async function confirmForceSave() {
@@ -906,11 +969,32 @@ async function batchDelete() {
     >
       <template #actions>
         <el-button v-if="returnTo" @click="router.push(returnTo)">返回来源</el-button>
+        <el-button @click="goLogs">从日志反推</el-button>
         <el-button type="primary" :disabled="!project || isProduction" @click="openCreate">新建规则</el-button>
       </template>
     </PageHeader>
 
     <ProductionMockAlert :environment="currentEnvironment" />
+
+    <div v-if="savedBanner" class="saved-banner" :class="{ 'is-off': !savedBanner.enabled }">
+      <div class="saved-main">
+        <span class="saved-dot" aria-hidden="true" />
+        <div class="saved-copy">
+          <div class="saved-title">
+            {{ savedBanner.title }}
+            <span class="muted">{{ savedBanner.environmentName }} · {{ savedBanner.note }}</span>
+          </div>
+          <div class="saved-url mono">
+            {{ savedBanner.className }}#{{ savedBanner.methodName }} · {{ savedBanner.argSummary }}
+            <template v-if="savedBanner.expiresAt"> · {{ formatExpiry(savedBanner.expiresAt) }} 到期</template>
+          </div>
+        </div>
+      </div>
+      <div class="saved-actions">
+        <el-button size="small" @click="goLogs">查看调用日志</el-button>
+        <el-button size="small" text @click="savedBanner = null">收起</el-button>
+      </div>
+    </div>
 
     <EmptyState
       v-if="!project"
@@ -1062,214 +1146,247 @@ async function batchDelete() {
       v-model="dialogVisible"
       :title="editorTitle"
       :subtitle="editorSubtitle"
-      :tabs="editorTabs"
-      :active-tab="activeTab"
-      @update:active-tab="activeTab = $event"
+      size="900px"
     >
-      <div v-show="activeTab === 'basic'" class="tab-panel">
-      <el-alert
-        v-if="editingValidation"
-        :type="editingValidation.type"
-        :closable="false"
-        style="margin-bottom: 14px"
-      >
-        <template #title>
-          校验状态：{{ editingValidation.label }}
-          <span v-if="editingValidation.code" class="mono">（{{ editingValidation.code }}）</span>
-        </template>
-        <div>{{ editingValidation.detail }}</div>
-        <div v-if="editingRule?.validatedAt" class="muted">
-          最后上报：{{ formatTime(editingRule.validatedAt) }}
-        </div>
-        <div v-if="editingRule" class="muted mono">
-          规则 #{{ editingRule.id }} · {{ editingRule.className }}#{{ editingRule.methodName }}
-        </div>
-        <div v-if="editingRule?.source === 'ANNOTATION'" class="muted mono">
-          来源：@Mock · 探针：{{ editingRule.agentId || '-' }}
-        </div>
-        <div v-if="editingRule?.methodSignature" class="muted mono">
-          签名：{{ editingRule.methodSignature }}
-        </div>
-      </el-alert>
-      <el-alert
-        v-else
-        type="info"
-        :closable="false"
-        title="新建后等待探针校验；环境未接入探针时显示“未接入探针”，不会一直停在“待验证”。保存只做格式校验，在线探针刷新规则后回填校验结果。"
-        style="margin-bottom: 14px"
-      />
-      <div class="toolbar" style="margin-bottom: 12px">
-        <el-select
-          v-model="templateId"
-          clearable
-          placeholder="从模板填充"
-          style="width: 220px"
-          :disabled="editingRule?.source === 'ANNOTATION'"
-          @change="applyTemplate"
-        >
-          <el-option v-for="template in methodTemplates" :key="template.id" :label="template.name" :value="template.id" />
-        </el-select>
-        <el-button
-          size="small"
-          :loading="templateSaving"
-          :disabled="editingRule?.source === 'ANNOTATION'"
-          @click="saveAsTemplate"
-        >
-          存为模板
-        </el-button>
-        <el-button size="small" @click="templateManagerVisible = true">
-          管理模板（{{ methodTemplates.length }}）
-        </el-button>
-        <span class="muted">模板为项目共享，不包含环境与有效期</span>
-      </div>
-      <el-form label-position="top" @submit.prevent>
-        <el-form-item label="环境" required :error="errors.environmentId">
-          <el-select v-model="form.environmentId" placeholder="选择环境" style="width: 100%"
-                     :disabled="editingRule?.source === 'ANNOTATION'"
-                     @change="errors.environmentId = ''">
-            <el-option
-              v-for="environment in environments"
-              :key="environment.id"
-              :label="`${environment.name} (${environment.code})`"
-              :value="environment.id"
-            />
-          </el-select>
-          <div class="field-hint muted">探针只加载其 environment 参数对应环境的规则；未传时使用默认环境。</div>
-        </el-form-item>
-        <el-form-item label="类名" required :error="errors.className">
-          <el-input
-            ref="classInputRef"
-            v-model="form.className"
-            placeholder="com.example.demo.UserService"
-            :disabled="editingRule?.source === 'ANNOTATION'"
-            @input="errors.className = ''"
-          />
-        </el-form-item>
-        <el-form-item label="方法名" required :error="errors.methodName">
-          <el-input
-            ref="methodInputRef"
-            v-model="form.methodName"
-            placeholder="getUser"
-            :disabled="editingRule?.source === 'ANNOTATION'"
-            @input="errors.methodName = ''"
-          />
-          <div v-if="editingRule?.source === 'ANNOTATION'" class="field-hint muted">
-            类名/方法名/重载参数由注解与扫描结果决定，不能在平台修改。
+      <div class="method-form">
+        <div v-if="editingValidation" class="editor-status" :class="`is-${editingValidation.type}`">
+          <div class="status-copy">
+            <div class="status-title">
+              探针状态 · {{ editingValidation.label }}
+              <span v-if="editingValidation.code" class="mono">（{{ editingValidation.code }}）</span>
+            </div>
+            <p class="status-detail">{{ editingValidation.detail }}</p>
+            <div v-if="editingRule" class="status-meta mono">
+              #{{ editingRule.id }} · {{ editingRule.className }}#{{ editingRule.methodName }}
+              <template v-if="editingRule.validatedAt"> · 最后上报 {{ formatTime(editingRule.validatedAt) }}</template>
+            </div>
+            <div v-if="editingRule?.methodSignature" class="status-meta mono">签名：{{ editingRule.methodSignature }}</div>
           </div>
-          <div v-else class="field-hint muted">同一方法的所有重载都会被拦截，再按参数匹配筛选。新增类名后需重启被测应用。</div>
-        </el-form-item>
-        <el-row :gutter="12">
-          <el-col :span="10">
-            <el-form-item label="参数匹配">
-              <el-select v-model="form.argMatchType" style="width: 100%"
-                         :disabled="editingRule?.source === 'ANNOTATION'">
-                <el-option label="不限制" value="NONE" />
-                <el-option label="等于" value="EQUALS" />
-                <el-option label="包含" value="CONTAINS" />
-                <el-option label="正则" value="REGEX" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :span="14">
-            <el-form-item label="匹配值" :error="errors.argMatchValue">
-              <el-input
-                v-model="form.argMatchValue"
-                :disabled="form.argMatchType === 'NONE' || editingRule?.source === 'ANNOTATION'"
-                placeholder="单个参数比较其字符串值，多参数比较 JSON 数组"
-                @input="errors.argMatchValue = ''"
-              />
-            </el-form-item>
-          </el-col>
-        </el-row>
-        <el-row :gutter="12">
-          <el-col :span="12">
-            <el-form-item label="目标 IP / CIDR" :error="errors.targetIps || ipSpecError(form.targetIps)">
-              <el-input
-                v-model="form.targetIps"
-                class="mono"
-                placeholder="留空=不限，如 127.0.0.2、10.0.0.0/8"
-                @input="errors.targetIps = ''"
-              />
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="目标 agentId">
-              <el-input
-                v-model="form.targetAgentIds"
-                class="mono"
-                placeholder="留空=环境内全部，多个用逗号分隔"
-              />
-            </el-form-item>
-          </el-col>
-        </el-row>
-        <div class="field-hint muted" style="margin: -6px 0 12px">
-          定向条件按探针 TCP 来源地址与服务端记录的逻辑 agentId 过滤；同一优先级时定向规则优先下发。
+          <el-button size="small" @click="openHistory(editingRule); dialogVisible = false">版本历史</el-button>
         </div>
-        <el-row :gutter="12">
-          <el-col :span="12">
-            <el-form-item label="优先级">
-              <el-input-number v-model="form.priority" :min="-9999" :max="9999" style="width: 100%" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="启用">
-              <el-switch v-model="form.enabled"
-                         :disabled="(isProduction && !form.enabled) || editingRule?.annotationState === 'ORPHANED' || (editingRule && isDraft(editingRule))" />
-              <div v-if="isProduction" class="muted">生产环境只能停用，不能启用</div>
-              <div v-else-if="editingRule?.annotationState === 'ORPHANED'" class="muted">孤立规则不能启用</div>
-            </el-form-item>
-          </el-col>
-        </el-row>
-        <el-form-item label="有效期">
-          <el-select v-model="expiryMode" style="width: 100%">
-            <el-option
-              v-for="option in (editingId ? EXPIRY_OPTIONS_WITH_KEEP : EXPIRY_OPTIONS)"
-              :key="option.value"
-              :label="option.label"
-              :value="option.value"
-            />
-          </el-select>
-        </el-form-item>
-      </el-form>
-      </div>
+        <div v-else class="editor-status is-info">
+          <div class="status-copy">
+            <div class="status-title">新建后由探针校验</div>
+            <p class="status-detail">保存只做格式校验；在线探针刷新规则后回填类与方法校验结果。</p>
+          </div>
+        </div>
 
-      <div v-show="activeTab === 'content'" class="tab-panel">
-        <el-form label-position="top" @submit.prevent>
-          <el-form-item label="返回 JSON" required :error="errors.returnJson">
-            <el-input
-              v-model="form.returnJson"
-              type="textarea"
-              :rows="12"
-              class="mono"
-              @input="errors.returnJson = ''"
-            />
-            <div class="field-hint muted">探针用 Jackson 转为方法返回类型；返回字符串时必须带双引号，例如 "Hello"。</div>
-            <el-alert
-              v-if="editingRule && isDraft(editingRule)"
-              type="warning"
-              :closable="false"
-              style="margin-top: 8px"
-              title="这是未确认草稿：当前值可能是按返回类型生成的占位值，不能直接启用。请填写业务返回值后点击“确认并启用”。"
-            />
-          </el-form-item>
-          <el-alert
-            type="info"
-            :closable="false"
-            title="方法规则停用或到期后，探针会放行真实方法；没有规则时同样调用真实方法。删除后进入回收站保留 30 天。"
-          />
-        </el-form>
+        <section class="form-card">
+          <header class="form-card-head">
+            <span class="step-no">01</span>
+            <div class="form-card-title">
+              <h3>拦截目标</h3>
+              <p>探针在方法入口拦截，命中后跳过真实方法</p>
+            </div>
+            <PtBadge :tone="hasAgents ? 'ok' : 'neutral'">
+              {{ hasAgents ? `${onlineAgents.length}/${environmentAgents.length} 探针在线` : '未接入探针' }}
+            </PtBadge>
+          </header>
+          <el-form label-position="top" @submit.prevent>
+            <div class="target-grid">
+              <el-form-item label="环境" required :error="errors.environmentId">
+                <el-select
+                  v-model="form.environmentId"
+                  placeholder="选择环境"
+                  style="width: 100%"
+                  :disabled="editingRule?.source === 'ANNOTATION'"
+                  @change="errors.environmentId = ''"
+                >
+                  <el-option
+                    v-for="environment in environments"
+                    :key="environment.id"
+                    :label="`${environment.name} (${environment.code})`"
+                    :value="environment.id"
+                  />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="类名" required :error="errors.className">
+                <el-input
+                  ref="classInputRef"
+                  v-model="form.className"
+                  placeholder="com.example.demo.UserService"
+                  :disabled="editingRule?.source === 'ANNOTATION'"
+                  @input="errors.className = ''"
+                />
+              </el-form-item>
+              <el-form-item label="方法名" required :error="errors.methodName">
+                <el-input
+                  ref="methodInputRef"
+                  v-model="form.methodName"
+                  placeholder="getUser"
+                  :disabled="editingRule?.source === 'ANNOTATION'"
+                  @input="errors.methodName = ''"
+                />
+              </el-form-item>
+            </div>
+            <div class="signature-preview">
+              <PtIcon name="target" :size="14" />
+              <span class="mono">{{ form.className || 'com.example.Class' }}#{{ form.methodName || 'method' }}()</span>
+              <span class="muted">同一方法的所有重载都会被拦截，再按参数匹配筛选</span>
+            </div>
+            <div v-if="editingRule?.source === 'ANNOTATION'" class="field-hint muted">
+              类名/方法名/重载参数由注解与扫描结果决定，不能在平台修改。
+            </div>
+          </el-form>
+        </section>
+
+        <section class="form-card">
+          <header class="form-card-head">
+            <span class="step-no">02</span>
+            <div class="form-card-title">
+              <h3>匹配与返回</h3>
+              <p>先按参数筛选中这次调用，再返回固定结果</p>
+            </div>
+          </header>
+          <el-form label-position="top" @submit.prevent>
+            <div class="match-grid">
+              <el-form-item label="参数匹配">
+                <el-select
+                  v-model="form.argMatchType"
+                  style="width: 100%"
+                  :disabled="editingRule?.source === 'ANNOTATION'"
+                >
+                  <el-option label="不限制" value="NONE" />
+                  <el-option label="等于" value="EQUALS" />
+                  <el-option label="包含" value="CONTAINS" />
+                  <el-option label="正则" value="REGEX" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="匹配值" :error="errors.argMatchValue">
+                <el-input
+                  v-model="form.argMatchValue"
+                  :disabled="form.argMatchType === 'NONE' || editingRule?.source === 'ANNOTATION'"
+                  placeholder="单参数比较字符串值；多参数比较 JSON 数组"
+                  @input="errors.argMatchValue = ''"
+                />
+              </el-form-item>
+            </div>
+            <div class="match-summary">
+              <PtIcon name="activity" :size="14" />
+              <span>{{ argMatchSummary }}</span>
+            </div>
+
+            <el-form-item label="返回 JSON" required :error="errors.returnJson" class="return-item">
+              <el-input
+                v-model="form.returnJson"
+                type="textarea"
+                :rows="10"
+                class="mono"
+                @input="errors.returnJson = ''"
+              />
+              <div class="field-hint muted">探针用 Jackson 转为方法返回类型；返回字符串时必须带双引号，例如 "Hello"。</div>
+            </el-form-item>
+
+            <div class="return-preview" :class="{ 'is-error': returnPreview.invalid }">
+              <div class="preview-head">
+                <span class="preview-label">探针将返回</span>
+                <PtBadge :tone="returnPreview.invalid ? 'warn' : 'ok'">{{ returnPreview.label }}</PtBadge>
+                <span v-if="!returnPreview.invalid" class="muted">{{ returnPreview.bytes }} B</span>
+              </div>
+              <pre v-if="!returnPreview.invalid" class="preview-body mono">{{ returnPreview.text }}</pre>
+              <div v-else class="preview-error">
+                <PtIcon name="alert" :size="14" />
+                <span>{{ returnPreview.error }}</span>
+              </div>
+              <div class="preview-foot muted">命中后直接返回上面的值，不再执行真实方法。</div>
+            </div>
+          </el-form>
+        </section>
+
+        <el-collapse v-model="advancedOpen" class="more-settings">
+          <el-collapse-item name="advanced" title="更多设置：定向、优先级、有效期与模板">
+            <el-form label-position="top" @submit.prevent>
+              <div class="adv-grid">
+                <el-form-item label="目标 IP / CIDR" :error="errors.targetIps || ipSpecError(form.targetIps)">
+                  <el-input
+                    v-model="form.targetIps"
+                    class="mono"
+                    placeholder="留空=不限，如 127.0.0.2、10.0.0.0/8"
+                    @input="errors.targetIps = ''"
+                  />
+                </el-form-item>
+                <el-form-item label="目标 agentId">
+                  <el-input
+                    v-model="form.targetAgentIds"
+                    class="mono"
+                    placeholder="留空=环境内全部，多个用逗号分隔"
+                  />
+                </el-form-item>
+                <el-form-item label="优先级">
+                  <el-input-number v-model="form.priority" :min="-9999" :max="9999" style="width: 100%" />
+                </el-form-item>
+                <el-form-item label="有效期">
+                  <el-select v-model="expiryMode" style="width: 100%">
+                    <el-option
+                      v-for="option in (editingId ? EXPIRY_OPTIONS_WITH_KEEP : EXPIRY_OPTIONS)"
+                      :key="option.value"
+                      :label="option.label"
+                      :value="option.value"
+                    />
+                  </el-select>
+                </el-form-item>
+                <el-form-item label="启用">
+                  <el-switch
+                    v-model="form.enabled"
+                    :disabled="(isProduction && !form.enabled) || editingRule?.annotationState === 'ORPHANED' || (editingRule && isDraft(editingRule))"
+                  />
+                  <div v-if="isProduction" class="muted">生产环境只能停用，不能启用</div>
+                  <div v-else-if="editingRule?.annotationState === 'ORPHANED'" class="muted">孤立规则不能启用</div>
+                </el-form-item>
+              </div>
+              <div class="field-hint muted">
+                定向条件按探针 TCP 来源地址与服务端记录的逻辑 agentId 过滤；同一优先级时定向规则优先下发。
+              </div>
+              <div class="template-bar">
+                <el-select
+                  v-model="templateId"
+                  clearable
+                  placeholder="从模板填充"
+                  style="width: 220px"
+                  :disabled="editingRule?.source === 'ANNOTATION'"
+                  @change="applyTemplate"
+                >
+                  <el-option v-for="template in methodTemplates" :key="template.id" :label="template.name" :value="template.id" />
+                </el-select>
+                <el-button
+                  size="small"
+                  :loading="templateSaving"
+                  :disabled="editingRule?.source === 'ANNOTATION'"
+                  @click="saveAsTemplate"
+                >
+                  存为模板
+                </el-button>
+                <el-button size="small" @click="templateManagerVisible = true">
+                  管理模板（{{ methodTemplates.length }}）
+                </el-button>
+                <span class="muted">模板为项目共享，不包含环境与有效期</span>
+              </div>
+            </el-form>
+          </el-collapse-item>
+        </el-collapse>
+
+        <el-alert
+          v-if="editingRule && isDraft(editingRule)"
+          type="warning"
+          :closable="false"
+          title="这是未确认草稿：当前返回值可能是按返回类型生成的占位值，不能直接启用。请填写业务返回值后点击“确认并启用”。"
+        />
       </div>
 
       <template #footer>
-        <template v-if="editingRule?.source === 'ANNOTATION' && isDraft(editingRule) && editingRule.annotationState !== 'ORPHANED'">
-          <el-button @click="dialogVisible = false">取消</el-button>
+        <div class="drawer-footer-note muted">
+          <template v-if="isProduction">生产环境只能保存停用规则</template>
+          <template v-else-if="form.enabled">
+            {{ hasAgents ? '保存后探针约 5 秒内加载，下一次调用即生效' : '保存成功；接入探针后自动加载' }}
+          </template>
+          <template v-else>保存为停用规则，不参与命中</template>
+        </div>
+        <el-button @click="dialogVisible = false">取消</el-button>
+        <template v-if="isDraftAnnotation">
           <el-button @click="save(false)">保存草稿</el-button>
           <el-button type="primary" :disabled="isProduction" @click="save(true)">确认并启用</el-button>
         </template>
-        <template v-else>
-          <el-button @click="dialogVisible = false">取消</el-button>
-          <el-button type="primary" @click="save(false)">保存</el-button>
-        </template>
+        <el-button v-else type="primary" @click="save(false)">保存并生效</el-button>
       </template>
     </DrawerForm>
 
@@ -1349,7 +1466,7 @@ async function batchDelete() {
   vertical-align: bottom;
 }
 
-.return-preview {
+.return-preview-cell {
   display: block;
   max-height: 40px;
   overflow: hidden;
@@ -1367,12 +1484,371 @@ async function batchDelete() {
   color: var(--pt-muted);
 }
 
-.tab-panel {
-  max-width: 100%;
+/* ---------- saved banner ---------- */
+.saved-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pt-space-3);
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--pt-ok-line);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-ok-soft);
+  font-size: var(--pt-font-xs);
+}
+
+.saved-banner.is-off {
+  border-color: var(--pt-line);
+  background: var(--pt-panel-2);
+}
+
+.saved-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+}
+
+.saved-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--pt-ok);
+  box-shadow: 0 0 0 3px var(--pt-ok-soft);
+}
+
+.saved-banner.is-off .saved-dot {
+  background: var(--pt-faint);
+  box-shadow: 0 0 0 3px var(--pt-panel-2);
+}
+
+.saved-copy {
+  min-width: 0;
+}
+
+.saved-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-weight: 650;
+  color: var(--pt-text);
+}
+
+.saved-title .muted {
+  font-weight: 400;
+}
+
+.saved-url {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--pt-muted);
+  word-break: break-all;
+}
+
+.saved-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* ---------- drawer form ---------- */
+.method-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.editor-status {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel-2);
+}
+
+.editor-status.is-success {
+  border-color: var(--pt-ok-line);
+  background: var(--pt-ok-soft);
+}
+
+.editor-status.is-warning {
+  border-color: var(--pt-warn-line);
+  background: var(--pt-warn-soft);
+}
+
+.editor-status.is-danger {
+  border-color: var(--pt-danger-outline);
+  background: var(--pt-p0-soft);
+}
+
+.status-copy {
+  min-width: 0;
+}
+
+.status-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--pt-text);
+}
+
+.status-detail {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--pt-muted);
+}
+
+.status-meta {
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--pt-faint);
+  word-break: break-all;
+}
+
+.form-card {
+  padding: 15px 16px 13px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-lg);
+  background: var(--pt-panel);
+}
+
+.form-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 13px;
+}
+
+.step-no {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: var(--pt-primary-soft);
+  color: var(--pt-accent-text);
+  font-family: var(--pt-mono);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.form-card-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.form-card-title h3 {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 700;
+  color: var(--pt-text);
+}
+
+.form-card-title p {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--pt-muted);
+}
+
+.form-card :deep(.el-form-item) {
+  margin-bottom: 12px;
+}
+
+.form-card :deep(.el-form-item__label) {
+  padding-bottom: 4px;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--pt-muted);
+}
+
+.target-grid {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 0 12px;
+}
+
+.signature-preview,
+.match-summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  margin: -2px 0 12px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 7px;
+  background: var(--pt-panel-2);
+  font-size: 11px;
+  color: var(--pt-muted);
+}
+
+.signature-preview .mono {
+  color: var(--pt-text);
+  font-size: 11.5px;
+}
+
+.signature-preview .muted {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--pt-faint);
+}
+
+.match-grid {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 0 12px;
+}
+
+.match-summary {
+  margin-top: -4px;
+}
+
+.return-item {
+  margin-bottom: 8px !important;
 }
 
 .field-hint {
-  margin-top: var(--pt-space-1);
+  margin-top: 3px;
+  font-size: 11px;
   line-height: var(--pt-lh-xs);
+  color: var(--pt-faint);
+}
+
+.return-preview {
+  padding: 11px 12px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel-2);
+}
+
+.return-preview.is-error {
+  border-color: var(--pt-danger-outline);
+}
+
+.preview-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.preview-label {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--pt-text);
+}
+
+.preview-head .muted {
+  margin-left: auto;
+  font-size: 10.5px;
+}
+
+.preview-body {
+  margin: 8px 0 0;
+  padding: 10px 11px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--pt-code-line);
+  border-radius: 7px;
+  background: var(--pt-code-bg);
+  color: var(--pt-code-text);
+  font-size: 10.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.preview-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--pt-p0-soft);
+  font-size: 10.5px;
+  line-height: 15px;
+  color: var(--pt-danger);
+}
+
+.preview-foot {
+  margin-top: 7px;
+  font-size: 10.5px;
+}
+
+.more-settings {
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-lg);
+  overflow: hidden;
+  background: var(--pt-panel);
+}
+
+.more-settings :deep(.el-collapse-item__header) {
+  padding: 0 15px;
+  height: 46px;
+  border-bottom: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--pt-text);
+  background: var(--pt-panel);
+}
+
+.more-settings :deep(.el-collapse-item__wrap) {
+  border-bottom: none;
+  background: var(--pt-panel);
+}
+
+.more-settings :deep(.el-collapse-item__content) {
+  padding: 0 15px 15px;
+}
+
+.adv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+}
+
+.template-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--pt-line-soft);
+}
+
+.template-bar .muted {
+  font-size: 10.5px;
+}
+
+.drawer-footer-note {
+  margin-right: auto;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+@media (max-width: 760px) {
+  .target-grid,
+  .match-grid,
+  .adv-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .signature-preview .muted {
+    margin-left: 0;
+  }
 }
 </style>
