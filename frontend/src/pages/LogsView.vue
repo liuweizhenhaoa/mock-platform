@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from '../element'
 import { useProjectStore } from '../store/project'
 import { getLog, listLogs, exportLogs } from '../api/logs'
 import { describeApiError } from '../api/client'
@@ -183,14 +183,69 @@ function rowClass({ row }) {
   return row.matched ? '' : 'row-miss'
 }
 
-function pretty(value) {
-  if (!value) return '-'
+const DIFF_LINE_LIMIT = 320
+
+function diffText(value) {
+  if (!value) return ''
   try {
     return JSON.stringify(JSON.parse(value), null, 2)
-  } catch (e) {
-    return value
+  } catch (error) {
+    return String(value)
   }
 }
+
+function buildLineDiff(leftText, rightText) {
+  const leftLines = leftText ? leftText.split('\n') : []
+  const rightLines = rightText ? rightText.split('\n') : []
+  const truncated = leftLines.length > DIFF_LINE_LIMIT || rightLines.length > DIFF_LINE_LIMIT
+  const left = leftLines.slice(0, DIFF_LINE_LIMIT)
+  const right = rightLines.slice(0, DIFF_LINE_LIMIT)
+  const n = left.length
+  const m = right.length
+  const matrix = Array.from({ length: n + 1 }, () => new Int32Array(m + 1))
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      matrix[i][j] = left[i] === right[j]
+        ? matrix[i + 1][j + 1] + 1
+        : Math.max(matrix[i + 1][j], matrix[i][j + 1])
+    }
+  }
+  const rows = []
+  let added = 0
+  let removed = 0
+  let i = 0
+  let j = 0
+  while (i < n && j < m) {
+    if (left[i] === right[j]) {
+      rows.push({ leftNo: i + 1, left: left[i], rightNo: j + 1, right: right[j], type: 'same' })
+      i += 1
+      j += 1
+    } else if (matrix[i + 1][j] >= matrix[i][j + 1]) {
+      rows.push({ leftNo: i + 1, left: left[i], rightNo: '', right: '', type: 'removed' })
+      removed += 1
+      i += 1
+    } else {
+      rows.push({ leftNo: '', left: '', rightNo: j + 1, right: right[j], type: 'added' })
+      added += 1
+      j += 1
+    }
+  }
+  while (i < n) {
+    rows.push({ leftNo: i + 1, left: left[i], rightNo: '', right: '', type: 'removed' })
+    removed += 1
+    i += 1
+  }
+  while (j < m) {
+    rows.push({ leftNo: '', left: '', rightNo: j + 1, right: right[j], type: 'added' })
+    added += 1
+    j += 1
+  }
+  return { rows, added, removed, truncated }
+}
+
+const bodyDiff = computed(() =>
+  buildLineDiff(diffText(detail.value?.requestBody), diffText(detail.value?.responseSummary))
+)
 
 const diagnostics = computed(() => {
   if (!detail.value?.diagnostics) return null
@@ -445,8 +500,8 @@ async function applyDisable() {
         </template>
       </EmptyState>
       <template v-else>
-        <el-table :data="logs" v-loading="loading" row-key="id" :row-class-name="rowClass">
-          <el-table-column label="类型" width="82">
+        <el-table :data="logs" v-loading="loading" row-key="id" :row-class-name="rowClass" @row-click="openDetail">
+          <el-table-column label="类型" width="104">
             <template #default="{ row }">
               <span class="pt-badge" :class="typeBadgeClass(row.type)">{{ row.type }}</span>
             </template>
@@ -454,7 +509,7 @@ async function applyDisable() {
           <el-table-column label="Trace ID" width="158">
             <template #default="{ row }">
               <el-tooltip v-if="row.traceId" :content="row.traceId" placement="top">
-                <el-button link type="primary" class="mono trace-link" @click="filterByTrace(row.traceId)">
+                <el-button link type="primary" class="mono trace-link" @click.stop="filterByTrace(row.traceId)">
                   {{ shortTrace(row.traceId) }}
                 </el-button>
               </el-tooltip>
@@ -486,7 +541,7 @@ async function applyDisable() {
               <StatusTag :status="row.matched ? 'success' : 'danger'" :label="row.matched ? '命中' : '未命中'" />
             </template>
           </el-table-column>
-          <el-table-column label="未命中原因" width="140" show-overflow-tooltip>
+          <el-table-column label="未命中原因" width="156" show-overflow-tooltip>
             <template #default="{ row }">
               <span v-if="row.missReason" class="pt-badge pt-badge--neutral">{{ row.missReason }}</span>
               <span v-else class="muted">-</span>
@@ -502,7 +557,7 @@ async function applyDisable() {
           </el-table-column>
           <el-table-column label="操作" width="124" fixed="right">
             <template #default="{ row }">
-              <div class="row-actions">
+              <div class="row-actions" @click.stop>
                 <el-button link type="primary" @click="openDetail(row)">详情</el-button>
                 <el-dropdown trigger="click" @command="(command) => onRowCommand(command, row)">
                   <el-button link>更多</el-button>
@@ -570,45 +625,97 @@ async function applyDisable() {
             <el-button v-if="detail.type === 'HTTP'" size="small" plain @click="debugSame">去调试面板</el-button>
           </div>
 
-          <el-descriptions :column="2" class="detail-desc">
-            <el-descriptions-item label="ID">{{ detail.id }}</el-descriptions-item>
-            <el-descriptions-item label="Trace ID">
-              <el-button v-if="detail.traceId" link type="primary" class="mono" @click="filterByTrace(detail.traceId)">
-                {{ detail.traceId }}
-              </el-button>
-              <span v-else>-</span>
-            </el-descriptions-item>
-            <el-descriptions-item label="类型">{{ detail.type }}</el-descriptions-item>
-            <el-descriptions-item label="环境">{{ detail.environment || '项目级' }}</el-descriptions-item>
-            <el-descriptions-item label="实例">
-              <span v-if="detail.instanceId" class="mono">{{ detail.instanceId }}</span>
-              <span v-else class="muted">-</span>
-            </el-descriptions-item>
-            <el-descriptions-item label="来源 IP（TCP）">
-              <span v-if="detail.remoteIp" class="mono">{{ detail.remoteIp }}</span>
-              <span v-else class="muted">-</span>
-            </el-descriptions-item>
-            <el-descriptions-item label="方法 / 路径" :span="2">
-              <span class="mono">{{ detail.httpMethod || '-' }} {{ detail.requestPath || detail.target || '-' }}</span>
-            </el-descriptions-item>
-            <el-descriptions-item label="命中">{{ detail.matched ? '是' : '否' }}</el-descriptions-item>
-            <el-descriptions-item label="耗时">{{ detail.durationMs }} ms</el-descriptions-item>
-            <el-descriptions-item label="规则 ID">{{ detail.ruleId ?? '-' }}</el-descriptions-item>
-            <el-descriptions-item label="规则名称">{{ detail.ruleName || '-' }}</el-descriptions-item>
-            <el-descriptions-item label="规则所有者">
-              <span v-if="detail.ruleOwner">{{ actorLabel(detail.ruleOwner) }}</span>
-              <span v-else class="muted">-</span>
-            </el-descriptions-item>
-            <el-descriptions-item label="未命中原因">{{ detail.missReason || '-' }}</el-descriptions-item>
-            <el-descriptions-item label="时间">{{ formatTime(detail.createdAt) }}</el-descriptions-item>
-          </el-descriptions>
+          <section class="detail-section">
+            <div class="pt-sec-head">
+              <h2>调用上下文</h2>
+              <span class="cnt">日志 #{{ detail.id }}</span>
+            </div>
+            <dl class="detail-grid">
+              <div class="detail-field">
+                <dt>Trace ID</dt>
+                <dd>
+                  <el-button v-if="detail.traceId" link type="primary" class="mono" @click="filterByTrace(detail.traceId)">
+                    {{ detail.traceId }}
+                  </el-button>
+                  <span v-else>-</span>
+                </dd>
+              </div>
+              <div class="detail-field">
+                <dt>环境</dt>
+                <dd>{{ detail.environment || '项目级' }}</dd>
+              </div>
+              <div class="detail-field">
+                <dt>实例</dt>
+                <dd>
+                  <span v-if="detail.instanceId" class="mono">{{ detail.instanceId }}</span>
+                  <span v-else class="muted">-</span>
+                </dd>
+              </div>
+              <div class="detail-field">
+                <dt>来源 IP（TCP）</dt>
+                <dd>
+                  <span v-if="detail.remoteIp" class="mono">{{ detail.remoteIp }}</span>
+                  <span v-else class="muted">-</span>
+                </dd>
+              </div>
+              <div class="detail-field wide">
+                <dt>方法 / 路径</dt>
+                <dd class="mono">{{ detail.httpMethod || '-' }} {{ detail.requestPath || detail.target || '-' }}</dd>
+              </div>
+              <div class="detail-field">
+                <dt>时间</dt>
+                <dd class="mono">{{ formatTime(detail.createdAt) }}</dd>
+              </div>
+              <div class="detail-field">
+                <dt>耗时</dt>
+                <dd class="mono">{{ detail.durationMs }} ms</dd>
+              </div>
+            </dl>
+          </section>
 
-          <div v-if="diagnostics" class="detail-section">
-            <h4>候选规则与失败条件</h4>
-            <div class="muted" style="margin-bottom: 8px">
-              共 {{ diagnostics.totalCandidates ?? (diagnostics.candidates || []).length }} 条候选
-              <template v-if="diagnostics.matchedRuleId">，命中规则 #{{ diagnostics.matchedRuleId }}</template>
-              <template v-else-if="diagnostics.hint">，{{ diagnostics.hint }}</template>
+          <section class="detail-section">
+            <div class="pt-sec-head">
+              <h2>命中与规则</h2>
+            </div>
+            <dl class="detail-grid">
+              <div class="detail-field">
+                <dt>命中结果</dt>
+                <dd>
+                  <StatusTag :status="detail.matched ? 'success' : 'danger'" :label="detail.matched ? '命中规则' : '未命中'" />
+                </dd>
+              </div>
+              <div class="detail-field">
+                <dt>未命中原因</dt>
+                <dd>{{ detail.missReason || '-' }}</dd>
+              </div>
+              <div class="detail-field">
+                <dt>规则</dt>
+                <dd>
+                  <template v-if="detail.ruleId">
+                    <span class="mono">#{{ detail.ruleId }}</span>
+                    <span v-if="detail.ruleName" class="detail-rule-name">{{ detail.ruleName }}</span>
+                  </template>
+                  <span v-else class="muted">未关联规则</span>
+                </dd>
+              </div>
+              <div class="detail-field">
+                <dt>规则所有者</dt>
+                <dd>
+                  <span v-if="detail.ruleOwner">{{ actorLabel(detail.ruleOwner) }}</span>
+                  <span v-else class="muted">-</span>
+                </dd>
+              </div>
+            </dl>
+          </section>
+
+          <section v-if="diagnostics" class="detail-section">
+            <div class="pt-sec-head">
+              <h2>候选规则与失败条件</h2>
+              <span class="cnt">
+                共 {{ diagnostics.totalCandidates ?? (diagnostics.candidates || []).length }} 条候选
+                <template v-if="diagnostics.matchedRuleId"> · 命中 #{{ diagnostics.matchedRuleId }}</template>
+                <template v-else-if="diagnostics.hint"> · {{ diagnostics.hint }}</template>
+              </span>
             </div>
             <EmptyState
               v-if="!(diagnostics.candidates || []).length"
@@ -617,53 +724,92 @@ async function applyDisable() {
               title="没有候选规则"
               description="没有类名/方法名或路径匹配的候选规则。"
             />
-            <div v-for="candidate in diagnostics.candidates || []" :key="candidate.ruleId" class="candidate">
+            <div
+              v-for="candidate in diagnostics.candidates || []"
+              :key="candidate.ruleId"
+              class="candidate"
+              :class="{ 'is-matched': candidate.matched }"
+            >
               <div class="candidate-head">
-                <span>
-                  <b>#{{ candidate.ruleId }}</b>
-                  <span style="margin-left: 6px">{{ candidate.ruleName }}</span>
-                </span>
-                <span class="candidate-actions">
+                <div class="candidate-title">
+                  <span class="mono candidate-id">#{{ candidate.ruleId }}</span>
+                  <span>{{ candidate.ruleName }}</span>
+                </div>
+                <div class="candidate-actions">
                   <StatusTag :status="candidate.matched ? 'success' : 'danger'" :label="candidate.matched ? '命中' : '未命中'" />
                   <el-button v-if="candidate.ruleId" link type="primary" size="small" @click="editCandidate(candidate)">
                     编辑规则
                   </el-button>
-                </span>
+                </div>
               </div>
               <div v-if="candidate.failedConditions?.length" class="condition-list">
                 <div v-for="(condition, index) in candidate.failedConditions" :key="index" class="condition">
-                  <span class="pt-badge pt-badge--warn">{{ condition.type }} · {{ condition.key }}</span>
-                  <span class="condition-text">
-                    期望：<code>{{ condition.expected ?? '-' }}</code>
-                    · 实际：<code>{{ condition.actual ?? '-' }}</code>
-                    · {{ condition.message }}
-                  </span>
+                  <div class="condition-head">
+                    <PtBadge tone="warn">{{ condition.type }}</PtBadge>
+                    <code>{{ condition.key }}</code>
+                  </div>
+                  <div class="condition-compare">
+                    <div class="condition-value">
+                      <span>期望</span>
+                      <code>{{ condition.expected ?? '-' }}</code>
+                    </div>
+                    <div class="condition-value">
+                      <span>实际</span>
+                      <code>{{ condition.actual ?? '-' }}</code>
+                    </div>
+                  </div>
+                  <p class="condition-message">{{ condition.message }}</p>
                 </div>
               </div>
-              <div v-else class="muted">没有失败条件</div>
+              <div v-else class="candidate-ok">没有失败条件</div>
             </div>
+          </section>
+
+          <section class="detail-section">
+            <div class="pt-sec-head">
+              <h2>请求 / 响应 diff</h2>
+              <span class="cnt">
+                <span class="diff-added">+{{ bodyDiff.added }}</span>
+                <span class="diff-removed">-{{ bodyDiff.removed }}</span>
+              </span>
+            </div>
+            <div class="diff-card">
+              <div class="diff-head">
+                <span class="diff-side-label"><i class="diff-dot is-request" />请求体</span>
+                <span class="diff-side-label"><i class="diff-dot is-response" />响应摘要</span>
+              </div>
+              <div v-if="!bodyDiff.rows.length" class="diff-empty">请求体与响应摘要都为空</div>
+              <div v-else class="diff-body">
+                <div v-for="(line, index) in bodyDiff.rows" :key="index" class="diff-row" :class="`is-${line.type}`">
+                  <div class="diff-cell">
+                    <span class="diff-no">{{ line.leftNo }}</span>
+                    <code>{{ line.left }}</code>
+                  </div>
+                  <div class="diff-cell">
+                    <span class="diff-no">{{ line.rightNo }}</span>
+                    <code>{{ line.right }}</code>
+                  </div>
+                </div>
+              </div>
+              <p v-if="bodyDiff.truncated" class="diff-note">内容超过 {{ DIFF_LINE_LIMIT }} 行，diff 仅比较前 {{ DIFF_LINE_LIMIT }} 行。</p>
+            </div>
+          </section>
+
+          <div class="detail-duo">
+            <section class="detail-section">
+              <div class="pt-sec-head"><h2>请求地址</h2></div>
+              <pre class="json-box compact">{{ httpMockUrl || '-' }}</pre>
+            </section>
+            <section class="detail-section">
+              <div class="pt-sec-head"><h2>请求摘要</h2></div>
+              <pre class="json-box compact">{{ detail.requestSummary || '-' }}</pre>
+            </section>
           </div>
 
-          <div class="detail-section">
-            <h4>请求地址</h4>
-            <pre class="json-box">{{ httpMockUrl || '-' }}</pre>
-          </div>
-          <div class="detail-section">
-            <h4>请求头（敏感值脱敏）</h4>
+          <section class="detail-section">
+            <div class="pt-sec-head"><h2>请求头（敏感值脱敏）</h2></div>
             <pre class="json-box">{{ detail.requestHeaders || '-' }}</pre>
-          </div>
-          <div class="detail-section">
-            <h4>请求体</h4>
-            <pre class="json-box">{{ pretty(detail.requestBody) }}</pre>
-          </div>
-          <div class="detail-section">
-            <h4>请求摘要</h4>
-            <pre class="json-box">{{ detail.requestSummary || '-' }}</pre>
-          </div>
-          <div class="detail-section">
-            <h4>响应摘要</h4>
-            <pre class="json-box">{{ pretty(detail.responseSummary) }}</pre>
-          </div>
+          </section>
         </template>
       </el-drawer>
     </div>
@@ -686,7 +832,7 @@ async function applyDisable() {
 .trace-link {
   max-width: 132px;
   overflow: hidden;
-  font-size: var(--mp-font-xs);
+  font-size: var(--pt-font-xs);
 }
 
 .trace-link :deep(span) {
@@ -705,8 +851,12 @@ async function applyDisable() {
 .row-actions {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
   white-space: nowrap;
+}
+
+:deep(.el-table__row) {
+  cursor: pointer;
 }
 
 .row-chev-btn {
@@ -757,12 +907,12 @@ async function applyDisable() {
 }
 
 .rule-id {
-  color: var(--mp-text-secondary);
+  color: var(--pt-muted);
 }
 
 .rule-label {
   margin-left: 6px;
-  color: var(--mp-text-secondary);
+  color: var(--pt-muted);
 }
 
 .num-cell {
@@ -771,7 +921,7 @@ async function applyDisable() {
 }
 
 .num-cell small {
-  color: var(--mp-text-secondary);
+  color: var(--pt-muted);
 }
 
 .time-cell {
@@ -784,38 +934,15 @@ async function applyDisable() {
   justify-content: flex-end;
 }
 
-.detail-desc {
-  padding: 2px 14px;
-  border: 1px solid var(--pt-line-soft);
-  border-radius: 9px;
-  background: var(--pt-panel);
-}
-
-.detail-desc :deep(.el-descriptions__cell) {
-  padding: 8px 12px 8px 0;
-  border-bottom: 1px solid var(--pt-line-soft);
-  vertical-align: top;
-}
-
-.detail-desc :deep(.el-descriptions__label) {
-  width: 104px;
-  padding-right: 12px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--pt-faint);
-}
-
-.detail-desc :deep(.el-descriptions__content) {
-  font-size: 12.5px;
-  color: var(--pt-text);
-}
-
 .detail-section {
-  margin-top: var(--mp-space-4);
+  margin-top: 20px;
 }
 
-.detail-section h4 {
-  margin: 0 0 var(--mp-space-2);
+.detail-section .pt-sec-head {
+  margin-bottom: 8px;
+}
+
+.detail-section .pt-sec-head h2 {
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -823,55 +950,347 @@ async function applyDisable() {
   color: var(--pt-faint);
 }
 
+.detail-section .pt-sec-head .cnt {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel);
+  overflow: hidden;
+}
+
+.detail-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--pt-line-soft);
+}
+
+.detail-field:last-child {
+  border-bottom: none;
+}
+
+.detail-field.wide {
+  grid-column: 1 / -1;
+}
+
+.detail-field dt {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--pt-faint);
+}
+
+.detail-field dd {
+  margin: 0;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--pt-text);
+  overflow-wrap: anywhere;
+}
+
+.detail-rule-name {
+  margin-left: 8px;
+  font-weight: 400;
+  color: var(--pt-muted);
+}
+
 .detail-actions {
   display: flex;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
   flex-wrap: wrap;
-  margin-bottom: var(--mp-space-4);
+  margin-bottom: var(--pt-space-4);
 }
 
 .candidate {
-  padding: var(--mp-space-3);
-  border: 1px solid var(--mp-border-light);
-  border-radius: var(--mp-radius);
-  margin-bottom: var(--mp-space-2);
+  padding: var(--pt-space-3);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel);
+  margin-bottom: var(--pt-space-2);
+}
+
+.candidate.is-matched {
+  border-color: var(--pt-ok-line);
+  box-shadow: inset 2px 0 0 var(--pt-ok);
 }
 
 .candidate-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--mp-space-3);
+  gap: var(--pt-space-3);
+  flex-wrap: wrap;
+}
+
+.candidate-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--pt-text);
+}
+
+.candidate-id {
+  color: var(--pt-accent-text);
 }
 
 .candidate-actions {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
+}
+
+.candidate-ok {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--pt-faint);
 }
 
 .condition-list {
-  margin-top: var(--mp-space-2);
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--pt-line-soft);
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
 .condition {
+  padding: 8px 10px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-sm);
+  background: var(--pt-bg);
+  font-size: var(--pt-font-xs);
+}
+
+.condition-head {
   display: flex;
-  gap: var(--mp-space-2);
-  align-items: flex-start;
-  font-size: var(--mp-font-xs);
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
-.condition-text {
-  color: var(--mp-text-secondary);
-  word-break: break-all;
+.condition-head code {
+  font-size: 11px;
+  color: var(--pt-muted);
+  overflow-wrap: anywhere;
 }
 
-.condition-text code {
-  background: var(--mp-surface-hover);
-  padding: 1px 4px;
-  border-radius: var(--mp-radius-sm);
+.condition-compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 7px;
+}
+
+.condition-value {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.condition-value span {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--pt-faint);
+}
+
+.condition-value code {
+  padding: 3px 6px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 6px;
+  background: var(--pt-panel);
+  color: var(--pt-text);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.condition-message {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--pt-muted);
+}
+
+.diff-card {
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel);
+  overflow: hidden;
+}
+
+.diff-head {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-bottom: 1px solid var(--pt-line-soft);
+  background: var(--pt-thead);
+}
+
+.diff-side-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--pt-faint);
+}
+
+.diff-side-label + .diff-side-label {
+  border-left: 1px solid var(--pt-line-soft);
+}
+
+.diff-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.diff-dot.is-request {
+  background: var(--pt-accent);
+}
+
+.diff-dot.is-response {
+  background: var(--pt-ok);
+}
+
+.diff-body {
+  max-height: 360px;
+  overflow: auto;
+}
+
+.diff-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  font-family: var(--pt-mono);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.diff-cell {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  padding: 1px 10px;
+  border-left: 1px solid var(--pt-line-soft);
+}
+
+.diff-cell:first-child {
+  border-left: none;
+}
+
+.diff-no {
+  width: 24px;
+  flex: none;
+  padding-top: 1px;
+  text-align: right;
+  font-size: 10px;
+  color: var(--pt-faint);
+  user-select: none;
+}
+
+.diff-cell code {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--pt-text);
+}
+
+.diff-row.is-removed .diff-cell:first-child {
+  background: var(--pt-p0-soft);
+}
+
+.diff-row.is-removed .diff-cell:first-child .diff-no {
+  color: var(--pt-p0-text);
+}
+
+.diff-row.is-added .diff-cell:last-child {
+  background: var(--pt-ok-soft);
+}
+
+.diff-row.is-added .diff-cell:last-child .diff-no {
+  color: var(--pt-ok-text);
+}
+
+.diff-row.is-added .diff-cell:first-child,
+.diff-row.is-removed .diff-cell:last-child {
+  background: var(--pt-bg);
+}
+
+.diff-empty {
+  padding: 22px 14px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--pt-faint);
+}
+
+.diff-note {
+  margin: 0;
+  padding: 7px 12px;
+  border-top: 1px solid var(--pt-line-soft);
+  background: var(--pt-row-hover);
+  font-size: 11px;
+  color: var(--pt-faint);
+}
+
+.diff-added {
+  color: var(--pt-ok-text);
+}
+
+.diff-removed {
+  color: var(--pt-p0-text);
+}
+
+.detail-duo {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.detail-duo .detail-section {
+  min-width: 0;
+}
+
+.json-box.compact {
+  max-height: 120px;
+  font-size: 10.5px;
+}
+
+@media (max-width: 760px) {
+  .detail-grid,
+  .detail-duo {
+    grid-template-columns: 1fr;
+  }
+
+  .detail-field.wide {
+    grid-column: auto;
+  }
+
+  .condition-compare {
+    grid-template-columns: 1fr;
+  }
+
+  .detail-meta {
+    margin-left: 0;
+  }
 }
 </style>
