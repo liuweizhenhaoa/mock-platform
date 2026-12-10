@@ -9,6 +9,7 @@ import { getLog, listLogs } from '../api/logs'
 import { concreteMockPath, mockBaseUrl } from '../utils/endpoint'
 import { buildAccessSnippets } from '../utils/mockAccess'
 import { actorLabel } from '../utils/actor'
+import { formatDateTime } from '../utils/time'
 import {
   cloneHttpRule,
   createHttpRule,
@@ -1337,14 +1338,14 @@ function formatMoment(value) {
   if (!value) return ''
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return String(value)
-  return date.toLocaleString('zh-CN', { hour12: false })
+  return formatDateTime(date)
 }
 
 function formatClock(value) {
   if (!value) return ''
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return String(value)
-  return date.toLocaleTimeString('zh-CN', { hour12: false })
+  return formatDateTime(date)
 }
 
 function openDebug(rule) {

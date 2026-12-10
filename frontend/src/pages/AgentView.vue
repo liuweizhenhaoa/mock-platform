@@ -18,6 +18,7 @@ import ErrorState from '../components/ui/ErrorState.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
 import { useListSelection } from '../composables/useListSelection'
+import { formatDateTime } from '../utils/time'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -175,7 +176,7 @@ function openRule(rule) {
 }
 
 function formatTime(value) {
-  return value ? new Date(value).toLocaleString() : '-'
+  return value ? formatDateTime(value) : '-'
 }
 </script>
 

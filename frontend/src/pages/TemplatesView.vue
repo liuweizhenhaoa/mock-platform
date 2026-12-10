@@ -16,6 +16,7 @@ import {
   updateRuleTemplate
 } from '../api/templates'
 import { useListSelection } from '../composables/useListSelection'
+import { formatDateTime } from '../utils/time'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
@@ -180,7 +181,7 @@ function typeLabel(type) {
 
 function formatTime(value) {
   if (!value) return '-'
-  return new Date(value).toLocaleString()
+  return formatDateTime(value)
 }
 
 function openEditor(row) {

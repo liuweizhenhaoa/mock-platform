@@ -1,3 +1,5 @@
+import { formatDateTime } from './time.js'
+
 export const EXPIRY_OPTIONS = [
   // Keep the labels neutral: new rules default to "永久", so no option may claim to be
   // the default. The editor copies the actual default explicitly.
@@ -33,7 +35,7 @@ export function formatExpiry(value) {
   if (!value) return '永久'
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return '永久'
-  return date.toLocaleString()
+  return formatDateTime(date)
 }
 
 export function remainingText(seconds) {

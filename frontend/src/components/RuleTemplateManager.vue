@@ -8,6 +8,7 @@ import {
   listRuleTemplateVersions,
   updateRuleTemplate
 } from '../api/templates'
+import { formatDateTime } from '../utils/time'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -55,7 +56,7 @@ watch(
 )
 
 function formatTime(value) {
-  return value ? new Date(value).toLocaleString() : '-'
+  return value ? formatDateTime(value) : '-'
 }
 
 function prettyPayload(payload) {

@@ -29,6 +29,7 @@ import {
 } from '../api/projects'
 import { listActivity, updateWebhook } from '../api/collaboration'
 import { describeApiError } from '../api/client'
+import { formatDate, formatDateTime } from '../utils/time'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
@@ -230,17 +231,17 @@ function relativeTime(value) {
   if (diff < 60 * 60 * 1000) return `${Math.floor(diff / (60 * 1000))} 分钟前`
   if (diff < 24 * 60 * 60 * 1000) return `${Math.floor(diff / (60 * 60 * 1000))} 小时前`
   if (diff < 7 * 24 * 60 * 60 * 1000) return `${Math.floor(diff / (24 * 60 * 60 * 1000))} 天前`
-  return new Date(value).toLocaleDateString()
+  return formatDate(value)
 }
 
 function fullTime(value) {
-  return value ? new Date(value).toLocaleString() : '暂无活动'
+  return value ? formatDateTime(value) : '暂无活动'
 }
 
 // Environment responses carry updatedAt plus the deprecated token timestamps; the environment
 // audit field updatedBy is used when present and falls back to the environment owner.
 function formatEnvTime(value) {
-  return value ? new Date(value).toLocaleString() : '-'
+  return value ? formatDateTime(value) : '-'
 }
 
 function envOperator(environment) {

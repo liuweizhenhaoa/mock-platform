@@ -27,6 +27,8 @@ class ActivityCsvWriterTest {
         String csv = new String(ActivityCsvWriter.write(List.of(event)), StandardCharsets.UTF_8);
 
         assertThat(csv).startsWith("\uFEFF时间,操作人,操作");
+        // 2026-01-02T03:04:05Z 固定按 Asia/Shanghai 输出，不随部署机时区变化。
+        assertThat(csv).contains("2026-01-02 11:04:05,local");
         assertThat(csv).contains("\"GET /orders,a\"");
         assertThat(csv).contains("'=SUM(A1) \"\"quoted\"\"");
         assertThat(csv).contains("\"{\"\"path\"\":\"\"/orders,a\"\"}\"");

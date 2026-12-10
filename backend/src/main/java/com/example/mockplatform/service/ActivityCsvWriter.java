@@ -13,9 +13,11 @@ import java.util.List;
  */
 public final class ActivityCsvWriter {
 
+    /** 导出时间统一按业务时区展示，避免导出文件随部署机默认时区漂移。 */
+    private static final ZoneId DISPLAY_ZONE = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter TIME = DateTimeFormatter
             .ofPattern("yyyy-MM-dd HH:mm:ss")
-            .withZone(ZoneId.systemDefault());
+            .withZone(DISPLAY_ZONE);
     private static final String[] HEADERS = {
             "时间", "操作人", "操作", "资源类型", "资源ID", "资源名称", "环境", "变更摘要", "详情"
     };

@@ -7,6 +7,7 @@ import { disableRule, emergencyRestore, emergencyStop, enableRule, getActiveRule
 import { describeApiError } from '../api/client'
 import { remainingText } from '../utils/expiry'
 import { actorLabel } from '../utils/actor'
+import { formatDateTime } from '../utils/time'
 import { useListSelection } from '../composables/useListSelection'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
@@ -195,7 +196,7 @@ async function restoreAll() {
 }
 
 function formatTime(value) {
-  return value ? new Date(value).toLocaleString() : '-'
+  return value ? formatDateTime(value) : '-'
 }
 
 function typeBadgeClass(type) {

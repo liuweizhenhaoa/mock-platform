@@ -11,6 +11,7 @@ import { describeApiError } from '../api/client'
 import { mockBaseUrl, environmentHint } from '../utils/endpoint'
 import { buildAccessSnippets } from '../utils/mockAccess'
 import { logMissText } from '../utils/missReason'
+import { formatDateTime, formatTime } from '../utils/time'
 import PageHeader from '../components/ui/PageHeader.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
@@ -167,11 +168,11 @@ function toggle(log) {
 
 function formatClock(value) {
   if (!value) return '-'
-  return new Date(value).toLocaleTimeString('zh-CN', { hour12: false })
+  return formatTime(value)
 }
 
 function formatFullTime(value) {
-  return value ? new Date(value).toLocaleString() : '-'
+  return value ? formatDateTime(value) : '-'
 }
 
 function methodOf(log) {

@@ -3,6 +3,7 @@ import { ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from '../element'
 import { getVersionDiff, listVersions, rollbackVersion } from '../api/collaboration'
 import { formatExpiry } from '../utils/expiry'
+import { formatDateTime } from '../utils/time'
 
 const props = defineProps({
   projectId: { type: Number, default: null },
@@ -74,7 +75,7 @@ async function rollback(version) {
 }
 
 function formatTime(value) {
-  return value ? new Date(value).toLocaleString() : '-'
+  return value ? formatDateTime(value) : '-'
 }
 
 function display(value) {

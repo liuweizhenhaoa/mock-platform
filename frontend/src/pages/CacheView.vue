@@ -12,6 +12,7 @@ import StatusTag from '../components/ui/StatusTag.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
+import { formatDateTime } from '../utils/time'
 
 const store = useProjectStore()
 const project = computed(() => store.currentProject)
@@ -311,7 +312,7 @@ async function flushAll() {
 }
 
 function formatTime(value) {
-  return value ? new Date(value).toLocaleString() : '永不过期'
+  return value ? formatDateTime(value) : '永不过期'
 }
 
 function onEntryCommand(command, row) {

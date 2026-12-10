@@ -29,6 +29,7 @@ import EditableTitle from '../components/ui/EditableTitle.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
 import { useListSelection } from '../composables/useListSelection'
+import { formatDateTime } from '../utils/time'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -327,7 +328,7 @@ function validationDescriptor(rule) {
 }
 
 function formatTime(value) {
-  return value ? new Date(value).toLocaleString() : '-'
+  return value ? formatDateTime(value) : '-'
 }
 
 function clearLiveTimer() {

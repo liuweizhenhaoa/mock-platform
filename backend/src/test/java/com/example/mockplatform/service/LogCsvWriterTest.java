@@ -33,6 +33,8 @@ class LogCsvWriterTest {
         String csv = new String(LogCsvWriter.write(java.util.List.of(log)), StandardCharsets.UTF_8);
 
         assertThat(csv).startsWith("\uFEFF时间,Trace ID");
+        // 2026-12-08T10:11:12Z 固定按 Asia/Shanghai 输出，不随部署机时区变化。
+        assertThat(csv).contains("2026-12-08 18:11:12,trace-1");
         assertThat(csv).contains("\"GET /orders,a\"");
         assertThat(csv).contains("\"say \"\"hi\"\"\"");
         assertThat(csv).contains("'=1+1");
