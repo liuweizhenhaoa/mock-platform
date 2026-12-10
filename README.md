@@ -232,7 +232,7 @@ POSTGRES_USER=postgres POSTGRES_PASSWORD=yourpass \
 java -jar backend/target/mock-platform-backend.jar --spring.profiles.active=postgres
 ```
 
-需要 PostgreSQL 16 与已创建的数据库；`ddl-auto=update` + `SchemaMigrations` 自动建表/补列。大文本列（规则响应体、幂等重放快照、调用日志诊断等）按 `text` 建列，不受 32KB 上限约束；2026-12-10 用 40000 字符响应实测创建、返回与幂等重放均为完整内容。旧库若仍存在 `varchar(32600)` 列，启动时由 `SchemaMigrations` 一次性扩为 `text`，重复启动不再改写。
+需要 PostgreSQL 16 与已创建的数据库；`ddl-auto=update` + `SchemaMigrations` 自动建表/补列。大文本列（规则响应体、幂等重放快照、调用日志诊断等）按 `text` 建列，不受 32KB 上限约束；2026-12-10 用 40000 字符响应实测创建、返回与幂等重放均为完整内容。旧库若仍存在 `varchar(32600)` 列，启动时由 `SchemaMigrations` 一次性扩为 `text`，重复启动不再改写。同日用临时 `postgres:16-alpine` 容器验证 **4,456,462 字节**响应：旧列 `varchar(32600)` 启动扩为 `text`，规则保存、数据库字符长度、`/mock` 逐字节返回、完整 `Content-Length` 与真实探针超限回退全部通过；1,000 条规则的环境查询计划使用 `idx_http_rule_project`，实测 `Execution Time: 0.938 ms`。复现命令见 §6.5 的 `scripts/verify-large-response-db-e2e.sh`。
 
 ### 3.6 切换 SQLite（可选，已实测）
 
@@ -255,7 +255,7 @@ MYSQL_USER=root MYSQL_PASSWORD=yourpass \
 java -jar backend/target/mock-platform-backend.jar --spring.profiles.active=mysql
 ```
 
-需要 MySQL 8 与已创建的数据库（`ddl-auto=update` 自动建表）。`scripts/verify-all.sh` **PASS=28 FAIL=0**，HTTP 命中的 trace/规则版本、LOB 读写、活动审计与日志保留清理均通过。MySQL 方言差异由 `SchemaMigrations` 处理：索引改为先查元数据再建（MySQL 不支持 `CREATE INDEX IF NOT EXISTS`），旧约束删除走 `DROP INDEX`，`SET NULL/NOT NULL` 改用 `MODIFY COLUMN`；Hibernate 会把 `LONGVARCHAR` 映射成 64KB 的 `text`，启动时统一扩为 `LONGTEXT`（实测 22 列；实体期望长度已设为 LONGTEXT 容量，扩列后再次启动不再产生 `ALTER`），避免大响应体/规则快照截断；`annotation_key` 的 `varchar(1024)` 唯一索引超过 MySQL 3072 字节上限，改用 `(768)` 前缀唯一索引。HTTP 幂等 claim 已在 MySQL 8 与 PostgreSQL 16 的双实例共享库上验证；MQ 与缓存仍是进程内模拟，不做跨实例一致性。
+需要 MySQL 8 与已创建的数据库（`ddl-auto=update` 自动建表）。`scripts/verify-all.sh` **PASS=28 FAIL=0**，HTTP 命中的 trace/规则版本、LOB 读写、活动审计与日志保留清理均通过。MySQL 方言差异由 `SchemaMigrations` 处理：索引改为先查元数据再建（MySQL 不支持 `CREATE INDEX IF NOT EXISTS`），旧约束删除走 `DROP INDEX`，`SET NULL/NOT NULL` 改用 `MODIFY COLUMN`；Hibernate 会把 `LONGVARCHAR` 映射成 64KB 的 `text`，启动时统一扩为 `LONGTEXT`（实测 22 列；实体期望长度已设为 LONGTEXT 容量，扩列后再次启动不再产生 `ALTER`），避免大响应体/规则快照截断；`annotation_key` 的 `varchar(1024)` 唯一索引超过 MySQL 3072 字节上限，改用 `(768)` 前缀唯一索引。HTTP 幂等 claim 已在 MySQL 8 与 PostgreSQL 16 的双实例共享库上验证；MQ 与缓存仍是进程内模拟，不做跨实例一致性。2026-12-10 用临时 `mysql:8.0` 容器验证 **4,456,462 字节**响应：旧 `TEXT` 列启动扩为 `LONGTEXT`，规则保存、数据库字符长度、`/mock` 逐字节返回、完整 `Content-Length` 与真实探针超限回退全部通过；1,000 条规则的环境查询计划使用 `idx_http_rule_project`，MySQL `EXPLAIN ANALYZE` 顶层实际耗时约 11 ms（含排序与 1,003 行过滤）。复现命令见 §6.5 的 `scripts/verify-large-response-db-e2e.sh`。
 
 ---
 
@@ -572,7 +572,7 @@ curl -i -X POST http://localhost:8081/mock/DEMO/orders \
 - 探针从 `/api/agent/http-rules` 拉取**仅含 `targetHost`**的启用规则，在本地按 host、method、path、header、query、body 及平台相同的具体度顺序匹配；本地不匹配的请求直接透传，不会访问平台。
 - 候选请求会被转发到 `{base_url}/mock/{projectCode}{原 path}`，携带原 method、query、body、headers 及配置的 `X-Mock-Env`。只有平台返回 `X-Mock-Result: HIT` 才使用 Mock 响应；平台未确认命中（404/其他状态、网络错误、超时）时，客户端执行原请求。
 - 转发使用独立 JDK `HttpClient` 且有线程级转发标记；发往平台自身 origin 的请求（包括业务代码直接调用平台）永远透传，避免递归改写。
-- 响应默认最多缓冲 **4 MB**（`httpInterceptMaxResponseBytes`，可配置范围 1 KB–64 MB）。平台声明 `Content-Length` 超限时在读取前直接拒绝；没有 `Content-Length` 的分块响应用 `readCapped` 读到超限立即停止；响应类型为 `text/event-stream` / `application/stream+json` / `application/x-ndjson` 时不做缓冲。以上情况都不使用该 Mock，回退执行原请求，以真实链路结果为准。平台侧规则响应体不截断：H2 旧库的 32600 字符上限已由启动迁移扩到 10 亿字符，2026-12-10 的真实后端 + 真实探针 E2E 已保存并返回 **4,456,462 字节**的规则响应；探针据此在 `Content-Length` 阶段拒绝并按真实下游返回。请求体在平台侧仍只读取 1 MiB 用于匹配，调用日志仍只保留摘要预览（响应摘要 1000 字符 + `...[truncated]`），与完整响应存储互不影响。
+- 响应默认最多缓冲 **4 MB**（`httpInterceptMaxResponseBytes`，可配置范围 1 KB–64 MB）。平台声明 `Content-Length` 超限时在读取前直接拒绝；没有 `Content-Length` 的分块响应用 `readCapped` 读到超限立即停止；响应类型为 `text/event-stream` / `application/stream+json` / `application/x-ndjson` 时不做缓冲。以上情况都不使用该 Mock，回退执行原请求，以真实链路结果为准。平台侧规则响应体不截断：H2 旧库的 32600 字符上限已由启动迁移扩到 10 亿字符；PostgreSQL 旧 `varchar(32600)` 扩为 `text`，MySQL 旧 `TEXT` 扩为 `LONGTEXT`。2026-12-10 的真实后端 + 真实探针 E2E 已在 H2、PostgreSQL 16.16 与 MySQL 8.0.46 上保存并返回 **4,456,462 字节**的规则响应，逐字节一致；探针在 `Content-Length` 阶段拒绝并按真实下游返回。请求体在平台侧仍只读取 1 MiB 用于匹配，调用日志仍只保留摘要预览（响应摘要 1000 字符 + `...[truncated]`），与完整响应存储互不影响。
 - `RestTemplateBuilder.defaultHeader(...)` 等工厂层追加的 header 在改写时可见；有应用拦截器时，拦截器先执行，再匹配并决定是否 Mock。Feign 自定义实现若底层又是已织入的 OkHttp/Apache，本地命中会短路 delegate，不会重复访问平台。
 - 未覆盖：自定义 `ExchangeFunction`/自定义传输层在进入织入点前自行改写 URI、以及完全自研的 HTTP 客户端；JDK `HttpClient` 不支持（原因见上）。异步客户端（如 WebClient）命中判断虽在异步链路上执行，但平台确认本身是阻塞调用，已统一移到 `boundedElastic`。
 
@@ -596,15 +596,27 @@ mvn -B -pl mock-agent -am clean test -Dokhttp.compat.version=3.14.9
 E2E_BUILD=1 ./scripts/verify-http-outbound-e2e.sh
 ```
 
-脚本会自行选择空闲端口启动后端（内存 H2、关闭鉴权）、Python 下游和四个业务 JVM（大于 4 MB、常规、生产门禁、分块故障），当前 **61/61** 通过，覆盖：
+脚本会自行选择空闲端口启动后端（内存 H2、关闭鉴权）、Python 下游和四个业务 JVM（大于 4 MB、常规、生产门禁、分块故障），当前 **61/61** 通过。
+
+PostgreSQL / MySQL 的 4 MB+ 存储与迁移链路使用独立脚本；它会在随机回环端口启动临时容器，先建新库、再把响应体列改回旧宽度、以 `ddl-auto=none` 重启验证迁移，然后跑保存、数据库字符长度、`/mock` 与真实探针回退：
+
+```bash
+# 需要 Docker；默认 postgres:16-alpine 与 mysql:8.0，可用 PG_IMAGE / MYSQL_IMAGE 覆盖
+./scripts/verify-large-response-db-e2e.sh all     # 当前 44/44 通过
+./scripts/verify-large-response-db-e2e.sh postgres
+./scripts/verify-large-response-db-e2e.sh mysql
+```
+
+覆盖：
 
 - RestTemplate、RestClient（默认 JDK 工厂）、OkHttp 同步/`enqueue()` 异步、WebClient `.block()`/`Mono`/`Flux` 的命中改写与未命中透传；Mock 命中的路径不落到下游，未命中路径恰好到达下游一次。
 - 真实后端保存并返回 **4,456,462 字节**规则响应，逐字节比对一致；真实探针收到完整 `Content-Length` 后提前拒绝并回退真实下游。
+- PostgreSQL 16.16 / MySQL 8.0.46 容器内同样完成旧列迁移、4,456,462 字节保存、数据库字符长度、`/mock` 逐字节返回、完整 `Content-Length` 与真实探针回退；另插入 1,000 条规则验证 `idx_http_rule_project` 查询计划。
 - RestTemplate 与 WebClient 流式消费下的 `text/event-stream`、`application/x-ndjson` 回退；WebClient `bodyToFlux(String)` 会按解码后的数据内容断言。
-- 分块读取超过 4 MB 的回退仍由 `scripts/e2e/fault_platform.py` 提供：真实后端的 `ResponseEntity<byte[]>` 固定写 `Content-Length`，且规则头禁止 framing headers，无法产生“无长度的大分块体”；该桩只保留这一协议边界。
+- 分块读取超过 4 MB 的回退仍由 `scripts/e2e/fault_platform.py` 提供。2026-12-10 复核后不放开真实后端的 framing headers：`ResponseEntity<byte[]>` 总会写 `Content-Length`，规则保存阶段禁止 `Transfer-Encoding` / `Content-Length` 是为了防止响应拆分和长度欺骗；仅放开该限制并不能让 Spring/Tomcat 安全地改成无长度分块，反而会破坏协议不变量。要由真实后端产生该边界，需要新增“流式响应”规则类型或专用字段并重做响应写出模型，超出当前规则语义，因此保留故障桩仅覆盖这一条协议边界。
 - 生产环境 `X-Mock-Allowed: false`，同步与异步调用都不改写，全部落到下游。
 
-结束后清理平台、下游和故障桩进程，不影响常驻的 8081/5173。
+结束后清理平台、下游、故障桩和数据库容器，不影响常驻的 8081/5173。
 
 ### 6.6 生产环境禁 Mock（平台 + 探针双侧）
 

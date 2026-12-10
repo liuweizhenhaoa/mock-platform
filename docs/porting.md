@@ -195,7 +195,16 @@ SELECT TABLE_NAME, COLUMN_NAME, IS_NULLABLE FROM information_schema.COLUMNS
 ALTER TABLE mock_http_rules MODIFY COLUMN response_body LONGTEXT;
 ```
 
-上表只列出最常见的响应体列；迁移查询会返回同一库中所有匹配列（规则快照、日志诊断等），手工迁移时应逐列执行。H2 的 10 亿字符、PostgreSQL 的 `text` 和 MySQL 的 `LONGTEXT` 都足以容纳远大于 4 MB 的规则；真实后端 + 真实探针 E2E 已用 **4,456,462 字节**响应验证保存、逐字节返回、`Content-Length` 提前拒绝与真实下游回退。
+上表只列出最常见的响应体列；迁移查询会返回同一库中所有匹配列（规则快照、日志诊断等），手工迁移时应逐列执行。H2 的 10 亿字符、PostgreSQL 的 `text` 和 MySQL 的 `LONGTEXT` 都足以容纳远大于 4 MB 的规则。
+
+2026-12-10 的隔离容器实测（`scripts/verify-large-response-db-e2e.sh`）：
+
+| 数据库 | 旧列 | 启动后 | 4,456,462 字节链路 | 1,000 条规则查询 |
+| --- | --- | --- | --- | --- |
+| PostgreSQL 16.16 | `varchar(32600)` | `text`（无长度上限） | 保存、数据库字符长度、`/mock` 逐字节、完整 `Content-Length`、真实探针超限回退均通过 | `Index Scan using idx_http_rule_project`，`Execution Time: 0.938 ms` |
+| MySQL 8.0.46 | `TEXT` | `LONGTEXT`（`4294967295`） | 同上 | 使用 `idx_http_rule_project`，过滤 1,003 行后排序，顶层 `actual time` 约 11 ms |
+
+两个脚本都使用随机回环端口、临时库和独立容器，不连接常驻实例。H2 的同规模链路由 `verify-http-outbound-e2e.sh` 覆盖。
 
 ## 7. 默认关闭的公网依赖
 
@@ -207,7 +216,7 @@ ALTER TABLE mock_http_rules MODIFY COLUMN response_body LONGTEXT;
 
 ## 8. 已知不支持/边界
 
-- MySQL 8 已在临时 `mysql:8.0` 容器验收（随机回环端口、临时数据卷、独立库账号）；MQ/缓存仍为进程内模拟。HTTP 请求幂等已在 MySQL 8 与 PostgreSQL 16 的双实例共享库上验证；MySQL 账号需要建表/改表权限。H2 / PostgreSQL 16 / SQLite / MySQL 8 均实测 40000 字符响应与幂等重放完整一致；PostgreSQL 旧库的 `varchar(32600)` 列由启动迁移一次性扩为 `text`。H2 另有真实后端 + 真实探针的 4,456,462 字节响应 E2E（保存、完整返回、探针超限回退）；PostgreSQL/MySQL 的大文本列已按 `text`/`LONGTEXT` 建列，但未单独跑同规模 >4 MB E2E。
+- MySQL 8 已在临时 `mysql:8.0` 容器验收（随机回环端口、临时数据卷、独立库账号）；MQ/缓存仍为进程内模拟。HTTP 请求幂等已在 MySQL 8 与 PostgreSQL 16 的双实例共享库上验证；MySQL 账号需要建表/改表权限。H2 / PostgreSQL 16 / SQLite / MySQL 8 均实测 40000 字符响应与幂等重放完整一致；PostgreSQL 旧库的 `varchar(32600)` 列由启动迁移一次性扩为 `text`。2026-12-10 又在 PostgreSQL 16.16 与 MySQL 8.0.46 临时容器中跑通 4,456,462 字节响应的保存、数据库字符长度、`/mock` 逐字节返回、完整 `Content-Length` 和真实探针超限回退，并验证旧列启动扩宽；同规模 H2 链路由 `verify-http-outbound-e2e.sh` 覆盖。
 - 多个 mock 实例可以共享 PostgreSQL/MySQL 库做配置与日志读取；调用日志的 `instance_id` 记录实际处理节点，`/logs` 与 `/logs/export` 可按 `instanceId` 过滤。HTTP 请求在显式携带 `Idempotency-Key` 时使用持久化 claim / 租约 / attempt 接管：同键并发只执行一次，崩溃后租约过期可原地接管，完成后重复请求重放已存响应；不带键的请求保持原有语义，仍可能在两个实例各执行一次。完成标记与调用日志在同一事务提交，日志失败会回滚完成标记并释放 claim；每日清理会删除过期 claim，在途租约与重放窗口不受影响。
 - 共享库的迁移与 seed 已由启动锁串行化：PostgreSQL 用 advisory lock，MySQL 用 `GET_LOCK`，后启动实例等锁后跳过已存在的 `DEMO`，两个空库实例可同时冷启动（已实测）。注意 Hibernate `ddl-auto=update` 仍在 `ApplicationRunner` 之前并发执行，MySQL 同时冷启动可能出现重复建索引警告，但不会导致启动失败。
 - SQLite 单连接串行化，只适合单进程、低并发；不支持多实例共享同一 SQLite 文件。
@@ -225,6 +234,10 @@ mvn test
 
 # 隔离实例全量验收（需要先启动后端；默认 8081）
 BASE_URL=http://127.0.0.1:8081 bash scripts/verify-all.sh
+
+# PostgreSQL / MySQL 的 4 MB+ 存储、旧列迁移、真实探针回退与查询计划
+# 需要 Docker；随机回环端口和临时库，不触碰常驻实例
+bash scripts/verify-large-response-db-e2e.sh all
 
 # 指定临时端口/数据库（示例）
 SPRING_PROFILES_ACTIVE=sqlite SQLITE_PATH=/tmp/mock.sqlite \
