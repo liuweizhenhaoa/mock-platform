@@ -105,8 +105,19 @@ const scopeText = computed(() => {
 .settings-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  align-items: stretch;
   gap: var(--pt-space-4);
   margin-top: var(--pt-space-4);
+}
+
+.settings-grid > .el-card {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-grid > .el-card :deep(.el-card__body) {
+  flex: 1;
 }
 
 .settings-actions {

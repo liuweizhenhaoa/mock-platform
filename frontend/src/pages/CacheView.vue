@@ -410,7 +410,21 @@ function fillSample() {
   display: grid;
   grid-template-columns: 420px minmax(0, 1fr);
   gap: var(--pt-space-4);
-  align-items: start;
+  align-items: stretch;
+}
+
+.cache-grid > .panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.cache-grid > .panel > .pt-empty,
+.cache-grid > .panel > .ui-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
 }
 
 @media (max-width: 1080px) {

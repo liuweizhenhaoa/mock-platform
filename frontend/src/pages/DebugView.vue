@@ -384,7 +384,7 @@ function statusLabel(code, text) {
         <div class="url-line mono">完整 URL：{{ backendBaseUrl }}{{ requestUrl }}</div>
       </section>
 
-      <section class="panel">
+      <section class="panel response-panel">
         <div class="panel-head">
           <h3 class="panel-title">响应</h3>
           <div class="toolbar">
@@ -433,7 +433,26 @@ function statusLabel(code, text) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--pt-space-4);
-  align-items: start;
+  align-items: stretch;
+}
+
+.debug-grid > .panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.response-panel :deep(.pt-empty) {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 360px;
+}
+
+.response-panel > div:not(.panel-head) {
+  min-width: 0;
 }
 
 @media (max-width: 1080px) {
