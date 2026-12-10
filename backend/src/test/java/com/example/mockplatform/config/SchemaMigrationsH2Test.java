@@ -52,6 +52,54 @@ class SchemaMigrationsH2Test {
                 String.class)).hasSize(large.length());
     }
 
+    @Test
+    void createsRuleQueryIndexesAndIsIdempotent() throws Exception {
+        DriverManagerDataSource dataSource = new DriverManagerDataSource(
+                "jdbc:h2:mem:legacy-h2-rule-indexes;DB_CLOSE_DELAY=-1", "sa", "");
+        StandardEnvironment environment = new StandardEnvironment();
+        environment.getPropertySources().addFirst(new MapPropertySource("test",
+                Map.of("spring.datasource.url", "jdbc:h2:mem:legacy-h2-rule-indexes;DB_CLOSE_DELAY=-1")));
+        JdbcTemplate jdbc = new JdbcTemplate(dataSource);
+        for (String table : java.util.List.of("mock_http_rules", "mock_method_rules")) {
+            jdbc.execute("CREATE TABLE " + table + " ("
+                    + "id BIGINT PRIMARY KEY, project_id BIGINT, environment_id BIGINT, "
+                    + "enabled BOOLEAN, priority INT, expires_at TIMESTAMP)");
+        }
+
+        SchemaMigrations migrations = new SchemaMigrations(jdbc, environment,
+                new StartupLock(dataSource, environment), new StartupReadiness());
+
+        migrations.run(new DefaultApplicationArguments());
+        assertThat(indexColumns(dataSource, "IDX_HTTP_RULE_ENV_ENABLED_PRIORITY"))
+                .containsExactly("PROJECT_ID", "ENVIRONMENT_ID", "ENABLED", "PRIORITY", "ID");
+        assertThat(indexColumns(dataSource, "IDX_METHOD_RULE_ENV_ENABLED_PRIORITY"))
+                .containsExactly("PROJECT_ID", "ENVIRONMENT_ID", "ENABLED", "PRIORITY", "ID");
+        assertThat(indexColumns(dataSource, "IDX_HTTP_RULE_EXPIRY"))
+                .containsExactly("EXPIRES_AT");
+        assertThat(indexColumns(dataSource, "IDX_METHOD_RULE_EXPIRY"))
+                .containsExactly("EXPIRES_AT");
+
+        // A second startup must see the existing indexes and not fail.
+        migrations.run(new DefaultApplicationArguments());
+        assertThat(indexColumns(dataSource, "IDX_HTTP_RULE_ENV_ENABLED_PRIORITY"))
+                .containsExactly("PROJECT_ID", "ENVIRONMENT_ID", "ENABLED", "PRIORITY", "ID");
+    }
+
+    private static java.util.List<String> indexColumns(DriverManagerDataSource dataSource, String index)
+            throws Exception {
+        try (Connection connection = dataSource.getConnection();
+             Statement statement = connection.createStatement();
+             ResultSet rows = statement.executeQuery(
+                     "SELECT column_name FROM information_schema.index_columns "
+                             + "WHERE index_name = '" + index + "' ORDER BY ordinal_position")) {
+            java.util.List<String> columns = new java.util.ArrayList<>();
+            while (rows.next()) {
+                columns.add(rows.getString(1));
+            }
+            return columns;
+        }
+    }
+
     private static Integer characterMaximumLength(DriverManagerDataSource dataSource,
                                                   String table, String column) throws Exception {
         try (Connection connection = dataSource.getConnection();

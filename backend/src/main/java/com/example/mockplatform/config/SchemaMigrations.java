@@ -130,9 +130,42 @@ public class SchemaMigrations implements ApplicationRunner {
         }
 
         migrateEnvironments();
+        migrateRuleQueryIndexes();
         migrateMqAndCacheEnvironments();
         migrateIdempotencyInstance();
         migrateRbac();
+    }
+
+    /**
+     * Both rule tables are read on every mock request with {@code project_id = ? AND
+     * environment_id = ? AND enabled = true ORDER BY priority DESC, id ASC}. Without a matching
+     * index that is a full table scan over every project and environment. Column order is the
+     * equality prefix first (project, environment, enabled), then the sort keys (priority, id), so
+     * the same index also serves the unconditional per-environment list and count queries.
+     *
+     * <p>The expiry scan runs every minute and only needs rows whose {@code expires_at} is in the
+     * past. A B-tree range on {@code expires_at} ignores the mostly-null permanent rules, so the
+     * scan reads only the few expired rows instead of every large response body, and the cheap
+     * {@code enabled} check is applied to those rows. Indexes are created through JDBC metadata
+     * probing, so this is a no-op on the next start and works on H2, PostgreSQL, MySQL and
+     * SQLite.
+     */
+    private void migrateRuleQueryIndexes() {
+        ensureRuleIndex("mock_http_rules", "idx_http_rule_env_enabled_priority",
+                "project_id, environment_id, enabled, priority DESC, id");
+        ensureRuleIndex("mock_method_rules", "idx_method_rule_env_enabled_priority",
+                "project_id, environment_id, enabled, priority DESC, id");
+        ensureRuleIndex("mock_http_rules", "idx_http_rule_expiry", "expires_at");
+        ensureRuleIndex("mock_method_rules", "idx_method_rule_expiry", "expires_at");
+    }
+
+    /** One failure (for example a hand-trimmed legacy table) must not skip the other indexes. */
+    private void ensureRuleIndex(String table, String index, String columns) {
+        try {
+            createIndexIfMissing(table, index, columns, false);
+        } catch (RuntimeException e) {
+            log.warn("Rule index {} on {} skipped: {}", index, table, e.getMessage());
+        }
     }
 
     /**
