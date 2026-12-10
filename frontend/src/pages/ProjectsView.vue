@@ -8,6 +8,8 @@ import { dryRunImport, executeImport, exportProject as exportProjectConfig } fro
 import {
   addEnvironmentMember,
   addProjectMember,
+  cloneEnvironment,
+  cloneProject,
   createEnvironment,
   createProject,
   deleteEnvironment,
@@ -29,6 +31,7 @@ import { listActivity, updateWebhook } from '../api/collaboration'
 import { describeApiError } from '../api/client'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
+import PtIcon from '../components/ui/PtIcon.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
@@ -237,8 +240,41 @@ function onProjectCommand(command, row) {
   if (command === 'environments') openEnvironments(row)
   if (command === 'members') openMembers(row)
   if (command === 'export') downloadExport(row)
+  if (command === 'clone') cloneProjectRow(row)
   if (command === 'edit') openEdit(row)
   if (command === 'delete') removeProject(row)
+}
+
+async function cloneProjectRow(project) {
+  await ElMessageBox.confirm(
+    `复制项目「${project.name}」？将新建一个项目，包含全部环境与 Mock 配置；` +
+      '复制出的规则默认停用，令牌、授权、Cache、消息与日志不复制。',
+    '复制项目',
+    { type: 'info', confirmButtonText: '复制' }
+  )
+  try {
+    const { data } = await cloneProject(project.id)
+    await refreshProjects()
+    ElMessage.success(`已复制为项目「${data.projectName}」（${data.projectCode}）`)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '复制项目失败')
+  }
+}
+
+async function cloneEnvironmentRow(environment) {
+  await ElMessageBox.confirm(
+    `复制环境「${environment.name} (${environment.code})」？副本编码自动加 -copy，` +
+      '并复制其中的 HTTP 规则（保持原启停状态）；令牌与授权不复制。',
+    '复制环境',
+    { type: 'info', confirmButtonText: '复制' }
+  )
+  try {
+    const { data } = await cloneEnvironment(environment.id)
+    await loadEnvironments()
+    ElMessage.success(`已复制为环境「${data.name}」（${data.code}）`)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '复制环境失败')
+  }
 }
 
 
@@ -711,6 +747,7 @@ async function removeGrant(member) {
                   <el-dropdown-item command="environments">环境管理</el-dropdown-item>
                   <el-dropdown-item v-if="canManageProject(project)" command="members">成员</el-dropdown-item>
                   <el-dropdown-item v-if="isAdmin" command="export">导出配置</el-dropdown-item>
+                  <el-dropdown-item v-if="canManageProject(project)" command="clone">复制项目</el-dropdown-item>
                   <el-dropdown-item v-if="canManageProject(project)" command="edit">编辑项目</el-dropdown-item>
                   <el-dropdown-item v-if="canManageProject(project)" command="delete" divided>删除项目</el-dropdown-item>
                 </el-dropdown-menu>
@@ -772,6 +809,11 @@ async function removeGrant(member) {
           <el-button v-if="canManageProject(project)" text @click="openMembers(project)">成员</el-button>
         </footer>
       </article>
+      <button type="button" class="project-card project-card-add" @click="openCreate">
+        <span class="add-mark"><PtIcon name="plus" :size="18" /></span>
+        <span class="add-title">新建项目</span>
+        <span class="add-desc">建立项目与开发 / 测试 / 生产环境，随后在环境中添加 Mock 规则。</span>
+      </button>
     </div>
 
     <el-dialog v-model="projectDialog" :title="editingProject ? '编辑项目' : '新建项目'" width="520px">
@@ -872,7 +914,7 @@ async function removeGrant(member) {
             <span v-else class="muted">-</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="300">
+        <el-table-column label="操作" width="360">
           <template #default="{ row }">
             <el-button
               v-if="row.access === 'MANAGE'"
@@ -881,6 +923,13 @@ async function removeGrant(member) {
               type="primary"
               @click="editEnvironment(row)"
             >编辑</el-button>
+            <el-button
+              v-if="row.access === 'MANAGE'"
+              size="small"
+              link
+              type="primary"
+              @click="cloneEnvironmentRow(row)"
+            >复制</el-button>
             <el-button
               v-if="!isPersonalEnvironment(row) && canManageProject(envProject)"
               size="small"
@@ -1222,6 +1271,54 @@ async function removeGrant(member) {
 .project-card.current {
   border-color: var(--pt-accent-line);
   box-shadow: inset 0 0 0 1px var(--pt-accent-line), var(--pt-shadow-card);
+}
+
+.project-card-add {
+  align-items: center;
+  justify-content: center;
+  gap: var(--pt-space-2);
+  border-style: dashed;
+  background: transparent;
+  box-shadow: none;
+  color: var(--pt-muted);
+  text-align: center;
+  font: inherit;
+  cursor: pointer;
+}
+
+.project-card-add:hover {
+  border-color: var(--pt-accent-line);
+  background: var(--pt-accent-soft);
+  color: var(--pt-accent-text);
+  box-shadow: none;
+  transform: none;
+}
+
+.add-mark {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  margin-bottom: var(--pt-space-1);
+  border-radius: 50%;
+  border: 1px dashed currentColor;
+}
+
+.add-title {
+  font-size: var(--pt-font-base);
+  font-weight: 600;
+  color: var(--pt-text);
+}
+
+.project-card-add:hover .add-title {
+  color: var(--pt-accent-text);
+}
+
+.add-desc {
+  max-width: 260px;
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-sm);
+  color: var(--pt-faint);
 }
 
 .project-mark {
