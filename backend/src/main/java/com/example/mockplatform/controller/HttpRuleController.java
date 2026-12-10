@@ -1,5 +1,6 @@
 package com.example.mockplatform.controller;
 
+import com.example.mockplatform.dto.HttpRuleCloneRequest;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.security.AccessLevel;
@@ -48,6 +49,19 @@ public class HttpRuleController {
                                @RequestParam(defaultValue = "false") boolean force) {
         projectGuard.requireHttpRule(ruleId);
         return ruleService.update(ruleId, request, force, null);
+    }
+
+    /** Copies a rule; the copy is disabled by default and may target another environment. */
+    @PostMapping("/http-rules/{ruleId}/clone")
+    @ResponseStatus(HttpStatus.CREATED)
+    public HttpMockRule clone(@PathVariable Long ruleId,
+                              @Valid @RequestBody(required = false) HttpRuleCloneRequest request) {
+        HttpMockRule source = projectGuard.requireHttpRule(ruleId);
+        Long targetEnvironmentId = request == null ? null : request.environmentId();
+        projectGuard.requireRequestedEnvironment(source.getProjectId(),
+                targetEnvironmentId == null ? source.getEnvironmentId() : targetEnvironmentId,
+                AccessLevel.EDIT);
+        return ruleService.clone(ruleId, request == null ? new HttpRuleCloneRequest(null, null, null) : request);
     }
 
     @DeleteMapping("/http-rules/{ruleId}")

@@ -3,7 +3,9 @@ package com.example.mockplatform.service;
 import com.example.mockplatform.common.ConflictException;
 import com.example.mockplatform.common.NotFoundException;
 import com.example.mockplatform.dto.AgentHttpRule;
+import com.example.mockplatform.dto.HttpRuleCloneRequest;
 import com.example.mockplatform.dto.HttpRuleRequest;
+import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.entity.RecycleBinItem;
@@ -107,6 +109,53 @@ public class HttpRuleService {
     @Transactional
     public HttpMockRule create(Long projectId, HttpRuleRequest request, boolean skipConflict, String summary) {
         return createInternal(projectId, request, skipConflict, summary, ActivityService.ACTION_CREATED);
+    }
+
+    /**
+     * Copies a rule's full configuration into a new rule. The copy is disabled unless the
+     * caller explicitly asks for it (and never enabled in a production environment), and the
+     * method/path/target conflict check is skipped because duplicating a rule is the point.
+     */
+    @Transactional
+    public HttpMockRule clone(Long ruleId, HttpRuleCloneRequest request) {
+        HttpMockRule source = ruleRepository.findById(ruleId)
+                .orElseThrow(() -> new NotFoundException("HTTP rule " + ruleId + " not found"));
+        Long projectId = source.getProjectId();
+        Long environmentId = request.environmentId() == null
+                ? source.getEnvironmentId()
+                : projectService.requireProjectEnvironment(projectId, request.environmentId()).getId();
+        Environment targetEnvironment = projectService.requireProjectEnvironment(projectId, environmentId);
+        // A clone defaults to disabled; callers that copy a whole environment can preserve the
+        // source state by passing it explicitly.
+        boolean enabled = request.enabled() != null && request.enabled();
+        if (targetEnvironment.isProduction()) {
+            enabled = false;
+        }
+        Instant now = Instant.now();
+        Instant expiresAt = source.getExpiresAt();
+        if (expiresAt != null && !expiresAt.isAfter(now)) {
+            // An expired source must not produce an already-dead copy.
+            expiresAt = now.plusSeconds(DEFAULT_TTL_SECONDS);
+        }
+        String name = request.name() == null || request.name().isBlank()
+                ? copyName(source.getName())
+                : truncate(request.name().trim(), 128);
+        HttpRuleRequest base = toRequest(source);
+        HttpRuleRequest copy = new HttpRuleRequest(
+                name, base.path(), base.method(), base.matchHeaders(), base.matchQuery(),
+                base.bodyMatchType(), base.bodyMatchValue(), base.statusCode(), base.contentType(),
+                base.responseBody(), base.responseHeaders(), base.delayMs(), base.priority(),
+                enabled, environmentId, expiresAt, expiresAt == null, base.sourceIps(), base.targetHost());
+        return createInternal(projectId, copy, true,
+                "复制 HTTP 规则「" + source.getName() + "」", ActivityService.ACTION_CREATED);
+    }
+
+    /** Clones a rule preserving its enabled state (used when cloning a whole environment). */
+    @Transactional
+    public HttpMockRule clonePreservingState(Long ruleId, Long environmentId) {
+        HttpMockRule source = ruleRepository.findById(ruleId)
+                .orElseThrow(() -> new NotFoundException("HTTP rule " + ruleId + " not found"));
+        return clone(ruleId, new HttpRuleCloneRequest(null, source.isEnabled(), environmentId));
     }
 
     /** Recreates a deleted rule from its recycle snapshot, recorded as RESTORED. */
@@ -444,6 +493,15 @@ public class HttpRuleService {
         }
         rule.setBodyMatchType(type);
         rule.setBodyMatchValue(value);
+    }
+
+    private String copyName(String sourceName) {
+        String base = sourceName == null || sourceName.isBlank() ? "HTTP 规则" : sourceName.trim();
+        return truncate(base, 128 - 4) + "（副本）";
+    }
+
+    private static String truncate(String value, int max) {
+        return value.length() <= max ? value : value.substring(0, max);
     }
 
     private String toJson(Map<String, String> map) {

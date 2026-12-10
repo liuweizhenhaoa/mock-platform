@@ -8,6 +8,8 @@ import { dryRunImport, executeImport, exportProject as exportProjectConfig } fro
 import {
   addEnvironmentMember,
   addProjectMember,
+  cloneEnvironment,
+  cloneProject,
   createEnvironment,
   createProject,
   deleteEnvironment,
@@ -237,8 +239,41 @@ function onProjectCommand(command, row) {
   if (command === 'environments') openEnvironments(row)
   if (command === 'members') openMembers(row)
   if (command === 'export') downloadExport(row)
+  if (command === 'clone') cloneProjectRow(row)
   if (command === 'edit') openEdit(row)
   if (command === 'delete') removeProject(row)
+}
+
+async function cloneProjectRow(project) {
+  await ElMessageBox.confirm(
+    `复制项目「${project.name}」？将新建一个项目，包含全部环境与 Mock 配置；` +
+      '复制出的规则默认停用，令牌、授权、Cache、消息与日志不复制。',
+    '复制项目',
+    { type: 'info', confirmButtonText: '复制' }
+  )
+  try {
+    const { data } = await cloneProject(project.id)
+    await refreshProjects()
+    ElMessage.success(`已复制为项目「${data.projectName}」（${data.projectCode}）`)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '复制项目失败')
+  }
+}
+
+async function cloneEnvironmentRow(environment) {
+  await ElMessageBox.confirm(
+    `复制环境「${environment.name} (${environment.code})」？副本编码自动加 -copy，` +
+      '并复制其中的 HTTP 规则（保持原启停状态）；令牌与授权不复制。',
+    '复制环境',
+    { type: 'info', confirmButtonText: '复制' }
+  )
+  try {
+    const { data } = await cloneEnvironment(environment.id)
+    await loadEnvironments()
+    ElMessage.success(`已复制为环境「${data.name}」（${data.code}）`)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '复制环境失败')
+  }
 }
 
 
@@ -711,6 +746,7 @@ async function removeGrant(member) {
                   <el-dropdown-item command="environments">环境管理</el-dropdown-item>
                   <el-dropdown-item v-if="canManageProject(project)" command="members">成员</el-dropdown-item>
                   <el-dropdown-item v-if="isAdmin" command="export">导出配置</el-dropdown-item>
+                  <el-dropdown-item v-if="canManageProject(project)" command="clone">复制项目</el-dropdown-item>
                   <el-dropdown-item v-if="canManageProject(project)" command="edit">编辑项目</el-dropdown-item>
                   <el-dropdown-item v-if="canManageProject(project)" command="delete" divided>删除项目</el-dropdown-item>
                 </el-dropdown-menu>
@@ -872,7 +908,7 @@ async function removeGrant(member) {
             <span v-else class="muted">-</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="300">
+        <el-table-column label="操作" width="360">
           <template #default="{ row }">
             <el-button
               v-if="row.access === 'MANAGE'"
@@ -881,6 +917,13 @@ async function removeGrant(member) {
               type="primary"
               @click="editEnvironment(row)"
             >编辑</el-button>
+            <el-button
+              v-if="row.access === 'MANAGE'"
+              size="small"
+              link
+              type="primary"
+              @click="cloneEnvironmentRow(row)"
+            >复制</el-button>
             <el-button
               v-if="!isPersonalEnvironment(row) && canManageProject(envProject)"
               size="small"

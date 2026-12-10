@@ -6,3 +6,5 @@ export const createHttpRule = (projectId, payload, force = false) =>
 export const updateHttpRule = (ruleId, payload, force = false) =>
   api.put(`/http-rules/${ruleId}`, payload, { params: { force } })
 export const deleteHttpRule = (ruleId) => api.delete(`/http-rules/${ruleId}`)
+export const cloneHttpRule = (ruleId, payload = {}) =>
+  api.post(`/http-rules/${ruleId}/clone`, payload)

@@ -9,6 +9,7 @@ import { getLog } from '../api/logs'
 import { concreteMockPath, exampleMockUrl, mockBaseUrl } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
 import {
+  cloneHttpRule,
   createHttpRule,
   deleteHttpRule,
   listHttpRules,
@@ -1014,7 +1015,42 @@ function onRowCommand(command, rule) {
   else if (command === 'copy-curl') copyCurl(rule)
   else if (command === 'debug') openDebug(rule)
   else if (command === 'history') openVersionTab()
+  else if (command === 'clone') cloneRule(rule)
   else if (command === 'delete') remove(rule)
+}
+
+async function cloneRule(rule) {
+  try {
+    const { data } = await cloneHttpRule(rule.id)
+    await loadRules()
+    const created = rules.value.find((item) => item.id === data.id)
+    if (created) openEdit(created)
+    ElMessage.success(`已复制为停用规则「${data.name}」`)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '复制规则失败')
+  }
+}
+
+async function batchClone() {
+  if (!selectedRules.value.length) return
+  await ElMessageBox.confirm(
+    `将选中的 ${selectedRules.value.length} 条规则各复制一份（默认停用），继续？`,
+    '批量复制',
+    { type: 'info', confirmButtonText: '复制' }
+  )
+  let copied = 0
+  for (const rule of selectedRules.value) {
+    try {
+      await cloneHttpRule(rule.id)
+      copied += 1
+    } catch (error) {
+      ElMessage.error(`复制「${rule.name}」失败：${error.response?.data?.message || error.message}`)
+      break
+    }
+  }
+  await loadRules()
+  selectedRules.value = []
+  if (copied) ElMessage.success(`已复制 ${copied} 条规则，副本默认停用`)
 }
 
 function onEditorCommand(command) {
@@ -1176,6 +1212,7 @@ function testStatusType(code) {
             <span class="muted selected-count">已选 {{ selectedRules.length }}</span>
             <el-button link size="small" :disabled="isProduction" @click="batchSetEnabled(true)">启用</el-button>
             <el-button link size="small" @click="batchSetEnabled(false)">停用</el-button>
+            <el-button link size="small" @click="batchClone">复制</el-button>
             <el-button link size="small" type="danger" @click="batchDelete">删除</el-button>
           </template>
         </div>
@@ -1269,7 +1306,8 @@ function testStatusType(code) {
                     <el-dropdown-item command="copy-curl">复制 curl</el-dropdown-item>
                     <el-dropdown-item command="debug">去调试</el-dropdown-item>
                     <el-dropdown-item command="history">版本历史</el-dropdown-item>
-                    <el-dropdown-item command="delete" divided>删除规则</el-dropdown-item>
+                    <el-dropdown-item command="clone" divided>复制规则</el-dropdown-item>
+                    <el-dropdown-item command="delete">删除规则</el-dropdown-item>
                   </el-dropdown-menu>
                 </template>
               </el-dropdown>

@@ -1,6 +1,8 @@
 package com.example.mockplatform.controller;
 
 import com.example.mockplatform.dto.EnvironmentRequest;
+import com.example.mockplatform.dto.ImportResult;
+import com.example.mockplatform.dto.ProjectCloneRequest;
 import com.example.mockplatform.dto.ProjectRequest;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.Project;
@@ -8,6 +10,7 @@ import com.example.mockplatform.security.AuthMode;
 import com.example.mockplatform.security.CurrentUser;
 import com.example.mockplatform.security.ProjectGuard;
 import com.example.mockplatform.security.ProjectRole;
+import com.example.mockplatform.service.PortabilityService;
 import com.example.mockplatform.service.ProjectService;
 import com.example.mockplatform.service.StatsService;
 import jakarta.validation.Valid;
@@ -25,13 +28,16 @@ public class ProjectController {
     private final StatsService statsService;
     private final ProjectGuard projectGuard;
     private final AuthMode authMode;
+    private final PortabilityService portabilityService;
 
     public ProjectController(ProjectService projectService, StatsService statsService,
-                             ProjectGuard projectGuard, AuthMode authMode) {
+                             ProjectGuard projectGuard, AuthMode authMode,
+                             PortabilityService portabilityService) {
         this.projectService = projectService;
         this.statsService = statsService;
         this.projectGuard = projectGuard;
         this.authMode = authMode;
+        this.portabilityService = portabilityService;
     }
 
     @GetMapping
@@ -67,6 +73,18 @@ public class ProjectController {
     public Project updateWebhook(@PathVariable Long id, @RequestBody Map<String, String> body) {
         projectGuard.requireProjectOwner(id);
         return annotate(projectService.updateWebhook(id, body == null ? null : body.get("url")));
+    }
+
+    /**
+     * Deep-copies the project (environments + HTTP/method/MQ rules). Rules are created disabled;
+     * the caller must be the project owner.
+     */
+    @PostMapping("/{id}/clone")
+    @ResponseStatus(HttpStatus.CREATED)
+    public ImportResult clone(@PathVariable Long id,
+                              @Valid @RequestBody(required = false) ProjectCloneRequest request) {
+        projectGuard.requireProjectOwner(id);
+        return portabilityService.cloneProject(id, request);
     }
 
     @DeleteMapping("/{id}")
