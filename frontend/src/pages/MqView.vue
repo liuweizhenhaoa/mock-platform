@@ -27,7 +27,10 @@ import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
 import DrawerForm from '../components/ui/DrawerForm.vue'
+import EditableTitle from '../components/ui/EditableTitle.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
+import PtIcon from '../components/ui/PtIcon.vue'
+import { useListSelection } from '../composables/useListSelection'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -63,7 +66,6 @@ const topicErrors = reactive({ name: '' })
 
 const ruleDrawer = ref(false)
 const editingRuleId = ref(null)
-const nameInputRef = ref(null)
 const matchInputRef = ref(null)
 const replyInputRef = ref(null)
 const ruleErrors = reactive({ name: '', matchValue: '', replyBody: '' })
@@ -80,6 +82,8 @@ const ruleForm = reactive({
 const publishForm = reactive({ content: '{"orderId":"1001"}', headersText: '{}' })
 const publishResult = ref(null)
 const consumeResult = ref(null)
+const advancedOpen = ref([])
+const savedRuleBanner = ref(null)
 const expiryMode = ref('permanent')
 const historyVisible = ref(false)
 const historyRule = ref(null)
@@ -91,6 +95,64 @@ const ruleDrawerTitle = computed(() => `${editingRuleId.value ? '编辑' : '新�
 const ruleDrawerSubtitle = computed(() => {
   const topic = topics.value.find((item) => item.id === selectedTopicId.value)
   return `${envLabel.value}${topic ? ` · ${topic.name}` : ''}`
+})
+
+function ruleMatches(rule, content) {
+  if (!rule || !rule.enabled) return false
+  if (rule.matchType === 'ANY') return true
+  if (rule.matchType === 'CONTAINS') return Boolean(rule.matchValue) && String(content || '').includes(rule.matchValue)
+  if (rule.matchType === 'REGEX') {
+    try {
+      return new RegExp(rule.matchValue).test(String(content || ''))
+    } catch (error) {
+      return false
+    }
+  }
+  return false
+}
+
+const publishMatches = computed(() =>
+  rules.value.filter((rule) => ruleMatches(rule, publishForm.content))
+)
+
+const publishReplies = computed(() => {
+  const replies = publishResult.value?.replies || []
+  return replies.map((reply) => {
+    const rule = rules.value.find((item) => item.id === reply.matchedRuleId)
+    return {
+      ...reply,
+      ruleName: rule?.name || (reply.matchedRuleId ? `规则 #${reply.matchedRuleId}` : '自动回复'),
+      delayMs: rule?.delayMs ?? 0
+    }
+  })
+})
+
+const ruleMatchSummary = computed(() => {
+  if (ruleForm.matchType === 'ANY') return '任意消息都命中'
+  if (!ruleForm.matchValue) return '尚未填写匹配值'
+  if (ruleForm.matchType === 'CONTAINS') return `消息内容包含“${ruleForm.matchValue}”时命中`
+  return `消息内容匹配正则 /${ruleForm.matchValue}/ 时命中`
+})
+
+const ruleReplyPreview = computed(() => {
+  const raw = (ruleForm.replyBody || '').trim()
+  if (!raw) return { invalid: true, label: '待填写', error: '回复内容不能为空' }
+  try {
+    const value = JSON.parse(raw)
+    const kind = Array.isArray(value)
+      ? '数组'
+      : value === null
+        ? 'null'
+        : ({ object: '对象', string: '字符串', number: '数字', boolean: '布尔' }[typeof value] || 'JSON')
+    return {
+      invalid: false,
+      label: kind,
+      text: JSON.stringify(value, null, 2),
+      bytes: new TextEncoder().encode(raw).length
+    }
+  } catch (error) {
+    return { invalid: true, label: 'JSON 语法错误', error: error.message, text: raw }
+  }
 })
 
 const filteredRules = computed(() => {
@@ -111,6 +173,83 @@ const filteredMessages = computed(() => {
       String(value || '').toLowerCase().includes(keyword)
     )
   )
+})
+
+const ruleSelection = useListSelection({
+  items: filteredRules,
+  getId: (rule) => rule.id,
+  param: 'id',
+  // The rules list lives in a tab; don't put a hidden rule id in the URL
+  // while the user is still on the publish tab.
+  fallback: () => activeTab.value === 'rules',
+  onSelect: (rule) => openEditRule(rule),
+  onClear: () => {
+    editingRuleId.value = null
+    ruleDrawer.value = false
+  }
+})
+const inlineRuleEditor = computed(() => Boolean(editingRuleId.value) && ruleDrawer.value)
+const ruleFormRef = ref(null)
+
+function revealRule(rule) {
+  if (!rule) return
+  const changed = String(ruleSelection.selectedId.value) !== String(rule.id)
+  if (changed) ruleSelection.select(rule)
+  else openEditRule(rule)
+}
+
+async function chooseRule(rule) {
+  if (!rule || rule.id === editingRuleId.value) return
+  if (ruleDirty.value) {
+    try {
+      await ElMessageBox.confirm('当前修改尚未保存，切换规则会放弃修改。', '放弃修改', {
+        type: 'warning',
+        confirmButtonText: '放弃并切换',
+        cancelButtonText: '继续编辑'
+      })
+    } catch (error) {
+      return
+    }
+  }
+  ruleSelection.select(rule)
+}
+
+function closeRuleDetail() {
+  if (inlineRuleEditor.value) {
+    ruleFormRef.value?.requestClose?.()
+    return
+  }
+  ruleSelection.clear()
+}
+
+function handleRuleKeydown(event) {
+  if (event.key === 'Escape' && inlineRuleEditor.value) {
+    event.preventDefault()
+    closeRuleDetail()
+    return
+  }
+  if (inlineRuleEditor.value && (event.key === 'ArrowUp' || event.key === 'ArrowDown') && ruleDirty.value) {
+    return
+  }
+  if (ruleDrawer.value && !editingRuleId.value) return
+  ruleSelection.onKeydown(event)
+}
+
+watch(ruleDrawer, (visible) => {
+  if (!visible && editingRuleId.value) {
+    editingRuleId.value = null
+    ruleSelection.clear({ notify: false })
+  }
+})
+
+watch(selectedTopicId, (id, previousId) => {
+  editingRuleId.value = null
+  ruleDrawer.value = false
+  // Keep the initial ?id=... intact so a shared/reloaded rule link can still
+  // resolve after the first Topic loads. Only reset the query on an actual switch.
+  if (previousId !== null && previousId !== undefined) {
+    ruleSelection.clear({ notify: false })
+  }
 })
 
 watch(
@@ -140,6 +279,14 @@ watch(selectedTopicId, async (id) => {
   consumeResult.value = null
   if (!id) return
   await Promise.all([loadRules(), loadMessages()])
+  // A shared ?id=... link / refresh should land on the rules tab so the
+  // selected rule (and its right-side editor) is actually visible.
+  if (route.query.id) activeTab.value = 'rules'
+  ruleSelection.resume()
+})
+
+watch(activeTab, (tab) => {
+  if (tab === 'rules') ruleSelection.resume()
 })
 
 function errorText(error, fallback) {
@@ -273,7 +420,7 @@ async function publish() {
     )
     publishResult.value = data
     await loadMessages()
-    ElMessage.success(data.replies?.length ? '已发送，触发自动回复' : '已发送，无自动回复规则命中')
+    ElMessage.success(data.replies?.length ? '已发送，命中 1 条自动回复规则' : '已发送，没有规则命中')
   } catch (error) {
     ElMessage.error(errorText(error, '发送失败'))
   }
@@ -295,6 +442,7 @@ function openCreateRule() {
     ElMessage.warning('生产环境禁止创建 Mock 规则')
     return
   }
+  ruleSelection.clear()
   editingRuleId.value = null
   Object.assign(ruleForm, {
     name: '',
@@ -305,10 +453,10 @@ function openCreateRule() {
     enabled: true
   })
   expiryMode.value = 'permanent'
+  advancedOpen.value = []
   clearRuleErrors()
   ruleSnapshot.value = JSON.stringify({ ...ruleForm, expiry: expiryMode.value })
   ruleDrawer.value = true
-  nextTick(() => nameInputRef.value?.focus())
 }
 
 function openEditRule(rule) {
@@ -322,10 +470,10 @@ function openEditRule(rule) {
     enabled: rule.enabled
   })
   expiryMode.value = 'keep'
+  advancedOpen.value = []
   clearRuleErrors()
   ruleSnapshot.value = JSON.stringify({ ...ruleForm, expiry: expiryMode.value })
   ruleDrawer.value = true
-  nextTick(() => nameInputRef.value?.focus())
 }
 
 function clearRuleErrors() {
@@ -336,15 +484,20 @@ function clearRuleErrors() {
 
 function validateRule() {
   clearRuleErrors()
-  if (!ruleForm.name.trim()) ruleErrors.name = '请填写规则名称'
   if (ruleForm.matchType !== 'ANY' && !ruleForm.matchValue.trim()) ruleErrors.matchValue = '匹配方式不是 ANY 时必须填写匹配值'
   if (!ruleForm.replyBody.trim()) ruleErrors.replyBody = '请填写回复内容'
-  const first = ruleErrors.name ? nameInputRef : ruleErrors.matchValue ? matchInputRef : ruleErrors.replyBody ? replyInputRef : null
+  const first = ruleErrors.matchValue ? matchInputRef : ruleErrors.replyBody ? replyInputRef : null
   if (first) first.value?.focus()
   return !first
 }
 
-async function saveRule() {
+function autoRuleName() {
+  if (ruleForm.matchType === 'ANY') return '任意消息自动回复'
+  const label = ruleForm.matchType === 'REGEX' ? `正则 ${ruleForm.matchValue}` : `包含 ${ruleForm.matchValue}`
+  return `${label} · 自动回复`.slice(0, 128)
+}
+
+async function saveRule(runTest = false) {
   if (isProduction.value) {
     if (!editingRuleId.value) {
       ElMessage.warning('生产环境禁止创建 Mock 规则')
@@ -356,33 +509,90 @@ async function saveRule() {
     }
   }
   if (!validateRule()) return
+  if (!ruleForm.name.trim()) ruleForm.name = autoRuleName()
+  if (runTest && !ruleForm.enabled) {
+    ElMessage.warning('停用规则不会命中，无法发送示例')
+    return
+  }
   const payload = {
     ...ruleForm,
     ...expiryPayload(expiryMode.value),
     matchValue: ruleForm.matchType === 'ANY' ? null : ruleForm.matchValue
   }
+  let savedId = editingRuleId.value
   try {
     if (editingRuleId.value) {
       await updateMqRule(editingRuleId.value, payload)
     } else {
-      await createMqRule(selectedTopicId.value, {
+      const { data } = await createMqRule(selectedTopicId.value, {
         ...payload,
         environmentId: store.currentEnvironmentId ?? undefined
       })
+      savedId = data?.id ?? null
     }
   } catch (error) {
     ElMessage.error(errorText(error, '规则保存失败'))
     return
   }
   ruleDrawer.value = false
+  editingRuleId.value = null
+  ruleSelection.clear({ notify: false })
   await loadRules()
-  ElMessage.success('保存成功')
+  const savedRule = savedId ? rules.value.find((item) => item.id === savedId) : null
+  if (savedRule) ruleSelection.select(savedRule, { history: 'replace' })
+  else ruleSelection.resume()
+  const topic = topics.value.find((item) => item.id === selectedTopicId.value)
+  savedRuleBanner.value = {
+    id: savedId,
+    name: ruleForm.name,
+    enabled: ruleForm.enabled,
+    matchType: ruleForm.matchType,
+    matchValue: ruleForm.matchType === 'ANY' ? '' : ruleForm.matchValue,
+    matchSummary: ruleMatchSummary.value,
+    delayMs: ruleForm.delayMs,
+    expiresAt: expiryMode.value === 'keep'
+      ? rules.value.find((item) => item.id === savedId)?.expiresAt || null
+      : expiryPayload(expiryMode.value).expiresAt || null,
+    topicName: topic?.name || '',
+    note: !ruleForm.enabled
+      ? '停用规则不参与命中'
+      : `延迟 ${ruleForm.delayMs} ms 回复，仅当前环境生效`
+  }
+  ElMessage.success(runTest ? '规则已保存，正在发送示例消息' : '规则已保存并生效')
+  if (runTest) {
+    await sendSample({ ...ruleForm, id: savedId })
+  }
+}
+
+function sampleContent(rule) {
+  if (rule.matchType === 'CONTAINS' && rule.matchValue) {
+    return JSON.stringify({ sample: rule.matchValue }, null, 0)
+  }
+  if (rule.matchType === 'REGEX' && rule.matchValue && ruleMatches(rule, publishForm.content)) {
+    return publishForm.content
+  }
+  return JSON.stringify({ event: 'mq-test', rule: rule.name || 'sample' })
+}
+
+async function sendSample(rule) {
+  activeTab.value = 'publish'
+  publishResult.value = null
+  publishForm.content = sampleContent(rule)
+  await nextTick()
+  await publish()
 }
 
 async function removeRule(rule) {
   await ElMessageBox.confirm(`确定删除规则「${rule.name}」吗？删除后进入回收站保留 30 天。`, '删除规则', { type: 'warning' })
+  const wasEditing = editingRuleId.value === rule.id
+  if (wasEditing) {
+    editingRuleId.value = null
+    ruleDrawer.value = false
+    ruleSelection.clear({ notify: false })
+  }
   const { data } = await deleteMqRule(rule.id)
   await loadRules()
+  if (wasEditing) ruleSelection.resume()
   ElNotification({
     title: '已删除 MQ 规则',
     message: `${rule.name} 已移入回收站，5 秒内可撤销`,
@@ -459,6 +669,31 @@ function pretty(value) {
 
     <ProductionMockAlert :environment="currentEnvironment" />
 
+    <div v-if="savedRuleBanner" class="saved-banner" :class="{ 'is-off': !savedRuleBanner.enabled }">
+      <div class="saved-main">
+        <span class="saved-dot" aria-hidden="true" />
+        <div class="saved-copy">
+          <div class="saved-title">
+            自动回复规则{{ savedRuleBanner.enabled ? '已保存并生效' : '已保存（停用）' }}
+            <span class="muted">{{ savedRuleBanner.topicName }} · {{ savedRuleBanner.note }}</span>
+          </div>
+          <div class="saved-url mono">
+            {{ savedRuleBanner.name }} · {{ savedRuleBanner.matchSummary }}
+            <template v-if="savedRuleBanner.expiresAt"> · {{ formatExpiry(savedRuleBanner.expiresAt) }} 到期</template>
+          </div>
+        </div>
+      </div>
+      <div class="saved-actions">
+        <el-button
+          v-if="savedRuleBanner.enabled && !isProduction"
+          size="small"
+          @click="sendSample(savedRuleBanner)"
+        >发送示例</el-button>
+        <el-button size="small" @click="activeTab = 'messages'; loadMessages()">查看消息</el-button>
+        <el-button size="small" text @click="savedRuleBanner = null">收起</el-button>
+      </div>
+    </div>
+
     <EmptyState
       v-if="!project"
       title="还没有可用的项目"
@@ -501,145 +736,350 @@ function pretty(value) {
       <el-tabs v-else-if="selectedTopicId" v-model="activeTab" class="mq-tabs">
         <el-tab-pane label="发送 / 消费" name="publish">
           <div class="panel-grid">
-            <section class="panel">
-              <h3 class="panel-title">发送消息</h3>
+            <section class="panel compose-panel">
+              <header class="panel-head">
+                <div>
+                  <h3 class="panel-title">发送消息</h3>
+                  <p class="panel-hint">写入内置 Topic；命中规则后按延迟生成一条回复</p>
+                </div>
+                <PtBadge tone="neutral">{{ envLabel }}</PtBadge>
+              </header>
               <el-form label-position="top" @submit.prevent>
-                <el-form-item label="内容">
+                <el-form-item label="消息内容">
                   <el-input v-model="publishForm.content" type="textarea" :rows="6" class="mono" />
+                  <div class="publish-match-line">
+                    <PtIcon name="zap" :size="14" />
+                    <span>预计命中</span>
+                    <PtBadge :tone="publishMatches.length ? 'ok' : 'neutral'">{{ publishMatches.length }} 条</PtBadge>
+                    <span v-if="publishMatches.length > 1" class="muted">只回复第一条</span>
+                    <span
+                      v-for="(rule, index) in publishMatches"
+                      :key="rule.id"
+                      class="match-chip"
+                      :class="{ 'is-reply': index === 0, 'is-muted': index > 0 }"
+                    >
+                      <template v-if="index === 0">将回复 </template>{{ rule.name }} · {{ rule.delayMs }}ms
+                    </span>
+                    <span v-if="!rules.length" class="muted">当前环境还没有规则，先去配置</span>
+                    <span v-else-if="!publishMatches.length" class="muted">没有启用规则匹配这段内容</span>
+                  </div>
                 </el-form-item>
-                <el-form-item label="Headers">
+                <el-form-item label="Headers（可选）">
                   <el-input
                     v-model="publishForm.headersText"
                     type="textarea"
-                    :rows="3"
+                    :rows="2"
                     class="mono"
                     placeholder='{"traceId":"abc"}'
                   />
                 </el-form-item>
                 <div class="panel-actions">
                   <el-button type="primary" :disabled="isProduction" @click="publish">发送并触发规则</el-button>
-                  <el-button @click="consume">消费未读消息</el-button>
+                  <span class="muted action-hint">发送会产生消息记录；规则只在当前环境生效</span>
                 </div>
               </el-form>
-              <div v-if="publishResult" class="result-block">
-                <div class="result-label">发送结果</div>
-                <pre class="json-box">{{ pretty(publishResult) }}</pre>
+
+              <div v-if="publishResult" class="result-block send-result">
+                <div class="result-head">
+                  <span class="result-kicker"><PtIcon name="send" :size="14" />已发送</span>
+                  <span class="muted mono">消息 #{{ publishResult.produced?.id }}</span>
+                  <PtBadge :tone="publishReplies.length ? 'ok' : 'warn'">
+                    {{ publishReplies.length ? '命中自动回复' : '无规则命中' }}
+                  </PtBadge>
+                </div>
+                <div v-if="publishReplies.length" class="reply-list">
+                  <article v-for="reply in publishReplies" :key="reply.id" class="reply-card">
+                    <div class="reply-head">
+                      <b>{{ reply.ruleName }}</b>
+                      <span class="muted">{{ reply.delayMs }} ms 后回复</span>
+                      <span class="muted mono">#{{ reply.id }}</span>
+                    </div>
+                    <pre class="json-box">{{ pretty(reply.content) }}</pre>
+                  </article>
+                  <p v-if="publishMatches.length > 1" class="reply-note muted">
+                    本次有 {{ publishMatches.length }} 条规则匹配，只有排在第一条的规则生成回复。
+                  </p>
+                </div>
+                <div v-else class="no-hit">
+                  <p>消息已写入，但没有自动回复规则命中。当前环境有 <b>{{ rules.filter((rule) => rule.enabled).length }}</b> 条启用规则。</p>
+                  <div class="panel-actions">
+                    <el-button size="small" @click="activeTab = 'rules'">去配置规则</el-button>
+                    <el-button size="small" @click="publishForm.content = ''">修改消息</el-button>
+                  </div>
+                </div>
               </div>
             </section>
 
-            <section class="panel">
-              <h3 class="panel-title">消费结果</h3>
-              <p class="panel-hint">发送的消息记录为 PRODUCED；规则命中后延迟指定毫秒生成 CONSUMED 回复。</p>
-              <pre v-if="consumeResult" class="json-box">{{ pretty(consumeResult) }}</pre>
-              <div v-else class="empty-tip">点击「消费未读消息」查看结果</div>
+            <section class="panel consume-panel">
+              <header class="panel-head">
+                <div>
+                  <h3 class="panel-title">消费结果</h3>
+                  <p class="panel-hint">把未消费的 PRODUCED 消息取出来并标记已消费</p>
+                </div>
+                <el-button size="small" @click="consume">消费未读消息</el-button>
+              </header>
+              <div v-if="consumeResult" class="consume-result">
+                <div class="consume-summary">
+                  <PtBadge :tone="consumeResult.length ? 'ok' : 'neutral'">本次消费 {{ consumeResult.length }} 条</PtBadge>
+                </div>
+                <div v-if="consumeResult.length" class="consume-list">
+                  <article v-for="message in consumeResult" :key="message.id" class="consume-item">
+                    <div class="consume-head">
+                      <span class="mono">#{{ message.id }}</span>
+                      <PtBadge tone="neutral">{{ message.direction }}</PtBadge>
+                      <span class="muted">{{ formatTime(message.createdAt) }}</span>
+                    </div>
+                    <pre class="json-box">{{ pretty(message.content) }}</pre>
+                  </article>
+                </div>
+                <div v-else class="empty-tip">没有未读消息；先发送一条消息再来消费。</div>
+              </div>
+              <div v-else class="empty-tip consume-empty">
+                <PtIcon name="inbox" :size="22" />
+                <p>点击「消费未读消息」查看结果</p>
+                <span class="muted">CONSUMED 回复会直接标记为已消费，不会再次出现</span>
+              </div>
             </section>
           </div>
         </el-tab-pane>
 
-        <el-tab-pane label="自动回复规则" name="rules">
-          <div class="data-panel">
-            <div class="panel-toolbar">
-              <TableToolbar dense>
-                <template #left>
-                  <el-input
-                    v-model="ruleKeyword"
-                    placeholder="搜索规则名称、匹配值"
-                    clearable
-                    class="filter-input"
-                  />
-                </template>
-                <template #right>
-                  <el-popover placement="bottom-end" :width="180" trigger="click">
-                    <template #reference>
-                      <el-button size="small">列设置</el-button>
-                    </template>
-                    <div class="column-setting">
-                      <el-checkbox v-model="extraColumns.owner">创建人</el-checkbox>
-                      <el-checkbox v-model="extraColumns.expiry">有效期至</el-checkbox>
-                      <el-checkbox v-model="extraColumns.delay">延迟(ms)</el-checkbox>
-                    </div>
-                  </el-popover>
-                  <el-button size="small" @click="loadRules">刷新</el-button>
-                  <el-button size="small" type="primary" :disabled="!selectedTopicId || isProduction" @click="openCreateRule">新增规则</el-button>
-                </template>
-              </TableToolbar>
-            </div>
+        <el-tab-pane :label="`自动回复规则${rules.length ? ` · ${rules.length}` : ''}`" name="rules">
+          <div
+            class="md-layout mq-rule-layout"
+            :class="{ 'has-selection': inlineRuleEditor }"
+            @keydown="handleRuleKeydown"
+          >
+            <aside class="md-list-panel">
+              <div class="md-list-head">
+                <div class="md-list-title">
+                  <span>自动回复规则</span>
+                  <small>{{ filteredRules.length }}<template v-if="filteredRules.length !== rules.length"> / {{ rules.length }}</template></small>
+                </div>
+                <el-input
+                  v-model="ruleKeyword"
+                  class="md-list-search"
+                  placeholder="搜索名称、匹配值"
+                  clearable
+                />
+                <div class="mq-list-actions">
+                  <el-button size="small" text @click="loadRules">刷新</el-button>
+                  <el-button size="small" type="primary" plain :disabled="!selectedTopicId || isProduction" @click="openCreateRule">新增</el-button>
+                </div>
+              </div>
 
-            <div v-if="rulesError" class="panel-body">
-              <ErrorState title="规则加载失败" :message="rulesError" @retry="loadRules" />
+              <div class="md-list-scroll" v-loading="rulesLoading">
+                <ErrorState v-if="rulesError" title="规则加载失败" :message="rulesError" @retry="loadRules" />
+                <EmptyState
+                  v-else-if="!filteredRules.length && !rulesLoading"
+                  plain
+                  :title="rules.length ? '没有匹配的规则' : '当前环境还没有自动回复规则'"
+                  :description="rules.length
+                    ? '换个关键词，或清空搜索条件。'
+                    : '规则只在本环境生效，发送消息时按匹配方式命中并延迟回复。'"
+                >
+                  <template #actions>
+                    <el-button v-if="!rules.length" type="primary" :disabled="isProduction" @click="openCreateRule">新增规则</el-button>
+                    <el-button v-else @click="ruleKeyword = ''">清除搜索</el-button>
+                  </template>
+                </EmptyState>
+
+                <template v-else>
+                  <div
+                    v-for="rule in filteredRules"
+                    :key="rule.id"
+                    class="md-item mq-rule-item"
+                    :class="{ 'is-active': editingRuleId === rule.id }"
+                    role="button"
+                    tabindex="0"
+                    @click="chooseRule(rule)"
+                    @keydown.enter.self="chooseRule(rule)"
+                  >
+                    <div class="md-item-main">
+                      <div class="md-item-title">
+                        <span>{{ rule.name }}</span>
+                      </div>
+                      <div class="md-item-meta">
+                        <span>{{ rule.matchType }}</span>
+                        <span>·</span>
+                        <span>{{ rule.matchValue || '任意消息' }}</span>
+                      </div>
+                      <div class="mq-rule-reply mono">{{ rule.replyBody }}</div>
+                      <div class="md-item-flags">
+                        <StatusTag :status="rule.enabled ? 'enabled' : 'disabled'" />
+                        <PtBadge tone="neutral">{{ rule.delayMs }} ms</PtBadge>
+                        <PtBadge v-if="!rule.expiresAt" tone="ok">永久</PtBadge>
+                        <span v-else class="muted">{{ formatExpiry(rule.expiresAt) }}</span>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+              </div>
+
+              <div class="md-list-foot">
+                <div class="md-kbd-hint">
+                  <kbd>↑</kbd><kbd>↓</kbd> 切换规则
+                  <span class="muted">·</span>
+                  <kbd>Esc</kbd> 取消选中
+                </div>
+              </div>
+            </aside>
+
+            <section class="md-detail-panel" :class="{ 'is-editor': inlineRuleEditor }">
+        <DrawerForm
+          ref="ruleFormRef"
+          v-model="ruleDrawer"
+          :inline="inlineRuleEditor"
+          :title="ruleDrawerTitle"
+          :subtitle="ruleDrawerSubtitle"
+          :dirty="ruleDirty"
+          size="820px"
+        >
+      <template #title>
+        <EditableTitle
+          v-model="ruleForm.name"
+          :fallback="ruleDrawerTitle"
+          :invalid="Boolean(ruleErrors.name)"
+          placeholder="例如：订单创建回执"
+          input-width="460px"
+          class="mq-title"
+        />
+      </template>
+      <template #actions>
+        <div class="drawer-enable">
+          <el-switch v-model="ruleForm.enabled" size="small" :disabled="isProduction && !ruleForm.enabled" />
+          <span>{{ ruleForm.enabled ? '启用' : '停用' }}</span>
+        </div>
+      </template>
+      <div class="mq-form">
+        <section class="form-card">
+          <header class="form-card-head">
+            <span class="step-no">01</span>
+            <div class="form-card-title">
+              <h3>触发条件</h3>
+              <p>发送到该 Topic 的消息按这里筛选，命中后只回复一次</p>
             </div>
-            <div v-else-if="rulesLoading" class="panel-body">
-              <LoadingSkeleton :rows="5" />
+          </header>
+          <el-form label-position="top" @submit.prevent>
+            <div class="form-grid">
+              <el-form-item label="匹配方式">
+                <el-select v-model="ruleForm.matchType" class="full-width">
+                  <el-option label="任意消息" value="ANY" />
+                  <el-option label="包含" value="CONTAINS" />
+                  <el-option label="正则" value="REGEX" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="匹配值" :error="ruleErrors.matchValue">
+                <el-input
+                  ref="matchInputRef"
+                  v-model="ruleForm.matchValue"
+                  :disabled="ruleForm.matchType === 'ANY'"
+                  placeholder="匹配方式不是 ANY 时必填"
+                  @input="ruleErrors.matchValue = ''"
+                />
+              </el-form-item>
             </div>
-            <EmptyState
-              v-else-if="!rules.length"
-              plain
-              title="当前环境还没有自动回复规则"
-              description="规则只在本环境生效，发送消息时按匹配方式命中并延迟回复。"
-            >
-              <template #actions>
-                <el-button type="primary" :disabled="isProduction" @click="openCreateRule">新增规则</el-button>
-              </template>
-            </EmptyState>
-            <el-table v-else :data="filteredRules" row-key="id">
-              <el-table-column prop="name" label="名称" min-width="180" fixed="left">
-                <template #default="{ row }">
-                  <div class="rule-name">{{ row.name }}</div>
-                </template>
-              </el-table-column>
-              <el-table-column label="匹配" min-width="180">
-                <template #default="{ row }">
-                  <PtBadge :tone="row.matchType === 'ANY' ? 'neutral' : 'warn'">{{ row.matchType }}</PtBadge>
-                  <span v-if="row.matchValue" class="mono match-value">{{ row.matchValue }}</span>
-                  <span v-else class="muted match-value">任意消息</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="回复内容" min-width="240">
-                <template #default="{ row }">
-                  <div class="reply-preview" :title="row.replyBody">{{ row.replyBody }}</div>
-                </template>
-              </el-table-column>
-              <el-table-column label="启用" width="90">
-                <template #default="{ row }">
-                  <StatusTag :status="row.enabled ? 'enabled' : 'disabled'" />
-                </template>
-              </el-table-column>
-              <el-table-column v-if="extraColumns.owner" label="创建人" width="110">
-                <template #default="{ row }">
-                  <PtBadge v-if="row.createdBy" tone="neutral">{{ actorLabel(row.createdBy) }}</PtBadge>
-                  <span v-else class="muted">-</span>
-                </template>
-              </el-table-column>
-              <el-table-column v-if="extraColumns.expiry" label="有效期至" width="170">
-                <template #default="{ row }">
-                  <span v-if="row.expiresAt" class="mono">{{ formatExpiry(row.expiresAt) }}</span>
-                  <PtBadge v-else tone="ok">永久</PtBadge>
-                </template>
-              </el-table-column>
-              <el-table-column v-if="extraColumns.delay" prop="delayMs" label="延迟(ms)" width="100" />
-              <el-table-column label="操作" width="160" fixed="right">
-                <template #default="{ row }">
-                  <el-button link type="primary" @click="openEditRule(row)">编辑</el-button>
-                  <el-dropdown trigger="click" @command="(command) => onRuleCommand(command, row)">
-                    <el-button link>更多</el-button>
-                    <template #dropdown>
-                      <el-dropdown-menu>
-                        <el-dropdown-item command="history">版本</el-dropdown-item>
-                        <el-dropdown-item command="copy">复制回复内容</el-dropdown-item>
-                        <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
-                      </el-dropdown-menu>
-                    </template>
-                  </el-dropdown>
-                </template>
-              </el-table-column>
-              <template #empty>
-                <EmptyState plain title="没有匹配的规则" description="换个关键词，或清空搜索条件。" />
-              </template>
-            </el-table>
+            <div class="match-summary">
+              <PtIcon name="activity" :size="14" />
+              <span>{{ ruleMatchSummary }}</span>
+            </div>
+          </el-form>
+        </section>
+
+        <section class="form-card">
+          <header class="form-card-head">
+            <span class="step-no">02</span>
+            <div class="form-card-title">
+              <h3>自动回复</h3>
+              <p>命中后等待指定延迟，生成一条 CONSUMED 回复消息</p>
+            </div>
+          </header>
+          <el-form label-position="top" @submit.prevent>
+            <el-form-item label="回复内容" required :error="ruleErrors.replyBody">
+              <el-input
+                ref="replyInputRef"
+                v-model="ruleForm.replyBody"
+                type="textarea"
+                :rows="7"
+                class="mono"
+                @input="ruleErrors.replyBody = ''"
+              />
+            </el-form-item>
+            <div class="mq-reply-preview" :class="{ 'is-error': ruleReplyPreview.invalid }">
+              <div class="preview-head">
+                <span class="preview-label">消费者会收到</span>
+                <PtBadge :tone="ruleReplyPreview.invalid ? 'warn' : 'ok'">{{ ruleReplyPreview.label }}</PtBadge>
+                <span v-if="!ruleReplyPreview.invalid" class="muted">{{ ruleReplyPreview.bytes }} B</span>
+              </div>
+              <pre v-if="!ruleReplyPreview.invalid" class="preview-body mono">{{ ruleReplyPreview.text }}</pre>
+              <div v-else class="preview-error">
+                <PtIcon name="alert" :size="14" />
+                <span>{{ ruleReplyPreview.error }}</span>
+              </div>
+              <div class="preview-foot muted">回复内容原样写入消息表；JSON 语法错误不影响保存，但消费端会拿到原始文本。</div>
+            </div>
+          </el-form>
+        </section>
+
+        <el-collapse v-model="advancedOpen" class="more-settings">
+          <el-collapse-item name="advanced" title="更多设置：回复延迟 / 有效期">
+            <el-form label-position="top" @submit.prevent>
+              <div class="form-grid">
+                <el-form-item label="回复延迟（ms）">
+                  <el-input-number v-model="ruleForm.delayMs" :min="0" :max="60000" class="full-width" />
+                  <div class="field-hint">命中后约 {{ ruleForm.delayMs || 0 }} ms 生成回复</div>
+                </el-form-item>
+                <el-form-item label="有效期">
+                  <el-select v-model="expiryMode" class="full-width">
+                    <el-option
+                      v-for="option in (editingRuleId ? EXPIRY_OPTIONS_WITH_KEEP : EXPIRY_OPTIONS.filter((item) => item.value !== '24h'))"
+                      :key="option.value"
+                      :label="option.label"
+                      :value="option.value"
+                    />
+                  </el-select>
+                </el-form-item>
+              </div>
+              <p class="field-hint">规则仅在当前环境生效；到期后自动停用，消息不再命中该规则。</p>
+            </el-form>
+          </el-collapse-item>
+        </el-collapse>
+      </div>
+
+      <template #footer>
+        <div class="drawer-footer-note muted">
+          {{ ruleForm.enabled ? '保存后立即参与命中，可用示例消息验证' : '保存为停用规则，不参与命中' }}
+        </div>
+        <el-button @click="ruleDrawer = false">取消</el-button>
+        <el-button
+          :disabled="isProduction || !ruleForm.enabled"
+          @click="saveRule(true)"
+        >保存并发送示例</el-button>
+        <el-button type="primary" @click="saveRule(false)">
+          {{ ruleForm.enabled ? '保存并生效' : '保存停用规则' }}
+        </el-button>
+      </template>
+        </DrawerForm>
+              <div v-if="!inlineRuleEditor" class="md-empty">
+                <div class="md-empty-icon"><PtIcon name="send" :size="20" /></div>
+                <h3>选择一条自动回复规则</h3>
+                <p>点左侧任意规则即可在右侧直接调整触发条件、回复内容、延迟与有效期；新增等低频流程仍保留抽屉。</p>
+                <div class="md-empty-actions">
+                  <el-button type="primary" :disabled="isProduction" @click="openCreateRule">新增规则</el-button>
+                  <el-button :disabled="!filteredRules.length" @click="ruleSelection.resume()">回到默认选中</el-button>
+                </div>
+                <div class="md-kbd-hint">
+                  <kbd>↑</kbd><kbd>↓</kbd> 切换规则
+                  <span class="muted">·</span>
+                  <kbd>Esc</kbd> 取消选中
+                </div>
+              </div>
+            </section>
+
+            <div v-if="inlineRuleEditor" class="md-scrim" @click="closeRuleDetail" />
           </div>
         </el-tab-pane>
 
-        <el-tab-pane label="消息记录" name="messages">
+        <el-tab-pane :label="`消息记录${messages.length ? ` · ${messages.length}` : ''}`" name="messages">
           <div class="data-panel">
             <div class="panel-toolbar">
               <TableToolbar dense>
@@ -731,71 +1171,6 @@ function pretty(value) {
       </template>
     </el-dialog>
 
-    <DrawerForm
-      v-model="ruleDrawer"
-      :title="ruleDrawerTitle"
-      :subtitle="ruleDrawerSubtitle"
-      :dirty="ruleDirty"
-    >
-      <el-form label-position="top" class="rule-form" @submit.prevent>
-        <el-form-item label="规则名称" required :error="ruleErrors.name">
-          <el-input ref="nameInputRef" v-model="ruleForm.name" placeholder="例如：订单创建回执" @input="ruleErrors.name = ''" />
-        </el-form-item>
-        <div class="form-grid">
-          <el-form-item label="匹配方式">
-            <el-select v-model="ruleForm.matchType" class="full-width">
-              <el-option label="任意消息" value="ANY" />
-              <el-option label="包含" value="CONTAINS" />
-              <el-option label="正则" value="REGEX" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="匹配值" :error="ruleErrors.matchValue">
-            <el-input
-              ref="matchInputRef"
-              v-model="ruleForm.matchValue"
-              :disabled="ruleForm.matchType === 'ANY'"
-              placeholder="匹配方式不是 ANY 时必填"
-              @input="ruleErrors.matchValue = ''"
-            />
-          </el-form-item>
-        </div>
-        <el-form-item label="回复内容" required :error="ruleErrors.replyBody">
-          <el-input
-            ref="replyInputRef"
-            v-model="ruleForm.replyBody"
-            type="textarea"
-            :rows="6"
-            class="mono"
-            @input="ruleErrors.replyBody = ''"
-          />
-        </el-form-item>
-        <div class="form-grid three">
-          <el-form-item label="延迟(ms)">
-            <el-input-number v-model="ruleForm.delayMs" :min="0" :max="60000" class="full-width" />
-          </el-form-item>
-          <el-form-item label="启用">
-            <el-switch v-model="ruleForm.enabled" :disabled="isProduction && !ruleForm.enabled" />
-            <div v-if="isProduction" class="field-hint">生产环境只能停用，不能启用</div>
-          </el-form-item>
-          <el-form-item label="有效期">
-            <el-select v-model="expiryMode" class="full-width">
-              <el-option
-                v-for="option in (editingRuleId ? EXPIRY_OPTIONS_WITH_KEEP : EXPIRY_OPTIONS.filter((item) => item.value !== '24h'))"
-                :key="option.value"
-                :label="option.label"
-                :value="option.value"
-              />
-            </el-select>
-          </el-form-item>
-        </div>
-        <p class="field-hint">规则仅在当前环境生效；到期后自动停用，消息不再命中该规则。</p>
-      </el-form>
-
-      <template #footer>
-        <el-button @click="ruleDrawer = false">取消</el-button>
-        <el-button type="primary" @click="saveRule">保存</el-button>
-      </template>
-    </DrawerForm>
 
     <RuleHistoryDrawer
       v-if="historyRule"
@@ -856,7 +1231,7 @@ function pretty(value) {
   gap: var(--pt-space-4);
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1100px) {
   .panel-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -956,5 +1331,526 @@ function pretty(value) {
   font-size: var(--pt-font-xs);
   line-height: var(--pt-lh-xs);
   color: var(--pt-muted);
+}
+
+/* ---------- saved banner ---------- */
+.saved-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pt-space-3);
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--pt-ok-line);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-ok-soft);
+  font-size: var(--pt-font-xs);
+}
+
+.saved-banner.is-off {
+  border-color: var(--pt-line);
+  background: var(--pt-panel-2);
+}
+
+.saved-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+}
+
+.saved-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--pt-ok);
+  box-shadow: 0 0 0 3px var(--pt-ok-soft);
+}
+
+.saved-banner.is-off .saved-dot {
+  background: var(--pt-faint);
+  box-shadow: 0 0 0 3px var(--pt-panel-2);
+}
+
+.saved-copy {
+  min-width: 0;
+}
+
+.saved-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-weight: 650;
+  color: var(--pt-text);
+}
+
+.saved-title .muted {
+  font-weight: 400;
+}
+
+.saved-url {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--pt-muted);
+  word-break: break-all;
+}
+
+.saved-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* ---------- send / consume ---------- */
+.panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--pt-space-3);
+  margin-bottom: var(--pt-space-3);
+}
+
+.panel-head .panel-title {
+  margin-bottom: 2px;
+}
+
+.panel-head .panel-hint {
+  margin-bottom: 0;
+}
+
+.publish-match-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-top: 7px;
+  padding: 7px 9px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 7px;
+  background: var(--pt-panel-2);
+  font-size: 10.5px;
+  color: var(--pt-muted);
+}
+
+.match-chip {
+  padding: 1px 7px;
+  border-radius: var(--pt-r-pill);
+  background: var(--pt-panel);
+  border: 1px solid var(--pt-line-soft);
+  color: var(--pt-text);
+  font-size: 10.5px;
+}
+
+.match-chip.is-reply {
+  border-color: var(--pt-ok, #2f855a);
+  color: var(--pt-ok, #2f855a);
+  font-weight: 600;
+}
+
+.match-chip.is-muted {
+  opacity: 0.6;
+}
+
+.reply-note {
+  margin: 2px 0 0;
+  font-size: 10.5px;
+}
+
+.action-hint {
+  align-self: center;
+  font-size: 10.5px;
+}
+
+.result-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.result-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--pt-text);
+}
+
+.result-head .mono {
+  font-size: 10.5px;
+}
+
+.reply-list,
+.consume-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reply-card,
+.consume-item {
+  padding: 9px 10px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 8px;
+  background: var(--pt-panel-2);
+}
+
+.reply-head,
+.consume-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: var(--pt-text);
+}
+
+.reply-head .muted,
+.consume-head .muted {
+  font-size: 10.5px;
+}
+
+.reply-head .mono {
+  margin-left: auto;
+}
+
+.no-hit {
+  padding: 10px 11px;
+  border: 1px dashed var(--pt-line);
+  border-radius: 8px;
+  background: var(--pt-panel-2);
+  font-size: 11.5px;
+  color: var(--pt-muted);
+}
+
+.no-hit p {
+  margin: 0 0 8px;
+}
+
+.consume-summary {
+  margin-bottom: 8px;
+}
+
+.empty-tip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 160px;
+  padding: 16px;
+  border: 1px dashed var(--pt-line-soft);
+  border-radius: 8px;
+  color: var(--pt-faint);
+  font-size: 11.5px;
+  text-align: center;
+}
+
+.empty-tip p {
+  margin: 0;
+  color: var(--pt-muted);
+}
+
+.empty-tip .muted {
+  font-size: 10.5px;
+}
+
+.consume-empty {
+  min-height: 260px;
+}
+
+.json-box {
+  margin: 0;
+  padding: 9px 10px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--pt-code-line);
+  border-radius: 7px;
+  background: var(--pt-code-bg);
+  color: var(--pt-code-text);
+  font-family: var(--pt-mono);
+  font-size: 10.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* ---------- rule master-detail ---------- */
+.mq-rule-layout {
+  margin-top: 4px;
+}
+
+.mq-list-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.mq-rule-item {
+  align-items: flex-start;
+}
+
+.mq-rule-reply {
+  margin-top: 3px;
+  max-height: 32px;
+  overflow: hidden;
+  font-size: 10.5px;
+  line-height: 16px;
+  color: var(--pt-muted);
+  word-break: break-all;
+}
+
+.mq-rule-item .md-item-flags {
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.md-list-panel :deep(.el-empty) {
+  padding: 24px 0;
+}
+
+@media (max-width: 1100px) {
+  .mq-rule-layout {
+    margin-top: 0;
+  }
+
+  .md-detail-panel.is-editor {
+    border: none;
+    border-radius: 0;
+  }
+}
+
+/* ---------- rule drawer ---------- */
+.mq-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mq-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--pt-text);
+}
+
+.drawer-enable {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--pt-muted);
+}
+
+.form-card {
+  padding: 15px 16px 13px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-lg);
+  background: var(--pt-panel);
+}
+
+.form-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 13px;
+}
+
+.step-no {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: var(--pt-primary-soft);
+  color: var(--pt-accent-text);
+  font-family: var(--pt-mono);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.form-card-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.form-card-title h3 {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 700;
+  color: var(--pt-text);
+}
+
+.form-card-title p {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--pt-muted);
+}
+
+.form-card :deep(.el-form-item) {
+  margin-bottom: 12px;
+}
+
+.form-card :deep(.el-form-item__label) {
+  padding-bottom: 4px;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--pt-muted);
+}
+
+.match-summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  margin: -2px 0 2px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 7px;
+  background: var(--pt-panel-2);
+  font-size: 11px;
+  color: var(--pt-muted);
+}
+
+.delay-row {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  align-items: end;
+  gap: 12px;
+}
+
+.delay-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  margin-bottom: 12px;
+  padding: 0 10px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 7px;
+  background: var(--pt-panel-2);
+  font-size: 11px;
+  color: var(--pt-muted);
+}
+
+.mq-reply-preview {
+  padding: 11px 12px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel-2);
+}
+
+.mq-reply-preview.is-error {
+  border-color: var(--pt-danger-outline);
+}
+
+.preview-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.preview-label {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--pt-text);
+}
+
+.preview-head .muted {
+  margin-left: auto;
+  font-size: 10.5px;
+}
+
+.preview-body {
+  margin: 8px 0 0;
+  padding: 10px 11px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--pt-code-line);
+  border-radius: 7px;
+  background: var(--pt-code-bg);
+  color: var(--pt-code-text);
+  font-size: 10.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.preview-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--pt-p0-soft);
+  font-size: 10.5px;
+  line-height: 15px;
+  color: var(--pt-danger);
+}
+
+.preview-foot {
+  margin-top: 7px;
+  font-size: 10.5px;
+}
+
+.more-settings {
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-lg);
+  overflow: hidden;
+  background: var(--pt-panel);
+}
+
+.more-settings :deep(.el-collapse-item__header) {
+  padding: 0 15px;
+  height: 46px;
+  border-bottom: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--pt-text);
+  background: var(--pt-panel);
+}
+
+.more-settings :deep(.el-collapse-item__wrap) {
+  border-bottom: none;
+  background: var(--pt-panel);
+}
+
+.more-settings :deep(.el-collapse-item__content) {
+  padding: 0 15px 15px;
+}
+
+.drawer-footer-note {
+  margin-right: auto;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+@media (max-width: 760px) {
+  .form-grid,
+  .form-grid.three,
+  .delay-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .delay-note {
+    margin-top: -6px;
+  }
 }
 </style>

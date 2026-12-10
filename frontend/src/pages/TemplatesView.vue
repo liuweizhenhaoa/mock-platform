@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from '../element'
 import { useAuthStore } from '../store/auth'
@@ -15,12 +15,14 @@ import {
   listRuleTemplateVersions,
   updateRuleTemplate
 } from '../api/templates'
+import { useListSelection } from '../composables/useListSelection'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
-import TableToolbar from '../components/ui/TableToolbar.vue'
+import PtIcon from '../components/ui/PtIcon.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
+import EditableTitle from '../components/ui/EditableTitle.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -48,17 +50,19 @@ const typeCounts = computed(() => ({
   METHOD: templates.value.filter((item) => item.resourceType === 'METHOD').length
 }))
 
-const editorVisible = ref(false)
 const editing = ref(null)
+const editForm = reactive({ name: '', resourceType: 'HTTP', payload: '' })
+const editErrors = reactive({ name: '', payload: '' })
 const saving = ref(false)
-const form = reactive({ name: '', resourceType: 'HTTP', payload: '' })
-const errors = reactive({ name: '', payload: '' })
 
-const versionVisible = ref(false)
-const versionTarget = ref(null)
 const versions = ref([])
 const versionLoading = ref(false)
 const versionPreview = ref(null)
+
+// 新建仍沿用弹窗：它是从零开始的引导流程，不与右侧编辑态抢同一份草稿。
+const editorVisible = ref(false)
+const createForm = reactive({ name: '', resourceType: 'HTTP', payload: '' })
+const createErrors = reactive({ name: '', payload: '' })
 
 const importInput = ref(null)
 const importVisible = ref(false)
@@ -93,13 +97,40 @@ const METHOD_EXAMPLE = {
   priority: 0
 }
 
+const dirty = computed(() => {
+  if (!editing.value) return false
+  return editForm.name !== editing.value.name
+    || editForm.payload !== pretty(editing.value.payload)
+    || editForm.resourceType !== editing.value.resourceType
+})
+
+const selection = useListSelection({
+  items: filtered,
+  getId: (item) => item.id,
+  param: 'id',
+  fallback: true,
+  onSelect: (row) => openEditor(row),
+  onClear: () => resetEditor()
+})
+const { selectedId } = selection
+
+// A filter or type switch can leave the editor pointing at a hidden template.
+watch(
+  () => selection.selected.value,
+  (row) => {
+    if (!row && editing.value) resetEditor()
+  }
+)
+
 watch(
   () => store.currentId,
   async (id) => {
     templates.value = []
     loadError.value = ''
+    resetEditor()
     if (!id) return
     await load()
+    selection.resume()
   },
   { immediate: true }
 )
@@ -152,23 +183,86 @@ function formatTime(value) {
   return new Date(value).toLocaleString()
 }
 
-function openCreate() {
-  editing.value = null
-  form.resourceType = activeType.value
-  form.name = ''
-  form.payload = pretty(JSON.stringify(exampleFor(form.resourceType)))
-  errors.name = ''
-  errors.payload = ''
-  editorVisible.value = true
+function openEditor(row) {
+  if (!row) return
+  editing.value = row
+  editForm.name = row.name
+  editForm.resourceType = row.resourceType
+  editForm.payload = pretty(row.payload)
+  editErrors.name = ''
+  editErrors.payload = ''
+  loadVersions(row)
 }
 
-function openEdit(row) {
-  editing.value = row
-  form.resourceType = row.resourceType
-  form.name = row.name
-  form.payload = pretty(row.payload)
-  errors.name = ''
-  errors.payload = ''
+function resetEditor() {
+  editing.value = null
+  editForm.name = ''
+  editForm.payload = ''
+  editErrors.name = ''
+  editErrors.payload = ''
+  versions.value = []
+  versionPreview.value = null
+  versionLoading.value = false
+}
+
+async function selectTemplate(row) {
+  if (!row || selectedId.value === row.id) return
+  if (dirty.value) {
+    try {
+      await ElMessageBox.confirm(
+        '当前模板有未保存的修改，切换后将丢弃。',
+        '放弃修改',
+        { type: 'warning', confirmButtonText: '放弃并切换', cancelButtonText: '继续编辑' }
+      )
+    } catch (error) {
+      return
+    }
+  }
+  selection.select(row)
+}
+
+async function closeDetail() {
+  if (dirty.value) {
+    try {
+      await ElMessageBox.confirm(
+        '当前模板有未保存的修改，关闭后将丢弃。',
+        '放弃修改',
+        { type: 'warning', confirmButtonText: '放弃修改', cancelButtonText: '继续编辑' }
+      )
+    } catch (error) {
+      return
+    }
+  }
+  selection.clear()
+}
+
+function handleKeydown(event) {
+  if (event.key === 'Escape') {
+    if (dirty.value || editing.value) {
+      event.preventDefault()
+      closeDetail()
+    }
+    return
+  }
+  if (dirty.value && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) return
+  selection.onKeydown(event)
+}
+
+async function copyPayload() {
+  try {
+    await navigator.clipboard.writeText(editForm.payload)
+    ElMessage.success('模板 JSON 已复制')
+  } catch (error) {
+    ElMessage.error('复制失败，请手动选择内容')
+  }
+}
+
+function openCreate() {
+  createForm.resourceType = activeType.value
+  createForm.name = ''
+  createForm.payload = pretty(JSON.stringify(exampleFor(createForm.resourceType)))
+  createErrors.name = ''
+  createErrors.payload = ''
   editorVisible.value = true
 }
 
@@ -177,45 +271,76 @@ function exampleFor(type) {
 }
 
 function loadExample() {
-  form.payload = pretty(JSON.stringify(exampleFor(form.resourceType)))
-  errors.payload = ''
+  createForm.payload = pretty(JSON.stringify(exampleFor(createForm.resourceType)))
+  createErrors.payload = ''
+}
+
+function loadEditExample() {
+  editForm.payload = pretty(JSON.stringify(exampleFor(editForm.resourceType)))
+  editErrors.payload = ''
+}
+
+function readPayload(raw, targetErrors) {
+  try {
+    const parsed = JSON.parse(raw)
+    if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') {
+      targetErrors.payload = '模板内容必须是 JSON 对象'
+      return null
+    }
+    targetErrors.payload = ''
+    return JSON.stringify(parsed)
+  } catch (error) {
+    targetErrors.payload = '模板内容不是合法 JSON'
+    return null
+  }
 }
 
 async function saveTemplate() {
-  errors.name = form.name.trim() ? '' : '请填写模板名称'
-  let payload
-  try {
-    const parsed = JSON.parse(form.payload)
-    if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') {
-      errors.payload = '模板内容必须是 JSON 对象'
-      return
-    }
-    payload = JSON.stringify(parsed)
-    errors.payload = ''
-  } catch (error) {
-    errors.payload = '模板内容不是合法 JSON'
-    return
-  }
-  if (errors.name || errors.payload) return
+  createErrors.name = createForm.name.trim() ? '' : '请填写模板名称'
+  const payload = readPayload(createForm.payload, createErrors)
+  if (createErrors.name || !payload) return
   saving.value = true
   try {
-    if (editing.value) {
-      await updateRuleTemplate(store.currentId, editing.value.id, {
-        name: form.name.trim(),
-        resourceType: form.resourceType,
-        payload
-      })
-      ElMessage.success('模板已更新，并保留历史版本')
-    } else {
-      await createRuleTemplate(store.currentId, {
-        name: form.name.trim(),
-        resourceType: form.resourceType,
-        payload
-      })
-      ElMessage.success('模板已创建')
-    }
+    const { data } = await createRuleTemplate(store.currentId, {
+      name: createForm.name.trim(),
+      resourceType: createForm.resourceType,
+      payload
+    })
     editorVisible.value = false
+    activeType.value = createForm.resourceType
+    ElMessage.success('模板已创建，已打开右侧编辑')
     await load()
+    await nextTick()
+    const created = templates.value.find((item) => item.id === data?.id)
+    if (created) {
+      selection.select(created, { history: 'replace' })
+    } else {
+      selection.sync()
+    }
+  } catch (error) {
+    ElMessage.error(describeApiError(error, '模板保存失败'))
+  } finally {
+    saving.value = false
+  }
+}
+
+async function saveEdit() {
+  if (!editing.value) return
+  editErrors.name = editForm.name.trim() ? '' : '请填写模板名称'
+  const payload = readPayload(editForm.payload, editErrors)
+  if (editErrors.name || !payload) return
+  saving.value = true
+  try {
+    const id = editing.value.id
+    await updateRuleTemplate(store.currentId, id, {
+      name: editForm.name.trim(),
+      resourceType: editForm.resourceType,
+      payload
+    })
+    ElMessage.success('模板已更新，并保留历史版本')
+    await load()
+    const row = templates.value.find((item) => item.id === id)
+    if (row) openEditor(row)
   } catch (error) {
     ElMessage.error(describeApiError(error, '模板保存失败'))
   } finally {
@@ -224,6 +349,7 @@ async function saveTemplate() {
 }
 
 async function removeTemplate(row) {
+  if (!row) return
   try {
     await ElMessageBox.confirm(`删除模板「${row.name}」？已创建或已应用的规则不会受影响。`, '删除模板', {
       type: 'warning'
@@ -234,29 +360,31 @@ async function removeTemplate(row) {
   try {
     await deleteRuleTemplate(store.currentId, row.id)
     ElMessage.success('模板已删除')
+    if (editing.value?.id === row.id) resetEditor()
     await load()
   } catch (error) {
     ElMessage.error(describeApiError(error, '模板删除失败'))
   }
 }
 
-async function openVersions(row) {
-  versionTarget.value = row
-  versions.value = []
+async function loadVersions(row) {
   versionPreview.value = null
-  versionVisible.value = true
+  versions.value = []
+  if (!row || !store.currentId) return
   versionLoading.value = true
+  const targetId = row.id
   try {
-    const { data } = await listRuleTemplateVersions(store.currentId, row.id)
-    versions.value = data || []
+    const { data } = await listRuleTemplateVersions(store.currentId, targetId)
+    if (editing.value?.id === targetId) versions.value = data || []
   } catch (error) {
-    versions.value = []
+    if (editing.value?.id === targetId) versions.value = []
   } finally {
-    versionLoading.value = false
+    if (editing.value?.id === targetId) versionLoading.value = false
   }
 }
 
 function applyTemplate(row) {
+  if (!row) return
   const section = row.resourceType === 'HTTP' ? 'http-rules' : 'method-rules'
   router.push({
     path: sectionPath(section),
@@ -372,10 +500,18 @@ function closeImport() {
       </template>
     </PageHeader>
 
-    <div class="data-panel">
-      <TableToolbar>
-        <template #left>
-          <el-radio-group v-model="activeType" size="small">
+    <div
+      class="md-layout"
+      :class="{ 'has-selection': Boolean(editing) }"
+      @keydown="handleKeydown"
+    >
+      <aside class="md-list-panel">
+        <div class="md-list-head">
+          <div class="md-list-title">
+            <span>模板</span>
+            <small>{{ filtered.length }} / {{ typeCounts[activeType] }}</small>
+          </div>
+          <el-radio-group v-model="activeType" size="small" class="type-switch">
             <el-radio-button value="HTTP">
               HTTP <span class="type-count">{{ typeCounts.HTTP }}</span>
             </el-radio-button>
@@ -388,133 +524,206 @@ function closeImport() {
             clearable
             size="small"
             placeholder="搜索模板名称或内容"
-            class="search-input"
+            class="md-list-search"
           />
-        </template>
-        <template #right>
-          <el-button size="small" @click="load">刷新</el-button>
-        </template>
-      </TableToolbar>
+        </div>
 
-      <div v-if="loadError" class="panel-body">
-        <ErrorState title="规则模板加载失败" :message="loadError" @retry="load" />
-      </div>
-      <div v-else-if="loading && !templates.length" class="panel-body">
-        <LoadingSkeleton :rows="5" />
-      </div>
-      <EmptyState
-        v-else-if="!filtered.length"
-        plain
-        :title="keyword ? '没有匹配的模板' : `还没有 ${typeLabel(activeType)} 模板`"
-        :description="keyword
-          ? '换一个关键词，或清空搜索后查看全部模板。'
-          : '在规则编辑器里点「存为模板」，或在这里直接新建一个 JSON 模板。'"
-      >
-        <template #actions>
-          <el-button v-if="keyword" @click="keyword = ''">清空搜索</el-button>
-          <el-button v-else type="primary" @click="openCreate">新建模板</el-button>
-        </template>
-      </EmptyState>
-      <template v-else>
-        <el-table :data="filtered" v-loading="loading">
-          <el-table-column label="模板" min-width="250">
-            <template #default="{ row }">
-              <div class="template-name">
-                <span>{{ row.name }}</span>
-                <PtBadge :type="typeTag(row.resourceType)">
-                  {{ typeLabel(row.resourceType) }}
-                </PtBadge>
+        <div class="md-list-scroll">
+          <LoadingSkeleton v-if="loading && !templates.length" :rows="5" />
+          <ErrorState v-else-if="loadError" title="规则模板加载失败" :message="loadError" @retry="load" />
+          <EmptyState
+            v-else-if="!filtered.length"
+            plain
+            :title="keyword ? '没有匹配的模板' : `还没有 ${typeLabel(activeType)} 模板`"
+            :description="keyword
+              ? '换一个关键词，或清空搜索后查看全部模板。'
+              : '在规则编辑器里点「存为模板」，或在这里直接新建一个 JSON 模板。'"
+          >
+            <template #actions>
+              <el-button v-if="keyword" size="small" @click="keyword = ''">清空搜索</el-button>
+              <el-button v-else size="small" type="primary" @click="openCreate">新建模板</el-button>
+            </template>
+          </EmptyState>
+          <template v-else>
+            <button
+              v-for="row in filtered"
+              :key="row.id"
+              type="button"
+              class="md-item"
+              :class="{ 'is-active': String(selectedId) === String(row.id) }"
+              @click="selectTemplate(row)"
+            >
+              <span class="md-item-main">
+                <span class="md-item-title">
+                  <span>{{ row.name }}</span>
+                </span>
+                <span class="md-item-meta">
+                  <span class="mono">{{ preview(row) }}</span>
+                </span>
+              </span>
+              <span class="md-item-flags">
+                <PtBadge :type="typeTag(row.resourceType)">{{ typeLabel(row.resourceType) }}</PtBadge>
+              </span>
+            </button>
+          </template>
+        </div>
+
+        <div class="md-list-foot">
+          <div class="md-kbd-hint">
+            <kbd>↑</kbd><kbd>↓</kbd> 切换 · <kbd>Esc</kbd> 收起
+          </div>
+        </div>
+      </aside>
+
+      <button type="button" class="md-scrim" aria-label="关闭详情" @click="closeDetail" />
+
+      <section v-if="editing" class="md-detail-panel is-editor">
+        <button type="button" class="md-detail-close" aria-label="关闭详情" @click="closeDetail">
+          <PtIcon name="x" :size="16" />
+        </button>
+
+        <div class="template-editor">
+          <header class="template-editor-head">
+            <div class="template-title-block">
+              <div class="md-tag-row">
+                <PtBadge :type="typeTag(editing.resourceType)">{{ typeLabel(editing.resourceType) }}</PtBadge>
+                <span class="mono">模板 #{{ editing.id }}</span>
               </div>
-              <div class="mono muted template-preview">{{ preview(row) }}</div>
-            </template>
-          </el-table-column>
-          <el-table-column label="内容" min-width="260" show-overflow-tooltip>
-            <template #default="{ row }">
-              <span class="mono muted">{{ row.payload }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="创建时间" width="170">
-            <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
-          </el-table-column>
-          <el-table-column label="操作" width="228" fixed="right">
-            <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="applyTemplate(row)">新建规则</el-button>
-              <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-              <el-button link type="primary" size="small" @click="openVersions(row)">版本</el-button>
-              <el-button link type="danger" size="small" @click="removeTemplate(row)">删除</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-      </template>
+              <EditableTitle
+                v-model="editForm.name"
+                fallback="未命名模板"
+                :invalid="Boolean(editErrors.name)"
+                input-width="520px"
+                class="template-title"
+                @change="editErrors.name = ''"
+              />
+              <p class="template-subtitle">{{ preview(editing) }} · 创建于 {{ formatTime(editing.createdAt) }}</p>
+              <p v-if="editErrors.name" class="field-error">{{ editErrors.name }}</p>
+            </div>
+            <div class="template-head-actions">
+              <el-button size="small" @click="copyPayload">复制 JSON</el-button>
+              <el-button size="small" type="primary" @click="applyTemplate(editing)">应用到新规则</el-button>
+              <el-button size="small" type="danger" plain @click="removeTemplate(editing)">删除</el-button>
+            </div>
+          </header>
+
+          <div class="template-editor-body">
+            <section class="md-section">
+              <div class="payload-toolbar">
+                <span class="muted">保存路径 / 方法 / 匹配条件 / 返回值等字段；不要包含环境和有效期。</span>
+                <el-button size="small" link type="primary" @click="loadEditExample">载入示例</el-button>
+              </div>
+              <el-form label-position="top" @submit.prevent>
+                <el-form-item label="模板内容（JSON）" required :error="editErrors.payload">
+                  <el-input
+                    v-model="editForm.payload"
+                    type="textarea"
+                    :rows="18"
+                    spellcheck="false"
+                    class="mono"
+                    @input="editErrors.payload = ''"
+                  />
+                </el-form-item>
+              </el-form>
+            </section>
+
+            <section class="md-section version-section">
+              <div class="md-section-title">
+                <span>版本历史</span>
+                <small v-if="versions.length">最近 {{ versions.length }} 个版本</small>
+              </div>
+              <LoadingSkeleton v-if="versionLoading" :rows="3" />
+              <EmptyState
+                v-else-if="!versions.length"
+                plain
+                title="还没有历史版本"
+                description="首次保存修改后会生成 v1，之后每次保存都会保留旧内容。"
+              />
+              <template v-else>
+                <div class="version-list">
+                  <button
+                    v-for="version in versions"
+                    :key="version.id"
+                    type="button"
+                    class="version-row"
+                    :class="{ 'is-active': versionPreview?.id === version.id }"
+                    @click="versionPreview = version"
+                  >
+                    <span class="version-no">v{{ version.versionNumber }}</span>
+                    <span class="version-summary">{{ version.summary || '-' }}</span>
+                    <span class="version-time">{{ formatTime(version.createdAt) }}</span>
+                  </button>
+                </div>
+                <div v-if="versionPreview" class="version-preview">
+                  <div class="muted" style="margin: 10px 0 6px">
+                    v{{ versionPreview.versionNumber }} · {{ versionPreview.summary }}
+                  </div>
+                  <pre class="json-box small-box">{{ pretty(versionPreview.payload) }}</pre>
+                </div>
+              </template>
+            </section>
+          </div>
+
+          <footer class="template-editor-footer">
+            <span class="muted">{{ dirty ? '有未保存的修改' : '所有修改已保存' }}</span>
+            <div class="md-detail-footer-actions">
+              <el-button :disabled="!dirty" @click="openEditor(editing)">重置</el-button>
+              <el-button type="primary" :loading="saving" @click="saveEdit">保存修改</el-button>
+            </div>
+          </footer>
+        </div>
+      </section>
+
+      <section v-else class="md-detail-panel">
+        <div class="md-empty">
+          <div class="md-empty-icon"><PtIcon name="file" :size="20" /></div>
+          <h3>选择一个模板</h3>
+          <p>从左侧选中模板即可在右侧查看并编辑 JSON 内容、历史版本，也可以把它应用到一条新规则。</p>
+          <div class="md-empty-actions">
+            <el-button type="primary" @click="openCreate">新建模板</el-button>
+            <el-button :disabled="!templates.length" @click="selection.resume()">回到默认选中</el-button>
+          </div>
+          <div class="md-kbd-hint"><kbd>↑</kbd><kbd>↓</kbd> 切换模板 · <kbd>Esc</kbd> 取消选中</div>
+        </div>
+      </section>
     </div>
 
-    <el-dialog v-model="editorVisible" :title="editing ? '编辑模板' : '新建模板'" width="680px">
+    <el-dialog v-model="editorVisible" title="新建模板" width="680px">
       <el-form label-position="top" @submit.prevent>
         <el-row :gutter="12">
           <el-col :span="10">
             <el-form-item label="模板类型" required>
-              <el-select v-model="form.resourceType" :disabled="Boolean(editing)" style="width: 100%">
+              <el-select v-model="createForm.resourceType" style="width: 100%">
                 <el-option label="HTTP 规则" value="HTTP" />
                 <el-option label="方法规则" value="METHOD" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="14">
-            <el-form-item label="模板名称" required :error="errors.name">
-              <el-input v-model="form.name" maxlength="128" show-word-limit @input="errors.name = ''" />
+            <el-form-item label="模板名称" required :error="createErrors.name">
+              <el-input v-model="createForm.name" maxlength="128" show-word-limit @input="createErrors.name = ''" />
             </el-form-item>
           </el-col>
         </el-row>
-        <el-form-item label="模板内容（JSON）" required :error="errors.payload">
+        <el-form-item label="模板内容（JSON）" required :error="createErrors.payload">
           <div class="payload-toolbar">
             <span class="muted">保存路径 / 方法 / 匹配条件 / 返回值等字段；不要包含环境和有效期。</span>
             <el-button size="small" link type="primary" @click="loadExample">载入示例</el-button>
           </div>
           <el-input
-            v-model="form.payload"
+            v-model="createForm.payload"
             type="textarea"
             :rows="16"
             spellcheck="false"
             class="mono"
-            @input="errors.payload = ''"
+            @input="createErrors.payload = ''"
           />
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="editorVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="saveTemplate">
-          {{ editing ? '保存模板' : '创建模板' }}
-        </el-button>
+        <el-button type="primary" :loading="saving" @click="saveTemplate">创建模板</el-button>
       </template>
-    </el-dialog>
-
-    <el-dialog
-      v-model="versionVisible"
-      :title="`版本历史 · ${versionTarget?.name || '模板'}`"
-      width="720px"
-    >
-      <el-table :data="versions" v-loading="versionLoading" size="small" border max-height="340">
-        <el-table-column label="版本" width="70">
-          <template #default="{ row }">v{{ row.versionNumber }}</template>
-        </el-table-column>
-        <el-table-column prop="summary" label="变更摘要" min-width="170" show-overflow-tooltip />
-        <el-table-column prop="actor" label="操作人" width="110" show-overflow-tooltip />
-        <el-table-column label="时间" width="170">
-          <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="76">
-          <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="versionPreview = row">查看</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-      <div v-if="versionPreview" class="version-preview">
-        <div class="muted" style="margin: 10px 0 6px">
-          v{{ versionPreview.versionNumber }} · {{ versionPreview.summary }}
-        </div>
-        <pre class="json-box small-box">{{ pretty(versionPreview.payload) }}</pre>
-      </div>
-      <el-empty v-if="!versionLoading && !versions.length" description="暂无版本记录" :image-size="60" />
     </el-dialog>
 
     <el-dialog v-model="importVisible" title="导入模板包" width="640px" @closed="closeImport">
@@ -568,8 +777,18 @@ function closeImport() {
 </template>
 
 <style scoped>
-.search-input {
-  width: 240px;
+.type-switch {
+  display: flex;
+  width: 100%;
+  margin-bottom: var(--pt-space-2);
+}
+
+.type-switch :deep(.el-radio-button) {
+  flex: 1;
+}
+
+.type-switch :deep(.el-radio-button__inner) {
+  width: 100%;
 }
 
 .type-count {
@@ -578,16 +797,78 @@ function closeImport() {
   font-variant-numeric: tabular-nums;
 }
 
-.template-name {
+.md-item-meta {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.template-editor {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.template-editor-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--pt-space-4);
+  padding: var(--pt-space-4) var(--pt-space-5);
+  border-bottom: 1px solid var(--pt-line-soft);
+}
+
+.template-title-block {
+  min-width: 0;
+}
+
+.template-title {
+  margin-top: 7px;
+  font-size: var(--pt-font-lg);
+  font-weight: 650;
+}
+
+.template-subtitle {
+  margin: 4px 0 0;
+  font-size: var(--pt-font-xs);
+  line-height: 1.6;
+  color: var(--pt-muted);
+}
+
+.template-head-actions {
+  flex: none;
   display: flex;
   align-items: center;
   gap: var(--pt-space-2);
-  font-weight: 600;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
-.template-preview {
-  margin-top: 3px;
-  font-size: 12px;
+.template-editor-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--pt-space-4) var(--pt-space-5);
+}
+
+.template-editor-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pt-space-3);
+  padding: 11px var(--pt-space-5);
+  border-top: 1px solid var(--pt-line-soft);
+  background: var(--pt-panel);
+}
+
+.field-error {
+  margin: 4px 0 0;
+  font-size: var(--pt-font-xs);
+  color: var(--pt-danger);
 }
 
 .payload-toolbar {
@@ -597,6 +878,63 @@ function closeImport() {
   gap: var(--pt-space-2);
   width: 100%;
   margin-bottom: var(--pt-space-2);
+}
+
+.version-list {
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  overflow: hidden;
+}
+
+.version-row {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr) 156px;
+  align-items: center;
+  gap: var(--pt-space-2);
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-bottom: 1px solid var(--pt-line-soft);
+  background: transparent;
+  color: var(--pt-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.version-row:last-child {
+  border-bottom: none;
+}
+
+.version-row:hover {
+  background: var(--pt-row-hover);
+}
+
+.version-row.is-active {
+  background: var(--pt-accent-soft);
+}
+
+.version-no {
+  font-family: var(--pt-mono);
+  font-size: 11.5px;
+  color: var(--pt-accent-text);
+}
+
+.version-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--pt-font-sm);
+}
+
+.version-time {
+  font-size: 11px;
+  color: var(--pt-faint);
+  white-space: nowrap;
+}
+
+.version-preview :deep(.json-box) {
+  max-height: 260px;
+  overflow: auto;
 }
 
 .import-error {
@@ -611,14 +949,38 @@ function closeImport() {
   color: var(--el-text-color-secondary);
 }
 
-.version-preview :deep(.json-box) {
-  max-height: 300px;
-  overflow: auto;
+@media (max-width: 1100px) {
+  .template-editor-head {
+    flex-direction: column;
+  }
+
+  .template-head-actions {
+    justify-content: flex-start;
+  }
+
+  .template-editor {
+    height: 100dvh;
+  }
+
+  .template-editor-body {
+    padding-bottom: 24px;
+  }
 }
 
-@media (max-width: 900px) {
-  .search-input {
-    width: 100%;
+@media (max-width: 760px) {
+  .template-editor-head,
+  .template-editor-body,
+  .template-editor-footer {
+    padding-left: var(--pt-space-4);
+    padding-right: var(--pt-space-4);
+  }
+
+  .version-row {
+    grid-template-columns: 48px minmax(0, 1fr);
+  }
+
+  .version-time {
+    display: none;
   }
 }
 </style>

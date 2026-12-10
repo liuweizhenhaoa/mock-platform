@@ -1,19 +1,30 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from '../element'
 import { listRecycle, purgeRecycleItem, restoreRecycleItem } from '../api/collaboration'
 import { describeApiError } from '../api/client'
 import { useProjectStore } from '../store/project'
 import { actorLabel } from '../utils/actor'
 import PageHeader from '../components/ui/PageHeader.vue'
+import PtBadge from '../components/ui/PtBadge.vue'
+import PtIcon from '../components/ui/PtIcon.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
+import { useListSelection } from '../composables/useListSelection'
 
 const store = useProjectStore()
 const loading = ref(false)
 const loadError = ref('')
 const rows = ref([])
+
+const selection = useListSelection({
+  items: rows,
+  getId: (row) => row.id,
+  param: 'id',
+  fallback: true
+})
+const selected = computed(() => selection.selected.value)
 
 watch(
   () => store.currentId,
@@ -86,6 +97,34 @@ function formatTime(value) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
     + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
+
+function prettySnapshot(value) {
+  if (!value) return ''
+  try {
+    return JSON.stringify(JSON.parse(value), null, 2)
+  } catch (error) {
+    return value
+  }
+}
+
+async function copySnapshot() {
+  const row = selected.value
+  if (!row) return
+  try {
+    await navigator.clipboard.writeText(prettySnapshot(row.snapshot))
+    ElMessage.success('规则快照已复制')
+  } catch (error) {
+    ElMessage.warning('复制失败，请手动选择文本')
+  }
+}
+
+function handleKeydown(event) {
+  selection.onKeydown(event)
+}
+
+function closeDetail() {
+  selection.clear()
+}
 </script>
 
 <template>
@@ -99,67 +138,158 @@ function formatTime(value) {
       </template>
     </PageHeader>
 
-    <div class="data-panel">
+    <div class="data-panel recycle-note-panel">
       <div class="panel-toolbar recycle-note">
         <span class="recycle-note-dot" aria-hidden="true">i</span>
         <span>快照不包含账号、密码等敏感信息；恢复后相关配置按当前项目重新生效。</span>
       </div>
+    </div>
 
-      <div v-if="loadError" class="panel-body">
-        <ErrorState title="回收站加载失败" :message="loadError" @retry="load" />
-      </div>
-      <div v-else-if="loading && !rows.length" class="panel-body">
-        <LoadingSkeleton :rows="5" />
-      </div>
+    <div v-if="loadError" class="data-panel recycle-state">
+      <ErrorState title="回收站加载失败" :message="loadError" @retry="load" />
+    </div>
+    <div v-else-if="loading && !rows.length" class="data-panel recycle-state">
+      <LoadingSkeleton :rows="5" />
+    </div>
+    <div v-else-if="!rows.length" class="data-panel recycle-state">
       <EmptyState
-        v-else-if="!rows.length"
         plain
         title="回收站是空的"
         description="删除的规则会在这里保留 30 天，期间可以恢复或彻底删除。"
         icon="box"
       />
-      <el-table v-else :data="rows" v-loading="loading">
-        <el-table-column prop="name" label="规则" min-width="200" show-overflow-tooltip />
-        <el-table-column label="类型" width="96">
-          <template #default="{ row }">
-            <span class="pt-badge pt-badge--neutral">{{ typeLabel(row.type) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="来源" width="96">
-          <template #default="{ row }">
-            <el-tooltip
-              v-if="row.source === 'ANNOTATION'"
-              :content="`注解 ${row.annotationKey || '-'} · 探针 ${row.agentId || '-'}`"
-              placement="top"
-            >
-              <span class="pt-badge pt-badge--warn">注解</span>
-            </el-tooltip>
-            <span v-else class="pt-badge pt-badge--neutral">手工</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="环境" width="130">
-          <template #default="{ row }">{{ row.environmentCode || '项目级' }}</template>
-        </el-table-column>
-        <el-table-column label="删除人" width="110">
-          <template #default="{ row }">{{ actorLabel(row.deletedBy) }}</template>
-        </el-table-column>
-        <el-table-column label="删除时间" width="172">
-          <template #default="{ row }"><span class="time-cell">{{ formatTime(row.deletedAt) }}</span></template>
-        </el-table-column>
-        <el-table-column label="剩余保留" width="104">
-          <template #default="{ row }">
-            <span class="pt-pill" :class="{ 'is-danger': row.remainingDays <= 3 }">{{ row.remainingDays }} 天</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
-          <template #default="{ row }">
-            <div class="row-actions">
-              <el-button link type="primary" @click="restore(row)">恢复</el-button>
-              <el-button link type="danger" @click="purge(row)">彻底删除</el-button>
+    </div>
+
+    <div
+      v-else
+      class="md-layout recycle-layout"
+      :class="{ 'has-selection': Boolean(selected) }"
+      @keydown="handleKeydown"
+    >
+      <aside class="md-list-panel">
+        <div class="md-list-head">
+          <div class="md-list-title">
+            <span>已删除规则</span>
+            <small>{{ rows.length }} 条</small>
+          </div>
+        </div>
+        <div class="md-list-scroll" v-loading="loading">
+          <div
+            v-for="row in rows"
+            :key="row.id"
+            class="md-item recycle-item"
+            :class="{ 'is-active': selected?.id === row.id }"
+            role="button"
+            tabindex="0"
+            @click="selection.select(row)"
+            @keydown.enter.self="selection.select(row)"
+          >
+            <div class="md-item-main">
+              <div class="md-item-title"><span>{{ row.name }}</span></div>
+              <div class="md-item-meta">
+                <span>{{ typeLabel(row.type) }}</span>
+                <span>·</span>
+                <span>{{ row.environmentCode || '项目级' }}</span>
+                <span>·</span>
+                <span>{{ actorLabel(row.deletedBy) }}</span>
+              </div>
+              <div class="recycle-item-time mono">{{ formatTime(row.deletedAt) }}</div>
             </div>
-          </template>
-        </el-table-column>
-      </el-table>
+            <div class="md-item-flags recycle-item-flags">
+              <PtBadge :tone="row.remainingDays <= 3 ? 'danger' : 'neutral'">{{ row.remainingDays }} 天</PtBadge>
+              <PtBadge :tone="row.source === 'ANNOTATION' ? 'warn' : 'neutral'">
+                {{ row.source === 'ANNOTATION' ? '注解' : '手工' }}
+              </PtBadge>
+            </div>
+          </div>
+        </div>
+        <div class="md-list-foot">
+          <div class="md-kbd-hint">
+            <kbd>↑</kbd><kbd>↓</kbd> 切换记录
+            <span class="muted">·</span>
+            <kbd>Esc</kbd> 取消选中
+          </div>
+        </div>
+      </aside>
+
+      <section class="md-detail-panel recycle-detail">
+        <template v-if="selected">
+          <div class="md-detail-head">
+            <div>
+              <div class="md-detail-title">{{ selected.name }}</div>
+              <div class="recycle-detail-sub">
+                <span class="pt-badge pt-badge--neutral">{{ typeLabel(selected.type) }}</span>
+                <span class="mono">{{ selected.environmentCode || '项目级' }}</span>
+                <span>剩余 {{ selected.remainingDays }} 天</span>
+              </div>
+            </div>
+            <div class="md-detail-actions">
+              <el-button size="small" @click="copySnapshot">复制快照</el-button>
+              <el-button size="small" type="primary" @click="restore(selected)">恢复</el-button>
+              <el-button size="small" type="danger" plain @click="purge(selected)">彻底删除</el-button>
+            </div>
+          </div>
+          <div class="md-detail-body">
+            <section class="md-section">
+              <h4>删除信息</h4>
+              <dl class="md-fields">
+                <div class="md-field">
+                  <dt>删除人</dt>
+                  <dd>{{ actorLabel(selected.deletedBy) }}</dd>
+                </div>
+                <div class="md-field">
+                  <dt>删除时间</dt>
+                  <dd>{{ formatTime(selected.deletedAt) }}</dd>
+                </div>
+                <div class="md-field">
+                  <dt>到期时间</dt>
+                  <dd>{{ formatTime(selected.expiresAt) }}</dd>
+                </div>
+                <div class="md-field">
+                  <dt>原规则 ID</dt>
+                  <dd class="mono">#{{ selected.resourceId || '-' }}</dd>
+                </div>
+                <div class="md-field">
+                  <dt>规则来源</dt>
+                  <dd>{{ selected.source === 'ANNOTATION' ? '注解' : '手工创建' }}</dd>
+                </div>
+                <div class="md-field">
+                  <dt>环境</dt>
+                  <dd>{{ selected.environmentCode || '项目级' }}</dd>
+                </div>
+                <div v-if="selected.annotationKey" class="md-field is-wide">
+                  <dt>注解 Key</dt>
+                  <dd class="mono">{{ selected.annotationKey }}</dd>
+                </div>
+                <div v-if="selected.agentId" class="md-field is-wide">
+                  <dt>探针</dt>
+                  <dd class="mono">{{ selected.agentId }}</dd>
+                </div>
+              </dl>
+            </section>
+            <section class="md-section">
+              <h4>规则快照</h4>
+              <p class="recycle-warning">恢复会按此快照创建一条新 ID 的规则，不会恢复历史版本；已过期规则恢复后默认停用。</p>
+              <pre class="md-json">{{ prettySnapshot(selected.snapshot) }}</pre>
+            </section>
+          </div>
+        </template>
+        <div v-else class="md-empty">
+          <div class="md-empty-icon"><PtIcon name="box" :size="20" /></div>
+          <h3>选择一条已删除规则</h3>
+          <p>点左侧任意记录即可在右侧查看删除快照，并直接恢复或彻底删除。</p>
+          <div class="md-empty-actions">
+            <el-button :disabled="!rows.length" @click="selection.resume()">回到默认选中</el-button>
+          </div>
+          <div class="md-kbd-hint">
+            <kbd>↑</kbd><kbd>↓</kbd> 切换记录
+            <span class="muted">·</span>
+            <kbd>Esc</kbd> 取消选中
+          </div>
+        </div>
+      </section>
+
+      <div v-if="selected" class="md-scrim" @click="closeDetail" />
     </div>
   </div>
 </template>
@@ -199,5 +329,70 @@ function formatTime(value) {
   align-items: center;
   gap: var(--pt-space-2);
   white-space: nowrap;
+}
+
+.recycle-note-panel {
+  margin-bottom: 12px;
+}
+
+.recycle-note-panel > .panel-toolbar {
+  border-bottom: none;
+}
+
+.recycle-state {
+  margin-bottom: 12px;
+}
+
+.recycle-state > .panel-body {
+  padding: 14px;
+}
+
+.recycle-layout {
+  margin-top: 0;
+}
+
+.recycle-item {
+  align-items: flex-start;
+}
+
+.recycle-item-time {
+  margin-top: 3px;
+  font-size: 10.5px;
+  line-height: 16px;
+  color: var(--pt-faint);
+}
+
+.recycle-item-flags {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.recycle-detail-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--pt-muted);
+}
+
+.recycle-warning {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--pt-warn-line);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-warn-soft);
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--pt-warn);
+}
+
+@media (max-width: 1100px) {
+  .md-detail-panel.is-editor {
+    border: none;
+    border-radius: 0;
+  }
 }
 </style>

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from '../element'
 import { exportActivity, listActivity } from '../api/collaboration'
 import { describeApiError } from '../api/client'
@@ -10,8 +11,12 @@ import PtBadge from '../components/ui/PtBadge.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
+import PtIcon from '../components/ui/PtIcon.vue'
+import { useListSelection } from '../composables/useListSelection'
 
 const store = useProjectStore()
+const route = useRoute()
+const router = useRouter()
 const loading = ref(false)
 const loadError = ref('')
 const page = ref(1)
@@ -19,6 +24,14 @@ const pageSize = ref(20)
 const total = ref(0)
 const rows = ref([])
 const exporting = ref(false)
+
+const eventSelection = useListSelection({
+  items: rows,
+  getId: (row) => row.id,
+  param: 'id',
+  fallback: true
+})
+const selectedEvent = computed(() => eventSelection.selected.value)
 const dateRange = ref([])
 const filters = reactive({ environment: '', actor: '', action: '', resourceType: '' })
 const defaultRangeTime = [
@@ -167,6 +180,57 @@ function formatTime(value) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
     + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
+
+function handleKeydown(event) {
+  eventSelection.onKeydown(event)
+}
+
+function closeDetail() {
+  eventSelection.clear()
+}
+
+function prettyDetail(value) {
+  if (!value) return ''
+  try {
+    return JSON.stringify(JSON.parse(value), null, 2)
+  } catch (error) {
+    return value
+  }
+}
+
+async function copyEvent() {
+  const row = selectedEvent.value
+  if (!row) return
+  const text = [
+    `${actionLabel(row.action)} · ${typeLabel(row.resourceType)} · ${row.resourceName || '-'}`,
+    `${actorLabel(row.actor)} · ${formatTime(row.createdAt)} · ${row.environmentCode || '-'}`,
+    row.summary || '',
+    prettyDetail(row.detail)
+  ].filter(Boolean).join('\n')
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success('活动详情已复制')
+  } catch (error) {
+    ElMessage.warning('复制失败，请手动选择文本')
+  }
+}
+
+function openResource() {
+  const row = selectedEvent.value
+  if (!row?.resourceId) return
+  const projectCode = store.currentProject?.code
+  const envCode = row.environmentCode || store.currentEnvironmentCode
+  if (!projectCode || !envCode) return
+  const section = {
+    HTTP_RULE: 'http-rules',
+    METHOD_RULE: 'method-rules',
+    MQ_RULE: 'mq'
+  }[row.resourceType]
+  if (!section) return
+  const path = `/p/${projectCode}/e/${envCode}/${section}`
+  const query = section === 'mq' ? undefined : { editRuleId: String(row.resourceId) }
+  router.push({ path, query })
+}
 </script>
 
 <template>
@@ -181,7 +245,7 @@ function formatTime(value) {
       </template>
     </PageHeader>
 
-    <div class="data-panel">
+    <div class="data-panel activity-filter-panel">
       <div class="filter-bar panel-toolbar">
         <el-date-picker
           v-model="dateRange"
@@ -215,15 +279,16 @@ function formatTime(value) {
           <el-button @click="resetFilters">重置</el-button>
         </div>
       </div>
+    </div>
 
-      <div v-if="loadError" class="panel-body">
-        <ErrorState title="活动流加载失败" :message="loadError" @retry="load" />
-      </div>
-      <div v-else-if="loading && !rows.length" class="panel-body">
-        <LoadingSkeleton :rows="6" />
-      </div>
+    <div v-if="loadError" class="data-panel activity-state">
+      <ErrorState title="活动流加载失败" :message="loadError" @retry="load" />
+    </div>
+    <div v-else-if="loading && !rows.length" class="data-panel activity-state">
+      <LoadingSkeleton :rows="6" />
+    </div>
+    <div v-else-if="!rows.length" class="data-panel activity-state">
       <EmptyState
-        v-else-if="!rows.length"
         plain
         title="当前筛选条件下没有活动记录"
         description="修改 Mock 规则后这里会记录操作人、动作与变更摘要；也可以清空筛选条件后重试。"
@@ -232,43 +297,151 @@ function formatTime(value) {
           <el-button @click="resetFilters">清空筛选</el-button>
         </template>
       </EmptyState>
-      <template v-else>
-        <el-table :data="rows" v-loading="loading">
-          <el-table-column label="时间" width="172">
-            <template #default="{ row }"><span class="time-cell">{{ formatTime(row.createdAt) }}</span></template>
-          </el-table-column>
-          <el-table-column label="操作人" width="120">
-            <template #default="{ row }"><PtBadge tone="neutral">{{ actorLabel(row.actor) }}</PtBadge></template>
-          </el-table-column>
-          <el-table-column label="操作" width="110">
-            <template #default="{ row }">
-              <PtBadge :type="actionTag(row.action)">{{ actionLabel(row.action) }}</PtBadge>
-            </template>
-          </el-table-column>
-          <el-table-column label="资源" width="90">
-            <template #default="{ row }">
-              <span class="mono">{{ typeLabel(row.resourceType) }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="resourceName" label="规则" min-width="170" show-overflow-tooltip />
-          <el-table-column prop="environmentCode" label="环境" width="130">
-            <template #default="{ row }">{{ row.environmentCode || '-' }}</template>
-          </el-table-column>
-          <el-table-column prop="summary" label="变更摘要" min-width="260" show-overflow-tooltip />
-        </el-table>
+    </div>
 
-        <div class="pager">
+    <div
+      v-else
+      class="md-layout activity-layout"
+      :class="{ 'has-selection': Boolean(selectedEvent) }"
+      @keydown="handleKeydown"
+    >
+      <aside class="md-list-panel">
+        <div class="md-list-head">
+          <div class="md-list-title">
+            <span>活动记录</span>
+            <small>{{ total }} 条</small>
+          </div>
+        </div>
+        <div class="md-list-scroll" v-loading="loading">
+          <div
+            v-for="row in rows"
+            :key="row.id"
+            class="md-item activity-item"
+            :class="{ 'is-active': selectedEvent?.id === row.id }"
+            role="button"
+            tabindex="0"
+            @click="eventSelection.select(row)"
+            @keydown.enter.self="eventSelection.select(row)"
+          >
+            <div class="md-item-main">
+              <div class="activity-item-top">
+                <span class="activity-item-time mono">{{ formatTime(row.createdAt) }}</span>
+                <PtBadge :type="actionTag(row.action)">{{ actionLabel(row.action) }}</PtBadge>
+              </div>
+              <div class="md-item-title">
+                <span>{{ row.resourceName || '-' }}</span>
+              </div>
+              <div class="md-item-meta">
+                <span>{{ typeLabel(row.resourceType) }}</span>
+                <span>·</span>
+                <span>{{ row.environmentCode || '-' }}</span>
+                <span>·</span>
+                <span>{{ actorLabel(row.actor) }}</span>
+              </div>
+              <div class="activity-item-summary">{{ row.summary || '-' }}</div>
+            </div>
+          </div>
+        </div>
+        <div class="md-list-foot">
           <el-pagination
             v-model:current-page="page"
             v-model:page-size="pageSize"
             :total="total"
             :page-sizes="[20, 50, 100]"
-            layout="total, sizes, prev, pager, next"
+            layout="prev, pager, next"
+            small
             @current-change="load"
             @size-change="applyFilters"
           />
+          <div class="md-kbd-hint activity-kbd">
+            <kbd>↑</kbd><kbd>↓</kbd> 切换记录
+            <span class="muted">·</span>
+            <kbd>Esc</kbd> 取消选中
+          </div>
         </div>
-      </template>
+      </aside>
+
+      <section class="md-detail-panel activity-detail">
+        <template v-if="selectedEvent">
+          <div class="md-detail-head">
+            <div>
+              <div class="md-detail-title">{{ selectedEvent.resourceName || '活动记录' }}</div>
+              <div class="activity-detail-sub">
+                <PtBadge :type="actionTag(selectedEvent.action)">{{ actionLabel(selectedEvent.action) }}</PtBadge>
+                <span class="mono">{{ typeLabel(selectedEvent.resourceType) }}</span>
+                <span>{{ formatTime(selectedEvent.createdAt) }}</span>
+              </div>
+            </div>
+            <div class="md-detail-actions">
+              <el-button size="small" @click="copyEvent">复制详情</el-button>
+              <el-button
+                v-if="selectedEvent.resourceId"
+                size="small"
+                type="primary"
+                @click="openResource"
+              >打开相关规则</el-button>
+            </div>
+          </div>
+          <div class="md-detail-body">
+            <section class="md-section">
+              <h4>变更摘要</h4>
+              <p class="activity-summary">{{ selectedEvent.summary || '-' }}</p>
+            </section>
+            <section class="md-section">
+              <h4>事件信息</h4>
+              <dl class="md-fields">
+                <div class="md-field">
+                  <dt>操作人</dt>
+                  <dd>{{ actorLabel(selectedEvent.actor) }}</dd>
+                </div>
+                <div class="md-field">
+                  <dt>动作</dt>
+                  <dd>{{ actionLabel(selectedEvent.action) }}</dd>
+                </div>
+                <div class="md-field">
+                  <dt>资源类型</dt>
+                  <dd>{{ typeLabel(selectedEvent.resourceType) }}</dd>
+                </div>
+                <div class="md-field">
+                  <dt>资源 ID</dt>
+                  <dd class="mono">{{ selectedEvent.resourceId || '-' }}</dd>
+                </div>
+                <div class="md-field">
+                  <dt>环境</dt>
+                  <dd>{{ selectedEvent.environmentCode || '-' }}</dd>
+                </div>
+                <div class="md-field">
+                  <dt>发生时间</dt>
+                  <dd>{{ formatTime(selectedEvent.createdAt) }}</dd>
+                </div>
+                <div class="md-field">
+                  <dt>事件 ID</dt>
+                  <dd class="mono">#{{ selectedEvent.id }}</dd>
+                </div>
+              </dl>
+            </section>
+            <section v-if="selectedEvent.detail" class="md-section">
+              <h4>变更明细</h4>
+              <pre class="md-json">{{ prettyDetail(selectedEvent.detail) }}</pre>
+            </section>
+          </div>
+        </template>
+        <div v-else class="md-empty">
+          <div class="md-empty-icon"><PtIcon name="activity" :size="20" /></div>
+          <h3>选择一条活动记录</h3>
+          <p>点左侧任意记录即可在右侧查看操作人、动作、环境与完整变更明细，不需要跳转页面。</p>
+          <div class="md-empty-actions">
+            <el-button :disabled="!rows.length" @click="eventSelection.resume()">回到默认选中</el-button>
+          </div>
+          <div class="md-kbd-hint">
+            <kbd>↑</kbd><kbd>↓</kbd> 切换记录
+            <span class="muted">·</span>
+            <kbd>Esc</kbd> 取消选中
+          </div>
+        </div>
+      </section>
+
+      <div v-if="selectedEvent" class="md-scrim" @click="closeDetail" />
     </div>
   </div>
 </template>
@@ -308,6 +481,89 @@ function formatTime(value) {
 .pager {
   display: flex;
   justify-content: flex-end;
+}
+
+.activity-filter-panel {
+  margin-bottom: 12px;
+}
+
+.activity-filter-panel > .filter-bar {
+  border-bottom: none;
+}
+
+.activity-state {
+  margin-bottom: 12px;
+}
+
+.activity-state > .panel-body {
+  padding: 14px;
+}
+
+.activity-layout {
+  margin-top: 0;
+}
+
+.activity-item {
+  align-items: flex-start;
+}
+
+.activity-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+.activity-item-time {
+  flex: none;
+  font-size: 10.5px;
+  line-height: 16px;
+  color: var(--pt-faint);
+}
+
+.activity-item-summary {
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--pt-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.activity-item .md-item-flags {
+  align-items: flex-start;
+}
+
+.md-list-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.activity-kbd {
+  margin-left: auto;
+}
+
+.activity-detail-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--pt-muted);
+}
+
+.activity-summary {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--pt-text);
 }
 
 @media (max-width: 960px) {

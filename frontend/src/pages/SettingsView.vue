@@ -23,6 +23,17 @@ const scopeText = computed(() => {
   const env = environment ? `${environment.name} (${environment.code})` : '未选择环境'
   return `${project.name} (${project.code}) · ${env}`
 })
+
+const buildHash = __APP_BUILD_HASH__
+const startedAtText = computed(() => {
+  const date = new Date(__APP_STARTED_AT__)
+  if (Number.isNaN(date.getTime())) return __APP_STARTED_AT__
+  return new Intl.DateTimeFormat('zh-CN', {
+    dateStyle: 'medium',
+    timeStyle: 'medium',
+    hour12: false
+  }).format(date)
+})
 </script>
 
 <template>
@@ -92,6 +103,13 @@ const scopeText = computed(() => {
         </div>
       </el-card>
     </div>
+
+    <p class="settings-version">
+      <span>界面版本</span>
+      <code>{{ buildHash }}</code>
+      <span class="version-sep">·</span>
+      <span>本次启动/构建于 {{ startedAtText }}</span>
+    </p>
   </div>
 </template>
 
@@ -105,8 +123,19 @@ const scopeText = computed(() => {
 .settings-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  align-items: stretch;
   gap: var(--pt-space-4);
   margin-top: var(--pt-space-4);
+}
+
+.settings-grid > .el-card {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-grid > .el-card :deep(.el-card__body) {
+  flex: 1;
 }
 
 .settings-actions {
@@ -167,5 +196,29 @@ const scopeText = computed(() => {
 .settings-row .muted {
   flex: none;
   width: 120px;
+}
+
+.settings-version {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: var(--pt-space-4) 0 0;
+  font-size: var(--pt-font-xs);
+  color: var(--pt-faint);
+}
+
+.settings-version code {
+  padding: 1px 5px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 4px;
+  background: var(--pt-panel-2);
+  color: var(--pt-muted);
+  font-family: var(--pt-mono);
+  font-size: 10.5px;
+}
+
+.version-sep {
+  color: var(--pt-line);
 }
 </style>

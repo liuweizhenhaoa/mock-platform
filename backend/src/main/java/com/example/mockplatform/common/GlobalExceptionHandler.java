@@ -3,6 +3,7 @@ package com.example.mockplatform.common;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.FieldError;
@@ -92,6 +93,25 @@ public class GlobalExceptionHandler {
                 .map(this::formatFieldError)
                 .collect(Collectors.joining("; "));
         return body(HttpStatus.BAD_REQUEST, details);
+    }
+
+    /**
+     * Malformed or type-incompatible request bodies are client errors. Map fields also accept a
+     * string containing a JSON object, so only genuinely invalid input reaches this handler.
+     */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<Map<String, Object>> handleUnreadableBody(HttpMessageNotReadableException ex) {
+        Throwable cause = ex.getMostSpecificCause();
+        String detail = cause != null && cause.getMessage() != null ? cause.getMessage() : ex.getMessage();
+        if (detail == null || detail.isBlank()) {
+            detail = "请求体不是合法 JSON";
+        }
+        detail = detail.replaceAll("\\s+", " ").trim();
+        if (detail.length() > 500) {
+            detail = detail.substring(0, 500) + "…";
+        }
+        log.warn("Unreadable request body: {}", detail);
+        return body(HttpStatus.BAD_REQUEST, "请求体 JSON 无法解析：" + detail);
     }
 
     @ExceptionHandler({IllegalArgumentException.class, IllegalStateException.class})

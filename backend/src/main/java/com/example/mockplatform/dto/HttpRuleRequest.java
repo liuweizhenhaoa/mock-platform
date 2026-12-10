@@ -1,5 +1,8 @@
 package com.example.mockplatform.dto;
 
+import com.example.mockplatform.common.json.LenientStringListMapDeserializer;
+import com.example.mockplatform.common.json.LenientStringMapDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -13,13 +16,16 @@ public record HttpRuleRequest(
         @NotBlank @Size(max = 128) String name,
         @NotBlank @Size(max = 512) String path,
         @NotBlank @Size(max = 16) String method,
+        @JsonDeserialize(using = LenientStringMapDeserializer.class)
         Map<String, String> matchHeaders,
+        @JsonDeserialize(using = LenientStringMapDeserializer.class)
         Map<String, String> matchQuery,
         @Size(max = 16) String bodyMatchType,
         @Size(max = 1048576) String bodyMatchValue,
         @Min(100) @Max(599) Integer statusCode,
         @Size(max = 128) String contentType,
         String responseBody,
+        @JsonDeserialize(using = LenientStringListMapDeserializer.class)
         Map<String, List<String>> responseHeaders,
         @Min(0) @Max(60000) Integer delayMs,
         Integer priority,

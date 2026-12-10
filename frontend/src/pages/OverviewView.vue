@@ -493,6 +493,41 @@ async function copyBaseUrl() {
             <p class="hint">{{ environmentHint(store.currentEnvironmentCode) }}</p>
           </div>
         </section>
+
+        <section class="panel">
+          <div class="panel-head compact">
+            <div>
+              <h2>下一步</h2>
+              <p>接入探针或在变更后核对生效</p>
+            </div>
+          </div>
+          <div class="next-links">
+            <button type="button" class="next-link" @click="go('agent')">
+              <span class="next-icon"><PtIcon name="terminal" :size="14" /></span>
+              <span class="next-copy">
+                <span class="next-title">接入探针</span>
+                <span class="next-desc">方法 Mock 需要在线探针才能生效</span>
+              </span>
+              <PtIcon name="chev" :size="13" class="next-arrow" />
+            </button>
+            <button type="button" class="next-link" @click="go('active-rules')">
+              <span class="next-icon"><PtIcon name="shield" :size="14" /></span>
+              <span class="next-copy">
+                <span class="next-title">核对生效规则</span>
+                <span class="next-desc">按环境查看启用、到期与归属</span>
+              </span>
+              <PtIcon name="chev" :size="13" class="next-arrow" />
+            </button>
+            <button type="button" class="next-link" @click="go('activity')">
+              <span class="next-icon"><PtIcon name="activity" :size="14" /></span>
+              <span class="next-copy">
+                <span class="next-title">查看变更记录</span>
+                <span class="next-desc">谁在什么时候改了哪条规则</span>
+              </span>
+              <PtIcon name="chev" :size="13" class="next-arrow" />
+            </button>
+          </div>
+        </section>
       </aside>
     </div>
   </div>
@@ -832,6 +867,75 @@ async function copyBaseUrl() {
 .quick-desc {
   font-size: var(--pt-font-xs);
   color: var(--pt-faint);
+}
+
+.next-links {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-2);
+}
+
+.next-link {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-3);
+  width: 100%;
+  padding: 10px var(--pt-space-3);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel);
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.next-link:hover {
+  background: var(--pt-row-hover);
+  border-color: var(--pt-line);
+}
+
+.next-link:hover .next-arrow {
+  color: var(--pt-accent);
+  transform: translateX(2px);
+}
+
+.next-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--pt-r-sm);
+  background: var(--pt-accent-soft);
+  color: var(--pt-accent);
+}
+
+.next-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.next-title {
+  font-size: var(--pt-font-sm);
+  font-weight: 600;
+}
+
+.next-desc {
+  font-size: var(--pt-font-xs);
+  color: var(--pt-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.next-arrow {
+  flex: none;
+  margin-left: auto;
+  color: var(--pt-faint);
+  transition: transform 0.15s ease, color 0.15s ease;
 }
 
 @media (max-width: 1100px) {

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from '../element'
 import { useProjectStore } from '../store/project'
@@ -7,10 +7,10 @@ import { disableRule, emergencyRestore, emergencyStop, enableRule, getActiveRule
 import { describeApiError } from '../api/client'
 import { remainingText } from '../utils/expiry'
 import { actorLabel } from '../utils/actor'
+import { useListSelection } from '../composables/useListSelection'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
-import TableToolbar from '../components/ui/TableToolbar.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
@@ -27,19 +27,26 @@ const restoring = ref(false)
 const payload = ref({
   rules: [], activeCount: 0, notMineCount: 0, expiringSoonCount: 0, lastEmergencyStop: null
 })
-const renewVisible = ref(false)
-const renewTarget = ref(null)
 const renewMode = ref('1h')
-const envActionsVisible = ref(false)
-const extraColumns = reactive({ updatedAt: false, lastHit: false })
 
 const rules = computed(() => payload.value.rules || [])
+const selected = computed(() => selection.selected.value)
 const isProduction = computed(() => store.isProduction)
 const envLabel = computed(() =>
   store.currentEnvironment
     ? `${store.currentEnvironment.name} (${store.currentEnvironment.code})`
     : '默认环境'
 )
+
+const selection = useListSelection({
+  items: rules,
+  getId: (rule) => `${rule.type}-${rule.ruleId}`,
+  param: 'id',
+  fallback: true,
+  onSelect: () => {
+    renewMode.value = '1h'
+  }
+})
 
 const restoreHint = computed(() => {
   const last = payload.value.lastEmergencyStop
@@ -59,7 +66,10 @@ watch(
     payload.value = {
       rules: [], activeCount: 0, notMineCount: 0, expiringSoonCount: 0, lastEmergencyStop: null
     }
-    if (id) await load()
+    if (id) {
+      await load()
+      selection.resume()
+    }
   },
   { immediate: true }
 )
@@ -95,14 +105,9 @@ function editRule(rule) {
 }
 
 function openRenew(rule) {
-  renewTarget.value = rule
+  if (!rule) return
+  selection.select(rule)
   renewMode.value = '1h'
-  renewVisible.value = true
-}
-
-function onRowCommand(command, rule) {
-  if (command === 'renew') openRenew(rule)
-  if (command === 'stop') stopRule(rule)
 }
 
 async function submitRenew() {
@@ -110,14 +115,30 @@ async function submitRenew() {
     ElMessage.warning('生产环境禁止启用 Mock 规则')
     return
   }
-  if (!renewTarget.value) return
-  const rule = renewTarget.value
+  const rule = selected.value
+  if (!rule) return
   const permanent = renewMode.value === 'permanent'
   const minutes = renewMode.value === '1h' ? 60 : renewMode.value === '1d' ? 1440 : 10080
   await enableRule(store.currentId, rule.type, rule.ruleId, { minutes, permanent })
-  renewVisible.value = false
   ElMessage.success(permanent ? '已设为永久有效' : '有效期已延长')
   await load()
+}
+
+async function copyTarget() {
+  if (!selected.value?.target) return
+  try {
+    await navigator.clipboard.writeText(selected.value.target)
+    ElMessage.success('目标已复制')
+  } catch (error) {
+    ElMessage.error('复制失败，请手动选择内容')
+  }
+}
+
+function goLogs(rule) {
+  router.push({
+    path: sectionPath('logs'),
+    query: { type: rule.type, returnTo: route.fullPath }
+  })
 }
 
 async function stopRule(rule) {
@@ -139,7 +160,6 @@ async function stopAll() {
     '环境应急全停',
     { type: 'warning', confirmButtonText: '确认全停' }
   )
-  envActionsVisible.value = false
   stopping.value = true
   try {
     const { data } = await emergencyStop(store.currentId, store.currentEnvironmentCode || undefined)
@@ -162,7 +182,6 @@ async function restoreAll() {
     '解除应急全停',
     { type: 'warning', confirmButtonText: '确认恢复' }
   )
-  envActionsVisible.value = false
   restoring.value = true
   try {
     const { data } = await emergencyRestore(store.currentId, store.currentEnvironmentCode || undefined)
@@ -202,49 +221,34 @@ function ownerInitial(owner) {
     >
       <template #actions>
         <el-button @click="load">刷新</el-button>
-        <el-popover
-          v-model:visible="envActionsVisible"
-          placement="bottom-end"
-          :width="300"
-          trigger="click"
+        <el-button
+          v-if="payload.lastEmergencyStop"
+          type="warning"
+          plain
+          :loading="restoring"
+          :disabled="!payload.lastEmergencyStop.restoreableCount || isProduction"
+          @click="restoreAll"
         >
-          <template #reference>
-            <el-button>环境操作</el-button>
-          </template>
-          <div class="env-actions">
-            <div class="env-actions-title">环境级批量操作</div>
-            <p class="env-actions-desc">
-              影响当前环境下的全部规则，操作会记录到活动流。
-            </p>
-            <el-button
-              v-if="payload.lastEmergencyStop"
-              type="warning"
-              plain
-              class="env-action-btn"
-              :loading="restoring"
-              :disabled="!payload.lastEmergencyStop.restoreableCount || isProduction"
-              @click="restoreAll"
-            >
-              解除全停（{{ payload.lastEmergencyStop.restoreableCount }}）
-            </el-button>
-            <p v-if="restoreHint" class="env-actions-hint">{{ restoreHint }}</p>
-            <el-button
-              type="danger"
-              plain
-              class="env-action-btn"
-              :loading="stopping"
-              :disabled="!payload.activeCount"
-              @click="stopAll"
-            >
-              环境应急全停（{{ payload.activeCount }}）
-            </el-button>
-            <p class="env-actions-hint">
-              应急全停不会删除规则，确认面板停止后可在列表中逐条启用。
-            </p>
-          </div>
-        </el-popover>
+          解除全停（{{ payload.lastEmergencyStop.restoreableCount }}）
+        </el-button>
+        <el-button
+          type="danger"
+          plain
+          :loading="stopping"
+          :disabled="!payload.activeCount"
+          @click="stopAll"
+        >
+          环境应急全停（{{ payload.activeCount }}）
+        </el-button>
       </template>
     </PageHeader>
+
+    <div class="env-action-hints">
+      <span class="env-hint-title">环境级批量操作</span>
+      <span>影响当前环境下的全部规则，操作会记录到活动流。</span>
+      <span v-if="restoreHint">{{ restoreHint }}</span>
+      <span>应急全停不会删除规则，确认面板停止后可在列表中逐条启用。</span>
+    </div>
 
     <ProductionMockAlert :environment="store.currentEnvironment" />
 
@@ -263,147 +267,218 @@ function ownerInitial(owner) {
       </template>
     </EmptyState>
 
-    <div v-else class="data-panel">
-      <div class="panel-toolbar">
-        <TableToolbar dense>
-          <template #left>
-            <span class="muted">HTTP 与方法规则共用有效期策略，按剩余时间排序。</span>
-          </template>
-          <template #right>
-            <el-popover placement="bottom-end" :width="180" trigger="click">
-              <template #reference>
-                <el-button size="small">列设置</el-button>
-              </template>
-              <div class="column-setting">
-                <el-checkbox v-model="extraColumns.updatedAt">更新时间</el-checkbox>
-                <el-checkbox v-model="extraColumns.lastHit">最近命中</el-checkbox>
-              </div>
-            </el-popover>
-          </template>
-        </TableToolbar>
-      </div>
+    <div
+      v-else
+      class="md-layout"
+      :class="{ 'has-selection': Boolean(selected) }"
+      @keydown="selection.onKeydown"
+    >
+      <aside class="md-list-panel">
+        <div class="md-list-head">
+          <div class="md-list-title">
+            <span>生效规则</span>
+            <small>{{ payload.activeCount }} 条</small>
+          </div>
+          <p class="muted rule-list-hint">按剩余有效期排序，过期后会自动停用。</p>
+        </div>
 
-      <div v-if="loadError" class="panel-body">
-        <ErrorState title="生效中的 Mock 加载失败" :message="loadError" @retry="load" />
-      </div>
-      <div v-else-if="loading && !rules.length" class="panel-body">
-        <LoadingSkeleton :rows="6" />
-      </div>
-      <EmptyState
-        v-else-if="!rules.length"
-        plain
-        title="当前环境还没有生效中的 Mock"
-        description="创建并启用 HTTP / 方法规则后，会在这里集中展示有效期与命中情况。"
-        icon="activity"
-      >
-        <template #actions>
-          <el-button type="primary" @click="router.push(sectionPath('http-rules'))">前往 HTTP Mock</el-button>
-        </template>
-      </EmptyState>
-      <el-table v-else :data="rules" v-loading="loading" row-key="ruleId" :row-class-name="rowClass" @row-click="editRule">
-        <el-table-column label="类型" width="104">
-          <template #default="{ row }">
-            <span class="pt-badge" :class="typeBadgeClass(row.type)">{{ row.type }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column prop="name" label="规则" min-width="180" fixed="left" show-overflow-tooltip />
-        <el-table-column label="来源" width="92">
-          <template #default="{ row }">
-            <el-tooltip
-              v-if="row.source === 'ANNOTATION'"
-              :content="`注解 ${row.annotationKey || '-'} · 探针 ${row.agentId || '-'}`"
-              placement="top"
+        <div class="md-list-scroll">
+          <div v-if="loadError" class="panel-body">
+            <ErrorState title="生效中的 Mock 加载失败" :message="loadError" @retry="load" />
+          </div>
+          <LoadingSkeleton v-else-if="loading && !rules.length" :rows="6" />
+          <EmptyState
+            v-else-if="!rules.length"
+            plain
+            title="还没有生效中的 Mock"
+            description="创建并启用 HTTP / 方法规则后，会在这里集中展示有效期与命中情况。"
+            icon="activity"
+          >
+            <template #actions>
+              <el-button size="small" type="primary" @click="router.push(sectionPath('http-rules'))">前往 HTTP Mock</el-button>
+            </template>
+          </EmptyState>
+          <template v-else>
+            <button
+              v-for="rule in rules"
+              :key="`${rule.type}-${rule.ruleId}`"
+              type="button"
+              class="md-item"
+              :class="{ 'is-active': String(selection.selectedId.value) === String(`${rule.type}-${rule.ruleId}`) }"
+              @click="selection.select(rule)"
             >
-              <PtBadge tone="accent">注解</PtBadge>
-            </el-tooltip>
-            <PtBadge v-else tone="neutral">手工</PtBadge>
+              <span class="md-item-main">
+                <span class="md-item-title">
+                  <span>{{ rule.name || `#${rule.ruleId}` }}</span>
+                </span>
+                <span class="md-item-meta">
+                  <span class="mono">{{ rule.type }} · {{ rule.target }}</span>
+                </span>
+                <span class="md-item-meta">
+                  <span>{{ remainingText(rule.remainingSeconds) }}</span>
+                  <span v-if="rule.expiringSoon" class="danger-text">· 即将到期</span>
+                </span>
+              </span>
+              <span class="md-item-flags">
+                <span class="pt-badge" :class="typeBadgeClass(rule.type)">{{ rule.type }}</span>
+              </span>
+            </button>
           </template>
-        </el-table-column>
-        <el-table-column label="目标" min-width="220" show-overflow-tooltip>
-          <template #default="{ row }"><span class="mono">{{ row.target }}</span></template>
-        </el-table-column>
-        <el-table-column label="所有者" width="126">
-          <template #default="{ row }">
-            <span class="owner-cell">
-              <span class="pt-avatar" :class="{ me: !row.notMine }">{{ ownerInitial(row.owner) }}</span>
-              <span class="owner-name">{{ actorLabel(row.owner) }}</span>
-            </span>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="extraColumns.updatedAt" label="更新时间" width="168">
-          <template #default="{ row }"><span class="time-cell">{{ formatTime(row.updatedAt) }}</span></template>
-        </el-table-column>
-        <el-table-column v-if="extraColumns.lastHit" label="最近命中" width="168">
-          <template #default="{ row }"><span class="time-cell">{{ formatTime(row.lastHitAt) }}</span></template>
-        </el-table-column>
-        <el-table-column label="剩余有效期" width="150">
-          <template #default="{ row }">
-            <span class="pt-pill" :class="{ 'is-danger': row.expiringSoon, 'is-warn': row.expiresAt && !row.expiringSoon && row.remainingSeconds < 86400 }">
-              {{ remainingText(row.remainingSeconds) }}
-            </span>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="146" fixed="right">
-          <template #default="{ row }">
-            <div class="row-actions" @click.stop>
-              <el-button link type="primary" @click="editRule(row)">编辑</el-button>
-              <el-dropdown trigger="click" @command="(command) => onRowCommand(command, row)">
-                <el-button link>更多</el-button>
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item command="renew" :disabled="isProduction">续期</el-dropdown-item>
-                    <el-dropdown-item command="stop" divided>停用</el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
-              <button type="button" class="row-chev-btn" aria-label="编辑规则" @click="editRule(row)">
-                <PtIcon name="chev" :size="14" class="row-chev" />
-              </button>
-            </div>
-          </template>
-        </el-table-column>
-      </el-table>
-    </div>
+        </div>
 
-    <el-dialog v-model="renewVisible" title="续期" width="420px">
-      <div class="muted renew-target">{{ renewTarget?.name }}</div>
-      <el-radio-group v-model="renewMode">
-        <el-radio value="1h">1 小时</el-radio>
-        <el-radio value="1d">1 天</el-radio>
-        <el-radio value="7d">7 天</el-radio>
-        <el-radio value="permanent">永久</el-radio>
-      </el-radio-group>
-      <template #footer>
-        <el-button @click="renewVisible = false">取消</el-button>
-        <el-button type="primary" @click="submitRenew">确定续期</el-button>
-      </template>
-    </el-dialog>
+        <div class="md-list-foot">
+          <div class="md-kbd-hint"><kbd>↑</kbd><kbd>↓</kbd> 切换 · <kbd>Esc</kbd> 收起</div>
+        </div>
+      </aside>
+
+      <button type="button" class="md-scrim" aria-label="关闭详情" @click="selection.clear()" />
+
+      <section v-if="selected" class="md-detail-panel">
+        <button type="button" class="md-detail-close" aria-label="关闭详情" @click="selection.clear()">
+          <PtIcon name="x" :size="16" />
+        </button>
+
+        <header class="md-detail-head">
+          <div class="md-detail-title">
+            <div class="md-tag-row">
+              <span class="pt-badge" :class="typeBadgeClass(selected.type)">{{ selected.type }}</span>
+              <StatusTag
+                :status="selected.expiringSoon ? 'danger' : 'success'"
+                :label="selected.expiringSoon ? '即将到期' : '生效中'"
+              />
+              <PtBadge v-if="selected.source === 'ANNOTATION'" tone="accent">注解</PtBadge>
+              <span class="mono">#{{ selected.ruleId }}</span>
+            </div>
+            <h2>{{ selected.name || '未命名规则' }}</h2>
+            <p class="mono active-target">{{ selected.target }}</p>
+          </div>
+        </header>
+
+        <div class="md-detail-actions active-detail-actions">
+          <el-button size="small" @click="copyTarget">复制目标</el-button>
+          <el-button size="small" @click="goLogs(selected)">查看调用日志</el-button>
+          <el-button size="small" type="primary" plain @click="editRule(selected)">打开编辑器</el-button>
+          <el-button size="small" type="danger" plain @click="stopRule(selected)">停用</el-button>
+        </div>
+
+        <div class="md-detail-body">
+          <section class="md-section">
+            <div class="md-section-title">有效期</div>
+            <dl class="md-fields">
+              <div class="md-field">
+                <dt>剩余有效期</dt>
+                <dd>
+                  <span class="pt-pill" :class="{ 'is-danger': selected.expiringSoon }">
+                    {{ remainingText(selected.remainingSeconds) }}
+                  </span>
+                </dd>
+              </div>
+              <div class="md-field">
+                <dt>到期时间</dt>
+                <dd class="mono">{{ formatTime(selected.expiresAt) }}</dd>
+              </div>
+              <div class="md-field">
+                <dt>更新时间</dt>
+                <dd class="mono">{{ formatTime(selected.updatedAt) }}</dd>
+              </div>
+              <div class="md-field">
+                <dt>最近命中</dt>
+                <dd class="mono">{{ formatTime(selected.lastHitAt) }}</dd>
+              </div>
+            </dl>
+          </section>
+
+          <section class="md-section">
+            <div class="md-section-title">规则归属</div>
+            <dl class="md-fields">
+              <div class="md-field">
+                <dt>所有者</dt>
+                <dd>
+                  <span class="owner-cell">
+                    <span class="pt-avatar" :class="{ me: !selected.notMine }">{{ ownerInitial(selected.owner) }}</span>
+                    <span class="owner-name">{{ actorLabel(selected.owner) }}</span>
+                  </span>
+                </dd>
+              </div>
+              <div class="md-field">
+                <dt>来源</dt>
+                <dd>{{ selected.source === 'ANNOTATION' ? '代码注解同步' : '手工创建' }}</dd>
+              </div>
+              <div v-if="selected.annotationKey" class="md-field is-wide">
+                <dt>注解</dt>
+                <dd class="mono">{{ selected.annotationKey }}</dd>
+              </div>
+              <div v-if="selected.agentId" class="md-field is-wide">
+                <dt>探针</dt>
+                <dd class="mono">{{ selected.agentId }}</dd>
+              </div>
+            </dl>
+          </section>
+
+          <section class="md-section">
+            <div class="md-section-title">续期</div>
+            <div class="renew-inline">
+              <el-radio-group v-model="renewMode" :disabled="isProduction">
+                <el-radio-button value="1h">1 小时</el-radio-button>
+                <el-radio-button value="1d">1 天</el-radio-button>
+                <el-radio-button value="7d">7 天</el-radio-button>
+                <el-radio-button value="permanent">永久</el-radio-button>
+              </el-radio-group>
+              <el-button type="primary" :disabled="isProduction" @click="submitRenew">确认续期</el-button>
+            </div>
+            <p class="field-hint">{{ isProduction ? '生产环境禁止启用 Mock 规则。' : '续期只延长当前规则有效期，不修改匹配条件和返回值。' }}</p>
+          </section>
+
+          <section class="md-section">
+            <div class="md-section-title">说明</div>
+            <p class="muted active-note">
+              这里是跨规则的生效视图。完整编辑（匹配条件、返回值等）会打开规则所属的 HTTP Mock / 方法 Mock 编辑器，避免两套表单产生差异；右侧仍可直接续期、停用、复制目标和查看日志。
+            </p>
+          </section>
+        </div>
+      </section>
+
+      <section v-else class="md-detail-panel">
+        <div class="md-empty">
+          <div class="md-empty-icon"><PtIcon name="activity" :size="20" /></div>
+          <h3>选择一条生效规则</h3>
+          <p>右侧会展示有效期、归属、最近命中，并可以直接续期、停用或复制目标。</p>
+          <div class="md-empty-actions">
+            <el-button :disabled="!rules.length" @click="selection.resume()">回到默认选中</el-button>
+            <el-button @click="router.push(sectionPath('http-rules'))">前往 HTTP Mock</el-button>
+          </div>
+          <div class="md-kbd-hint"><kbd>↑</kbd><kbd>↓</kbd> 切换规则 · <kbd>Esc</kbd> 取消选中</div>
+        </div>
+      </section>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.env-actions-title {
-  font-size: var(--pt-font-base);
-  font-weight: 600;
-  color: var(--pt-text);
-}
-
-.env-actions-desc {
-  margin: var(--pt-space-1) 0 var(--pt-space-3);
+.env-action-hints {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: baseline;
+  gap: 2px var(--pt-space-3);
+  max-width: 640px;
+  margin: calc(-1 * var(--pt-space-2)) 0 var(--pt-space-3) auto;
   font-size: var(--pt-font-xs);
   line-height: var(--pt-lh-xs);
   color: var(--pt-muted);
 }
 
-.env-action-btn {
-  width: 100%;
+.env-hint-title {
+  font-weight: 600;
+  color: var(--pt-text);
 }
 
-.env-actions-hint {
-  margin: var(--pt-space-1) 0 var(--pt-space-3);
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--pt-muted);
+@media (max-width: 760px) {
+  .env-action-hints {
+    justify-content: flex-start;
+    max-width: none;
+    margin: 0 0 var(--pt-space-3);
+  }
 }
 
 .time-cell {
@@ -474,7 +549,46 @@ function ownerInitial(owner) {
   gap: var(--pt-space-1);
 }
 
-.renew-target {
-  margin-bottom: var(--pt-space-3);
+.rule-list-hint {
+  margin: 0;
+  font-size: var(--pt-font-xs);
+  line-height: 1.55;
+}
+
+.active-target {
+  overflow-wrap: anywhere;
+}
+
+.active-detail-actions {
+  padding: 10px var(--pt-space-5);
+  border-bottom: 1px solid var(--pt-line-soft);
+  background: var(--pt-panel);
+}
+
+.renew-inline {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-3);
+  flex-wrap: wrap;
+}
+
+.field-hint {
+  margin: 8px 0 0;
+  font-size: var(--pt-font-xs);
+  line-height: 1.6;
+  color: var(--pt-muted);
+}
+
+.active-note {
+  margin: 0;
+  font-size: var(--pt-font-sm);
+  line-height: 1.75;
+}
+
+@media (max-width: 760px) {
+  .active-detail-actions {
+    padding-left: var(--pt-space-4);
+    padding-right: var(--pt-space-4);
+  }
 }
 </style>
