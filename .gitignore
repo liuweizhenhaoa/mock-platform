@@ -18,3 +18,25 @@ backups/
 
 # local UI audit screenshots and scratch scripts
 .ui-audit/
+
+# local environment overrides and secrets; keep the committed examples
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+
+# local Spring profile overrides; application-local.yml is not tracked today
+backend/src/main/resources/application-local.yml
+backend/src/main/resources/application-local.yaml
+backend/src/main/resources/application-local.properties
+
+# local credentials and private keys
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+credentials.json
+secrets.json
