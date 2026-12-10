@@ -10,6 +10,7 @@ import com.example.mockplatform.dto.ImportError;
 import com.example.mockplatform.dto.ImportPreview;
 import com.example.mockplatform.dto.ImportResult;
 import com.example.mockplatform.dto.MethodRuleRequest;
+import com.example.mockplatform.dto.ProjectCloneRequest;
 import com.example.mockplatform.dto.MqRuleRequest;
 import com.example.mockplatform.dto.MqTopicRequest;
 import com.example.mockplatform.dto.ProjectRequest;
@@ -173,6 +174,71 @@ public class PortabilityService {
     private String platformVersion() {
         String version = PortabilityService.class.getPackage().getImplementationVersion();
         return version == null || version.isBlank() ? "1.0.0" : version;
+    }
+
+    // ----------------------------------------------------------------- clone
+
+    /**
+     * Deep-copies a project's portable configuration into a new project. All cloned mock rules
+     * start disabled (so a copy never answers live traffic by accident) while environment
+     * production flags are preserved; tokens, grants, cache, messages and logs are not copied.
+     */
+    @Transactional
+    public ImportResult cloneProject(Long projectId, ProjectCloneRequest request) {
+        Project source = projectService.get(projectId);
+        String code = request != null && request.code() != null && !request.code().isBlank()
+                ? request.code().trim() : suggestCopyCode(source.getCode());
+        if (projectRepository.existsByCode(code)) {
+            throw new IllegalArgumentException("Project code '" + code + "' already exists");
+        }
+        String name = request != null && request.name() != null && !request.name().isBlank()
+                ? request.name().trim() : copyName(source.getName());
+        ExportBundle exported = export(projectId);
+        ExportBundle.ProjectData data = exported.project();
+        List<ExportBundle.HttpRuleData> httpRules = data.httpRules().stream()
+                .map(rule -> new ExportBundle.HttpRuleData(
+                        rule.environment(), rule.name(), rule.path(), rule.method(), rule.targetHost(),
+                        rule.matchHeaders(), rule.matchQuery(), rule.bodyMatchType(),
+                        rule.bodyMatchValue(), rule.responseHeaders(), rule.statusCode(),
+                        rule.contentType(), rule.responseBody(), rule.delayMs(), rule.priority(),
+                        false, rule.sourceIps()))
+                .toList();
+        List<ExportBundle.MethodRuleData> methodRules = data.methodRules().stream()
+                .map(rule -> new ExportBundle.MethodRuleData(
+                        rule.environment(), rule.className(), rule.methodName(),
+                        rule.argMatchType(), rule.argMatchValue(), rule.returnJson(),
+                        rule.priority(), false, rule.targetIps(), rule.targetAgentIds()))
+                .toList();
+        List<ExportBundle.MqTopicData> topics = data.mqTopics().stream()
+                .map(topic -> new ExportBundle.MqTopicData(topic.name(), topic.description(),
+                        topic.rules().stream()
+                                .map(rule -> new ExportBundle.MqRuleData(
+                                        rule.name(), rule.matchType(), rule.matchValue(),
+                                        rule.replyBody(), rule.delayMs(), false, rule.environment()))
+                                .toList()))
+                .toList();
+        ExportBundle copy = new ExportBundle(SCHEMA_VERSION, Instant.now().toString(),
+                platformVersion(), new ExportBundle.ProjectData(
+                        code, name, data.description(), data.environments(), httpRules, methodRules, topics));
+        ParsedProject parsed;
+        try {
+            parsed = parse(objectMapper.writeValueAsBytes(copy));
+        } catch (IOException e) {
+            throw new IllegalStateException("Unable to serialize project clone", e);
+        }
+        Simulation simulation = simulate(parsed, null, true);
+        Project target = projectService.create(
+                new ProjectRequest(code, name, data.description()), CurrentUser.username());
+        Map<String, ImportPreview.CategoryCounts> counts = apply(parsed, simulation, target);
+        log.info("Cloned project '{}' into '{}' with {} environments",
+                source.getCode(), target.getCode(), data.environments().size());
+        return new ImportResult(target.getId(), target.getCode(), target.getName(), "clone", counts,
+                List.of("已复制环境与 Mock 配置；规则默认停用，令牌、授权、Cache、消息与日志不复制"));
+    }
+
+    private String copyName(String sourceName) {
+        String base = sourceName == null || sourceName.isBlank() ? "项目" : sourceName.trim();
+        return (base.length() > 124 ? base.substring(0, 124) : base) + "（副本）";
     }
 
     // ---------------------------------------------------------------- dry-run

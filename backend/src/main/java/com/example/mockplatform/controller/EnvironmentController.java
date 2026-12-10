@@ -1,9 +1,11 @@
 package com.example.mockplatform.controller;
 
+import com.example.mockplatform.dto.EnvironmentCloneRequest;
 import com.example.mockplatform.dto.EnvironmentUpdateRequest;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.security.ProjectGuard;
+import com.example.mockplatform.service.EnvironmentCloneService;
 import com.example.mockplatform.service.ProjectService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -15,10 +17,13 @@ public class EnvironmentController {
 
     private final ProjectService projectService;
     private final ProjectGuard projectGuard;
+    private final EnvironmentCloneService cloneService;
 
-    public EnvironmentController(ProjectService projectService, ProjectGuard projectGuard) {
+    public EnvironmentController(ProjectService projectService, ProjectGuard projectGuard,
+                                 EnvironmentCloneService cloneService) {
         this.projectService = projectService;
         this.projectGuard = projectGuard;
+        this.cloneService = cloneService;
     }
 
     /**
@@ -36,6 +41,15 @@ public class EnvironmentController {
         Environment environment = projectGuard.requireEnvironmentManage(environmentId);
         projectGuard.requireProjectOwner(environment.getProjectId());
         return annotate(projectService.setDefaultEnvironment(environmentId));
+    }
+
+    /** Copies an environment and, by default, its HTTP rules; credentials are not copied. */
+    @PostMapping("/{environmentId}/clone")
+    @ResponseStatus(HttpStatus.CREATED)
+    public Environment clone(@PathVariable Long environmentId,
+                             @Valid @RequestBody(required = false) EnvironmentCloneRequest request) {
+        Environment source = projectGuard.requireEnvironmentManage(environmentId);
+        return annotate(cloneService.clone(source, request));
     }
 
     @DeleteMapping("/{environmentId}")
