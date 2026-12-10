@@ -10,6 +10,7 @@ import { listLogs } from '../api/logs'
 import { describeApiError } from '../api/client'
 import { mockBaseUrl, environmentHint } from '../utils/endpoint'
 import { buildAccessSnippets } from '../utils/mockAccess'
+import { logMissText } from '../utils/missReason'
 import PageHeader from '../components/ui/PageHeader.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
@@ -209,17 +210,8 @@ function prettyResponse(log) {
   }
 }
 
-const MISS_LABELS = {
-  ENV_NOT_FOUND: '环境编码不存在或当前账号无权访问',
-  NO_RULE_MATCHED: '当前环境下没有规则匹配该请求',
-  RULE_DISABLED: '匹配到的规则已停用',
-  EXPIRED: '匹配到的规则已过期'
-}
-
 function missText(log) {
-  if (log.missReason && MISS_LABELS[log.missReason]) return MISS_LABELS[log.missReason]
-  if (log.missReason) return log.missReason
-  return '未命中任何生效规则'
+  return logMissText(log)
 }
 
 function missReasons(log) {

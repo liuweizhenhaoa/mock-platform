@@ -9,6 +9,7 @@ import { disableRule as apiDisableRule, enableRule, requestDisable } from '../ap
 import { backendBaseUrl } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
 import { exportLogParams, listLogParams } from '../utils/logQuery'
+import { missReasonText } from '../utils/missReason'
 import { useListSelection } from '../composables/useListSelection'
 import PageHeader from '../components/ui/PageHeader.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
@@ -31,6 +32,15 @@ const type = ref(logTypes.includes(route.query.type) ? route.query.type : '')
 const matched = ref('')
 const traceFilter = ref(route.query.traceId || '')
 const instanceFilter = ref('')
+const pathFilter = ref(typeof route.query.path === 'string' ? route.query.path : '')
+const ruleFilter = ref(route.query.ruleId ? String(route.query.ruleId) : '')
+const ruleIdParam = computed(() => {
+  const value = String(ruleFilter.value || '').trim()
+  return /^\d+$/.test(value) ? Number(value) : undefined
+})
+const ruleFilterInvalid = computed(() =>
+  Boolean(String(ruleFilter.value || '').trim()) && !ruleIdParam.value
+)
 const loading = ref(false)
 const exporting = ref(false)
 const loadError = ref('')
@@ -82,6 +92,26 @@ watch(
   }
 )
 
+watch(
+  () => route.query.ruleId,
+  (value) => {
+    const next = value ? String(value) : ''
+    if (next === ruleFilter.value) return
+    ruleFilter.value = next
+    onFilterChange()
+  }
+)
+
+watch(
+  () => route.query.path,
+  (value) => {
+    const next = typeof value === 'string' ? value : ''
+    if (next === pathFilter.value) return
+    pathFilter.value = next
+    onFilterChange()
+  }
+)
+
 async function load() {
   if (!store.currentId) return
   loading.value = true
@@ -93,6 +123,8 @@ async function load() {
       environment: store.currentEnvironmentCode,
       traceId: traceFilter.value,
       instanceId: instanceFilter.value,
+      ruleId: ruleIdParam.value,
+      path: pathFilter.value.trim(),
       page: page.value - 1,
       size: size.value
     }))
@@ -106,6 +138,10 @@ async function load() {
 }
 
 function onFilterChange() {
+  if (ruleFilterInvalid.value) {
+    ElMessage.warning('规则 ID 需为数字')
+    return
+  }
   page.value = 1
   load()
 }
@@ -133,7 +169,9 @@ async function exportCsv() {
       matched: matched.value,
       environment: store.currentEnvironmentCode,
       traceId: traceFilter.value,
-      instanceId: instanceFilter.value
+      instanceId: instanceFilter.value,
+      ruleId: ruleIdParam.value,
+      path: pathFilter.value.trim()
     }))
     const blob = response.data instanceof Blob
       ? response.data
@@ -521,6 +559,27 @@ async function applyDisable() {
             @keyup.enter="onFilterChange"
             @clear="onFilterChange"
           />
+          <div class="log-filter-row">
+            <el-input
+              v-model="pathFilter"
+              placeholder="按路径关键字"
+              clearable
+              size="small"
+              class="log-filter-select"
+              @keyup.enter="onFilterChange"
+              @clear="onFilterChange"
+            />
+            <el-input
+              v-model="ruleFilter"
+              placeholder="按规则 ID"
+              clearable
+              size="small"
+              class="log-filter-select"
+              @keyup.enter="onFilterChange"
+              @clear="onFilterChange"
+            />
+          </div>
+          <p v-if="ruleFilterInvalid" class="log-filter-error">规则 ID 需为数字</p>
         </div>
 
         <div class="md-list-scroll">
@@ -558,7 +617,11 @@ async function applyDisable() {
                 </span>
                 <span class="md-item-meta">
                   <span class="mono">{{ row.durationMs }} ms</span>
-                  <span v-if="row.missReason">· {{ row.missReason }}</span>
+                  <span
+                    v-if="row.missReason"
+                    class="log-miss-reason"
+                    :title="missReasonText(row.missReason)"
+                  >· {{ missReasonText(row.missReason) }}</span>
                 </span>
               </span>
               <span class="md-item-flags">
@@ -685,7 +748,7 @@ async function applyDisable() {
               </div>
               <div class="detail-field">
                 <dt>未命中原因</dt>
-                <dd>{{ detail.missReason || '-' }}</dd>
+                <dd>{{ missReasonText(detail.missReason) || '-' }}</dd>
               </div>
               <div class="detail-field">
                 <dt>规则</dt>
@@ -1300,6 +1363,19 @@ async function applyDisable() {
 
 .log-instance-filter {
   margin-top: var(--pt-space-2);
+}
+
+.log-filter-error {
+  margin: -2px 0 var(--pt-space-2);
+  color: var(--pt-p0-text);
+  font-size: 11px;
+}
+
+.log-miss-reason {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .log-type-dot {

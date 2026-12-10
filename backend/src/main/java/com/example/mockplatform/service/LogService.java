@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Writes and reads invocation logs.
@@ -80,6 +81,14 @@ public class LogService {
     public Page<InvocationLog> query(Long projectId, String type, Boolean matched,
                                      String environment, String instanceId, String traceId,
                                      int page, int size) {
+        return query(projectId, type, matched, environment, instanceId, traceId, null, null, page, size);
+    }
+
+    /** Same query with the optional rule/path filters used by the log page and rule drill-down. */
+    @Transactional(readOnly = true)
+    public Page<InvocationLog> query(Long projectId, String type, Boolean matched,
+                                     String environment, String instanceId, String traceId,
+                                     Long ruleId, String path, int page, int size) {
         projectService.get(projectId);
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)),
                 Sort.by(Sort.Direction.DESC, "id"));
@@ -89,7 +98,8 @@ public class LogService {
         String normalizedInstance = normalizeInstanceId(instanceId);
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
         Page<InvocationLog> result = logRepository.search(projectId, normalizedType, matched,
-                normalizedEnvironment, normalizedInstance, normalizedTrace, pageable);
+                normalizedEnvironment, normalizedInstance, normalizedTrace, ruleId,
+                normalizePathPattern(path), pageable);
         result.getContent().forEach(this::enrichOwner);
         return result;
     }
@@ -109,6 +119,15 @@ public class LogService {
     public Page<InvocationLog> queryScoped(Long projectId, String type, Boolean matched,
                                            List<String> environments, String instanceId,
                                            String traceId, int page, int size) {
+        return queryScoped(projectId, type, matched, environments, instanceId, traceId, null, null,
+                page, size);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<InvocationLog> queryScoped(Long projectId, String type, Boolean matched,
+                                           List<String> environments, String instanceId,
+                                           String traceId, Long ruleId, String path,
+                                           int page, int size) {
         projectService.get(projectId);
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)),
                 Sort.by(Sort.Direction.DESC, "id"));
@@ -119,7 +138,8 @@ public class LogService {
         String normalizedInstance = normalizeInstanceId(instanceId);
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
         Page<InvocationLog> result = logRepository.searchScoped(projectId, normalizedType, matched,
-                environments, normalizedInstance, normalizedTrace, pageable);
+                environments, normalizedInstance, normalizedTrace, ruleId,
+                normalizePathPattern(path), pageable);
         result.getContent().forEach(this::enrichOwner);
         return result;
     }
@@ -137,6 +157,13 @@ public class LogService {
     @Transactional(readOnly = true)
     public LogExport export(Long projectId, String type, Boolean matched,
                             String environment, String instanceId, String traceId) {
+        return export(projectId, type, matched, environment, instanceId, traceId, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public LogExport export(Long projectId, String type, Boolean matched,
+                            String environment, String instanceId, String traceId,
+                            Long ruleId, String path) {
         projectService.get(projectId);
         Pageable pageable = PageRequest.of(0, EXPORT_LIMIT + 1,
                 Sort.by(Sort.Direction.DESC, "id"));
@@ -146,7 +173,8 @@ public class LogService {
         String normalizedInstance = normalizeInstanceId(instanceId);
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
         return toExport(logRepository.search(projectId, normalizedType, matched,
-                normalizedEnvironment, normalizedInstance, normalizedTrace, pageable).getContent());
+                normalizedEnvironment, normalizedInstance, normalizedTrace, ruleId,
+                normalizePathPattern(path), pageable).getContent());
     }
 
     @Transactional(readOnly = true)
@@ -158,6 +186,13 @@ public class LogService {
     @Transactional(readOnly = true)
     public LogExport exportScoped(Long projectId, String type, Boolean matched,
                                   List<String> environments, String instanceId, String traceId) {
+        return exportScoped(projectId, type, matched, environments, instanceId, traceId, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public LogExport exportScoped(Long projectId, String type, Boolean matched,
+                                  List<String> environments, String instanceId, String traceId,
+                                  Long ruleId, String path) {
         projectService.get(projectId);
         if (environments == null || environments.isEmpty()) {
             return new LogExport(List.of(), false);
@@ -168,11 +203,19 @@ public class LogService {
         String normalizedInstance = normalizeInstanceId(instanceId);
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
         return toExport(logRepository.searchScoped(projectId, normalizedType, matched,
-                environments, normalizedInstance, normalizedTrace, pageable).getContent());
+                environments, normalizedInstance, normalizedTrace, ruleId,
+                normalizePathPattern(path), pageable).getContent());
     }
 
     private static String normalizeInstanceId(String instanceId) {
         return instanceId == null || instanceId.isBlank() ? null : instanceId.trim();
+    }
+
+    /** Case-insensitive contains pattern; null keeps the filter disabled. */
+    private static String normalizePathPattern(String path) {
+        return path == null || path.isBlank()
+                ? null
+                : "%" + path.trim().toLowerCase(Locale.ROOT) + "%";
     }
 
     /** Shared by invocation logs and idempotency claims so both label the same process. */

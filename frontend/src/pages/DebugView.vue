@@ -8,6 +8,7 @@ import { listHttpRules } from '../api/httpRules'
 import { disableRule, enableRule } from '../api/collaboration'
 import { backendBaseUrl } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
+import { MISS_REASON_TEXT } from '../utils/missReason'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
@@ -108,24 +109,6 @@ const bodyError = computed(() => {
     return `JSON 语法错误：${error.message}`
   }
 })
-
-const MISS_REASON_TEXT = {
-  NO_RULE: '当前环境没有匹配规则：规则可能未创建、已停用或已过期。',
-  NO_RULE_MATCHED: '当前环境下没有规则匹配这个请求。',
-  PATH_MISMATCH: '请求路径与规则路径不一致。',
-  METHOD_MISMATCH: '请求方法与规则配置的方法不一致。',
-  QUERY_MISMATCH: '路径命中了规则，但 Query 参数条件不匹配。',
-  HEADER_MISMATCH: '请求头条件不匹配，检查是否缺少规则要求的 Header。',
-  HEADERS_MISMATCH: '请求头条件不匹配，检查是否缺少规则要求的 Header。',
-  IP_MISMATCH: '来源 IP 不在规则允许的范围内。',
-  BODY_MISMATCH: '请求体与规则配置的 Body 条件不匹配。',
-  BODY_INVALID: '请求体无法按规则要求解析。',
-  BODY_TOO_LARGE: '请求体超过规则允许的大小。',
-  ENV_NOT_FOUND: 'X-Mock-Env 环境编码不存在（编码区分大小写）。',
-  PRODUCTION_ENVIRONMENT: '当前环境标记为生产环境，平台禁止 Mock。',
-  PROJECT_NOT_FOUND: '项目编码不存在，请检查入口 URL。',
-  DELAY_INTERRUPTED: 'Mock 延迟被中断，规则没有返回预期响应。'
-}
 
 const responseJson = computed(() => {
   const body = response.value?.body

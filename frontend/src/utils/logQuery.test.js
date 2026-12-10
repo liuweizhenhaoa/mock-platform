@@ -56,3 +56,21 @@ test('export omits paging but keeps the instance filter', () => {
     instanceId: 'node-b'
   })
 })
+
+test('ruleId and path filters are additive and omitted when empty', () => {
+  assert.deepEqual(listLogParams({
+    type: 'HTTP',
+    ruleId: 12,
+    path: '/api/users',
+    page: 0,
+    size: 20
+  }), {
+    type: 'HTTP',
+    ruleId: 12,
+    path: '/api/users',
+    page: 0,
+    size: 20
+  })
+  assert.equal('ruleId' in listLogParams({ ruleId: '' }), false)
+  assert.equal('path' in listLogParams({ path: '' }), false)
+})

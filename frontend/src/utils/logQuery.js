@@ -34,5 +34,11 @@ function filterParams(filters) {
   if (filters.instanceId) {
     params.instanceId = filters.instanceId
   }
+  if (filters.ruleId !== '' && filters.ruleId !== undefined && filters.ruleId !== null) {
+    params.ruleId = filters.ruleId
+  }
+  if (filters.path) {
+    params.path = filters.path
+  }
   return params
 }

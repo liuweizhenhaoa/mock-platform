@@ -19,13 +19,18 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
             + "and (:matched is null or l.matched = :matched) "
             + "and (:environment is null or l.environment = :environment) "
             + "and (:instanceId is null or l.instanceId = :instanceId) "
-            + "and (:traceId is null or l.traceId = :traceId)")
+            + "and (:traceId is null or l.traceId = :traceId) "
+            + "and (:ruleId is null or l.ruleId = :ruleId) "
+            + "and (:pathPattern is null or lower(l.requestPath) like :pathPattern "
+            + "     or lower(l.target) like :pathPattern)")
     Page<InvocationLog> search(@Param("projectId") Long projectId,
                                @Param("type") String type,
                                @Param("matched") Boolean matched,
                                @Param("environment") String environment,
                                @Param("instanceId") String instanceId,
                                @Param("traceId") String traceId,
+                               @Param("ruleId") Long ruleId,
+                               @Param("pathPattern") String pathPattern,
                                Pageable pageable);
 
     @Query("select l from InvocationLog l where l.projectId = :projectId "
@@ -33,13 +38,18 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
             + "and (:matched is null or l.matched = :matched) "
             + "and l.environment in :environments "
             + "and (:instanceId is null or l.instanceId = :instanceId) "
-            + "and (:traceId is null or l.traceId = :traceId)")
+            + "and (:traceId is null or l.traceId = :traceId) "
+            + "and (:ruleId is null or l.ruleId = :ruleId) "
+            + "and (:pathPattern is null or lower(l.requestPath) like :pathPattern "
+            + "     or lower(l.target) like :pathPattern)")
     Page<InvocationLog> searchScoped(@Param("projectId") Long projectId,
                                      @Param("type") String type,
                                      @Param("matched") Boolean matched,
                                      @Param("environments") List<String> environments,
                                      @Param("instanceId") String instanceId,
                                      @Param("traceId") String traceId,
+                                     @Param("ruleId") Long ruleId,
+                                     @Param("pathPattern") String pathPattern,
                                      Pageable pageable);
     Page<InvocationLog> findByProjectId(Long projectId, Pageable pageable);
 
