@@ -21,6 +21,7 @@ import RuleTemplateManager from '../components/RuleTemplateManager.vue'
 import RuleVersionPanel from '../components/RuleVersionPanel.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
+import EditableTitle from '../components/ui/EditableTitle.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 
@@ -53,7 +54,7 @@ const templateId = ref(null)
 const templateSaving = ref(false)
 const templateManagerVisible = ref(false)
 
-const nameInputRef = ref(null)
+const titleRef = ref(null)
 const pathInputRef = ref(null)
 const versionVisible = ref(false)
 const contextLog = ref(null)
@@ -62,6 +63,8 @@ const testRequest = ref(null)
 const testLog = ref(null)
 const advancedOpen = ref([])
 const moreOpen = ref([])
+const matchOpen = ref([])
+const responseMoreOpen = ref([])
 const errors = reactive({
   name: '',
   path: '',
@@ -189,6 +192,11 @@ const partiallySelected = computed(
 )
 const editorTitle = computed(() =>
   editorMode.value === 'create' ? '新建 HTTP 规则' : (currentRule.value?.name || '规则详情')
+)
+const hasMatchConditions = computed(
+  () => headerRows.value.some((row) => row.name)
+    || queryRows.value.some((row) => row.name)
+    || form.bodyMatchType !== 'NONE'
 )
 const editorSubtitle = computed(() => {
   if (!editorMode.value) return ''
@@ -465,7 +473,7 @@ async function openCreate(skipGuard = false) {
   headerRows.value = []
   queryRows.value = []
   responseHeaderRows.value = []
-  expiryMode.value = '24h'
+  expiryMode.value = 'permanent'
   testBody.value = ''
   testResult.value = null
   testRequest.value = null
@@ -475,10 +483,12 @@ async function openCreate(skipGuard = false) {
   savedBanner.value = null
   advancedOpen.value = []
   moreOpen.value = []
+  matchOpen.value = []
+  responseMoreOpen.value = []
   clearErrors()
   markClean()
   await nextTick()
-  nameInputRef.value?.focus()
+  pathInputRef.value?.focus()
   return true
 }
 
@@ -586,7 +596,7 @@ function applyTemplate(id) {
   headerRows.value = rowsFromJson(payload.matchHeaders)
   queryRows.value = rowsFromJson(payload.matchQuery)
   responseHeaderRows.value = rowsFromJson(payload.responseHeaders)
-  expiryMode.value = '24h'
+  expiryMode.value = 'permanent'
   markClean()
   ElMessage.success(`已应用模板「${template.name}」`)
 }
@@ -683,6 +693,8 @@ function openEdit(rule) {
   savedBanner.value = null
   advancedOpen.value = (rule.targetHost || rule.sourceIps) ? ['advanced'] : []
   moreOpen.value = []
+  matchOpen.value = hasMatchConditions.value ? ['match'] : []
+  responseMoreOpen.value = responseHeaderRows.value.length ? ['response-headers'] : []
   clearErrors()
   markClean()
 }
@@ -810,7 +822,6 @@ function isExpired(rule) {
 
 async function validate() {
   clearErrors()
-  if (!form.name.trim()) errors.name = '请填写规则名称'
   if (!form.path.trim()) errors.path = '请填写规则路径'
   if (!form.environmentId) errors.environmentId = '请选择规则所属环境'
   if (form.bodyMatchType !== 'NONE' && !(form.bodyMatchValue || '').trim()) {
@@ -825,17 +836,21 @@ async function validate() {
   const targetHostIssue = targetHostError(form.targetHost)
   if (targetHostIssue) errors.targetHost = targetHostIssue
 
-  const basicError = errors.name || errors.path || errors.environmentId
+  const basicError = errors.path || errors.environmentId
   const contentError = errors.bodyMatchValue || errors.sourceIps || errors.targetHost || errors.responseBody
   if (!basicError && !contentError) return true
 
   if (basicError) {
     await nextTick()
-    if (errors.name) nameInputRef.value?.focus()
-    else if (errors.path) pathInputRef.value?.focus()
+    if (errors.path) pathInputRef.value?.focus()
   }
   ElMessage.warning(basicError || contentError)
   return false
+}
+
+function autoRuleName() {
+  const method = form.method === 'ANY' ? 'ANY' : (form.method || 'GET')
+  return `${method} ${form.path.trim() || '/'}`.slice(0, 128)
 }
 
 async function save(runAfter = false, force = false) {
@@ -850,6 +865,7 @@ async function save(runAfter = false, force = false) {
     }
   }
   if (!(await validate())) return
+  if (!form.name.trim()) form.name = autoRuleName()
   let payload
   try {
     payload = buildPayload()
@@ -1461,7 +1477,15 @@ function testStatusType(code) {
           <header class="editor-head">
             <div class="editor-title">
               <div class="editor-title-line">
-                <h2>{{ editorTitle }}</h2>
+                <EditableTitle
+                  ref="titleRef"
+                  v-model="form.name"
+                  :fallback="editorTitle"
+                  :invalid="Boolean(errors.name)"
+                  placeholder="例如：用户详情 - 固定返回"
+                  input-width="420px"
+                  class="editor-name"
+                />
                 <PtBadge v-if="editorMode === 'create'" tone="warn">未保存</PtBadge>
                 <PtBadge v-else-if="isExpired(currentRule)" tone="danger">已过期</PtBadge>
                 <PtBadge v-else-if="currentRule && !currentRule.enabled" tone="neutral">已停用</PtBadge>
@@ -1470,6 +1494,10 @@ function testStatusType(code) {
               <p>{{ editorSubtitle }}</p>
             </div>
             <div class="editor-actions">
+              <div class="editor-enable">
+                <el-switch v-model="form.enabled" size="small" :disabled="isProduction && !form.enabled" />
+                <span>{{ form.enabled ? '启用' : '停用' }}</span>
+              </div>
               <el-button v-if="currentRule" size="small" @click="openVersionTab">版本</el-button>
               <el-dropdown v-if="currentRule" trigger="click" @command="onEditorCommand">
                 <el-button size="small">更多</el-button>
@@ -1540,28 +1568,6 @@ function testStatusType(code) {
                 </header>
 
                 <el-form label-position="top" @submit.prevent>
-                  <div class="name-row">
-                    <el-form-item label="规则名称" required :error="errors.name" class="grow">
-                      <el-input
-                        ref="nameInputRef"
-                        v-model="form.name"
-                        maxlength="128"
-                        placeholder="例如：用户详情 - 固定返回"
-                        @input="errors.name = ''"
-                      />
-                    </el-form-item>
-                    <div class="enable-field">
-                      <span class="field-label">状态</span>
-                      <div class="enable-switch">
-                        <el-switch
-                          v-model="form.enabled"
-                          :disabled="isProduction && !form.enabled"
-                        />
-                        <span>{{ form.enabled ? '启用' : '停用' }}</span>
-                      </div>
-                    </div>
-                  </div>
-
                   <div class="endpoint-grid">
                     <el-form-item label="方法">
                       <el-select v-model="form.method" class="method-select">
@@ -1604,49 +1610,59 @@ function testStatusType(code) {
                     <span class="url-hint">支持 * 单段、** 多段、{id} 占位</span>
                   </div>
 
-                  <div class="condition-block">
-                    <div class="condition-head">
-                      <b>Header 条件</b>
-                      <span class="condition-note">全部满足才命中</span>
-                      <el-button link type="primary" size="small" @click="addRow(headerRows)">
-                        + 添加
-                      </el-button>
-                    </div>
-                    <div v-if="!headerRows.length" class="condition-empty">未设置，Header 不限</div>
-                    <div v-for="(row, index) in headerRows" :key="`h-${index}`" class="condition-row">
-                      <el-input v-model="row.name" placeholder="Header 名" />
-                      <span class="condition-eq">=</span>
-                      <el-input v-model="row.value" placeholder="值；* 表示只需存在" />
-                      <button type="button" class="icon-btn" aria-label="删除 Header 条件" @click="removeRow(headerRows, index)">
-                        ×
-                      </button>
-                    </div>
-                  </div>
+                  <el-collapse v-model="matchOpen" class="form-collapse">
+                    <el-collapse-item name="match">
+                      <template #title>
+                        <span class="collapse-title">
+                          匹配条件
+                          <em>Header / Query / Body 全部满足才命中，可选</em>
+                        </span>
+                        <span class="collapse-meta">{{ matchConditionCount }} 个</span>
+                      </template>
 
-                  <div class="condition-block">
-                    <div class="condition-head">
-                      <b>Query 条件</b>
-                      <span class="condition-note">全部满足才命中</span>
-                      <el-button link type="primary" size="small" @click="addRow(queryRows)">
-                        + 添加
-                      </el-button>
-                    </div>
-                    <div v-if="!queryRows.length" class="condition-empty">未设置，Query 不限</div>
-                    <div v-for="(row, index) in queryRows" :key="`q-${index}`" class="condition-row">
-                      <el-input v-model="row.name" placeholder="参数名" />
-                      <span class="condition-eq">=</span>
-                      <el-input v-model="row.value" placeholder="值；* 表示只需存在" />
-                      <button type="button" class="icon-btn" aria-label="删除 Query 条件" @click="removeRow(queryRows, index)">
-                        ×
-                      </button>
-                    </div>
-                  </div>
+                      <div class="condition-block">
+                        <div class="condition-head">
+                          <b>Header 条件</b>
+                          <span class="condition-note">全部满足才命中</span>
+                          <el-button link type="primary" size="small" @click="addRow(headerRows)">
+                            + 添加
+                          </el-button>
+                        </div>
+                        <div v-if="!headerRows.length" class="condition-empty">未设置，Header 不限</div>
+                        <div v-for="(row, index) in headerRows" :key="`h-${index}`" class="condition-row">
+                          <el-input v-model="row.name" placeholder="Header 名" />
+                          <span class="condition-eq">=</span>
+                          <el-input v-model="row.value" placeholder="值；* 表示只需存在" />
+                          <button type="button" class="icon-btn" aria-label="删除 Header 条件" @click="removeRow(headerRows, index)">
+                            ×
+                          </button>
+                        </div>
+                      </div>
 
-                  <div class="condition-block">
-                    <div class="condition-head">
-                      <b>Body 条件</b>
-                      <span class="condition-note">GET / HEAD 可留空</span>
-                      <el-select v-model="form.bodyMatchType" size="small" class="condition-type">
+                      <div class="condition-block">
+                        <div class="condition-head">
+                          <b>Query 条件</b>
+                          <span class="condition-note">全部满足才命中</span>
+                          <el-button link type="primary" size="small" @click="addRow(queryRows)">
+                            + 添加
+                          </el-button>
+                        </div>
+                        <div v-if="!queryRows.length" class="condition-empty">未设置，Query 不限</div>
+                        <div v-for="(row, index) in queryRows" :key="`q-${index}`" class="condition-row">
+                          <el-input v-model="row.name" placeholder="参数名" />
+                          <span class="condition-eq">=</span>
+                          <el-input v-model="row.value" placeholder="值；* 表示只需存在" />
+                          <button type="button" class="icon-btn" aria-label="删除 Query 条件" @click="removeRow(queryRows, index)">
+                            ×
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="condition-block">
+                        <div class="condition-head">
+                          <b>Body 条件</b>
+                          <span class="condition-note">GET / HEAD 可留空</span>
+                          <el-select v-model="form.bodyMatchType" size="small" class="condition-type">
                         <el-option label="不匹配" value="NONE" />
                         <el-option label="完全相等" value="EXACT" />
                         <el-option label="包含子串" value="CONTAINS" />
@@ -1666,6 +1682,8 @@ function testStatusType(code) {
                       {{ errors.bodyMatchValue || bodyMatchError() }}
                     </div>
                   </div>
+                    </el-collapse-item>
+                  </el-collapse>
 
                   <el-collapse v-model="advancedOpen" class="form-collapse">
                     <el-collapse-item name="advanced" title="高级匹配：出站目标 / 来源 IP">
@@ -1733,26 +1751,37 @@ function testStatusType(code) {
                     </div>
                   </el-form-item>
 
-                  <div class="condition-block">
-                    <div class="condition-head">
-                      <b>响应头</b>
-                      <span class="condition-note">可选，可重复同名</span>
-                      <el-button link type="primary" size="small" @click="addRow(responseHeaderRows)">
-                        + 添加
-                      </el-button>
-                    </div>
-                    <div v-if="!responseHeaderRows.length" class="condition-empty">
-                      未设置额外响应头，将自动带上 Content-Type。
-                    </div>
-                    <div v-for="(row, index) in responseHeaderRows" :key="`rh-${index}`" class="condition-row">
-                      <el-input v-model="row.name" placeholder="Header 名称，如 Set-Cookie" />
-                      <span class="condition-eq">:</span>
-                      <el-input v-model="row.value" placeholder="Header 值" />
-                      <button type="button" class="icon-btn" aria-label="删除响应头" @click="removeRow(responseHeaderRows, index)">
-                        ×
-                      </button>
-                    </div>
-                  </div>
+                  <el-collapse v-model="responseMoreOpen" class="form-collapse">
+                    <el-collapse-item name="response-headers">
+                      <template #title>
+                        <span class="collapse-title">
+                          额外响应头
+                          <em>可选，可重复同名，自动带上 Content-Type</em>
+                        </span>
+                        <span class="collapse-meta">{{ responseHeaderRows.length }} 个</span>
+                      </template>
+                      <div class="condition-block">
+                        <div class="condition-head">
+                          <b>响应头</b>
+                          <span class="condition-note">可选，可重复同名</span>
+                          <el-button link type="primary" size="small" @click="addRow(responseHeaderRows)">
+                            + 添加
+                          </el-button>
+                        </div>
+                        <div v-if="!responseHeaderRows.length" class="condition-empty">
+                          未设置额外响应头，将自动带上 Content-Type。
+                        </div>
+                        <div v-for="(row, index) in responseHeaderRows" :key="`rh-${index}`" class="condition-row">
+                          <el-input v-model="row.name" placeholder="Header 名称，如 Set-Cookie" />
+                          <span class="condition-eq">:</span>
+                          <el-input v-model="row.value" placeholder="Header 值" />
+                          <button type="button" class="icon-btn" aria-label="删除响应头" @click="removeRow(responseHeaderRows, index)">
+                            ×
+                          </button>
+                        </div>
+                      </div>
+                    </el-collapse-item>
+                  </el-collapse>
                 </el-form>
               </section>
 
@@ -2587,38 +2616,42 @@ function testStatusType(code) {
   color: var(--pt-muted);
 }
 
-.name-row {
+.editor-name {
+  font-size: var(--pt-font-md);
+  font-weight: 650;
+  color: var(--pt-text);
+}
+
+.editor-enable {
   display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-
-.name-row .grow {
-  flex: 1;
-  min-width: 0;
-}
-
-.enable-field {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding-top: 1px;
-}
-
-.field-label {
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 6px;
   font-size: 11.5px;
-  line-height: 16px;
   color: var(--pt-muted);
 }
 
-.enable-switch {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 32px;
-  font-size: var(--pt-font-xs);
-  color: var(--pt-text);
+.collapse-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.collapse-title em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--pt-faint);
+}
+
+.collapse-meta {
+  margin-left: auto;
+  padding-right: 10px;
+  font-size: 10.5px;
+  color: var(--pt-faint);
 }
 
 .endpoint-grid {
@@ -3230,10 +3263,6 @@ function testStatusType(code) {
   .saved-banner {
     margin-left: 13px;
     margin-right: 13px;
-  }
-
-  .name-row {
-    flex-direction: column;
   }
 
   .endpoint-grid {
