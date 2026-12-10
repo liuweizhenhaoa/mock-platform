@@ -131,6 +131,7 @@ HTTP 数据源要求精确 `host:port` allowlist、禁重定向/代理、拒绝�
   "case_id": 1,
   "scenario_key": "P0CL:orders",
   "environment": "staging",
+  "instance_id": "check-01:8000",
   "status": "pass|fail|error",
   "conclusion": "pass|fail|error",
   "error": null,
@@ -195,6 +196,7 @@ HTTP 数据源要求精确 `host:port` allowlist、禁重定向/代理、拒绝�
 2. `trace_ids` 合并 left/right 的 mock 响应头并去重保序；`mock_evidence.rule_ids` 来自 `X-Mock-Rule-Id`，去重升序。`rule_versions[]` 每个 HTTP 侧一条 `{rule_id, version, side}`：`version` 来自 `X-Mock-Rule-Version` 的正整数，缺失或非法（空、`0`、负数、非数字）一律降级为字符串 `"unknown"`；`rule_id` 无法解析时为 `null`。版本缺失不得让 run 失败。
 3. `run_uid` 全局唯一且不可复用；`scenario_key` 可空，仅作业务标签，不作为唯一键。
 4. `source_evidence` 只暴露 method/host/path/status/bytes/duration/trace，不回显原始请求头、Authorization 或响应体。
+5. `instance_id` 是可选的过程归属字段（`CHECK_INSTANCE_ID`，缺省 `hostname:CHECK_BIND_PORT`，≤128），仅用于观测和按实例筛选，不参与身份、唯一性、租约或接管仲裁。旧库升级后历史 run 为 `null`；消费方必须容忍 `null`。
 
 ### 5.4 autotest → check 状态映射
 
@@ -219,6 +221,7 @@ HTTP 数据源要求精确 `host:port` allowlist、禁重定向/代理、拒绝�
 | `type` | enum | `HTTP`/`METHOD`/`MQ`/`CACHE` | HTTP |
 | `traceId` | string/null | 响应头同值 | `tr-mxeqtnbv-75d95` |
 | `environment` | string/null | 环境 code | `default` |
+| `instanceId` | string/null | 产生日志的 mock 实例；`MOCK_INSTANCE_ID` 或 `host:port` | `ui-node-a` |
 | `target` | string | `METHOD path?query` | `GET /api/orders` |
 | `matched` | bool | 是否命中规则 | true/false |
 | `ruleId` / `ruleName` | long/string | 命中规则（未命中为 null） | 3 / `order-query` |
@@ -252,6 +255,8 @@ CSV 导出在原有“规则 ID / 规则名称”后新增“规则版本ID / �
 - **指纹**：`case_id + trigger + environment + rule_version_id + spec_hash + params + job_id + replay_of` 的 canonical JSON SHA-256。相同 key + 相同指纹返回**原 run**；相同 key + 不同指纹返回 `409`。
 - **有效期**：默认 24 小时（`IDEMPOTENCY_TTL_HOURS`），过期后同 key 可创建新 run。
 - **占位先行**：请求在比较执行前先 INSERT `run_idempotency` 占位并提交，唯一约束 `(case_id, environment, idem_key)` 在数据库层生效。
+- **租约与接管**：pending claim 默认租约 90s（`IDEMPOTENCY_LEASE_SECONDS`），持租约进程按 `IDEMPOTENCY_HEARTBEAT_SECONDS` 续租。租约过期后，同键请求用条件 UPDATE 原地接管并递增 `attempt`；没有租约的历史行回退到 `IDEMPOTENCY_EXECUTION_TIMEOUT_SECONDS`（默认 600s）的年龄判断。
+- **实例归属**：run 与 claim 的 `instance_id` 记录最后持有/执行进程，仅用于观测与按实例筛选，不参与作用域、唯一性、租约或接管仲裁。
 - **并发**：同 key 并发请求等待原请求完成并返回同一个 `run_uid`（默认最多等待 30s，`IDEMPOTENCY_WAIT_SECONDS`）；等待超时返回 `409` + `Retry-After`。不同 key 的同 case 请求仍受原有 `409 case is already running` 约束。
 
 ### 7.2 进程锁与数据库唯一键的边界
@@ -259,7 +264,7 @@ CSV 导出在原有“规则 ID / 规则名称”后新增“规则版本ID / �
 - 进程内 `_case_lock` 只负责**本进程**的执行串行化，避免同一 case 同时跑两次比较。
 - 跨进程/多 worker 的重复提交由 `run_idempotency` 唯一约束兜底；`run_uid` 另有独立唯一索引。
 - 单 worker 下同 key 并发不会触发 `CaseBusy`：后到请求会先看到占位并等待原 run。
-- 多 worker 下后到请求同样通过占位/轮询拿到原 run；进程崩溃留下的未完成占位在 TTL 过期后可被接管。
+- 多 worker 下后到请求同样通过占位/轮询拿到原 run；进程崩溃留下的未完成占位在租约过期后被接管（`attempt` 递增），无租约的历史行按执行超时兜底。
 
 ### 7.3 重试边界
 
