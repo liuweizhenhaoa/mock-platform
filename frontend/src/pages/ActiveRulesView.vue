@@ -30,7 +30,6 @@ const payload = ref({
 const renewVisible = ref(false)
 const renewTarget = ref(null)
 const renewMode = ref('1h')
-const envActionsVisible = ref(false)
 const extraColumns = reactive({ updatedAt: false, lastHit: false })
 
 const rules = computed(() => payload.value.rules || [])
@@ -139,7 +138,6 @@ async function stopAll() {
     '环境应急全停',
     { type: 'warning', confirmButtonText: '确认全停' }
   )
-  envActionsVisible.value = false
   stopping.value = true
   try {
     const { data } = await emergencyStop(store.currentId, store.currentEnvironmentCode || undefined)
@@ -162,7 +160,6 @@ async function restoreAll() {
     '解除应急全停',
     { type: 'warning', confirmButtonText: '确认恢复' }
   )
-  envActionsVisible.value = false
   restoring.value = true
   try {
     const { data } = await emergencyRestore(store.currentId, store.currentEnvironmentCode || undefined)
@@ -202,49 +199,34 @@ function ownerInitial(owner) {
     >
       <template #actions>
         <el-button @click="load">刷新</el-button>
-        <el-popover
-          v-model:visible="envActionsVisible"
-          placement="bottom-end"
-          :width="300"
-          trigger="click"
+        <el-button
+          v-if="payload.lastEmergencyStop"
+          type="warning"
+          plain
+          :loading="restoring"
+          :disabled="!payload.lastEmergencyStop.restoreableCount || isProduction"
+          @click="restoreAll"
         >
-          <template #reference>
-            <el-button>环境操作</el-button>
-          </template>
-          <div class="env-actions">
-            <div class="env-actions-title">环境级批量操作</div>
-            <p class="env-actions-desc">
-              影响当前环境下的全部规则，操作会记录到活动流。
-            </p>
-            <el-button
-              v-if="payload.lastEmergencyStop"
-              type="warning"
-              plain
-              class="env-action-btn"
-              :loading="restoring"
-              :disabled="!payload.lastEmergencyStop.restoreableCount || isProduction"
-              @click="restoreAll"
-            >
-              解除全停（{{ payload.lastEmergencyStop.restoreableCount }}）
-            </el-button>
-            <p v-if="restoreHint" class="env-actions-hint">{{ restoreHint }}</p>
-            <el-button
-              type="danger"
-              plain
-              class="env-action-btn"
-              :loading="stopping"
-              :disabled="!payload.activeCount"
-              @click="stopAll"
-            >
-              环境应急全停（{{ payload.activeCount }}）
-            </el-button>
-            <p class="env-actions-hint">
-              应急全停不会删除规则，确认面板停止后可在列表中逐条启用。
-            </p>
-          </div>
-        </el-popover>
+          解除全停（{{ payload.lastEmergencyStop.restoreableCount }}）
+        </el-button>
+        <el-button
+          type="danger"
+          plain
+          :loading="stopping"
+          :disabled="!payload.activeCount"
+          @click="stopAll"
+        >
+          环境应急全停（{{ payload.activeCount }}）
+        </el-button>
       </template>
     </PageHeader>
+
+    <div class="env-action-hints">
+      <span class="env-hint-title">环境级批量操作</span>
+      <span>影响当前环境下的全部规则，操作会记录到活动流。</span>
+      <span v-if="restoreHint">{{ restoreHint }}</span>
+      <span>应急全停不会删除规则，确认面板停止后可在列表中逐条启用。</span>
+    </div>
 
     <ProductionMockAlert :environment="store.currentEnvironment" />
 
@@ -382,28 +364,30 @@ function ownerInitial(owner) {
 </template>
 
 <style scoped>
-.env-actions-title {
-  font-size: var(--pt-font-base);
-  font-weight: 600;
-  color: var(--pt-text);
-}
-
-.env-actions-desc {
-  margin: var(--pt-space-1) 0 var(--pt-space-3);
+.env-action-hints {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: baseline;
+  gap: 2px var(--pt-space-3);
+  max-width: 640px;
+  margin: calc(-1 * var(--pt-space-2)) 0 var(--pt-space-3) auto;
   font-size: var(--pt-font-xs);
   line-height: var(--pt-lh-xs);
   color: var(--pt-muted);
 }
 
-.env-action-btn {
-  width: 100%;
+.env-hint-title {
+  font-weight: 600;
+  color: var(--pt-text);
 }
 
-.env-actions-hint {
-  margin: var(--pt-space-1) 0 var(--pt-space-3);
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--pt-muted);
+@media (max-width: 760px) {
+  .env-action-hints {
+    justify-content: flex-start;
+    max-width: none;
+    margin: 0 0 var(--pt-space-3);
+  }
 }
 
 .time-cell {
