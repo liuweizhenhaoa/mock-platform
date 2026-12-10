@@ -140,6 +140,7 @@ const previewHeaders = computed(() => {
 const previewCurl = computed(() => buildCurlForForm())
 const previewCollapsed = ref(false)
 const listDrawerOpen = ref(false)
+const selectionDismissed = ref(false)
 const recentLogs = ref([])
 const recentLoading = ref(false)
 const testMatched = computed(() => Boolean(testLog.value?.matched))
@@ -216,6 +217,12 @@ const returnTo = computed(() => {
   return typeof value === 'string' && value.startsWith('/') ? value : ''
 })
 
+const placeholderCurl = computed(() => {
+  if (!entryBase.value) return ''
+  const env = store.currentEnvironmentCode || 'dev'
+  return `curl -X GET '${entryBase.value}/api/example' \\\n  -H 'X-Mock-Env: ${env}'`
+})
+
 watch(
   () => [store.currentId, store.currentEnvironmentId],
   async ([id, environmentId]) => {
@@ -224,6 +231,7 @@ watch(
     editingId.value = null
     selectedRuleId.value = null
     selectedRules.value = []
+    selectionDismissed.value = false
     testResult.value = null
     if (!id) return
     if (!environments.value.length || environments.value.some((env) => env.id === environmentId) === false) {
@@ -246,6 +254,7 @@ watch(
       const rule = rules.value.find((item) => item.id === editRuleId)
       if (rule) openEdit(rule)
     }
+    if (!editorMode.value) autoSelectRule()
   },
   { immediate: true }
 )
@@ -383,6 +392,64 @@ async function loadRecentLogs() {
   }
 }
 
+function lastRuleStorageKey() {
+  if (!store.currentId || !store.currentEnvironmentId) return ''
+  return `mock.http.lastRule.${store.currentId}.${store.currentEnvironmentId}`
+}
+
+function rememberRule(rule) {
+  if (!rule?.id) return
+  const key = lastRuleStorageKey()
+  if (!key) return
+  try {
+    localStorage.setItem(key, String(rule.id))
+  } catch (error) {
+    /* storage unavailable */
+  }
+}
+
+function scopedRules() {
+  return rules.value.filter((rule) => !store.currentEnvironmentId || rule.environmentId === store.currentEnvironmentId)
+}
+
+function autoSelectRule() {
+  if (editorMode.value || selectionDismissed.value || !rules.value.length) return
+  const scoped = scopedRules()
+  const pool = scoped.length ? scoped : rules.value
+  let remembered = null
+  try {
+    remembered = Number(localStorage.getItem(lastRuleStorageKey()))
+  } catch (error) {
+    remembered = null
+  }
+  const rememberedRule = remembered ? pool.find((rule) => rule.id === remembered) : null
+  if (rememberedRule) {
+    openEdit(rememberedRule)
+    return
+  }
+  const latestTime = (rule) => new Date(rule.updatedAt || rule.createdAt || 0).getTime()
+  const preferred = pool
+    .filter((rule) => rule.enabled && !isExpired(rule))
+    .sort((a, b) => latestTime(b) - latestTime(a))[0]
+  const fallback = pool.slice().sort((a, b) => latestTime(b) - latestTime(a))[0]
+  const target = preferred || fallback
+  if (target) openEdit(target)
+}
+
+async function dismissEditor() {
+  if (!(await confirmDiscard())) return
+  selectionDismissed.value = true
+  editorMode.value = ''
+  editingId.value = null
+  selectedRuleId.value = null
+  savedBanner.value = null
+  testResult.value = null
+  testRequest.value = null
+  testLog.value = null
+  contextLog.value = null
+  clearErrors()
+}
+
 function rowsFromJson(json) {
   if (!json) return []
   try {
@@ -477,6 +544,7 @@ async function openCreate(skipGuard = false) {
     return false
   }
   if (!skipGuard && !(await confirmDiscard())) return false
+  selectionDismissed.value = false
   editorMode.value = 'create'
   editingId.value = null
   selectedRuleId.value = null
@@ -692,6 +760,7 @@ function openEdit(rule) {
   editorMode.value = 'edit'
   editingId.value = rule.id
   selectedRuleId.value = rule.id
+  rememberRule(rule)
   Object.assign(form, {
     name: rule.name,
     path: rule.path,
@@ -910,11 +979,13 @@ async function save(runAfter = false, force = false) {
     editingId.value = savedId
     editorMode.value = 'edit'
     selectedRuleId.value = savedId
+    rememberRule({ id: savedId })
     await loadRules()
     await loadRecentLogs()
     markClean()
     if (form.environmentId && form.environmentId !== store.currentEnvironmentId) {
       store.selectEnvironment(form.environmentId)
+      rememberRule({ id: savedId })
     }
     const savedRule = rules.value.find((rule) => rule.id === savedId)
     savedBanner.value = {
@@ -1524,35 +1595,63 @@ function testStatusType(code) {
 
       <section class="rule-editor-panel">
         <div v-if="!editorMode" class="editor-placeholder">
-          <div class="blank-kicker">HTTP MOCK</div>
-          <h2>三步完成一条 Mock</h2>
-          <p class="blank-lede">请求、返回、试跑都在这一屏完成，不再来回切换标签页。</p>
-          <ol class="blank-steps">
-            <li>
-              <span class="step-no">01</span>
-              <div><b>定义请求</b><span>方法 + 路径，按需加 Header / Query / Body 条件</span></div>
-            </li>
-            <li>
-              <span class="step-no">02</span>
-              <div><b>配置返回</b><span>状态码、Content-Type、响应头与响应体，右侧实时预览</span></div>
-            </li>
-            <li>
-              <span class="step-no">03</span>
-              <div><b>试跑对照</b><span>真实请求走平台入口，直接看到命中规则、耗时与返回</span></div>
-            </li>
-          </ol>
-          <div v-if="entryBase" class="blank-example mono">
-            <span class="example-label">示例入口</span>
-            <span>{{ entryBase }}/api/example</span>
-            <span class="example-env">X-Mock-Env: {{ currentEnvironment?.code || 'dev' }}</span>
+          <div class="placeholder-main">
+            <div class="blank-kicker">HTTP MOCK</div>
+            <h2>三步完成一条 Mock</h2>
+            <p class="blank-lede">请求、返回、试跑都在这一屏完成，不再来回切换标签页。</p>
+            <ol class="blank-steps">
+              <li>
+                <span class="step-no">01</span>
+                <div><b>定义请求</b><span>方法 + 路径，按需加 Header / Query / Body 条件</span></div>
+              </li>
+              <li>
+                <span class="step-no">02</span>
+                <div><b>配置返回</b><span>状态码、Content-Type、响应头与响应体，右侧实时预览</span></div>
+              </li>
+              <li>
+                <span class="step-no">03</span>
+                <div><b>试跑对照</b><span>真实请求走平台入口，直接看到命中规则、耗时与返回</span></div>
+              </li>
+            </ol>
+            <div v-if="entryBase" class="blank-example mono">
+              <span class="example-label">示例入口</span>
+              <span>{{ entryBase }}/api/example</span>
+              <span class="example-env">X-Mock-Env: {{ currentEnvironment?.code || 'dev' }}</span>
+            </div>
+            <div class="placeholder-actions">
+              <el-button class="list-toggle" @click="listDrawerOpen = true">
+                规则列表 · {{ filteredRules.length }}
+              </el-button>
+              <el-button type="primary" :disabled="isProduction" @click="openCreate()">新建第一条规则</el-button>
+            </div>
+            <p class="placeholder-tip">停用或到期后，命中该路径的请求返回 404 NO_RULE，不会回落真实接口。</p>
           </div>
-          <div class="placeholder-actions">
-            <el-button class="list-toggle" @click="listDrawerOpen = true">
-              规则列表 · {{ filteredRules.length }}
-            </el-button>
-            <el-button type="primary" :disabled="isProduction" @click="openCreate()">新建第一条规则</el-button>
-          </div>
-          <p class="placeholder-tip">停用或到期后，命中该路径的请求返回 404 NO_RULE，不会回落真实接口。</p>
+          <aside class="placeholder-rail">
+            <section class="placeholder-card">
+              <header class="rail-head">
+                <b>最近调用</b>
+                <button type="button" class="rail-link" @click="openSavedLogs">查看全部</button>
+              </header>
+              <p v-if="recentLoading" class="rail-empty">加载中…</p>
+              <ul v-else-if="recentLogs.length" class="recent-list">
+                <li v-for="log in recentLogs" :key="log.id">
+                  <span class="recent-time mono" :title="formatMoment(log.createdAt)">{{ formatClock(log.createdAt) }}</span>
+                  <span class="recent-method mono">{{ log.httpMethod || 'GET' }}</span>
+                  <span class="recent-path mono" :title="log.requestPath">{{ log.requestPath }}</span>
+                  <span class="recent-flag" :class="log.matched ? 'is-hit' : 'is-miss'">{{ log.matched ? '命中' : '未命中' }}</span>
+                </li>
+              </ul>
+              <p v-else class="rail-empty">当前环境还没有调用记录。试跑一次或从外部请求后，这里会显示最近命中情况。</p>
+            </section>
+            <section v-if="placeholderCurl" class="placeholder-card">
+              <header class="rail-head">
+                <b>示例请求</b>
+                <span class="muted rail-note">可直接复制</span>
+              </header>
+              <pre class="rail-curl mono">{{ placeholderCurl }}</pre>
+              <el-button size="small" @click="writeCurl(placeholderCurl, '示例 curl 已复制')">复制 curl</el-button>
+            </section>
+          </aside>
         </div>
 
         <template v-else>
@@ -1584,6 +1683,7 @@ function testStatusType(code) {
                 <span>{{ form.enabled ? '启用' : '停用' }}</span>
               </div>
               <el-button v-if="currentRule" size="small" @click="openVersionTab">版本</el-button>
+              <el-button size="small" @click="dismissEditor">收起</el-button>
               <el-dropdown v-if="currentRule" trigger="click" @command="onEditorCommand">
                 <el-button size="small">更多</el-button>
                 <template #dropdown>
@@ -2415,12 +2515,88 @@ function testStatusType(code) {
 }
 
 .editor-placeholder {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(280px, 22vw, 318px);
+  align-items: stretch;
+  gap: 16px;
+  min-height: 560px;
+  text-align: left;
+}
+
+.placeholder-main {
+  min-width: 0;
+  padding: 34px 38px 32px;
+}
+
+.placeholder-rail {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  min-height: 560px;
-  padding: 38px 42px;
-  text-align: left;
+  gap: 12px;
+  min-width: 0;
+  padding: 24px 24px 24px 0;
+}
+
+.placeholder-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 13px 14px 14px;
+  border: 1px solid var(--pt-line);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel-2);
+}
+
+.placeholder-card:first-child {
+  flex: 1;
+}
+
+.placeholder-card .recent-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.placeholder-card .recent-list li {
+  cursor: default;
+}
+
+.rail-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--pt-accent-text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.rail-link:hover {
+  text-decoration: underline;
+}
+
+.rail-note {
+  font-size: 10.5px;
+}
+
+.rail-empty {
+  margin: 0;
+  padding: 8px 0 4px;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--pt-faint);
+}
+
+.rail-curl {
+  margin: 0 0 10px;
+  padding: 9px 10px;
+  border: 1px dashed var(--pt-code-line);
+  border-radius: var(--pt-r-sm);
+  background: var(--pt-code-bg);
+  color: var(--pt-code-text);
+  font-size: 10.5px;
+  line-height: 16px;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 
 .blank-kicker {
@@ -3074,7 +3250,8 @@ function testStatusType(code) {
   color: var(--pt-faint);
 }
 
-.rail-head h3 {
+.rail-head h3,
+.rail-head b {
   margin: 2px 0 0;
   font-size: var(--pt-font-sm);
   font-weight: 650;
@@ -3516,6 +3693,25 @@ function testStatusType(code) {
   .recent-card {
     grid-column: 1 / -1;
   }
+
+  .editor-placeholder {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .placeholder-main {
+    padding: 30px 32px 8px;
+  }
+
+  .placeholder-rail {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    padding: 0 32px 28px;
+  }
+
+  .placeholder-card:first-child {
+    flex: none;
+  }
 }
 
 @media (max-width: 960px) {
@@ -3567,7 +3763,16 @@ function testStatusType(code) {
   }
 
   .editor-placeholder {
-    padding: 24px 18px;
+    min-height: 0;
+  }
+
+  .placeholder-main {
+    padding: 24px 18px 6px;
+  }
+
+  .placeholder-rail {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0 18px 22px;
   }
 
   .editor-savebar {

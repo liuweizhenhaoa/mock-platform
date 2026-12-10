@@ -53,6 +53,8 @@ const app = createApp(App)
 app.use(createPinia())
 app.use(router)
 
+console.info(`[Mock Platform] build ${__APP_BUILD_HASH__} · started ${__APP_STARTED_AT__}`)
+
 const plugins = [
   ElAlert,
   ElButton,
