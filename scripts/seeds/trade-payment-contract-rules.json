@@ -1,0 +1,27 @@
+{
+  "description": "Response bodies for the active TradeAgent payment gateway rules. TradeAgent parses these flat JSON objects directly (no {code,message,data} envelope): pay reads gatewayTradeNo/payUrl, refund reads refundStatus/gatewayRefundNo, query reads paid/status/gatewayTradeNo and also serves refund-query via refundStatus/gatewayRefundNo, close treats a successful response as closed.",
+  "projectCode": "trade",
+  "environmentCode": "dev",
+  "rules": [
+    {
+      "method": "POST",
+      "path": "/pay",
+      "responseBody": "{\"success\":true,\"code\":\"SUCCESS\",\"gatewayTradeNo\":\"PGW-MOCK-001\",\"payUrl\":\"https://mock.local/pay\"}"
+    },
+    {
+      "method": "POST",
+      "path": "/refund",
+      "responseBody": "{\"success\":true,\"code\":\"SUCCESS\",\"refundStatus\":\"SUCCESS\",\"gatewayRefundNo\":\"PGR-MOCK-001\",\"refundNo\":\"RF-MOCK-001\"}"
+    },
+    {
+      "method": "POST",
+      "path": "/query",
+      "responseBody": "{\"success\":true,\"code\":\"SUCCESS\",\"paid\":true,\"status\":\"SUCCESS\",\"gatewayTradeNo\":\"PGW-MOCK-001\",\"refundStatus\":\"SUCCESS\",\"gatewayRefundNo\":\"PGR-MOCK-001\"}"
+    },
+    {
+      "method": "POST",
+      "path": "/close",
+      "responseBody": "{\"success\":true,\"code\":\"SUCCESS\",\"closed\":true}"
+    }
+  ]
+}
