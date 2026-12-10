@@ -201,8 +201,8 @@ ALTER TABLE mock_http_rules MODIFY COLUMN response_body LONGTEXT;
 
 | 数据库 | 旧列 | 启动后 | 4,456,462 字节链路 | 1,000 条规则查询 |
 | --- | --- | --- | --- | --- |
-| PostgreSQL 16.16 | `varchar(32600)` | `text`（无长度上限） | 保存、数据库字符长度、`/mock` 逐字节、完整 `Content-Length`、真实探针超限回退均通过 | `Index Scan using idx_http_rule_project`，`Execution Time: 0.938 ms` |
-| MySQL 8.0.46 | `TEXT` | `LONGTEXT`（`4294967295`） | 同上 | 使用 `idx_http_rule_project`，过滤 1,003 行后排序，顶层 `actual time` 约 11 ms |
+| PostgreSQL 16.16 | `varchar(32600)` | `text`（无长度上限） | 保存、数据库字符长度、`/mock` 逐字节、完整 `Content-Length`、真实探针超限回退均通过 | `Index Scan using idx_http_rule_project`，`Execution Time` 0.9–1.9 ms |
+| MySQL 8.0.46 | `TEXT` | `LONGTEXT`（`4294967295`） | 同上 | 使用 `idx_http_rule_project`，过滤 1,003 行后排序，顶层 `actual time` 6–12 ms |
 
 两个脚本都使用随机回环端口、临时库和独立容器，不连接常驻实例。H2 的同规模链路由 `verify-http-outbound-e2e.sh` 覆盖。
 

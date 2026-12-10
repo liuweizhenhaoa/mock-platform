@@ -232,7 +232,7 @@ POSTGRES_USER=postgres POSTGRES_PASSWORD=yourpass \
 java -jar backend/target/mock-platform-backend.jar --spring.profiles.active=postgres
 ```
 
-需要 PostgreSQL 16 与已创建的数据库；`ddl-auto=update` + `SchemaMigrations` 自动建表/补列。大文本列（规则响应体、幂等重放快照、调用日志诊断等）按 `text` 建列，不受 32KB 上限约束；2026-12-10 用 40000 字符响应实测创建、返回与幂等重放均为完整内容。旧库若仍存在 `varchar(32600)` 列，启动时由 `SchemaMigrations` 一次性扩为 `text`，重复启动不再改写。同日用临时 `postgres:16-alpine` 容器验证 **4,456,462 字节**响应：旧列 `varchar(32600)` 启动扩为 `text`，规则保存、数据库字符长度、`/mock` 逐字节返回、完整 `Content-Length` 与真实探针超限回退全部通过；1,000 条规则的环境查询计划使用 `idx_http_rule_project`，实测 `Execution Time: 0.938 ms`。复现命令见 §6.5 的 `scripts/verify-large-response-db-e2e.sh`。
+需要 PostgreSQL 16 与已创建的数据库；`ddl-auto=update` + `SchemaMigrations` 自动建表/补列。大文本列（规则响应体、幂等重放快照、调用日志诊断等）按 `text` 建列，不受 32KB 上限约束；2026-12-10 用 40000 字符响应实测创建、返回与幂等重放均为完整内容。旧库若仍存在 `varchar(32600)` 列，启动时由 `SchemaMigrations` 一次性扩为 `text`，重复启动不再改写。同日用临时 `postgres:16-alpine` 容器验证 **4,456,462 字节**响应：旧列 `varchar(32600)` 启动扩为 `text`，规则保存、数据库字符长度、`/mock` 逐字节返回、完整 `Content-Length` 与真实探针超限回退全部通过；1,000 条规则的环境查询计划使用 `idx_http_rule_project`，多次实测 `Execution Time` 为 0.9–1.9 ms。复现命令见 §6.5 的 `scripts/verify-large-response-db-e2e.sh`。
 
 ### 3.6 切换 SQLite（可选，已实测）
 
@@ -255,7 +255,7 @@ MYSQL_USER=root MYSQL_PASSWORD=yourpass \
 java -jar backend/target/mock-platform-backend.jar --spring.profiles.active=mysql
 ```
 
-需要 MySQL 8 与已创建的数据库（`ddl-auto=update` 自动建表）。`scripts/verify-all.sh` **PASS=28 FAIL=0**，HTTP 命中的 trace/规则版本、LOB 读写、活动审计与日志保留清理均通过。MySQL 方言差异由 `SchemaMigrations` 处理：索引改为先查元数据再建（MySQL 不支持 `CREATE INDEX IF NOT EXISTS`），旧约束删除走 `DROP INDEX`，`SET NULL/NOT NULL` 改用 `MODIFY COLUMN`；Hibernate 会把 `LONGVARCHAR` 映射成 64KB 的 `text`，启动时统一扩为 `LONGTEXT`（实测 22 列；实体期望长度已设为 LONGTEXT 容量，扩列后再次启动不再产生 `ALTER`），避免大响应体/规则快照截断；`annotation_key` 的 `varchar(1024)` 唯一索引超过 MySQL 3072 字节上限，改用 `(768)` 前缀唯一索引。HTTP 幂等 claim 已在 MySQL 8 与 PostgreSQL 16 的双实例共享库上验证；MQ 与缓存仍是进程内模拟，不做跨实例一致性。2026-12-10 用临时 `mysql:8.0` 容器验证 **4,456,462 字节**响应：旧 `TEXT` 列启动扩为 `LONGTEXT`，规则保存、数据库字符长度、`/mock` 逐字节返回、完整 `Content-Length` 与真实探针超限回退全部通过；1,000 条规则的环境查询计划使用 `idx_http_rule_project`，MySQL `EXPLAIN ANALYZE` 顶层实际耗时约 11 ms（含排序与 1,003 行过滤）。复现命令见 §6.5 的 `scripts/verify-large-response-db-e2e.sh`。
+需要 MySQL 8 与已创建的数据库（`ddl-auto=update` 自动建表）。`scripts/verify-all.sh` **PASS=28 FAIL=0**，HTTP 命中的 trace/规则版本、LOB 读写、活动审计与日志保留清理均通过。MySQL 方言差异由 `SchemaMigrations` 处理：索引改为先查元数据再建（MySQL 不支持 `CREATE INDEX IF NOT EXISTS`），旧约束删除走 `DROP INDEX`，`SET NULL/NOT NULL` 改用 `MODIFY COLUMN`；Hibernate 会把 `LONGVARCHAR` 映射成 64KB 的 `text`，启动时统一扩为 `LONGTEXT`（实测 22 列；实体期望长度已设为 LONGTEXT 容量，扩列后再次启动不再产生 `ALTER`），避免大响应体/规则快照截断；`annotation_key` 的 `varchar(1024)` 唯一索引超过 MySQL 3072 字节上限，改用 `(768)` 前缀唯一索引。HTTP 幂等 claim 已在 MySQL 8 与 PostgreSQL 16 的双实例共享库上验证；MQ 与缓存仍是进程内模拟，不做跨实例一致性。2026-12-10 用临时 `mysql:8.0` 容器验证 **4,456,462 字节**响应：旧 `TEXT` 列启动扩为 `LONGTEXT`，规则保存、数据库字符长度、`/mock` 逐字节返回、完整 `Content-Length` 与真实探针超限回退全部通过；1,000 条规则的环境查询计划使用 `idx_http_rule_project`，MySQL `EXPLAIN ANALYZE` 顶层实际耗时多次为 6–12 ms（含排序与 1,003 行过滤）。复现命令见 §6.5 的 `scripts/verify-large-response-db-e2e.sh`。
 
 ---
 
