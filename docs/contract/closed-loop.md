@@ -23,7 +23,7 @@
 
 ### 2.1 mock-platform（Java 17 / Spring Boot 3.3.5）
 
-- 路径：本仓 `mock-platform/`（branch `main`；具体 head 以 `git log` 为准）
+- 路径：本仓 `mock-platform/`（branch `master`；具体 head 以 `git log` 为准）
 - 运行库：H2 文件库（默认）、PostgreSQL 16（`postgres` profile）、SQLite（`sqlite` profile）、MySQL 8（`mysql` profile），均已实测。各库差异与限制见 `docs/porting.md`。
 - 常驻端口：后端 `127.0.0.1:8081`、前端 `5173`（本轮未触碰）
 - 层次：`Project (code)` → `Environment (code, isDefault)` → `HttpMockRule`
@@ -34,7 +34,7 @@
 
 ### 2.2 check-platform（Python 3.12 / FastAPI / SQLAlchemy / SQLite 元数据库）
 
-- 路径：本仓 `check-platform-http-rulever/`（branch `main`；具体 head 以 `git log` 为准）
+- 路径：本仓 `check-platform-http-rulever/`（branch `master`；具体 head 以 `git log` 为准）
 - 常驻端口：`127.0.0.1:8000`（本轮未触碰）
 - 层次：`DataSource (name, env, kind, url)` → `Dataset (SQL 模板 / HTTP JSONPath, columns)` → `CheckCase` → `RuleVersion` → `Job` → `Run (run_uid, scenario_key, trace_ids)` → `RunDiff`
 - 数据源支持：`sqlite` / `postgresql` / **`http_json`**（精确 host:port allowlist、禁重定向/代理、元数据地址拒绝）
