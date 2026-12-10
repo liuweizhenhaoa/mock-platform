@@ -9,6 +9,7 @@ import { getLog, listLogs } from '../api/logs'
 import { concreteMockPath, exampleMockUrl, mockBaseUrl } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
 import {
+  cloneHttpRule,
   createHttpRule,
   deleteHttpRule,
   listHttpRules,
@@ -138,6 +139,8 @@ const previewHeaders = computed(() => {
 })
 const previewCurl = computed(() => buildCurlForForm())
 const previewCollapsed = ref(false)
+const recentLogs = ref([])
+const recentLoading = ref(false)
 const testMatched = computed(() => Boolean(testLog.value?.matched))
 const testDiagnostics = computed(() => {
   if (!testLog.value?.diagnostics) return null
@@ -227,6 +230,7 @@ watch(
       environments.value = data
     }
     await loadRules()
+    await loadRecentLogs()
     const fromLogId = Number(route.query.fromLogId)
     if (fromLogId) {
       await openFromLog(fromLogId)
@@ -354,6 +358,27 @@ async function loadRules() {
     rules.value = data
   } finally {
     loading.value = false
+  }
+}
+
+async function loadRecentLogs() {
+  if (!store.currentId) {
+    recentLogs.value = []
+    return
+  }
+  recentLoading.value = true
+  try {
+    const { data } = await listLogs(store.currentId, {
+      type: 'HTTP',
+      environment: store.currentEnvironmentCode,
+      page: 0,
+      size: 20
+    })
+    recentLogs.value = data.content || []
+  } catch (error) {
+    recentLogs.value = []
+  } finally {
+    recentLoading.value = false
   }
 }
 
@@ -883,6 +908,7 @@ async function save(runAfter = false, force = false) {
     editorMode.value = 'edit'
     selectedRuleId.value = savedId
     await loadRules()
+    await loadRecentLogs()
     markClean()
     if (form.environmentId && form.environmentId !== store.currentEnvironmentId) {
       store.selectEnvironment(form.environmentId)
@@ -1145,6 +1171,13 @@ function formatMoment(value) {
   return date.toLocaleString('zh-CN', { hour12: false })
 }
 
+function formatClock(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  return date.toLocaleTimeString('zh-CN', { hour12: false })
+}
+
 function openDebug(rule) {
   router.push({
     path: route.meta.scoped
@@ -1164,7 +1197,42 @@ function onRowCommand(command, rule) {
   else if (command === 'copy-curl') copyCurl(rule)
   else if (command === 'debug') openDebug(rule)
   else if (command === 'history') openVersionTab()
+  else if (command === 'clone') cloneRule(rule)
   else if (command === 'delete') remove(rule)
+}
+
+async function cloneRule(rule) {
+  try {
+    const { data } = await cloneHttpRule(rule.id)
+    await loadRules()
+    const created = rules.value.find((item) => item.id === data.id)
+    if (created) openEdit(created)
+    ElMessage.success(`已复制为停用规则「${data.name}」`)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '复制规则失败')
+  }
+}
+
+async function batchClone() {
+  if (!selectedRules.value.length) return
+  await ElMessageBox.confirm(
+    `将选中的 ${selectedRules.value.length} 条规则各复制一份（默认停用），继续？`,
+    '批量复制',
+    { type: 'info', confirmButtonText: '复制' }
+  )
+  let copied = 0
+  for (const rule of selectedRules.value) {
+    try {
+      await cloneHttpRule(rule.id)
+      copied += 1
+    } catch (error) {
+      ElMessage.error(`复制「${rule.name}」失败：${error.response?.data?.message || error.message}`)
+      break
+    }
+  }
+  await loadRules()
+  selectedRules.value = []
+  if (copied) ElMessage.success(`已复制 ${copied} 条规则，副本默认停用`)
 }
 
 function onEditorCommand(command) {
@@ -1233,6 +1301,7 @@ async function runTest() {
   } finally {
     testing.value = false
     if (testResult.value) previewCollapsed.value = true
+    loadRecentLogs()
   }
 }
 
@@ -1373,6 +1442,7 @@ function testStatusType(code) {
             <span class="muted selected-count">已选 {{ selectedRules.length }}</span>
             <el-button link size="small" :disabled="isProduction" @click="batchSetEnabled(true)">启用</el-button>
             <el-button link size="small" @click="batchSetEnabled(false)">停用</el-button>
+            <el-button link size="small" @click="batchClone">复制</el-button>
             <el-button link size="small" type="danger" @click="batchDelete">删除</el-button>
           </template>
         </div>
@@ -1507,7 +1577,8 @@ function testStatusType(code) {
                     <el-dropdown-item command="copy-curl">复制 curl</el-dropdown-item>
                     <el-dropdown-item command="debug">去调试台</el-dropdown-item>
                     <el-dropdown-item command="history">版本历史</el-dropdown-item>
-                    <el-dropdown-item command="delete" divided>删除规则</el-dropdown-item>
+                    <el-dropdown-item command="clone" divided>复制规则</el-dropdown-item>
+                    <el-dropdown-item command="delete">删除规则</el-dropdown-item>
                   </el-dropdown-menu>
                 </template>
               </el-dropdown>
@@ -1867,8 +1938,14 @@ function testStatusType(code) {
                   <div v-if="previewHeaders.length" class="preview-headers">
                     <div v-for="line in previewHeaders" :key="line" class="mono">{{ line }}</div>
                   </div>
+                  <div v-if="previewCurl" class="preview-curl">
+                    <div class="curl-head">
+                      <span>调用示例</span>
+                      <button type="button" class="copy-command" @click="copyPreviewCurl">复制 curl</button>
+                    </div>
+                    <pre class="curl-code mono">{{ previewCurl }}</pre>
+                  </div>
                   <div class="preview-actions">
-                    <el-button size="small" @click="copyPreviewCurl">复制 curl</el-button>
                     <el-button size="small" text type="primary" @click="saveAndRunTest">试跑这条规则</el-button>
                   </div>
                 </div>
@@ -1960,6 +2037,30 @@ function testStatusType(code) {
                     <span v-if="testResult.traceId" class="mono trace-line">{{ testResult.traceId }}</span>
                   </div>
                 </div>
+              </div>
+
+              <div class="recent-card">
+                <header class="rail-head">
+                  <div>
+                    <span class="rail-kicker">最近调用</span>
+                    <h3>这个环境刚刚发生了什么</h3>
+                  </div>
+                  <el-button size="small" text type="primary" @click="openSavedLogs">全部日志</el-button>
+                </header>
+                <div v-if="recentLoading" class="recent-empty">加载中…</div>
+                <div v-else-if="!recentLogs.length" class="recent-empty">
+                  当前环境还没有 HTTP 调用，试跑一次或从调试台发请求。
+                </div>
+                <ul v-else class="recent-list">
+                  <li v-for="log in recentLogs" :key="log.id">
+                    <span class="recent-time mono" :title="formatMoment(log.createdAt)">{{ formatClock(log.createdAt) }}</span>
+                    <span class="recent-method mono">{{ log.httpMethod || 'GET' }}</span>
+                    <span class="recent-path mono" :title="log.requestPath">{{ log.requestPath }}</span>
+                    <span class="recent-flag" :class="log.matched ? 'is-hit' : 'is-miss'">
+                      {{ log.matched ? '命中' : '未命中' }}
+                    </span>
+                  </li>
+                </ul>
               </div>
             </aside>
           </div>
@@ -2542,7 +2643,7 @@ function testStatusType(code) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 318px;
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
   padding: 16px 20px 20px;
 }
 
@@ -2881,21 +2982,43 @@ function testStatusType(code) {
 
 /* ---------- preview rail ---------- */
 .preview-rail {
-  position: sticky;
-  top: var(--pt-space-4);
   display: flex;
   flex-direction: column;
   gap: 14px;
   min-width: 0;
+  align-self: stretch;
 }
 
 .preview-card,
-.test-card {
+.test-card,
+.recent-card {
   padding: 13px 14px 14px;
   border: 1px solid var(--pt-line);
   border-radius: var(--pt-r-md);
   background: var(--pt-panel);
   box-shadow: var(--pt-shadow-card);
+}
+
+.recent-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.recent-card .recent-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  justify-content: space-between;
+}
+
+.recent-card .recent-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
 }
 
 .rail-head {
@@ -3023,6 +3146,108 @@ function testStatusType(code) {
   align-items: center;
   gap: 6px;
   margin-top: 10px;
+}
+
+.preview-curl {
+  margin-top: 9px;
+  padding: 8px 9px;
+  border: 1px solid var(--pt-code-line);
+  border-radius: 7px;
+  background: var(--pt-code-bg);
+}
+
+.curl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  color: var(--pt-faint);
+}
+
+.copy-command {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--pt-accent-text);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.copy-command:hover {
+  text-decoration: underline;
+}
+
+.curl-code {
+  margin: 0;
+  max-height: 92px;
+  overflow: auto;
+  color: var(--pt-code-text);
+  font-size: 10px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.recent-empty {
+  padding: 9px 2px 3px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--pt-faint);
+}
+
+.recent-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.recent-list li {
+  display: grid;
+  grid-template-columns: 54px 38px minmax(0, 1fr) 42px;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  margin: 0 -6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+}
+
+.recent-list li:hover {
+  background: var(--pt-row-hover);
+}
+
+.recent-time {
+  color: var(--pt-faint);
+}
+
+.recent-method {
+  font-weight: 700;
+  color: var(--pt-text);
+}
+
+.recent-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--pt-muted);
+}
+
+.recent-flag {
+  text-align: right;
+  font-size: 10px;
+}
+
+.recent-flag.is-hit {
+  color: var(--pt-ok-text);
+}
+
+.recent-flag.is-miss {
+  color: var(--pt-faint);
 }
 
 .rail-hint {
