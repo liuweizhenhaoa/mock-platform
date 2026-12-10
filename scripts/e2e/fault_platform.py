@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Fault-injection platform for protocol conditions the real backend cannot produce.
 
-The real platform stores rule bodies in a bounded VARCHAR, so it cannot serve a >4 MB mock. This
-stub serves the same agent rule contract with two oversized paths:
+The real backend stores and serves a >4 MB mock response, so the declared ``Content-Length``
+early-rejection case runs against it in the main E2E. One boundary still needs a stub: the real
+backend always writes ``Content-Length`` (Spring forbids framing headers in rules), so it cannot
+produce a large chunked body without a length. This stub serves that single path:
 
-* ``/api/e2e/cap-length`` declares ``Content-Length`` above the 4 MB cap (early rejection);
-* ``/api/e2e/cap-chunked`` streams a >4 MB chunked body without ``Content-Length`` (read cap).
+* ``/api/e2e/cap-chunked`` streams a >4 MB chunked body (read-cap rejection).
 
 Usage: fault_platform.py <downstream-host:port>
 Prints its own port on the first stdout line.
@@ -15,7 +16,6 @@ import json
 import sys
 
 DOWNSTREAM = sys.argv[1]
-LENGTH_PATH = "/api/e2e/cap-length"
 CHUNKED_PATH = "/api/e2e/cap-chunked"
 CAP_BYTES = 4 * 1024 * 1024 + 262144
 
@@ -37,17 +37,6 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/agent/http-rules":
             self._json(200, [
                 {
-                    "ruleId": 9001,
-                    "name": "declared-cap-fault",
-                    "targetHost": DOWNSTREAM,
-                    "path": LENGTH_PATH,
-                    "method": "GET",
-                    "matchHeaders": {},
-                    "matchQuery": {},
-                    "bodyMatchType": "NONE",
-                    "priority": 100,
-                },
-                {
                     "ruleId": 9002,
                     "name": "chunked-cap-fault",
                     "targetHost": DOWNSTREAM,
@@ -63,10 +52,6 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/agent/rules":
             self._json(200, [])
             return
-        if path.startswith("/mock/") and path.endswith(LENGTH_PATH):
-            self._log_mock()
-            self._declared_length_mock()
-            return
         if path.startswith("/mock/") and path.endswith(CHUNKED_PATH):
             self._log_mock()
             self._chunked_mock()
@@ -76,22 +61,6 @@ class Handler(BaseHTTPRequestHandler):
     def _log_mock(self):
         sys.stdout.write(self.path + "\n")
         sys.stdout.flush()
-
-    def _declared_length_mock(self):
-        self.send_response(200)
-        self.send_header("X-Mock-Result", "HIT")
-        self.send_header("Content-Type", "text/plain")
-        self.send_header("Content-Length", str(CAP_BYTES))
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.close_connection = True
-        try:
-            # The agent rejects on the declared length before reading the body and closes the
-            # stream, so a short prefix is enough; a broken pipe is the expected outcome.
-            self.wfile.write(b"x" * 4096)
-            self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0") or 0)

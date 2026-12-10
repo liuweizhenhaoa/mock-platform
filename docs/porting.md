@@ -6,8 +6,8 @@
 
 | 运行库 | 配置 | 状态 | 说明 |
 | --- | --- | --- | --- |
-| H2 文件库 | 默认 | 已验证 | `jdbc:h2:file:./data/mockdb`，单进程使用 |
-| PostgreSQL 16 | `--spring.profiles.active=postgres` | 已验证 | `scripts/verify-all.sh` 28/28；LOB 列不再是 `oid` |
+| H2 文件库 | 默认 | 已验证 | `jdbc:h2:file:./data/mockdb`，单进程使用；旧库 32600 字符列启动时扩为 10 亿字符 |
+| PostgreSQL 16 | `--spring.profiles.active=postgres` | 已验证 | `scripts/verify-all.sh` 28/28；LOB 列不再是 `oid`；旧 `varchar(32600)` 启动扩为 `text` |
 | SQLite | `--spring.profiles.active=sqlite` | 已验证 | `scripts/verify-all.sh` 28/28；WAL + 单连接串行化 |
 | MySQL 8 | `--spring.profiles.active=mysql` | 已验证 | 临时 `mysql:8.0`；`scripts/verify-all.sh` 28/28；`text` 列首次启动扩为 `LONGTEXT`，之后无扩列 |
 
@@ -150,6 +150,53 @@ java -jar backend/target/mock-platform-backend.jar
 - 日志保留只删除 `invocation_logs`，不删除规则、项目、版本、回收站或活动审计。
 - 迁移后可用 `GET /api/health`（liveness）、`GET /api/ready`（readiness）、`GET /api/projects`、`scripts/verify-all.sh` 做冒烟。
 
+### 6.1 大文本列迁移（HTTP 规则响应体 > 4 MB）
+
+平台侧保存 HTTP 规则时不会截断 `responseBody`；旧库的 32600 字符列上限会让大规则保存直接报 `Value too long`。实体已把相关列声明为 `text`（Hibernate `LONGVARCHAR`），因此**新库**由 `ddl-auto=update` 直接建成大文本列。**旧库**由启动时的 `SchemaMigrations` 自动扩宽，无需手工执行：
+
+| 数据库 | 自动迁移 | 完成后类型 |
+| --- | --- | --- |
+| H2 | 查找 `information_schema.columns` 中 `CHARACTER VARYING` 且长度 32600 的列，执行 `SET DATA TYPE VARCHAR(1000000000)` | `CHARACTER VARYING(1000000000)` |
+| PostgreSQL | 查找 `character varying` 且 `character_maximum_length = 32600` 的列，执行 `TYPE text` | `text` |
+| MySQL | 将 `tinytext/text/mediumtext` 扩为 `LONGTEXT`（保留 `NOT NULL`） | `LONGTEXT` |
+| SQLite | 无需迁移（动态类型） | 原类型 |
+
+覆盖的典型列包括 `mock_http_rules.response_body`、`body_match_value`、`match_headers`、`match_query`、`response_headers`，`rule_versions.snapshot`，以及调用日志的诊断/请求响应预览列。迁移是幂等的：扩宽后的列不再匹配旧长度，重复启动不会再次 `ALTER`。
+
+平台侧截断逻辑保持不变，且与完整响应体存储互不影响：
+
+- 请求体只读取最多 1 MiB 参与 body 匹配；超过部分不会参与匹配。
+- 调用日志的响应摘要仍是 1000 字符预览 + `...[truncated]`；请求体/诊断各有独立预览上限。
+- 命中后返回给 `/mock/**` 的响应体是完整内容，不经过日志摘要截断。
+- 探针侧的 4 MB 是**客户端缓冲上限**（`httpInterceptMaxResponseBytes`），不是数据库容量；超过时探针回退真实请求。
+
+**手工迁移**（适用于不允许启动时改表、或需要提前在维护窗口完成的环境；执行前停止写入并备份）：
+
+```sql
+-- H2（未加引号的标识符在 H2 中存为大写；如库中是小写/带引号对象，请按实际名称调整）
+SELECT table_name, column_name FROM information_schema.columns
+ WHERE table_schema = CURRENT_SCHEMA
+   AND data_type = 'CHARACTER VARYING'
+   AND character_maximum_length = 32600;
+ALTER TABLE "MOCK_HTTP_RULES"
+  ALTER COLUMN "RESPONSE_BODY" SET DATA TYPE VARCHAR(1000000000);
+
+-- PostgreSQL
+SELECT table_name, column_name FROM information_schema.columns
+ WHERE table_schema = current_schema()
+   AND data_type = 'character varying'
+   AND character_maximum_length = 32600;
+ALTER TABLE mock_http_rules ALTER COLUMN response_body TYPE text;
+
+-- MySQL
+SELECT TABLE_NAME, COLUMN_NAME, IS_NULLABLE FROM information_schema.COLUMNS
+ WHERE TABLE_SCHEMA = DATABASE()
+   AND DATA_TYPE IN ('tinytext', 'text', 'mediumtext');
+ALTER TABLE mock_http_rules MODIFY COLUMN response_body LONGTEXT;
+```
+
+上表只列出最常见的响应体列；迁移查询会返回同一库中所有匹配列（规则快照、日志诊断等），手工迁移时应逐列执行。H2 的 10 亿字符、PostgreSQL 的 `text` 和 MySQL 的 `LONGTEXT` 都足以容纳远大于 4 MB 的规则；真实后端 + 真实探针 E2E 已用 **4,456,462 字节**响应验证保存、逐字节返回、`Content-Length` 提前拒绝与真实下游回退。
+
 ## 7. 默认关闭的公网依赖
 
 - 项目默认没有 webhook；只有项目显式配置 `webhookUrl` 才会推送。
@@ -160,7 +207,7 @@ java -jar backend/target/mock-platform-backend.jar
 
 ## 8. 已知不支持/边界
 
-- MySQL 8 已在临时 `mysql:8.0` 容器验收（随机回环端口、临时数据卷、独立库账号）；MQ/缓存仍为进程内模拟。HTTP 请求幂等已在 MySQL 8 与 PostgreSQL 16 的双实例共享库上验证；MySQL 账号需要建表/改表权限。H2 / PostgreSQL 16 / SQLite / MySQL 8 均实测 40000 字符响应与幂等重放完整一致；PostgreSQL 旧库的 `varchar(32600)` 列由启动迁移一次性扩为 `text`。
+- MySQL 8 已在临时 `mysql:8.0` 容器验收（随机回环端口、临时数据卷、独立库账号）；MQ/缓存仍为进程内模拟。HTTP 请求幂等已在 MySQL 8 与 PostgreSQL 16 的双实例共享库上验证；MySQL 账号需要建表/改表权限。H2 / PostgreSQL 16 / SQLite / MySQL 8 均实测 40000 字符响应与幂等重放完整一致；PostgreSQL 旧库的 `varchar(32600)` 列由启动迁移一次性扩为 `text`。H2 另有真实后端 + 真实探针的 4,456,462 字节响应 E2E（保存、完整返回、探针超限回退）；PostgreSQL/MySQL 的大文本列已按 `text`/`LONGTEXT` 建列，但未单独跑同规模 >4 MB E2E。
 - 多个 mock 实例可以共享 PostgreSQL/MySQL 库做配置与日志读取；调用日志的 `instance_id` 记录实际处理节点，`/logs` 与 `/logs/export` 可按 `instanceId` 过滤。HTTP 请求在显式携带 `Idempotency-Key` 时使用持久化 claim / 租约 / attempt 接管：同键并发只执行一次，崩溃后租约过期可原地接管，完成后重复请求重放已存响应；不带键的请求保持原有语义，仍可能在两个实例各执行一次。完成标记与调用日志在同一事务提交，日志失败会回滚完成标记并释放 claim；每日清理会删除过期 claim，在途租约与重放窗口不受影响。
 - 共享库的迁移与 seed 已由启动锁串行化：PostgreSQL 用 advisory lock，MySQL 用 `GET_LOCK`，后启动实例等锁后跳过已存在的 `DEMO`，两个空库实例可同时冷启动（已实测）。注意 Hibernate `ddl-auto=update` 仍在 `ApplicationRunner` 之前并发执行，MySQL 同时冷启动可能出现重复建索引警告，但不会导致启动失败。
 - SQLite 单连接串行化，只适合单进程、低并发；不支持多实例共享同一 SQLite 文件。

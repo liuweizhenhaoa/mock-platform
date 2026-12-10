@@ -40,6 +40,8 @@ public class HttpTestSupport implements AutoCloseable {
     public volatile int mockStatus = 200;
     public volatile String mockBody = "{\"mocked\":true}";
     public volatile String mockContentType = "application/json";
+    /** Artificial platform latency, used to exercise cancellation and forward timeouts. */
+    public volatile long mockDelayMs = 0;
     /** When true, responses use chunked transfer encoding and therefore no Content-Length. */
     public volatile boolean chunkedResponses = false;
 
@@ -96,6 +98,14 @@ public class HttpTestSupport implements AutoCloseable {
         return config(platformUrl(), environment, maxResponseBytes);
     }
 
+    /** Platform confirmation timeout, in milliseconds (clamped by AgentConfig to 100..60000). */
+    public AgentConfig configWithTimeout(String environment, int timeoutMs) {
+        String options = "base_url=" + platformUrl() + ",project=DEMO"
+                + ",environment=" + environment
+                + ",httpInterceptTimeoutMs=" + timeoutMs;
+        return AgentConfig.parse(options, Map.of());
+    }
+
     private void handlePlatform(HttpExchange exchange) throws IOException {
         String path = exchange.getRequestURI().getPath();
         byte[] body = exchange.getRequestBody().readAllBytes();
@@ -121,6 +131,13 @@ public class HttpTestSupport implements AutoCloseable {
                     headers.put(name, new ArrayList<>(values)));
             lastMockHeaders = headers;
             mockPaths.add(path);
+            if (mockDelayMs > 0) {
+                try {
+                    Thread.sleep(mockDelayMs);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             if (!mockAllowed) {
                 respond(exchange, 403, "{\"mockAllowed\":false,\"reason\":\"PRODUCTION_ENVIRONMENT\"}",
                         "MISS");

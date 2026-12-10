@@ -11,12 +11,14 @@ import org.springframework.web.reactive.function.client.ExchangeFunction;
 import org.springframework.web.reactive.function.client.ExchangeFunctions;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
+import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -95,6 +97,46 @@ class WebClientInterceptTest {
         assertThat(env.lastMockHeaders.keySet())
                 .anyMatch(name -> name.equalsIgnoreCase("X-Tenant"));
         assertThat(env.downstreamHits.get()).isZero();
+    }
+
+    @Test
+    void cancellingTheSubscriptionDoesNotStartTheRealRequest() throws Exception {
+        HttpRuleRegistry.setRules(List.of(
+                HttpTestSupport.rule(env.downstreamTargetHost(), "/api/cancel", "GET")));
+        env.mockDelayMs = 500;
+        AtomicReference<String> value = new AtomicReference<>();
+
+        Disposable subscription = client.get().uri(env.downstreamUrl() + "/api/cancel")
+                .retrieve().bodyToMono(String.class)
+                .subscribe(value::set, error -> { });
+
+        // Wait until the platform confirmation is actually in flight, then cancel the caller.
+        for (int i = 0; i < 100 && env.mockHits.get() == 0; i++) {
+            Thread.sleep(10);
+        }
+        assertThat(env.mockHits.get()).isEqualTo(1);
+        subscription.dispose();
+        Thread.sleep(700);
+
+        assertThat(value.get()).isNull();
+        assertThat(env.downstreamHits.get()).as("cancellation must not fall through to the real call")
+                .isZero();
+    }
+
+    @Test
+    void platformTimeoutFallsBackToTheRealRequest() {
+        HttpForwarder.configure(env.configWithTimeout("dev", 100));
+        HttpRuleRegistry.setRules(List.of(
+                HttpTestSupport.rule(env.downstreamTargetHost(), "/api/slow", "GET")));
+        env.mockDelayMs = 500;
+
+        String body = client.get().uri(env.downstreamUrl() + "/api/slow")
+                .retrieve().bodyToMono(String.class).block(Duration.ofSeconds(10));
+
+        // A platform confirmation timeout is a miss: the caller still gets the real service.
+        assertThat(body).isEqualTo("REAL");
+        assertThat(env.mockHits.get()).isEqualTo(1);
+        assertThat(env.downstreamHits.get()).isEqualTo(1);
     }
 
     @Test

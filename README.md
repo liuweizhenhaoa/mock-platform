@@ -219,6 +219,7 @@ npm run build          # 输出 frontend/dist
 - 历史数据会在启动时补齐 `owner=admin`；Token 列保留但不再读写。
 - H2 控制台已关闭；需要排查数据时请先停服务并复制 `data/` 目录，再用 H2 工具离线打开。
 - 清空数据：停止后端后删除 `data/` 下数据库文件，重启即可重新初始化。
+- 大文本列（HTTP 规则响应体、规则快照、调用日志诊断等）新库按 `text` 建列。旧 H2 库若仍是 `VARCHAR(32600)`，启动时由 `SchemaMigrations` 幂等扩为 `VARCHAR(1000000000)`（H2 对 `text` 的等价映射），已有数据不重写；重复启动不再扩列。手工迁移 SQL 与其它数据库说明见 [`docs/porting.md` §6](docs/porting.md)。
 - P0 改造前的备份位于 `backups/mockdb-20261207-150625.mv.db`（与原始 `data/mockdb.mv.db` 一致）。
 
 ### 3.5 切换 PostgreSQL（可选，已实测）
@@ -562,16 +563,16 @@ curl -i -X POST http://localhost:8081/mock/DEMO/orders \
 各客户端说明：
 
 - **RestClient** 不需要单独的织入点：它最终仍调用具体 `ClientHttpRequestFactory.createRequest`，与 RestTemplate 完全同语义。因此 `httpInterceptClients` 里关闭 `resttemplate` 会同时关闭 RestClient；自定义 `ClientHttpRequestFactory` 只要不是 `InterceptingClientHttpRequestFactory` 也会被覆盖。
-- **WebClient** 织入默认 `DefaultExchangeFunction.exchange`，这是连接器真正发包前最后一个仍保留 method、URI、headers 和 body inserter 的稳定位置。同步 `.block()`、`bodyToMono().subscribe()/toFuture()` 和 `bodyToFlux()` 走同一个入口：命中时返回构造好的 `ClientResponse`，不订阅真实 exchange；未命中时原样返回/重新订阅原 `Mono`。转发是阻塞调用，统一放到 Reactor `boundedElastic`，避免占用 Netty event loop。需要 body 匹配时会重放 `ClientRequest.writeTo` 做快照，原请求仍由 WebClient 发出；body 不可安全重放时直接透传。响应同样受 4 MB 上限和流式类型回退约束。
+- **WebClient** 织入默认 `DefaultExchangeFunction.exchange`，这是连接器真正发包前最后一个仍保留 method、URI、headers 和 body inserter 的稳定位置。同步 `.block()`、`bodyToMono().subscribe()/toFuture()` 和 `bodyToFlux()` 走同一个入口：命中时返回构造好的 `ClientResponse`，不订阅真实 exchange；未命中时原样返回/重新订阅原 `Mono`。转发是阻塞调用，统一放到 Reactor `boundedElastic`，避免占用 Netty event loop。需要 body 匹配时会重放 `ClientRequest.writeTo` 做快照，原请求仍由 WebClient 发出；body 不可安全重放时直接透传。响应同样受 4 MB 上限和流式类型回退约束。**取消语义**：订阅被 `dispose()`/`cancel()` 后不会再发出真实请求；若平台确认已经在线程池中执行，其结果会被丢弃，阻塞中的平台确认不会被强制中断（避免线程池残留中断标志）。**平台确认超时**按未命中处理，回退执行原请求；调用方自身的超时、取消仍按原客户端语义生效，不会被探针改写。
 - **OkHttp** 使用独立的 `AgentBuilder` + `REDEFINE` + `Advice`：`OkHttpClient` 含有 Kotlin 生成的、不是合法 Java 标识符的 `-deprecated_dispatcher()`，ByteBuddy 在 rebase/redefine 时会校验并拒绝；关闭 `TypeValidation` 后仅改写 `newCall` 方法体即可，不改类格式。返回的 `Call` 代理同时覆盖同步 `execute()` 与异步 `enqueue()`；异步命中在探针线程池中回调，未命中直接委托原 `Call`，不会二次发包。回调方法通过反射调用时会先 `setAccessible(true)`，因此包级私有匿名回调和 lambda 也能收到结果。
-- **JDK `HttpClient` 未支持**：其实现类位于 `jdk.internal.net.http`，默认模块不导出；请求、body publisher 构造后不可变，也没有稳定的公开拦截回调。直接织入内部实现会随 JDK 版本失效。需要 JDK 自带客户端时，请改用 RestTemplate、RestClient、WebClient 或 OkHttp，这些路径均已实测。
+- **JDK `HttpClient` 未支持（2026-12-10 复核 JDK 21.0.8 / 17.0.15）**：公开类型 `java.net.http.HttpClient` 的 `send` / `sendAsync` 是抽象方法，真正实现位于 `jdk.internal.net.http.HttpClientImpl`；该包默认不导出，构造后的请求与 publisher 不可变，也没有公开拦截器或回调点。唯一可织入的位置是 JDK 内部实现，跨 JDK 版本不稳定，因此维持不支持结论。需要 JDK 自带客户端时，请改用 RestTemplate、RestClient、WebClient 或 OkHttp，这些路径均已实测。
 
 工作方式与回退：
 
 - 探针从 `/api/agent/http-rules` 拉取**仅含 `targetHost`**的启用规则，在本地按 host、method、path、header、query、body 及平台相同的具体度顺序匹配；本地不匹配的请求直接透传，不会访问平台。
 - 候选请求会被转发到 `{base_url}/mock/{projectCode}{原 path}`，携带原 method、query、body、headers 及配置的 `X-Mock-Env`。只有平台返回 `X-Mock-Result: HIT` 才使用 Mock 响应；平台未确认命中（404/其他状态、网络错误、超时）时，客户端执行原请求。
 - 转发使用独立 JDK `HttpClient` 且有线程级转发标记；发往平台自身 origin 的请求（包括业务代码直接调用平台）永远透传，避免递归改写。
-- 响应默认最多缓冲 **4 MB**（`httpInterceptMaxResponseBytes`，可配置范围 1 KB–64 MB）。平台声明 `Content-Length` 超限时在读取前直接拒绝；没有 `Content-Length` 的分块响应用 `readCapped` 读到超限立即停止；响应类型为 `text/event-stream` / `application/stream+json` / `application/x-ndjson` 时不做缓冲。以上情况都不使用该 Mock，回退执行原请求，以真实链路结果为准。
+- 响应默认最多缓冲 **4 MB**（`httpInterceptMaxResponseBytes`，可配置范围 1 KB–64 MB）。平台声明 `Content-Length` 超限时在读取前直接拒绝；没有 `Content-Length` 的分块响应用 `readCapped` 读到超限立即停止；响应类型为 `text/event-stream` / `application/stream+json` / `application/x-ndjson` 时不做缓冲。以上情况都不使用该 Mock，回退执行原请求，以真实链路结果为准。平台侧规则响应体不截断：H2 旧库的 32600 字符上限已由启动迁移扩到 10 亿字符，2026-12-10 的真实后端 + 真实探针 E2E 已保存并返回 **4,456,462 字节**的规则响应；探针据此在 `Content-Length` 阶段拒绝并按真实下游返回。请求体在平台侧仍只读取 1 MiB 用于匹配，调用日志仍只保留摘要预览（响应摘要 1000 字符 + `...[truncated]`），与完整响应存储互不影响。
 - `RestTemplateBuilder.defaultHeader(...)` 等工厂层追加的 header 在改写时可见；有应用拦截器时，拦截器先执行，再匹配并决定是否 Mock。Feign 自定义实现若底层又是已织入的 OkHttp/Apache，本地命中会短路 delegate，不会重复访问平台。
 - 未覆盖：自定义 `ExchangeFunction`/自定义传输层在进入织入点前自行改写 URI、以及完全自研的 HTTP 客户端；JDK `HttpClient` 不支持（原因见上）。异步客户端（如 WebClient）命中判断虽在异步链路上执行，但平台确认本身是阻塞调用，已统一移到 `boundedElastic`。
 
@@ -595,10 +596,12 @@ mvn -B -pl mock-agent -am clean test -Dokhttp.compat.version=3.14.9
 E2E_BUILD=1 ./scripts/verify-http-outbound-e2e.sh
 ```
 
-脚本会自行选择空闲端口启动后端（内存 H2、关闭鉴权）、Python 下游和三个业务 JVM，覆盖：
+脚本会自行选择空闲端口启动后端（内存 H2、关闭鉴权）、Python 下游和四个业务 JVM（大于 4 MB、常规、生产门禁、分块故障），当前 **61/61** 通过，覆盖：
 
 - RestTemplate、RestClient（默认 JDK 工厂）、OkHttp 同步/`enqueue()` 异步、WebClient `.block()`/`Mono`/`Flux` 的命中改写与未命中透传；Mock 命中的路径不落到下游，未命中路径恰好到达下游一次。
-- `text/event-stream`、`application/x-ndjson`、声明 `Content-Length` 超过 4 MB、分块读取超过 4 MB 四类回退；前两类走真实后端规则，后两类由 `scripts/e2e/fault_platform.py` 提供超限响应（真实后端规则表无法存/发 >4 MB body）。
+- 真实后端保存并返回 **4,456,462 字节**规则响应，逐字节比对一致；真实探针收到完整 `Content-Length` 后提前拒绝并回退真实下游。
+- RestTemplate 与 WebClient 流式消费下的 `text/event-stream`、`application/x-ndjson` 回退；WebClient `bodyToFlux(String)` 会按解码后的数据内容断言。
+- 分块读取超过 4 MB 的回退仍由 `scripts/e2e/fault_platform.py` 提供：真实后端的 `ResponseEntity<byte[]>` 固定写 `Content-Length`，且规则头禁止 framing headers，无法产生“无长度的大分块体”；该桩只保留这一协议边界。
 - 生产环境 `X-Mock-Allowed: false`，同步与异步调用都不改写，全部落到下游。
 
 结束后清理平台、下游和故障桩进程，不影响常驻的 8081/5173。
@@ -620,14 +623,16 @@ E2E_BUILD=1 ./scripts/verify-http-outbound-e2e.sh
 
 ```text
 [http-match-benchmark] rules=1001 iterations=20000
-  p50=0.552ms p95=0.693ms p99=1.051ms
+  p50=0.589ms p95=1.204ms p99=2.030ms
 ```
 
-单次匹配 p95 约 **0.69 ms**（同一套件不同次运行在 0.4–0.7 ms 波动），低于 5 ms 目标；当前没有发现需要额外缓存的热点，因此未引入会改变语义的索引优化。数字随机器、规则形态和 JIT 状态变化，仅作为本机回归基线。并发可见性测试同时运行 6 个读线程与 1 个写线程，交替发布两套规则，断言每次匹配都来自同一套快照、快照大小稳定、源列表在 `setRules` 后被外部修改也不会影响已发布快照。
+单次匹配 p95 约 **1.20 ms**（同一套件不同次运行在 0.4–1.3 ms 波动），低于 5 ms 目标；当前没有发现需要额外缓存的热点，因此未引入会改变语义的索引优化。数字随机器、规则形态和 JIT 状态变化，仅作为本机回归基线。并发可见性测试同时运行 6 个读线程与 1 个写线程，交替发布两套规则，断言每次匹配都来自同一套快照、快照大小稳定、源列表在 `setRules` 后被外部修改也不会影响已发布快照。WebClient 异步测试另覆盖两条生命周期语义：平台确认在途时取消订阅不会落到真实请求；平台确认超时按未命中回退真实请求（调用方自身超时仍按原语义生效）。
 
 ```bash
 # 基准 + 并发可见性（约 10 秒）
 mvn -B -pl mock-agent -Dtest=HttpRuleRegistryPerformanceTest,HttpRuleRegistryConcurrencyTest test
+# WebClient 取消/超时/流式回退（含阻塞平台延迟）
+mvn -B -pl mock-agent -Dtest=WebClientInterceptTest test
 ```
 
 ---

@@ -44,6 +44,12 @@ public final class HttpAgentE2e {
             print("WC_FLUX_MISS", webClientFluxGet(base + "/api/e2e/web-flux-miss"));
             print("SSE_FALLBACK", restTemplateGet(base + "/api/e2e/sse"));
             print("NDJSON_FALLBACK", restTemplateGet(base + "/api/e2e/ndjson"));
+            print("SSE_WC_FALLBACK", webClientFluxGet(base + "/api/e2e/sse-web"));
+            print("NDJSON_WC_FALLBACK", webClientFluxGet(base + "/api/e2e/ndjson-web"));
+            return;
+        }
+        if ("large".equals(mode)) {
+            print("LARGE_FALLBACK", restTemplateGet(base + "/api/e2e/large"));
             return;
         }
         if ("gate".equals(mode)) {
@@ -54,8 +60,6 @@ public final class HttpAgentE2e {
             return;
         }
         if ("fault".equals(mode)) {
-            print("CAP_LENGTH_FALLBACK",
-                    restTemplateGet(base + "/api/e2e/cap-length"));
             print("CAP_CHUNKED_FALLBACK",
                     restTemplateGet(base + "/api/e2e/cap-chunked"));
             return;

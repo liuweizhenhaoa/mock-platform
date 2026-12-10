@@ -4,8 +4,9 @@
 # Starts an isolated backend (in-memory H2, random loopback port), a real local downstream and a
 # separate application JVM that loads mock-agent.jar. It covers RestTemplate, RestClient, OkHttp
 # (sync + async enqueue), WebClient (blocking, Mono and Flux subscription) hit/miss, SSE and
-# NDJSON streaming fallback, the 4 MB response cap (declared Content-Length and chunked overflow)
-# and the production gate (platform forbids mocking -> downstream is still called, sync and async).
+# NDJSON streaming fallback (RestTemplate and WebClient streaming), a real-backend >4 MB rule
+# (stored, served, declared Content-Length rejected, fallback), the chunked read-cap boundary and
+# the production gate (platform forbids mocking -> downstream is still called, sync and async).
 #
 # Usage:
 #   E2E_BUILD=1 scripts/verify-http-outbound-e2e.sh
@@ -123,8 +124,9 @@ fi
 DOWN="http://127.0.0.1:$DOWN_PORT"
 echo "  downstream $DOWN"
 
-# The real platform always writes Content-Length. The fault stub serves the same agent rule
-# contract but answers one mock path with a chunked >4 MB body so the read cap can be exercised.
+# The real platform stores and serves >4 MB mocks, so the declared Content-Length case runs
+# against it below. The fault stub remains only for the chunked >4 MB read cap, which the real
+# backend cannot produce because Spring forbids framing headers on rule responses.
 python3 "$FAULT_PLATFORM" "127.0.0.1:$DOWN_PORT" >"$FAULT_LOG" 2>"$WORK_DIR/fault.err" &
 FAULT_PID=$!
 for _ in $(seq 1 50); do
@@ -197,6 +199,49 @@ create_rule() {
   fi
 }
 
+# A >4 MB body cannot pass through a shell argument (ARG_MAX), so stream both the request JSON and
+# the expected body through files. The POST result is written to a file for the same reason.
+LARGE_SIZE=$((4 * 1024 * 1024 + 262144))
+create_large_rule() {
+  local env="$1" request="$WORK_DIR/large-rule.json"
+  local expected="$WORK_DIR/large-body.txt" result="$WORK_DIR/large-rule-response.json"
+  python3 - "$request" "$expected" "127.0.0.1:$DOWN_PORT" "$env" "$LARGE_SIZE" <<'PY'
+import json
+import sys
+
+request_path, expected_path, downstream, environment, size = sys.argv[1:]
+body = '{"payload":"' + ('x' * int(size)) + '"}'
+payload = {
+    "name": "e2e-large",
+    "path": "/api/e2e/large",
+    "method": "GET",
+    "bodyMatchType": "NONE",
+    "statusCode": 200,
+    "contentType": "application/json",
+    "responseBody": body,
+    "delayMs": 0,
+    "priority": 10,
+    "enabled": True,
+    "environmentId": int(environment),
+    "permanent": True,
+    "targetHost": downstream,
+}
+with open(request_path, "w", encoding="utf-8") as handle:
+    json.dump(payload, handle)
+with open(expected_path, "w", encoding="utf-8") as handle:
+    handle.write(body)
+PY
+  local status
+  status="$(curl -sS -o "$result" -w '%{http_code}' \
+    -X POST "$BASE/api/projects/$PROJECT_ID/http-rules" \
+    -H 'Content-Type: application/json' --data-binary @"$request")"
+  if [[ "$status" != "200" && "$status" != "201" ]]; then
+    echo "could not create >4 MB rule (HTTP $status): $(head -c 500 "$result")" >&2
+    return 1
+  fi
+  jq -r '.id // empty' "$result"
+}
+
 
 echo "== Fixtures =="
 DEV_ENV="$(create_env e2e-dev 'E2E Dev')" || exit 1
@@ -210,8 +255,16 @@ create_rule e2e-webclient-mono /api/e2e/web-mono-hit MOCK-WC-MONO "$DEV_ENV" || 
 create_rule e2e-webclient-flux /api/e2e/web-flux-hit MOCK-WC-FLUX "$DEV_ENV" || exit 1
 create_rule e2e-sse /api/e2e/sse 'data: mocked' "$DEV_ENV" 'text/event-stream' || exit 1
 create_rule e2e-ndjson /api/e2e/ndjson '{"mocked":true}' "$DEV_ENV" 'application/x-ndjson' || exit 1
+create_rule e2e-sse-web /api/e2e/sse-web 'data: mocked-web' "$DEV_ENV" 'text/event-stream' || exit 1
+create_rule e2e-ndjson-web /api/e2e/ndjson-web '{"mocked":"web"}' "$DEV_ENV" 'application/x-ndjson' || exit 1
 create_rule e2e-gate /api/e2e/gate GATE-MOCK "$GATE_ENV" || exit 1
-echo "  dev env=$DEV_ENV, gate env=$GATE_ENV, rules targeted at 127.0.0.1:$DOWN_PORT"
+LARGE_RULE_ID="$(create_large_rule "$DEV_ENV")" || exit 1
+if [[ -z "$LARGE_RULE_ID" ]]; then
+  echo "could not create >4 MB rule" >&2
+  exit 1
+fi
+echo "  dev env=$DEV_ENV, gate env=$GATE_ENV, >4 MB rule=$LARGE_RULE_ID"
+echo "  rules targeted at 127.0.0.1:$DOWN_PORT"
 
 CP="$(cat "$CP_FILE")"
 mkdir -p "$WORK_DIR/classes"
@@ -227,6 +280,30 @@ run_agent() {
 line_value() { # KEY=value
   sed -n "s/^$1=//p" "$2" | head -1
 }
+
+echo "== Real backend: save and serve a >4 MB rule =="
+LARGE_STATUS="$(curl -sS -D "$WORK_DIR/large.headers" -o "$WORK_DIR/large.response" \
+  -w '%{http_code}' -H 'X-Mock-Env: e2e-dev' \
+  "$BASE/mock/DEMO/api/e2e/large")"
+check_eq "real backend serves the >4 MB rule" "$LARGE_STATUS" "200"
+check_eq "served body is complete" \
+  "$(wc -c < "$WORK_DIR/large.response" | tr -d ' ')" \
+  "$(wc -c < "$WORK_DIR/large-body.txt" | tr -d ' ')"
+if cmp -s "$WORK_DIR/large.response" "$WORK_DIR/large-body.txt"; then
+  ok "served body matches the rule byte-for-byte"
+else
+  bad "served body differs from the stored rule"
+fi
+check_eq "mock response declares the full body length" \
+  "$(awk 'tolower($1) == "content-length:" {print $2}' "$WORK_DIR/large.headers" | tr -d '\r' | tail -1)" \
+  "$(wc -c < "$WORK_DIR/large-body.txt" | tr -d ' ')"
+
+run_agent large e2e-dev "$WORK_DIR/large.out"
+check_eq "large-response application JVM exited cleanly" "$?" "0"
+check_eq "declared >4MB real-backend mock falls back to downstream" \
+  "$(line_value LARGE_FALLBACK "$WORK_DIR/large.out")" "REAL-LARGE"
+check_contains "agent rejects the >4MB declared length before reading" \
+  "$(cat "$WORK_DIR/large.err")" "above the 4194304-byte cap"
 
 echo "== Dev JVM: hit rewrite and miss pass-through =="
 run_agent dev e2e-dev "$WORK_DIR/dev.out"
@@ -248,6 +325,10 @@ check_eq "WebClient Flux hit is rewritten" "$(line_value WC_FLUX_HIT "$WORK_DIR/
 check_eq "WebClient Flux miss passes through" "$(line_value WC_FLUX_MISS "$WORK_DIR/dev.out")" "REAL"
 check_eq "SSE mock falls back to the real stream" "$(line_value SSE_FALLBACK "$WORK_DIR/dev.out")" "data: real"
 check_eq "NDJSON mock falls back to the real stream" "$(line_value NDJSON_FALLBACK "$WORK_DIR/dev.out")" '{"real":true}'
+check_eq "WebClient SSE stream falls back to the real stream" \
+  "$(line_value SSE_WC_FALLBACK "$WORK_DIR/dev.out")" "real-web"
+check_eq "WebClient NDJSON stream falls back to the real stream" \
+  "$(line_value NDJSON_WC_FALLBACK "$WORK_DIR/dev.out")" '{"real":"web"}'
 check_contains "agent reports the OkHttp weave" "$(cat "$WORK_DIR/dev.err")" "woven okhttp3.OkHttpClient#newCall"
 check_eq "mocked RestTemplate path never reached downstream" \
   "$(grep -c '^/api/e2e/rt-hit$' "$DOWN_LOG" || true)" "0"
@@ -281,6 +362,12 @@ check_eq "SSE fallback reached downstream" \
   "$(grep -c '^/api/e2e/sse$' "$DOWN_LOG" || true)" "1"
 check_eq "NDJSON fallback reached downstream" \
   "$(grep -c '^/api/e2e/ndjson$' "$DOWN_LOG" || true)" "1"
+check_eq "WebClient SSE fallback reached downstream" \
+  "$(grep -c '^/api/e2e/sse-web$' "$DOWN_LOG" || true)" "1"
+check_eq "WebClient NDJSON fallback reached downstream" \
+  "$(grep -c '^/api/e2e/ndjson-web$' "$DOWN_LOG" || true)" "1"
+check_eq "over-cap real-backend mock reached downstream" \
+  "$(grep -c '^/api/e2e/large$' "$DOWN_LOG" || true)" "1"
 
 echo "== Production gate: platform forbids mocking =="
 gate_update="$(curl -sS -X PUT "$BASE/api/environments/$GATE_ENV" \
@@ -309,20 +396,14 @@ check_contains "agent logs the production block" "$(cat "$WORK_DIR/gate.err")" \
 check_eq "all production calls reached downstream" \
   "$(grep -c '^/api/e2e/gate$' "$DOWN_LOG" || true)" "4"
 
-echo "== Over-4MB mocks: declared length and chunked read cap both fall back =="
+echo "== Chunked >4MB mock: read-cap boundary (fault stub only) =="
 run_agent fault e2e-dev "$WORK_DIR/fault.out" "$FAULT_BASE"
 FAULT_EXIT=$?
 check_eq "fault-mode application JVM exited cleanly" "$FAULT_EXIT" "0"
-check_eq "declared >4MB mock falls back to downstream" \
-  "$(line_value CAP_LENGTH_FALLBACK "$WORK_DIR/fault.out")" "REAL-CAP-LENGTH"
 check_eq "chunked >4MB mock falls back to downstream" \
   "$(line_value CAP_CHUNKED_FALLBACK "$WORK_DIR/fault.out")" "REAL-CAP-CHUNKED"
-check_contains "fault platform served the declared-length mock" \
-  "$(cat "$FAULT_LOG")" "/mock/DEMO/api/e2e/cap-length"
 check_contains "fault platform served the chunked mock" \
   "$(cat "$FAULT_LOG")" "/mock/DEMO/api/e2e/cap-chunked"
-check_eq "declared >4MB fallback reached downstream" \
-  "$(grep -c '^/api/e2e/cap-length$' "$DOWN_LOG" || true)" "1"
 check_eq "chunked fallback reached downstream" \
   "$(grep -c '^/api/e2e/cap-chunked$' "$DOWN_LOG" || true)" "1"
 

@@ -12,8 +12,10 @@ class Handler(BaseHTTPRequestHandler):
     RESPONSES = {
         "/api/e2e/sse": (b"data: real\n\n", "text/event-stream"),
         "/api/e2e/ndjson": (b'{"real":true}\n', "application/x-ndjson"),
-        "/api/e2e/cap-length": (b"REAL-CAP-LENGTH", "text/plain"),
+        "/api/e2e/sse-web": (b"data: real-web\n\n", "text/event-stream"),
+        "/api/e2e/ndjson-web": (b'{"real":"web"}\n', "application/x-ndjson"),
         "/api/e2e/cap-chunked": (b"REAL-CAP-CHUNKED", "text/plain"),
+        "/api/e2e/large": (b"REAL-LARGE", "text/plain"),
     }
 
     def _reply(self):

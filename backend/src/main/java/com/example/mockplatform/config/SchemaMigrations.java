@@ -29,6 +29,7 @@ public class SchemaMigrations implements ApplicationRunner {
     private final boolean sqlite;
     private final boolean mysql;
     private final boolean postgres;
+    private final boolean h2;
 
     public SchemaMigrations(JdbcTemplate jdbcTemplate, Environment environment,
                             StartupLock startupLock, StartupReadiness startupReadiness) {
@@ -40,6 +41,7 @@ public class SchemaMigrations implements ApplicationRunner {
         this.sqlite = isSqlite(url, driver);
         this.mysql = isMysql(url, driver);
         this.postgres = isPostgres(url, driver);
+        this.h2 = isH2(url, driver);
     }
 
     @Override
@@ -54,6 +56,9 @@ public class SchemaMigrations implements ApplicationRunner {
         }
         if (postgres) {
             widenPostgresTextColumns();
+        }
+        if (h2) {
+            widenH2TextColumns();
         }
         // Unknown-project HTTP misses are recorded with project_id = null. Older databases were
         // created with NOT NULL, which Hibernate does not relax during schema update.
@@ -405,6 +410,40 @@ public class SchemaMigrations implements ApplicationRunner {
         }
     }
 
+    /**
+     * Older H2 databases were created while {@code LONGVARCHAR} mapped to
+     * {@code varchar(32600)}, so saving a rule whose response body exceeds that limit fails at the
+     * column boundary. Fresh schemas now use {@code text} (H2 reports
+     * {@code CHARACTER VARYING(1000000000)}); this widening upgrades existing databases in place.
+     * It is idempotent: widened columns no longer match {@code character_maximum_length = 32600}.
+     */
+    private void widenH2TextColumns() {
+        try {
+            List<Map<String, Object>> columns = jdbcTemplate.queryForList(
+                    "SELECT table_name, column_name FROM information_schema.columns "
+                            + "WHERE table_schema = CURRENT_SCHEMA "
+                            + "AND data_type = 'CHARACTER VARYING' "
+                            + "AND character_maximum_length = 32600");
+            int altered = 0;
+            for (Map<String, Object> row : columns) {
+                String table = stringValue(row, "table_name");
+                String column = stringValue(row, "column_name");
+                if (table == null || column == null) {
+                    continue;
+                }
+                jdbcTemplate.execute("ALTER TABLE " + quoteIdentifier(table)
+                        + " ALTER COLUMN " + quoteIdentifier(column)
+                        + " SET DATA TYPE VARCHAR(1000000000)");
+                altered++;
+            }
+            if (altered > 0) {
+                log.info("Widened {} H2 varchar(32600) columns for large text", altered);
+            }
+        } catch (RuntimeException e) {
+            log.warn("H2 text widening failed: {}", e.getMessage(), e);
+        }
+    }
+
     private static String quoteIdentifier(String identifier) {
         return '"' + identifier.replace("\"", "\"\"") + '"';
     }
@@ -546,5 +585,10 @@ public class SchemaMigrations implements ApplicationRunner {
     private static boolean isPostgres(String datasourceUrl, String driverClass) {
         return datasourceUrl.startsWith("jdbc:postgresql:")
                 || (driverClass != null && driverClass.toLowerCase(Locale.ROOT).contains("postgresql"));
+    }
+
+    private static boolean isH2(String datasourceUrl, String driverClass) {
+        return datasourceUrl.startsWith("jdbc:h2:")
+                || (driverClass != null && driverClass.toLowerCase(Locale.ROOT).contains("h2"));
     }
 }
