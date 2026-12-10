@@ -2,6 +2,7 @@ package com.example.mockplatform.repository;
 
 import com.example.mockplatform.entity.RequestIdempotency;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -16,6 +17,10 @@ public interface RequestIdempotencyRepository extends JpaRepository<RequestIdemp
 
     Optional<RequestIdempotency> findByProjectIdAndEnvironmentAndIdemKey(
             Long projectId, String environment, String idemKey);
+
+    Page<RequestIdempotency> findAllByOrderByIdDesc(Pageable pageable);
+
+    Page<RequestIdempotency> findByInstanceIdOrderByIdDesc(String instanceId, Pageable pageable);
 
     /** Ids of claims whose replay/TTL window has ended. Live leases always expire later. */
     @Query("select r.id from RequestIdempotency r where r.expiresAt <= :cutoff order by r.id")
@@ -40,7 +45,8 @@ public interface RequestIdempotencyRepository extends JpaRepository<RequestIdemp
     @Query("update RequestIdempotency r set r.fingerprint = :fingerprint, "
             + "r.createdAt = :now, r.expiresAt = :expiresAt, "
             + "r.leaseExpiresAt = :leaseExpiresAt, r.heartbeatAt = :now, "
-            + "r.attempt = r.attempt + 1, r.responseStatus = null, "
+            + "r.attempt = r.attempt + 1, r.instanceId = :instanceId, "
+            + "r.responseStatus = null, "
             + "r.responseHeaders = null, r.responseBody = null, r.completedAt = null "
             + "where r.id = :id and r.completedAt is null "
             + "and (r.leaseExpiresAt is null or r.leaseExpiresAt <= :now)")
@@ -48,7 +54,8 @@ public interface RequestIdempotencyRepository extends JpaRepository<RequestIdemp
                  @Param("fingerprint") String fingerprint,
                  @Param("now") Instant now,
                  @Param("expiresAt") Instant expiresAt,
-                 @Param("leaseExpiresAt") Instant leaseExpiresAt);
+                 @Param("leaseExpiresAt") Instant leaseExpiresAt,
+                 @Param("instanceId") String instanceId);
 
     /**
      * Recycle a fulfilled claim whose answer TTL lapsed. This is the analogue
@@ -60,14 +67,15 @@ public interface RequestIdempotencyRepository extends JpaRepository<RequestIdemp
     @Query("update RequestIdempotency r set r.fingerprint = :fingerprint, "
             + "r.createdAt = :now, r.expiresAt = :expiresAt, "
             + "r.leaseExpiresAt = :leaseExpiresAt, r.heartbeatAt = :now, "
-            + "r.attempt = 1, r.responseStatus = null, r.responseHeaders = null, "
-            + "r.responseBody = null, r.completedAt = null "
+            + "r.attempt = 1, r.instanceId = :instanceId, r.responseStatus = null, "
+            + "r.responseHeaders = null, r.responseBody = null, r.completedAt = null "
             + "where r.id = :id and r.completedAt is not null and r.expiresAt <= :now")
     int recycleExpired(@Param("id") Long id,
                        @Param("fingerprint") String fingerprint,
                        @Param("now") Instant now,
                        @Param("expiresAt") Instant expiresAt,
-                       @Param("leaseExpiresAt") Instant leaseExpiresAt);
+                       @Param("leaseExpiresAt") Instant leaseExpiresAt,
+                       @Param("instanceId") String instanceId);
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Transactional
@@ -87,14 +95,16 @@ public interface RequestIdempotencyRepository extends JpaRepository<RequestIdemp
     @Transactional
     @Query("update RequestIdempotency r set r.responseStatus = :status, "
             + "r.responseHeaders = :headers, r.responseBody = :body, "
-            + "r.completedAt = :now, r.heartbeatAt = :now, r.leaseExpiresAt = null "
+            + "r.completedAt = :now, r.heartbeatAt = :now, r.leaseExpiresAt = null, "
+            + "r.instanceId = :instanceId "
             + "where r.id = :id and r.attempt = :attempt and r.completedAt is null")
     int complete(@Param("id") Long id,
                  @Param("attempt") int attempt,
                  @Param("status") int status,
                  @Param("headers") String headers,
                  @Param("body") String body,
-                 @Param("now") Instant now);
+                 @Param("now") Instant now,
+                 @Param("instanceId") String instanceId);
 
     /**
      * Give up an unfulfilled claim immediately after an unexpected failure so

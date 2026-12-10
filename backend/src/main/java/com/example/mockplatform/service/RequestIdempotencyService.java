@@ -5,7 +5,12 @@ import com.example.mockplatform.repository.RequestIdempotencyRepository;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
@@ -54,11 +59,13 @@ public class RequestIdempotencyService {
     private final long waitMillis;
     private final long leaseMillis;
     private final long heartbeatMillis;
+    private final String instanceId;
     private final ScheduledExecutorService scheduler;
 
     public RequestIdempotencyService(RequestIdempotencyRepository repository,
                                      JsonSupport jsonSupport,
                                      PlatformTransactionManager transactionManager,
+                                     Environment environment,
                                      @Value("${mock.idempotency.ttl-hours:24}") long ttlHours,
                                      @Value("${mock.idempotency.wait-seconds:5}") double waitSeconds,
                                      @Value("${mock.idempotency.lease-seconds:90}") double leaseSeconds,
@@ -67,6 +74,7 @@ public class RequestIdempotencyService {
         this.jsonSupport = jsonSupport;
         this.transaction = new TransactionTemplate(transactionManager);
         this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.instanceId = LogService.resolveInstanceId(environment);
         this.ttlHours = Math.max(1, ttlHours);
         this.waitMillis = Math.max(0, Math.round(waitSeconds * 1000));
         this.leaseMillis = Math.max(1000, Math.round(leaseSeconds * 1000));
@@ -150,7 +158,7 @@ public class RequestIdempotencyService {
                 if (existing.getExpiresAt() != null && !existing.getExpiresAt().isAfter(now)) {
                     Instant expiresAt = now.plus(ttlHours, ChronoUnit.HOURS);
                     int recycled = repository.recycleExpired(existing.getId(), fingerprint, now,
-                            expiresAt, now.plusMillis(leaseMillis));
+                            expiresAt, now.plusMillis(leaseMillis), instanceId);
                     if (recycled == 1) {
                         RequestIdempotency fresh = find(projectId, environment, idemKey);
                         if (fresh != null) {
@@ -169,7 +177,7 @@ public class RequestIdempotencyService {
                 if (stale) {
                     Instant expiresAt = now.plus(ttlHours, ChronoUnit.HOURS);
                     int taken = repository.takeover(existing.getId(), fingerprint, now,
-                            expiresAt, now.plusMillis(leaseMillis));
+                            expiresAt, now.plusMillis(leaseMillis), instanceId);
                     if (taken == 1) {
                         RequestIdempotency fresh = find(projectId, environment, idemKey);
                         if (fresh != null) {
@@ -205,6 +213,7 @@ public class RequestIdempotencyService {
         claim.setLeaseExpiresAt(now.plusMillis(leaseMillis));
         claim.setHeartbeatAt(now);
         claim.setAttempt(1);
+        claim.setInstanceId(instanceId);
         try {
             RequestIdempotency saved = transaction.execute(status -> repository.saveAndFlush(claim));
             return saved == null ? null : AcquireResult.owned(toClaim(saved));
@@ -262,7 +271,7 @@ public class RequestIdempotencyService {
         String body = response.getBody() == null
                 ? null : new String(response.getBody(), StandardCharsets.UTF_8);
         int updated = repository.complete(claim.id(), claim.attempt(), response.getStatusCode().value(),
-                jsonSupport.write(headers), body, Instant.now());
+                jsonSupport.write(headers), body, Instant.now(), instanceId);
         if (updated == 0) {
             log.warn("idempotency completion skipped: claim={} attempt={} was taken over",
                     claim.id(), claim.attempt());
@@ -280,9 +289,36 @@ public class RequestIdempotencyService {
         }
     }
 
+    /**
+     * Read-only operator view. Returns no idem_key or fingerprint, matching
+     * check's claim query; instanceId narrows to the last owner/completer.
+     */
+    public List<ClaimView> claims(String instanceId, int limit) {
+        int bounded = Math.max(1, Math.min(limit, 200));
+        Pageable pageable = PageRequest.of(0, bounded, Sort.by(Sort.Direction.DESC, "id"));
+        String normalized = instanceId == null || instanceId.isBlank()
+                ? null : instanceId.trim();
+        Page<RequestIdempotency> page = normalized == null
+                ? repository.findAllByOrderByIdDesc(pageable)
+                : repository.findByInstanceIdOrderByIdDesc(normalized, pageable);
+        return page.getContent().stream().map(ClaimView::from).toList();
+    }
+
     @PreDestroy
     void shutdown() {
         scheduler.shutdownNow();
+    }
+
+    public record ClaimView(Long id, Long projectId, String environment, int attempt,
+                            String instanceId, Instant createdAt, Instant expiresAt,
+                            Instant leaseExpiresAt, Instant heartbeatAt, Instant completedAt,
+                            Integer responseStatus) {
+        static ClaimView from(RequestIdempotency row) {
+            return new ClaimView(row.getId(), row.getProjectId(), row.getEnvironment(),
+                    row.getAttempt(), row.getInstanceId(), row.getCreatedAt(), row.getExpiresAt(),
+                    row.getLeaseExpiresAt(), row.getHeartbeatAt(), row.getCompletedAt(),
+                    row.getResponseStatus());
+        }
     }
 
     public enum Status {

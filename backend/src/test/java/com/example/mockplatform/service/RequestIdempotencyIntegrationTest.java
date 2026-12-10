@@ -12,6 +12,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.test.web.servlet.MockMvc;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -25,6 +26,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * Request-level idempotency is opt-in: a request without Idempotency-Key follows
@@ -35,6 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         "spring.datasource.url=jdbc:h2:mem:idempotency;DB_CLOSE_DELAY=-1",
         "spring.jpa.hibernate.ddl-auto=create-drop",
         "mock.auth.enabled=false",
+        "MOCK_INSTANCE_ID=idem-test-node",
         "mock.idempotency.wait-seconds=5"
 })
 @AutoConfigureMockMvc
@@ -54,6 +59,8 @@ class RequestIdempotencyIntegrationTest {
     private RequestIdempotencyRepository idempotencyRepository;
     @Autowired
     private LogRetentionService retentionService;
+    @Autowired
+    private MockMvc mockMvc;
 
     @Test
     void requestsWithoutKeyKeepTheOriginalPath() {
@@ -232,6 +239,94 @@ class RequestIdempotencyIntegrationTest {
                 .findByProjectIdAndEnvironmentAndIdemKey(project.getId(), "default", key)
                 .orElseThrow();
         assertThat(claim.getResponseBody()).hasSize(40000);
+    }
+
+    @Test
+    void claimsRecordOwnerAndFilterByInstance() throws Exception {
+        Project project = project("IDEMNODE");
+        httpRuleService.create(project.getId(), rule("/orders"));
+        String environment = projectService.ensureDefaultEnvironment(project.getId()).getCode();
+        String key = "node-" + System.nanoTime();
+        String fingerprint = idempotencyService.fingerprint("POST", "/orders", null,
+                "application/json", 7, "{\"n\":1}".getBytes(StandardCharsets.UTF_8));
+
+        RequestIdempotencyService.AcquireResult acquired = idempotencyService.acquire(
+                project.getId(), environment, key, fingerprint);
+        assertThat(acquired.status()).isEqualTo(RequestIdempotencyService.Status.OWNED);
+
+        RequestIdempotency claim = idempotencyRepository.findByProjectIdAndEnvironmentAndIdemKey(
+                project.getId(), environment, key).orElseThrow();
+        assertThat(claim.getInstanceId()).isEqualTo("idem-test-node");
+        assertThat(idempotencyService.claims("idem-test-node", 50))
+                .extracting(RequestIdempotencyService.ClaimView::id)
+                .contains(claim.getId());
+        assertThat(idempotencyService.claims("other-node", 50))
+                .extracting(RequestIdempotencyService.ClaimView::id)
+                .doesNotContain(claim.getId());
+
+        mockMvc.perform(get("/api/maintenance/idempotency/claims")
+                        .header("Host", "127.0.0.1")
+                        .param("instanceId", "idem-test-node")
+                        .param("limit", "10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].instanceId").value("idem-test-node"))
+                .andExpect(jsonPath("$[0].idemKey").doesNotExist());
+    }
+
+    @Test
+    void takeoverRewritesTheClaimInstance() {
+        Project project = project("IDEMNODETAKE");
+        httpRuleService.create(project.getId(), rule("/orders"));
+        String environment = projectService.ensureDefaultEnvironment(project.getId()).getCode();
+        String key = "node-take-" + System.nanoTime();
+        String fingerprint = idempotencyService.fingerprint("POST", "/orders", null,
+                "application/json", 7, "{\"n\":1}".getBytes(StandardCharsets.UTF_8));
+
+        RequestIdempotencyService.AcquireResult acquired = idempotencyService.acquire(
+                project.getId(), environment, key, fingerprint);
+        assertThat(acquired.status()).isEqualTo(RequestIdempotencyService.Status.OWNED);
+        RequestIdempotency claim = idempotencyRepository.findByProjectIdAndEnvironmentAndIdemKey(
+                project.getId(), environment, key).orElseThrow();
+        claim.setInstanceId("old-node");
+        claim.setLeaseExpiresAt(Instant.now().minusSeconds(30));
+        idempotencyRepository.saveAndFlush(claim);
+
+        ResponseEntity<byte[]> response = hit(project, "/orders", key, "{\"n\":1}");
+
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        RequestIdempotency taken = idempotencyRepository
+                .findByProjectIdAndEnvironmentAndIdemKey(project.getId(), environment, key)
+                .orElseThrow();
+        assertThat(taken.getAttempt()).isEqualTo(2);
+        assertThat(taken.getInstanceId()).isEqualTo("idem-test-node");
+        assertThat(taken.isCompleted()).isTrue();
+    }
+
+    @Test
+    void completionRewritesTheClaimInstance() {
+        Project project = project("IDEMNODEDONE");
+        String environment = projectService.ensureDefaultEnvironment(project.getId()).getCode();
+        String key = "node-done-" + System.nanoTime();
+        String fingerprint = idempotencyService.fingerprint("POST", "/orders", null,
+                "application/json", 7, "{\"n\":1}".getBytes(StandardCharsets.UTF_8));
+
+        RequestIdempotencyService.AcquireResult acquired = idempotencyService.acquire(
+                project.getId(), environment, key, fingerprint);
+        assertThat(acquired.status()).isEqualTo(RequestIdempotencyService.Status.OWNED);
+        RequestIdempotency claim = idempotencyRepository.findByProjectIdAndEnvironmentAndIdemKey(
+                project.getId(), environment, key).orElseThrow();
+        claim.setInstanceId(null);
+        idempotencyRepository.saveAndFlush(claim);
+
+        boolean completed = idempotencyService.complete(acquired.claim(),
+                ResponseEntity.ok("{\"ok\":true}".getBytes(StandardCharsets.UTF_8)));
+
+        assertThat(completed).isTrue();
+        RequestIdempotency done = idempotencyRepository
+                .findByProjectIdAndEnvironmentAndIdemKey(project.getId(), environment, key)
+                .orElseThrow();
+        assertThat(done.getInstanceId()).isEqualTo("idem-test-node");
+        assertThat(done.isCompleted()).isTrue();
     }
 
     private Project project(String prefix) {

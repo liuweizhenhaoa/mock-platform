@@ -126,7 +126,23 @@ public class SchemaMigrations implements ApplicationRunner {
 
         migrateEnvironments();
         migrateMqAndCacheEnvironments();
+        migrateIdempotencyInstance();
         migrateRbac();
+    }
+
+    /**
+     * Claim ownership is observability only, so legacy rows stay null. The
+     * column and index are additive; scope, uniqueness and lease rules are
+     * unchanged.
+     */
+    private void migrateIdempotencyInstance() {
+        try {
+            addColumnIfMissing("request_idempotency", "instance_id", "VARCHAR(128)");
+            createIndexIfMissing("request_idempotency", "idx_request_idempotency_instance",
+                    "instance_id", false);
+        } catch (RuntimeException e) {
+            log.warn("request_idempotency instance_id migration skipped: {}", e.getMessage());
+        }
     }
 
     /**

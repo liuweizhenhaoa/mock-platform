@@ -39,7 +39,8 @@ import java.time.Instant;
                 columnNames = {"project_id", "environment", "idem_key"}),
         indexes = {
                 @Index(name = "idx_request_idempotency_expires", columnList = "expires_at"),
-                @Index(name = "idx_request_idempotency_lease", columnList = "lease_expires_at")
+                @Index(name = "idx_request_idempotency_lease", columnList = "lease_expires_at"),
+                @Index(name = "idx_request_idempotency_instance", columnList = "instance_id")
         })
 @Getter
 @Setter
@@ -80,6 +81,13 @@ public class RequestIdempotency {
     /** Takeover generation: starts at 1 and increments on in-place takeover. */
     @Column(nullable = false)
     private int attempt = 1;
+
+    /**
+     * Last mock process that owned or completed this claim. Observability only:
+     * it never participates in the scope, uniqueness, lease or takeover rules.
+     */
+    @Column(name = "instance_id", length = 128)
+    private String instanceId;
 
     @Column(name = "response_status")
     private Integer responseStatus;

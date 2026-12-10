@@ -175,7 +175,8 @@ public class LogService {
         return instanceId == null || instanceId.isBlank() ? null : instanceId.trim();
     }
 
-    private static String resolveInstanceId(Environment environment) {
+    /** Shared by invocation logs and idempotency claims so both label the same process. */
+    public static String resolveInstanceId(Environment environment) {
         String configured = environment.getProperty("MOCK_INSTANCE_ID", "");
         if (configured != null && !configured.isBlank()) {
             return LogSanitizer.truncate(configured.trim(), 128);
