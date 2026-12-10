@@ -1,6 +1,6 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from '../element'
 import { useProjectStore } from '../store/project'
 import { deleteCache, flushCache, getCache, listCache, setCache } from '../api/cache'
 import PageHeader from '../components/ui/PageHeader.vue'
@@ -269,7 +269,7 @@ function onEntryCommand(command, row) {
 .cache-grid {
   display: grid;
   grid-template-columns: 380px minmax(0, 1fr);
-  gap: var(--mp-space-4);
+  gap: var(--pt-space-4);
   align-items: start;
 }
 
@@ -280,37 +280,37 @@ function onEntryCommand(command, row) {
 }
 
 .panel {
-  padding: var(--mp-space-4);
-  background: var(--mp-surface);
-  border: 1px solid var(--mp-border-light);
-  border-radius: var(--mp-radius);
+  padding: var(--pt-space-4);
+  background: var(--pt-panel);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
 }
 
 .panel-title {
-  margin: 0 0 var(--mp-space-2);
-  font-size: var(--mp-font-md);
-  line-height: var(--mp-line-md);
+  margin: 0 0 var(--pt-space-2);
+  font-size: var(--pt-font-md);
+  line-height: var(--pt-lh-md);
   font-weight: 600;
-  color: var(--mp-text);
+  color: var(--pt-text);
 }
 
 .panel-hint {
-  margin: 0 0 var(--mp-space-3);
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-secondary);
+  margin: 0 0 var(--pt-space-3);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-muted);
 }
 
 .panel-actions {
   display: flex;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
 }
 
 .entries-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
 }
 
 .full-width {
@@ -318,20 +318,20 @@ function onEntryCommand(command, row) {
 }
 
 .field-hint {
-  margin-top: var(--mp-space-1);
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-secondary);
+  margin-top: var(--pt-space-1);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-muted);
 }
 
 .result-block {
-  margin-top: var(--mp-space-4);
+  margin-top: var(--pt-space-4);
 }
 
 .result-label {
-  margin-bottom: var(--mp-space-1);
-  font-size: var(--mp-font-xs);
-  color: var(--mp-text-secondary);
+  margin-bottom: var(--pt-space-1);
+  font-size: var(--pt-font-xs);
+  color: var(--pt-muted);
 }
 
 .filter-input {
@@ -342,8 +342,8 @@ function onEntryCommand(command, row) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--mp-font-mono);
-  font-size: var(--mp-font-xs);
-  color: var(--mp-text-secondary);
+  font-family: var(--pt-mono);
+  font-size: var(--pt-font-xs);
+  color: var(--pt-muted);
 }
 </style>

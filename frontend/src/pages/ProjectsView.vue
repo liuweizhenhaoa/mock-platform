@@ -1,7 +1,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from '../element'
 import { useAuthStore } from '../store/auth'
 import { useProjectStore } from '../store/project'
 import { dryRunImport, executeImport, exportProject as exportProjectConfig } from '../api/portability'
@@ -28,6 +28,7 @@ import {
 import { listActivity, updateWebhook } from '../api/collaboration'
 import { describeApiError } from '../api/client'
 import PageHeader from '../components/ui/PageHeader.vue'
+import PtBadge from '../components/ui/PtBadge.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
@@ -843,16 +844,14 @@ async function removeGrant(member) {
         <el-table-column prop="name" label="显示名" width="130" />
         <el-table-column label="类型" width="150">
           <template #default="{ row }">
-            <el-tag size="small" :type="isPersonalEnvironment(row) ? 'warning' : 'info'" effect="plain">
+            <PtBadge :type="isPersonalEnvironment(row) ? 'warning' : 'info'">
               {{ isPersonalEnvironment(row) ? '个人' : '共享' }}
-            </el-tag>
-            <el-tag
+            </PtBadge>
+            <PtBadge
               v-if="isProductionEnvironment(row)"
-              size="small"
-              type="danger"
-              effect="plain"
+              tone="danger"
               style="margin-left: 4px"
-            >生产 · 禁止 Mock</el-tag>
+            >生产 · 禁止 Mock</PtBadge>
           </template>
         </el-table-column>
         <el-table-column label="Owner" width="110">
@@ -862,14 +861,14 @@ async function removeGrant(member) {
         </el-table-column>
         <el-table-column label="我的权限" width="90">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.access === 'MANAGE' ? 'success' : 'info'">
+            <PtBadge :type="row.access === 'MANAGE' ? 'success' : 'info'">
               {{ accessLabel(row.access) }}
-            </el-tag>
+            </PtBadge>
           </template>
         </el-table-column>
         <el-table-column label="默认" width="70">
           <template #default="{ row }">
-            <el-tag v-if="row.isDefault" size="small" type="success">默认</el-tag>
+            <PtBadge v-if="row.isDefault" tone="ok">默认</PtBadge>
             <span v-else class="muted">-</span>
           </template>
         </el-table-column>
@@ -973,7 +972,7 @@ async function removeGrant(member) {
               <el-option label="EDITOR" value="EDITOR" />
               <el-option label="VIEWER" value="VIEWER" />
             </el-select>
-            <el-tag v-else size="small" type="success">OWNER</el-tag>
+            <PtBadge v-else tone="ok">OWNER</PtBadge>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="100">
@@ -1089,8 +1088,8 @@ async function removeGrant(member) {
         <el-descriptions :column="2" border size="small">
           <el-descriptions-item label="项目编码">
             <span class="mono">{{ importPreview.projectCode }}</span>
-            <el-tag v-if="importPreview.projectExists" type="warning" size="small" style="margin-left: 8px">已存在</el-tag>
-            <el-tag v-else type="success" size="small" style="margin-left: 8px">新建</el-tag>
+            <PtBadge v-if="importPreview.projectExists" tone="warn" style="margin-left: 8px">已存在</PtBadge>
+            <PtBadge v-else tone="ok" style="margin-left: 8px">新建</PtBadge>
           </el-descriptions-item>
           <el-descriptions-item label="项目名称">{{ importPreview.projectName }}</el-descriptions-item>
         </el-descriptions>
@@ -1186,8 +1185,8 @@ async function removeGrant(member) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--mp-space-3);
-  margin-bottom: var(--mp-space-3);
+  gap: var(--pt-space-3);
+  margin-bottom: var(--pt-space-3);
 }
 
 .project-search {
@@ -1198,7 +1197,7 @@ async function removeGrant(member) {
 .project-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-  gap: var(--mp-space-4);
+  gap: var(--pt-space-4);
 }
 
 .project-card {
@@ -1254,16 +1253,16 @@ async function removeGrant(member) {
 .name-line {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
   min-width: 0;
 }
 
 .name-line h3 {
   margin: 0;
-  font-size: var(--mp-font-md);
-  line-height: var(--mp-line-md);
+  font-size: var(--pt-font-md);
+  line-height: var(--pt-lh-md);
   font-weight: 600;
-  color: var(--mp-text);
+  color: var(--pt-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1272,40 +1271,40 @@ async function removeGrant(member) {
 .code {
   display: inline-block;
   margin-top: 2px;
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-tertiary);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-faint);
 }
 
 .card-head-right {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-1);
+  gap: var(--pt-space-1);
   flex: none;
 }
 
 .more-btn {
   padding: 2px 6px;
   border: none;
-  border-radius: var(--mp-radius-sm);
+  border-radius: var(--pt-r-sm);
   background: none;
-  color: var(--mp-text-tertiary);
-  font-size: var(--mp-font-md);
+  color: var(--pt-faint);
+  font-size: var(--pt-font-md);
   line-height: 1;
   cursor: pointer;
 }
 
 .more-btn:hover {
-  background: var(--mp-surface-hover);
-  color: var(--mp-text);
+  background: var(--pt-row-hover);
+  color: var(--pt-text);
 }
 
 .card-desc {
-  margin: var(--mp-space-2) 0 0;
+  margin: var(--pt-space-2) 0 0;
   min-height: 40px;
-  font-size: var(--mp-font-sm);
-  line-height: var(--mp-line-sm);
-  color: var(--mp-text-secondary);
+  font-size: var(--pt-font-sm);
+  line-height: var(--pt-lh-sm);
+  color: var(--pt-muted);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -1315,8 +1314,8 @@ async function removeGrant(member) {
 .env-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--mp-space-1);
-  margin-top: var(--mp-space-3);
+  gap: var(--pt-space-1);
+  margin-top: var(--pt-space-3);
   min-height: 24px;
 }
 
@@ -1355,11 +1354,11 @@ async function removeGrant(member) {
 .env-chip.loading {
   background: transparent;
   border-style: dashed;
-  color: var(--mp-text-tertiary);
+  color: var(--pt-faint);
 }
 
 .chip-note {
-  font-family: var(--mp-font-family);
+  font-family: var(--pt-sans);
   font-size: 10px;
 }
 
@@ -1368,8 +1367,8 @@ async function removeGrant(member) {
 }
 
 .env-empty {
-  font-size: var(--mp-font-xs);
-  color: var(--mp-text-tertiary);
+  font-size: var(--pt-font-xs);
+  color: var(--pt-faint);
 }
 
 .card-meta {
@@ -1394,9 +1393,9 @@ async function removeGrant(member) {
 }
 
 .meta-label {
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-tertiary);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-faint);
 }
 
 .meta-value {
@@ -1410,16 +1409,16 @@ async function removeGrant(member) {
 }
 
 .meta-value.small {
-  font-family: var(--mp-font-family);
-  font-size: var(--mp-font-sm);
-  line-height: var(--mp-line-sm);
+  font-family: var(--pt-sans);
+  font-size: var(--pt-font-sm);
+  line-height: var(--pt-lh-sm);
 }
 
 .meta-sub {
   max-width: 220px;
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-tertiary);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-faint);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1428,8 +1427,8 @@ async function removeGrant(member) {
 .card-foot {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-1);
-  margin-top: var(--mp-space-4);
+  gap: var(--pt-space-1);
+  margin-top: var(--pt-space-4);
 }
 
 .card-foot .el-button + .el-button {
@@ -1437,10 +1436,10 @@ async function removeGrant(member) {
 }
 
 .muted {
-  color: var(--mp-text-tertiary);
+  color: var(--pt-faint);
 }
 
 .mono {
-  font-family: var(--mp-font-mono);
+  font-family: var(--pt-mono);
 }
 </style>

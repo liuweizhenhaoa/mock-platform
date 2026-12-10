@@ -1,7 +1,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from '../element'
 import { useAuthStore } from '../store/auth'
 import { useProjectStore } from '../store/project'
 import { describeApiError } from '../api/client'
@@ -16,6 +16,7 @@ import {
   updateRuleTemplate
 } from '../api/templates'
 import PageHeader from '../components/ui/PageHeader.vue'
+import PtBadge from '../components/ui/PtBadge.vue'
 import TableToolbar from '../components/ui/TableToolbar.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
@@ -420,9 +421,9 @@ function closeImport() {
             <template #default="{ row }">
               <div class="template-name">
                 <span>{{ row.name }}</span>
-                <el-tag size="small" :type="typeTag(row.resourceType)" effect="plain">
+                <PtBadge :type="typeTag(row.resourceType)">
                   {{ typeLabel(row.resourceType) }}
-                </el-tag>
+                </PtBadge>
               </div>
               <div class="mono muted template-preview">{{ preview(row) }}</div>
             </template>
@@ -580,7 +581,7 @@ function closeImport() {
 .template-name {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
   font-weight: 600;
 }
 
@@ -593,9 +594,9 @@ function closeImport() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
   width: 100%;
-  margin-bottom: var(--mp-space-2);
+  margin-bottom: var(--pt-space-2);
 }
 
 .import-error {

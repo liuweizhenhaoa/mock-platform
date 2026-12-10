@@ -1,7 +1,7 @@
 <script setup>
 import { reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '../element'
 import { useAuthStore } from '../store/auth'
 import { useProjectStore } from '../store/project'
 
@@ -126,7 +126,7 @@ async function logout() {
   color: var(--pt-text);
 }
 .change-sub {
-  color: var(--mp-text-secondary);
+  color: var(--pt-muted);
   margin: 6px 0 22px;
   font-size: 13px;
   line-height: 1.6;

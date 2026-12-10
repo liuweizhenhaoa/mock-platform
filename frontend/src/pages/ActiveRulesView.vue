@@ -1,13 +1,15 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from '../element'
 import { useProjectStore } from '../store/project'
 import { disableRule, emergencyRestore, emergencyStop, enableRule, getActiveRules } from '../api/collaboration'
 import { describeApiError } from '../api/client'
 import { remainingText } from '../utils/expiry'
 import { actorLabel } from '../utils/actor'
 import PageHeader from '../components/ui/PageHeader.vue'
+import PtBadge from '../components/ui/PtBadge.vue'
+import PtIcon from '../components/ui/PtIcon.vue'
 import TableToolbar from '../components/ui/TableToolbar.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
@@ -298,7 +300,7 @@ function ownerInitial(owner) {
           <el-button type="primary" @click="router.push(sectionPath('http-rules'))">前往 HTTP Mock</el-button>
         </template>
       </EmptyState>
-      <el-table v-else :data="rules" v-loading="loading" row-key="ruleId" :row-class-name="rowClass">
+      <el-table v-else :data="rules" v-loading="loading" row-key="ruleId" :row-class-name="rowClass" @row-click="editRule">
         <el-table-column label="类型" width="104">
           <template #default="{ row }">
             <span class="pt-badge" :class="typeBadgeClass(row.type)">{{ row.type }}</span>
@@ -312,9 +314,9 @@ function ownerInitial(owner) {
               :content="`注解 ${row.annotationKey || '-'} · 探针 ${row.agentId || '-'}`"
               placement="top"
             >
-              <el-tag size="small" type="info">注解</el-tag>
+              <PtBadge tone="accent">注解</PtBadge>
             </el-tooltip>
-            <el-tag v-else size="small" type="info" effect="plain">手工</el-tag>
+            <PtBadge v-else tone="neutral">手工</PtBadge>
           </template>
         </el-table-column>
         <el-table-column label="目标" min-width="220" show-overflow-tooltip>
@@ -341,18 +343,23 @@ function ownerInitial(owner) {
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="120" fixed="right">
+        <el-table-column label="操作" width="146" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="editRule(row)">编辑</el-button>
-            <el-dropdown trigger="click" @command="(command) => onRowCommand(command, row)">
-              <el-button link>更多</el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item command="renew" :disabled="isProduction">续期</el-dropdown-item>
-                  <el-dropdown-item command="stop" divided>停用</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
+            <div class="row-actions" @click.stop>
+              <el-button link type="primary" @click="editRule(row)">编辑</el-button>
+              <el-dropdown trigger="click" @command="(command) => onRowCommand(command, row)">
+                <el-button link>更多</el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="renew" :disabled="isProduction">续期</el-dropdown-item>
+                    <el-dropdown-item command="stop" divided>停用</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+              <button type="button" class="row-chev-btn" aria-label="编辑规则" @click="editRule(row)">
+                <PtIcon name="chev" :size="14" class="row-chev" />
+              </button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -376,16 +383,16 @@ function ownerInitial(owner) {
 
 <style scoped>
 .env-actions-title {
-  font-size: var(--mp-font-base);
+  font-size: var(--pt-font-base);
   font-weight: 600;
-  color: var(--mp-text);
+  color: var(--pt-text);
 }
 
 .env-actions-desc {
-  margin: var(--mp-space-1) 0 var(--mp-space-3);
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-secondary);
+  margin: var(--pt-space-1) 0 var(--pt-space-3);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-muted);
 }
 
 .env-action-btn {
@@ -393,10 +400,10 @@ function ownerInitial(owner) {
 }
 
 .env-actions-hint {
-  margin: var(--mp-space-1) 0 var(--mp-space-3);
+  margin: var(--pt-space-1) 0 var(--pt-space-3);
   font-size: 11px;
   line-height: 16px;
-  color: var(--mp-text-secondary);
+  color: var(--pt-muted);
 }
 
 .time-cell {
@@ -419,25 +426,55 @@ function ownerInitial(owner) {
   color: var(--pt-muted);
 }
 
+:deep(.el-table__row) {
+  cursor: pointer;
+}
+
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-2);
+  white-space: nowrap;
+}
+
+.row-chev-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pt-faint);
+  cursor: pointer;
+}
+
+.row-chev-btn:hover {
+  background: var(--pt-panel-2);
+  color: var(--pt-accent-text);
+}
+
 .notice {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
   flex-wrap: wrap;
-  padding: var(--mp-space-2) var(--mp-space-3);
-  margin-bottom: var(--mp-space-3);
-  background: var(--mp-danger-soft);
-  border: 1px solid var(--mp-border-light);
-  border-radius: var(--mp-radius);
+  padding: var(--pt-space-2) var(--pt-space-3);
+  margin-bottom: var(--pt-space-3);
+  background: var(--pt-p0-soft);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
 }
 
 .column-setting {
   display: flex;
   flex-direction: column;
-  gap: var(--mp-space-1);
+  gap: var(--pt-space-1);
 }
 
 .renew-target {
-  margin-bottom: var(--mp-space-3);
+  margin-bottom: var(--pt-space-3);
 }
 </style>

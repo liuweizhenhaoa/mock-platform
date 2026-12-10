@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '../element'
 import { useProjectStore } from '../store/project'
 import {
   agentJarUrl,
@@ -12,6 +12,7 @@ import { listMethodRules } from '../api/methodRules'
 import { describeApiError } from '../api/client'
 import { agentCommand, backendBaseUrl } from '../utils/endpoint'
 import PageHeader from '../components/ui/PageHeader.vue'
+import PtBadge from '../components/ui/PtBadge.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
@@ -192,10 +193,10 @@ function formatTime(value) {
           <div v-for="agent in environmentAgents" :key="agent.id" class="agent-row">
             <div class="agent-row-head">
               <b class="mono">{{ agent.agentId }}</b>
-              <el-tag :type="agent.online ? 'success' : 'info'" size="small">
+              <PtBadge :tone="agent.online ? 'ok' : 'neutral'">
                 {{ agent.online ? '在线' : '离线' }}
-              </el-tag>
-              <el-tag v-if="agent.offlineReason === 'SHUTDOWN'" type="warning" size="small">已停机</el-tag>
+              </PtBadge>
+              <PtBadge v-if="agent.offlineReason === 'SHUTDOWN'" tone="warn">已停机</PtBadge>
             </div>
             <div class="muted">实例：<span class="mono">{{ agent.instanceId || '-' }}</span></div>
             <div class="muted">主机：{{ agent.host || '-' }} · 来源 IP：{{ agent.remoteIp || '-' }} · PID：{{ agent.pid ?? '-' }}</div>
@@ -254,8 +255,8 @@ function formatTime(value) {
 .command-box {
   margin: 0;
   padding: 12px;
-  background: var(--mp-code-bg);
-  color: var(--mp-code-text);
+  background: var(--pt-code-bg);
+  color: var(--pt-code-text);
   border-radius: 6px;
   font-family: 'SFMono-Regular', Consolas, monospace;
   font-size: 12px;
@@ -272,7 +273,7 @@ function formatTime(value) {
 
 .agent-row {
   padding: 10px 0;
-  border-bottom: 1px dashed var(--mp-border-light);
+  border-bottom: 1px dashed var(--pt-line-soft);
 }
 
 .agent-row:last-child {

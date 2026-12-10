@@ -4,8 +4,7 @@
  * and the accepted token block in autotest/web/src/styles.css.
  * This is the only stylesheet allowed to contain raw color literals.
  *
- * --pt-*  : ProblemTrace-aligned primitives used by new atoms.
- * --mp-*  : legacy aliases kept so every existing page keeps working.
+ * --pt-*  : ProblemTrace-aligned primitives and semantic tokens.
  * --el-*  : Element Plus theme mapping.
  */
 :root {
@@ -79,71 +78,43 @@
   --pt-side-w: 224px;
   --pt-header-h: 48px;
 
-  /* ---------- Brand & semantic aliases (legacy names) ---------- */
-  --mp-brand: var(--pt-accent);
-  --mp-brand-deep: var(--pt-accent-text);
-  --mp-brand-deeper: var(--pt-accent-hover);
-  --mp-primary: var(--pt-accent);
-  --mp-primary-hover: var(--pt-accent-hover);
-  --mp-primary-active: #3a44b0;
-  --mp-primary-soft: var(--pt-accent-soft);
-  --mp-success: var(--pt-ok);
-  --mp-success-soft: var(--pt-ok-soft);
-  --mp-warning: var(--pt-warn);
-  --mp-warning-soft: var(--pt-warn-soft);
-  --mp-danger: var(--pt-danger);
-  --mp-danger-soft: var(--pt-p0-soft);
-  --mp-info: var(--pt-info);
-
-  /* Text */
-  --mp-text: var(--pt-text);
-  --mp-text-secondary: var(--pt-muted);
-  --mp-text-tertiary: var(--pt-faint);
-  --mp-text-disabled: #b0b6c2;
-  --mp-text-inverse: #ffffff;
-
-  /* Surfaces */
-  --mp-bg-page: var(--pt-bg);
-  --mp-surface: var(--pt-panel);
-  --mp-surface-hover: var(--pt-row-hover);
-  --mp-surface-selected: var(--pt-accent-soft);
-  --mp-border: var(--pt-line);
-  --mp-border-light: var(--pt-line-soft);
-
-  /* Code & overlay surfaces */
-  --mp-code-bg: var(--pt-code-bg);
-  --mp-code-text: var(--pt-code-text);
-  --mp-header-text: var(--pt-muted);
-  --mp-header-text-muted: var(--pt-faint);
-  --mp-header-link: var(--pt-accent-text);
-  --mp-login-bg: radial-gradient(circle at 30% 20%, #2a2f63 0%, #171a21 58%, #0b0d13 100%);
-  --mp-white-12: rgba(255, 255, 255, 0.12);
-  --mp-white-40: rgba(255, 255, 255, 0.4);
+  /* ---------- Semantic extensions ---------- */
+  --pt-text-disabled: #b0b6c2;
+  --pt-text-inverse: #ffffff;
+  --pt-white: #ffffff;
+  --pt-accent-active: #3a44b0;
+  --pt-accent-glow: rgba(79, 91, 213, 0.3);
+  --pt-selection: rgba(79, 91, 213, 0.18);
+  --pt-danger-glow: rgba(214, 69, 80, 0.14);
+  --pt-danger-pill-bg: rgba(214, 69, 80, 0.07);
+  --pt-danger-pill-line: rgba(214, 69, 80, 0.4);
+  --pt-danger-outline: rgba(214, 69, 80, 0.28);
+  --pt-alert-danger-line: rgba(214, 69, 80, 0.3);
+  --pt-alert-warn-line: rgba(176, 121, 15, 0.3);
+  --pt-line-hover: #c3c9d4;
+  --pt-line-active: #b6bdc9;
+  --pt-scroll-thumb-hover: #b3bac7;
+  --pt-avatar-bg: #e6e8ee;
+  --pt-avatar-text: #4b5263;
+  --pt-table-fade: rgba(23, 26, 33, 0.26);
+  --pt-drawer-shadow: rgba(23, 26, 33, 0.16);
+  --pt-loading-mask: rgba(255, 255, 255, 0.7);
 
   /* Typography */
-  --mp-font-family: var(--pt-sans);
-  --mp-font-mono: var(--pt-mono);
-  --mp-font-xs: 11.5px;
-  --mp-font-sm: 12.5px;
-  --mp-font-base: 13.5px;
-  --mp-font-md: 15px;
-  --mp-font-lg: 19px;
-  --mp-font-xl: 24px;
-  --mp-line-xs: 16px;
-  --mp-line-sm: 19px;
-  --mp-line-base: 21px;
-  --mp-line-md: 24px;
-  --mp-line-lg: 27px;
-  --mp-line-xl: 32px;
+  --pt-font-xs: 11.5px;
+  --pt-font-sm: 12.5px;
+  --pt-font-base: 13.5px;
+  --pt-font-md: 15px;
+  --pt-font-lg: 19px;
+  --pt-font-xl: 24px;
+  --pt-lh-xs: 16px;
+  --pt-lh-sm: 19px;
+  --pt-lh-base: 21px;
+  --pt-lh-md: 24px;
+  --pt-lh-lg: 27px;
+  --pt-lh-xl: 32px;
 
   /* Spacing */
-  --mp-space-1: 4px;
-  --mp-space-2: 8px;
-  --mp-space-3: 12px;
-  --mp-space-4: 16px;
-  --mp-space-5: 20px;
-  --mp-space-6: 24px;
-  --mp-space-7: 32px;
   --pt-space-1: 4px;
   --pt-space-2: 8px;
   --pt-space-3: 12px;
@@ -152,17 +123,9 @@
   --pt-space-6: 24px;
   --pt-space-7: 32px;
 
-  /* Shape */
-  --mp-radius-sm: var(--pt-r-sm);
-  --mp-radius: var(--pt-r-md);
-  --mp-radius-lg: var(--pt-r-panel);
-  --mp-shadow-popover: var(--pt-shadow-card);
-
   /* Layout */
-  --mp-header-height: var(--pt-header-h);
-  --mp-sidebar-width: var(--pt-side-w);
-  --mp-content-max: 1280px;
-  --mp-table-row-height: 42px;
+  --pt-content-max: 1280px;
+  --pt-row-h: 42px;
 
   /* ---------- Element Plus mapping ---------- */
   --el-color-primary: var(--pt-accent);

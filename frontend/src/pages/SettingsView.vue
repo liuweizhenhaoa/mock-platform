@@ -99,26 +99,26 @@ const scopeText = computed(() => {
 .settings-head {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
 }
 
 .settings-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
-  gap: var(--mp-space-4);
-  margin-top: var(--mp-space-4);
+  gap: var(--pt-space-4);
+  margin-top: var(--pt-space-4);
 }
 
 .settings-actions {
   display: flex;
-  gap: var(--mp-space-2);
-  margin-top: var(--mp-space-4);
+  gap: var(--pt-space-2);
+  margin-top: var(--pt-space-4);
 }
 
 .settings-links {
   display: flex;
   flex-direction: column;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
 }
 
 .settings-link {
@@ -126,24 +126,24 @@ const scopeText = computed(() => {
   flex-direction: column;
   gap: 1px;
   width: 100%;
-  padding: var(--mp-space-2) var(--mp-space-3);
-  border: 1px solid var(--mp-border-light);
-  border-radius: var(--mp-radius);
-  background: var(--mp-surface);
+  padding: var(--pt-space-2) var(--pt-space-3);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel);
   text-align: left;
-  color: var(--mp-text);
-  font-size: var(--mp-font-sm);
+  color: var(--pt-text);
+  font-size: var(--pt-font-sm);
   cursor: pointer;
 }
 
 .settings-link:hover {
-  border-color: var(--mp-border);
-  background: var(--mp-surface-hover);
+  border-color: var(--pt-line);
+  background: var(--pt-row-hover);
 }
 
 .settings-link small {
-  color: var(--mp-text-secondary);
-  font-size: var(--mp-font-xs);
+  color: var(--pt-muted);
+  font-size: var(--pt-font-xs);
 }
 
 @media (max-width: 900px) {
@@ -153,14 +153,14 @@ const scopeText = computed(() => {
 }
 
 .settings-note {
-  margin: var(--mp-space-3) 0 0;
-  line-height: var(--mp-line-sm);
+  margin: var(--pt-space-3) 0 0;
+  line-height: var(--pt-lh-sm);
 }
 
 .settings-row {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-3);
+  gap: var(--pt-space-3);
   margin: 0;
 }
 

@@ -1,6 +1,6 @@
 <script setup>
 import { ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from '../element'
 import { listRecycle, purgeRecycleItem, restoreRecycleItem } from '../api/collaboration'
 import { describeApiError } from '../api/client'
 import { useProjectStore } from '../store/project'
@@ -168,10 +168,10 @@ function formatTime(value) {
 .recycle-note {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-secondary);
+  gap: var(--pt-space-2);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-muted);
 }
 
 .recycle-note-dot {
@@ -182,8 +182,8 @@ function formatTime(value) {
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  background: var(--mp-surface-selected);
-  color: var(--mp-primary);
+  background: var(--pt-accent-soft);
+  color: var(--pt-accent);
   font-size: 10px;
   font-weight: 700;
   font-style: normal;
@@ -197,7 +197,7 @@ function formatTime(value) {
 .row-actions {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
   white-space: nowrap;
 }
 </style>

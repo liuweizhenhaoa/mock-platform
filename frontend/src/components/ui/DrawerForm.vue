@@ -1,5 +1,5 @@
 <script setup>
-import { ElMessageBox } from 'element-plus'
+import { ElMessageBox } from '../../element'
 import PtIcon from './PtIcon.vue'
 
 const props = defineProps({
@@ -106,7 +106,7 @@ defineExpose({ requestClose })
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--mp-surface);
+  background: var(--pt-panel);
 }
 
 .ui-drawer-head {
@@ -161,9 +161,9 @@ defineExpose({ requestClose })
 
 .ui-drawer-tabs {
   flex: none;
-  padding: 0 var(--mp-space-6);
-  border-bottom: 1px solid var(--mp-border-light);
-  background: var(--mp-surface);
+  padding: 0 var(--pt-space-6);
+  border-bottom: 1px solid var(--pt-line-soft);
+  background: var(--pt-panel);
 }
 
 .ui-drawer-tabs :deep(.el-tabs__header) {

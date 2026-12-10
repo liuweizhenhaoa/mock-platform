@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
+import { ElMessage, ElMessageBox, ElNotification } from '../element'
 import { useProjectStore } from '../store/project'
 import {
   consumeMessages,
@@ -20,6 +20,7 @@ import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry }
 import { actorLabel } from '../utils/actor'
 import RuleHistoryDrawer from '../components/RuleHistoryDrawer.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
+import PtBadge from '../components/ui/PtBadge.vue'
 import TableToolbar from '../components/ui/TableToolbar.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
@@ -588,7 +589,7 @@ function pretty(value) {
               </el-table-column>
               <el-table-column label="匹配" min-width="180">
                 <template #default="{ row }">
-                  <el-tag size="small" :type="row.matchType === 'ANY' ? 'info' : 'warning'">{{ row.matchType }}</el-tag>
+                  <PtBadge :tone="row.matchType === 'ANY' ? 'neutral' : 'warn'">{{ row.matchType }}</PtBadge>
                   <span v-if="row.matchValue" class="mono match-value">{{ row.matchValue }}</span>
                   <span v-else class="muted match-value">任意消息</span>
                 </template>
@@ -605,14 +606,14 @@ function pretty(value) {
               </el-table-column>
               <el-table-column v-if="extraColumns.owner" label="创建人" width="110">
                 <template #default="{ row }">
-                  <el-tag v-if="row.createdBy" size="small" type="info">{{ actorLabel(row.createdBy) }}</el-tag>
+                  <PtBadge v-if="row.createdBy" tone="neutral">{{ actorLabel(row.createdBy) }}</PtBadge>
                   <span v-else class="muted">-</span>
                 </template>
               </el-table-column>
               <el-table-column v-if="extraColumns.expiry" label="有效期至" width="170">
                 <template #default="{ row }">
                   <span v-if="row.expiresAt" class="mono">{{ formatExpiry(row.expiresAt) }}</span>
-                  <el-tag v-else size="small" type="success">永久</el-tag>
+                  <PtBadge v-else tone="ok">永久</PtBadge>
                 </template>
               </el-table-column>
               <el-table-column v-if="extraColumns.delay" prop="delayMs" label="延迟(ms)" width="100" />
@@ -813,26 +814,26 @@ function pretty(value) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--mp-space-3);
+  gap: var(--pt-space-3);
   flex-wrap: wrap;
-  padding: var(--mp-space-3) var(--mp-space-4);
-  margin-bottom: var(--mp-space-4);
-  background: var(--mp-surface);
-  border: 1px solid var(--mp-border-light);
-  border-radius: var(--mp-radius);
+  padding: var(--pt-space-3) var(--pt-space-4);
+  margin-bottom: var(--pt-space-4);
+  background: var(--pt-panel);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
 }
 
 .topic-bar-main {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
   flex-wrap: wrap;
 }
 
 .topic-label {
-  font-size: var(--mp-font-base);
+  font-size: var(--pt-font-base);
   font-weight: 600;
-  color: var(--mp-text);
+  color: var(--pt-text);
 }
 
 .topic-select {
@@ -840,19 +841,19 @@ function pretty(value) {
 }
 
 .topic-hint {
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-secondary);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-muted);
 }
 
 .mq-tabs :deep(.el-tabs__header) {
-  margin-bottom: var(--mp-space-4);
+  margin-bottom: var(--pt-space-4);
 }
 
 .panel-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: var(--mp-space-4);
+  gap: var(--pt-space-4);
 }
 
 @media (max-width: 1080px) {
@@ -862,41 +863,41 @@ function pretty(value) {
 }
 
 .panel {
-  padding: var(--mp-space-4);
-  background: var(--mp-surface);
-  border: 1px solid var(--mp-border-light);
-  border-radius: var(--mp-radius);
+  padding: var(--pt-space-4);
+  background: var(--pt-panel);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
 }
 
 .panel-title {
-  margin: 0 0 var(--mp-space-3);
-  font-size: var(--mp-font-md);
-  line-height: var(--mp-line-md);
+  margin: 0 0 var(--pt-space-3);
+  font-size: var(--pt-font-md);
+  line-height: var(--pt-lh-md);
   font-weight: 600;
-  color: var(--mp-text);
+  color: var(--pt-text);
 }
 
 .panel-hint {
-  margin: 0 0 var(--mp-space-3);
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-secondary);
+  margin: 0 0 var(--pt-space-3);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-muted);
 }
 
 .panel-actions {
   display: flex;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
   flex-wrap: wrap;
 }
 
 .result-block {
-  margin-top: var(--mp-space-4);
+  margin-top: var(--pt-space-4);
 }
 
 .result-label {
-  margin-bottom: var(--mp-space-1);
-  font-size: var(--mp-font-xs);
-  color: var(--mp-text-secondary);
+  margin-bottom: var(--pt-space-1);
+  font-size: var(--pt-font-xs);
+  color: var(--pt-muted);
 }
 
 .filter-input {
@@ -905,26 +906,26 @@ function pretty(value) {
 
 .rule-name {
   font-weight: 500;
-  color: var(--mp-text);
+  color: var(--pt-text);
 }
 
 .match-value {
-  margin-left: var(--mp-space-2);
+  margin-left: var(--pt-space-2);
 }
 
 .reply-preview {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--mp-font-mono);
-  font-size: var(--mp-font-xs);
-  color: var(--mp-text-secondary);
+  font-family: var(--pt-mono);
+  font-size: var(--pt-font-xs);
+  color: var(--pt-muted);
 }
 
 .column-setting {
   display: flex;
   flex-direction: column;
-  gap: var(--mp-space-1);
+  gap: var(--pt-space-1);
 }
 
 .time-cell {
@@ -933,13 +934,13 @@ function pretty(value) {
 }
 
 .rule-form :deep(.el-form-item) {
-  margin-bottom: var(--mp-space-4);
+  margin-bottom: var(--pt-space-4);
 }
 
 .form-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: var(--mp-space-4);
+  gap: var(--pt-space-4);
 }
 
 .form-grid.three {
@@ -952,8 +953,8 @@ function pretty(value) {
 
 .field-hint {
   margin: 0;
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-secondary);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-muted);
 }
 </style>

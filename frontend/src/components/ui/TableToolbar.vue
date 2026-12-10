@@ -21,9 +21,9 @@ defineProps({
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--mp-space-3);
+  gap: var(--pt-space-3);
   min-height: 48px;
-  padding: 0 0 var(--mp-space-2);
+  padding: 0 0 var(--pt-space-2);
   flex-wrap: wrap;
 }
 
@@ -35,7 +35,7 @@ defineProps({
 .ui-table-toolbar-right {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
   flex-wrap: wrap;
 }
 

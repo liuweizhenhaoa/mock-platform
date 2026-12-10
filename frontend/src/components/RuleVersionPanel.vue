@@ -1,6 +1,6 @@
 <script setup>
 import { ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from '../element'
 import { getVersionDiff, listVersions, rollbackVersion } from '../api/collaboration'
 import { formatExpiry } from '../utils/expiry'
 
@@ -166,11 +166,11 @@ function display(value) {
 .version-meta {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: var(--mp-space-2) var(--mp-space-4);
-  padding: var(--mp-space-3);
-  margin-bottom: var(--mp-space-4);
-  background: var(--mp-surface-hover);
-  border-radius: var(--mp-radius);
+  gap: var(--pt-space-2) var(--pt-space-4);
+  padding: var(--pt-space-3);
+  margin-bottom: var(--pt-space-4);
+  background: var(--pt-row-hover);
+  border-radius: var(--pt-r-md);
 }
 
 .meta-cell {
@@ -181,14 +181,14 @@ function display(value) {
 }
 
 .k {
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-tertiary);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-faint);
 }
 
 .v {
-  font-size: var(--mp-font-sm);
-  color: var(--mp-text);
+  font-size: var(--pt-font-sm);
+  color: var(--pt-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -198,41 +198,41 @@ function display(value) {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--mp-space-3);
-  margin-bottom: var(--mp-space-3);
+  gap: var(--pt-space-3);
+  margin-bottom: var(--pt-space-3);
 }
 
 .version-head h3 {
   margin: 0;
-  font-size: var(--mp-font-base);
-  line-height: var(--mp-line-base);
+  font-size: var(--pt-font-base);
+  line-height: var(--pt-lh-base);
   font-weight: 600;
-  color: var(--mp-text);
+  color: var(--pt-text);
 }
 
 .version-head p {
   margin: 2px 0 0;
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-tertiary);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-faint);
 }
 
 .diff-summary {
-  margin-bottom: var(--mp-space-3);
-  font-size: var(--mp-font-xs);
+  margin-bottom: var(--pt-space-3);
+  font-size: var(--pt-font-xs);
 }
 
 .diff-value {
-  font-size: var(--mp-font-xs);
+  font-size: var(--pt-font-xs);
   white-space: pre-wrap;
   word-break: break-all;
 }
 
 .muted {
-  color: var(--mp-text-tertiary);
+  color: var(--pt-faint);
 }
 
 .mono {
-  font-family: var(--mp-font-mono);
+  font-family: var(--pt-mono);
 }
 </style>

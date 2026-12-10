@@ -21,12 +21,12 @@ defineEmits(['retry'])
 .ui-error {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-3);
-  padding: var(--mp-space-4);
-  border: 1px solid var(--mp-border);
-  border-left: 3px solid var(--mp-danger);
-  border-radius: var(--mp-radius);
-  background: var(--mp-danger-soft);
+  gap: var(--pt-space-3);
+  padding: var(--pt-space-4);
+  border: 1px solid var(--pt-line);
+  border-left: 3px solid var(--pt-danger);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-p0-soft);
 }
 
 .ui-error-mark {
@@ -37,10 +37,10 @@ defineEmits(['retry'])
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: var(--mp-font-sm);
+  font-size: var(--pt-font-sm);
   font-weight: 600;
-  color: var(--mp-text-inverse);
-  background: var(--mp-danger);
+  color: var(--pt-text-inverse);
+  background: var(--pt-danger);
 }
 
 .ui-error-body {
@@ -49,16 +49,16 @@ defineEmits(['retry'])
 }
 
 .ui-error-title {
-  font-size: var(--mp-font-base);
+  font-size: var(--pt-font-base);
   font-weight: 600;
-  color: var(--mp-text);
+  color: var(--pt-text);
 }
 
 .ui-error-message {
   margin: 2px 0 0;
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-secondary);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-muted);
   word-break: break-word;
 }
 </style>

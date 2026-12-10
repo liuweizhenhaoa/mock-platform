@@ -28,7 +28,7 @@ body {
 }
 
 ::selection {
-  background: rgba(79, 91, 213, 0.18);
+  background: var(--pt-selection);
 }
 
 * {
@@ -48,7 +48,7 @@ body {
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #b3bac7;
+  background: var(--pt-scroll-thumb-hover);
 }
 
 ::-webkit-scrollbar-track {
@@ -93,7 +93,7 @@ p {
   padding: 10px 14px;
   border-radius: 0 0 8px 8px;
   background: var(--pt-accent);
-  color: #fff;
+  color: var(--pt-white);
   font-size: 12.5px;
   font-weight: 600;
   box-shadow: var(--pt-shadow);
@@ -127,7 +127,7 @@ pre {
 
 kbd {
   font: 11px/1 var(--pt-mono);
-  background: #fff;
+  background: var(--pt-white);
   border: 1px solid var(--pt-line);
   border-bottom-width: 2px;
   border-radius: 4px;
@@ -139,7 +139,7 @@ kbd {
 /* ---------- page scaffolding ---------- */
 .page {
   width: 100%;
-  max-width: var(--mp-content-max);
+  max-width: var(--pt-content-max);
   margin: 0 auto;
   padding: 22px 24px 64px;
 }
@@ -332,7 +332,7 @@ kbd {
 .pt-status.is-purple { color: var(--pt-purple-text); }
 .pt-status.is-neutral { color: var(--pt-faint); }
 .pt-status.is-danger .pt-dot {
-  box-shadow: 0 0 0 3px rgba(214, 69, 80, 0.14);
+  box-shadow: 0 0 0 3px var(--pt-danger-glow);
 }
 
 .pt-pill {
@@ -350,14 +350,14 @@ kbd {
 
 .pt-pill.is-warn {
   color: var(--pt-warn);
-  border-color: rgba(176, 121, 15, 0.35);
-  background: rgba(176, 121, 15, 0.07);
+  border-color: var(--pt-warn-line);
+  background: var(--pt-warn-soft);
 }
 
 .pt-pill.is-danger {
   color: var(--pt-p0-text);
-  border-color: rgba(214, 69, 80, 0.4);
-  background: rgba(214, 69, 80, 0.07);
+  border-color: var(--pt-danger-pill-line);
+  background: var(--pt-danger-pill-bg);
   font-weight: 600;
 }
 
@@ -368,8 +368,8 @@ kbd {
   border-radius: 50%;
   display: inline-grid;
   place-items: center;
-  background: #e6e8ee;
-  color: #4b5263;
+  background: var(--pt-avatar-bg);
+  color: var(--pt-avatar-text);
   font-size: 10.5px;
   font-weight: 600;
 }
@@ -589,13 +589,13 @@ kbd {
   --el-button-border-color: var(--pt-line);
   --el-button-text-color: var(--pt-text);
   --el-button-hover-bg-color: var(--pt-panel-2);
-  --el-button-hover-border-color: #c3c9d4;
+  --el-button-hover-border-color: var(--pt-line-hover);
   --el-button-hover-text-color: var(--pt-text);
   --el-button-active-bg-color: var(--pt-panel-3);
-  --el-button-active-border-color: #b6bdc9;
+  --el-button-active-border-color: var(--pt-line-active);
   --el-button-disabled-bg-color: var(--pt-panel);
   --el-button-disabled-border-color: var(--pt-line-soft);
-  --el-button-disabled-text-color: #b0b6c2;
+  --el-button-disabled-text-color: var(--pt-text-disabled);
   height: auto;
   padding: 6.5px 12px;
   border-radius: var(--pt-r-sm);
@@ -622,21 +622,21 @@ kbd {
 .el-button--primary {
   --el-button-bg-color: var(--pt-accent);
   --el-button-border-color: var(--pt-accent);
-  --el-button-text-color: #fff;
+  --el-button-text-color: var(--pt-white);
   --el-button-hover-bg-color: var(--pt-accent-hover);
   --el-button-hover-border-color: var(--pt-accent-hover);
-  --el-button-hover-text-color: #fff;
-  --el-button-active-bg-color: #3a44b0;
-  --el-button-active-border-color: #3a44b0;
+  --el-button-hover-text-color: var(--pt-white);
+  --el-button-active-bg-color: var(--pt-accent-active);
+  --el-button-active-border-color: var(--pt-accent-active);
   font-weight: 600;
-  box-shadow: 0 1px 6px rgba(79, 91, 213, 0.3);
+  box-shadow: 0 1px 6px var(--pt-accent-glow);
 }
 
 .el-button--success {
   --el-button-bg-color: var(--pt-ok);
   --el-button-border-color: var(--pt-ok);
-  --el-button-hover-bg-color: #128052;
-  --el-button-hover-border-color: #128052;
+  --el-button-hover-bg-color: var(--pt-ok-text);
+  --el-button-hover-border-color: var(--pt-ok-text);
 }
 
 .el-button--warning {
@@ -647,8 +647,8 @@ kbd {
 .el-button--danger {
   --el-button-bg-color: var(--pt-danger);
   --el-button-border-color: var(--pt-danger);
-  --el-button-hover-bg-color: #c2333d;
-  --el-button-hover-border-color: #c2333d;
+  --el-button-hover-bg-color: var(--pt-p0-text);
+  --el-button-hover-border-color: var(--pt-p0-text);
 }
 
 .el-button.is-plain {
@@ -694,7 +694,7 @@ kbd {
 .el-input__wrapper:hover,
 .el-select__wrapper:hover,
 .el-textarea__inner:hover {
-  box-shadow: 0 0 0 1px #c3c9d4 inset;
+  box-shadow: 0 0 0 1px var(--pt-line-hover) inset;
 }
 
 .el-input__wrapper.is-focus,
@@ -757,7 +757,7 @@ kbd {
 
 .el-table th.el-table__cell {
   height: 38px;
-  padding: 0 14px;
+  padding: 0;
   background: var(--pt-thead);
   color: var(--pt-faint);
   font-size: 10.5px;
@@ -774,7 +774,7 @@ kbd {
 }
 
 .el-table td.el-table__cell {
-  padding: 9.5px 14px;
+  padding: 9.5px 0;
   border-bottom: 1px solid var(--pt-line-soft);
 }
 
@@ -783,6 +783,10 @@ kbd {
 }
 
 .el-table .cell {
+  /* Keep the horizontal rhythm on the cell itself. Element Plus writes an inline
+     width on tooltip cells that already accounts for this padding; putting it on
+     the td instead makes those cells overrun the table's right edge. */
+  padding: 0 14px;
   line-height: 1.55;
 }
 
@@ -806,7 +810,7 @@ kbd {
 }
 
 .el-table--scrollable-x .el-table__cell.el-table-fixed-column--right.is-first-column {
-  box-shadow: -12px 0 16px -12px rgba(23, 26, 33, 0.26);
+  box-shadow: -12px 0 16px -12px var(--pt-table-fade);
 }
 
 .el-table .el-table__fixed-right::before,
@@ -902,7 +906,7 @@ kbd {
 
 .el-drawer {
   border-left: 1px solid var(--pt-line-soft);
-  box-shadow: -18px 0 48px rgba(23, 26, 33, 0.16);
+  box-shadow: -18px 0 48px var(--pt-drawer-shadow);
 }
 
 .el-drawer__header {
@@ -1116,12 +1120,12 @@ kbd {
 }
 
 .el-alert--error.is-light {
-  border-color: rgba(214, 69, 80, 0.3);
+  border-color: var(--pt-alert-danger-line);
   background: var(--pt-p0-soft);
 }
 
 .el-alert--warning.is-light {
-  border-color: rgba(176, 121, 15, 0.3);
+  border-color: var(--pt-alert-warn-line);
   background: var(--pt-warn-soft);
 }
 
@@ -1150,7 +1154,7 @@ kbd {
 }
 
 .el-loading-mask {
-  background: rgba(255, 255, 255, 0.7);
+  background: var(--pt-loading-mask);
 }
 
 .el-loading-spinner .path {
@@ -1201,7 +1205,7 @@ kbd {
   padding: 8px 12px;
   border-radius: var(--pt-r-sm);
   background: var(--pt-p0-soft);
-  border: 1px solid rgba(214, 69, 80, 0.28);
+  border: 1px solid var(--pt-danger-outline);
   color: var(--pt-p0-text);
   font-size: 12px;
 }

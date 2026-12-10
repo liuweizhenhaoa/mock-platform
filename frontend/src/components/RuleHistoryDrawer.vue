@@ -1,6 +1,6 @@
 <script setup>
 import { ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from '../element'
 import { getVersionDiff, listVersions, rollbackVersion } from '../api/collaboration'
 
 const props = defineProps({

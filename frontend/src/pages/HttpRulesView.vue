@@ -2,7 +2,7 @@
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
-import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
+import { ElMessage, ElMessageBox, ElNotification } from '../element'
 import { useProjectStore } from '../store/project'
 import { listEnvironments } from '../api/projects'
 import { getLog } from '../api/logs'
@@ -20,6 +20,7 @@ import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry }
 import RuleTemplateManager from '../components/RuleTemplateManager.vue'
 import RuleVersionPanel from '../components/RuleVersionPanel.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
+import PtBadge from '../components/ui/PtBadge.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 
@@ -1257,9 +1258,9 @@ function testStatusType(code) {
               <p>{{ editorSubtitle }}</p>
             </div>
             <div class="editor-actions">
-              <el-tag v-if="editorMode === 'create'" size="small" type="warning" effect="plain">未保存</el-tag>
-              <el-tag v-else-if="isExpired(currentRule)" size="small" type="danger" effect="plain">已过期</el-tag>
-              <el-tag v-else-if="currentRule && !currentRule.enabled" size="small" type="info" effect="plain">已停用</el-tag>
+              <PtBadge v-if="editorMode === 'create'" tone="warn">未保存</PtBadge>
+              <PtBadge v-else-if="isExpired(currentRule)" tone="danger">已过期</PtBadge>
+              <PtBadge v-else-if="currentRule && !currentRule.enabled" tone="neutral">已停用</PtBadge>
               <el-dropdown v-if="currentRule" trigger="click" @command="onEditorCommand">
                 <el-button size="small">操作</el-button>
                 <template #dropdown>
@@ -1491,7 +1492,7 @@ function testStatusType(code) {
                 <el-card shadow="never" class="test-card">
                   <div class="test-head">
                     <b>试跑请求</b>
-                    <el-tag v-if="currentEnvironment" size="small" type="success">{{ currentEnvironment.code }}</el-tag>
+                    <PtBadge v-if="currentEnvironment" tone="ok">{{ currentEnvironment.code }}</PtBadge>
                   </div>
                   <div class="muted test-hint">
                     {{ form.method }} {{ concreteMockPath(form.path) }}，自动带 X-Mock-Env。试跑前请先保存规则。
@@ -1509,7 +1510,7 @@ function testStatusType(code) {
                   </div>
                   <div v-if="testResult" class="test-result">
                     <div class="toolbar">
-                      <el-tag :type="testStatusType(testResult.status)">{{ testResult.status }}</el-tag>
+                      <PtBadge :type="testStatusType(testResult.status)">{{ testResult.status }}</PtBadge>
                       <span class="muted">{{ testResult.durationMs }} ms</span>
                       <el-button v-if="testResult.traceId" size="small" text type="primary" @click="openTestLogs">查看日志</el-button>
                     </div>
@@ -1616,7 +1617,7 @@ function testStatusType(code) {
         </el-table-column>
         <el-table-column label="状态" width="90">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? '启用' : '停用' }}</el-tag>
+            <PtBadge :tone="row.enabled ? 'ok' : 'neutral'">{{ row.enabled ? '启用' : '停用' }}</PtBadge>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="90">
@@ -1637,44 +1638,44 @@ function testStatusType(code) {
 .rules-layout {
   display: grid;
   grid-template-columns: 320px minmax(0, 1fr);
-  gap: var(--mp-space-5);
+  gap: var(--pt-space-5);
   align-items: start;
 }
 
 .rule-list-panel {
   position: sticky;
-  top: var(--mp-space-4);
+  top: var(--pt-space-4);
   display: flex;
   flex-direction: column;
   max-height: calc(100vh - 140px);
-  padding: var(--mp-space-3);
-  border: 1px solid var(--mp-border);
-  border-radius: var(--mp-radius-lg);
-  background: var(--mp-surface);
+  padding: var(--pt-space-3);
+  border: 1px solid var(--pt-line);
+  border-radius: var(--pt-r-panel);
+  background: var(--pt-panel);
 }
 
 .list-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: var(--mp-space-3);
+  margin-bottom: var(--pt-space-3);
 }
 
 .list-title {
   display: flex;
   align-items: baseline;
-  gap: var(--mp-space-2);
-  font-size: var(--mp-font-base);
+  gap: var(--pt-space-2);
+  font-size: var(--pt-font-base);
 }
 
 .list-search {
-  margin-bottom: var(--mp-space-2);
+  margin-bottom: var(--pt-space-2);
 }
 
 .filter-row {
   display: flex;
-  gap: var(--mp-space-2);
-  margin-bottom: var(--mp-space-2);
+  gap: var(--pt-space-2);
+  margin-bottom: var(--pt-space-2);
 }
 
 .filter-select {
@@ -1685,34 +1686,34 @@ function testStatusType(code) {
 .list-batch {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
   min-height: 28px;
-  padding-bottom: var(--mp-space-2);
-  border-bottom: 1px solid var(--mp-border-light);
+  padding-bottom: var(--pt-space-2);
+  border-bottom: 1px solid var(--pt-line-soft);
 }
 
 .selected-count {
-  font-size: var(--mp-font-xs);
+  font-size: var(--pt-font-xs);
 }
 
 .rule-list {
   flex: 1;
   min-height: 160px;
   overflow: auto;
-  padding-top: var(--mp-space-2);
+  padding-top: var(--pt-space-2);
 }
 
 .rule-group + .rule-group {
-  margin-top: var(--mp-space-3);
+  margin-top: var(--pt-space-3);
 }
 
 .group-title {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 var(--mp-space-1) var(--mp-space-1);
-  font-size: var(--mp-font-xs);
-  color: var(--mp-text-tertiary);
+  padding: 0 var(--pt-space-1) var(--pt-space-1);
+  font-size: var(--pt-font-xs);
+  color: var(--pt-faint);
 }
 
 .group-count {
@@ -1722,25 +1723,25 @@ function testStatusType(code) {
 .rule-item {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
-  padding: var(--mp-space-2) var(--mp-space-2);
+  gap: var(--pt-space-2);
+  padding: var(--pt-space-2) var(--pt-space-2);
   border: 1px solid transparent;
-  border-radius: var(--mp-radius);
+  border-radius: var(--pt-r-md);
   cursor: pointer;
   outline: none;
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 
 .rule-item:hover {
-  background: var(--mp-surface-hover);
+  background: var(--pt-row-hover);
 }
 
 .rule-item:focus-visible {
-  border-color: var(--mp-primary);
+  border-color: var(--pt-accent);
 }
 
 .rule-item.active {
-  background: var(--mp-surface-selected);
+  background: var(--pt-accent-soft);
   border-color: #bfd3fb;
 }
 
@@ -1756,7 +1757,7 @@ function testStatusType(code) {
 .rule-name {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-1);
+  gap: var(--pt-space-1);
   min-width: 0;
 }
 
@@ -1764,8 +1765,8 @@ function testStatusType(code) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--mp-font-sm);
-  color: var(--mp-text);
+  font-size: var(--pt-font-sm);
+  color: var(--pt-text);
 }
 
 .rule-path {
@@ -1773,8 +1774,8 @@ function testStatusType(code) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--mp-font-xs);
-  color: var(--mp-text-tertiary);
+  font-size: var(--pt-font-xs);
+  color: var(--pt-faint);
 }
 
 .dot {
@@ -1782,36 +1783,36 @@ function testStatusType(code) {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--mp-text-disabled);
+  background: var(--pt-text-disabled);
 }
 
 .dot-on {
-  background: var(--mp-success);
+  background: var(--pt-ok);
 }
 
 .dot-off {
-  background: var(--mp-text-disabled);
+  background: var(--pt-text-disabled);
 }
 
 .dot-expired {
-  background: var(--mp-danger);
+  background: var(--pt-danger);
 }
 
 .rule-flag {
   flex: none;
   font-size: 11px;
-  color: var(--mp-text-tertiary);
+  color: var(--pt-faint);
 }
 
 .rule-flag.danger {
-  color: var(--mp-danger);
+  color: var(--pt-danger);
 }
 
 .rule-editor-panel {
   min-width: 0;
-  border: 1px solid var(--mp-border);
-  border-radius: var(--mp-radius-lg);
-  background: var(--mp-surface);
+  border: 1px solid var(--pt-line);
+  border-radius: var(--pt-r-panel);
+  background: var(--pt-panel);
 }
 
 .editor-placeholder {
@@ -1820,66 +1821,66 @@ function testStatusType(code) {
   align-items: center;
   justify-content: center;
   min-height: 420px;
-  padding: var(--mp-space-6);
+  padding: var(--pt-space-6);
   text-align: center;
 }
 
 .placeholder-tip {
   max-width: 420px;
-  margin-top: var(--mp-space-3);
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-tertiary);
+  margin-top: var(--pt-space-3);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-faint);
 }
 
 .editor-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--mp-space-4);
-  padding: var(--mp-space-4) var(--mp-space-5) var(--mp-space-2);
-  border-bottom: 1px solid var(--mp-border-light);
+  gap: var(--pt-space-4);
+  padding: var(--pt-space-4) var(--pt-space-5) var(--pt-space-2);
+  border-bottom: 1px solid var(--pt-line-soft);
 }
 
 .editor-title h2 {
   margin: 0;
-  font-size: var(--mp-font-md);
+  font-size: var(--pt-font-md);
   font-weight: 600;
-  color: var(--mp-text);
+  color: var(--pt-text);
 }
 
 .editor-title p {
-  margin: var(--mp-space-1) 0 0;
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-tertiary);
+  margin: var(--pt-space-1) 0 0;
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-faint);
 }
 
 .editor-actions {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
   flex: none;
 }
 
 .editor-tabs {
-  padding: 0 var(--mp-space-5);
+  padding: 0 var(--pt-space-5);
 }
 
 .editor-tabs :deep(.el-tabs__header) {
-  margin-bottom: var(--mp-space-3);
+  margin-bottom: var(--pt-space-3);
 }
 
 .tab-panel {
   min-height: 320px;
   max-width: 100%;
-  padding-top: var(--mp-space-1);
-  padding-bottom: var(--mp-space-4);
+  padding-top: var(--pt-space-1);
+  padding-bottom: var(--pt-space-4);
 }
 
 .field-hint {
-  margin-top: var(--mp-space-1);
-  line-height: var(--mp-line-xs);
+  margin-top: var(--pt-space-1);
+  line-height: var(--pt-lh-xs);
 }
 
 .kv-editor {
@@ -1902,13 +1903,13 @@ function testStatusType(code) {
   flex-wrap: wrap;
   padding: 10px 12px;
   margin-bottom: 14px;
-  border: 1px dashed var(--mp-border);
-  border-radius: var(--mp-radius);
-  background: var(--mp-surface-hover);
+  border: 1px dashed var(--pt-line);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-row-hover);
 }
 
 .test-card {
-  border: 1px solid var(--mp-border-light);
+  border: 1px solid var(--pt-line-soft);
 }
 
 .test-head {
@@ -1919,8 +1920,8 @@ function testStatusType(code) {
 }
 
 .test-hint {
-  margin-bottom: var(--mp-space-3);
-  font-size: var(--mp-font-xs);
+  margin-bottom: var(--pt-space-3);
+  font-size: var(--pt-font-xs);
 }
 
 .test-actions {
@@ -1943,24 +1944,24 @@ function testStatusType(code) {
 }
 
 .expiry-alert {
-  margin-bottom: var(--mp-space-4);
+  margin-bottom: var(--pt-space-4);
 }
 
 .expiry-current {
   display: flex;
-  gap: var(--mp-space-3);
-  padding: var(--mp-space-3);
-  border-radius: var(--mp-radius);
-  background: var(--mp-surface-hover);
-  font-size: var(--mp-font-sm);
+  gap: var(--pt-space-3);
+  padding: var(--pt-space-3);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-row-hover);
+  font-size: var(--pt-font-sm);
 }
 
 .expiry-current .k {
-  color: var(--mp-text-secondary);
+  color: var(--pt-muted);
 }
 
 .expiry-current .v {
-  color: var(--mp-text);
+  color: var(--pt-text);
   font-weight: 500;
 }
 
@@ -1971,21 +1972,21 @@ function testStatusType(code) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--mp-space-3);
-  padding: var(--mp-space-3) var(--mp-space-5);
-  border-top: 1px solid var(--mp-border);
-  border-radius: 0 0 var(--mp-radius-lg) var(--mp-radius-lg);
-  background: var(--mp-surface);
+  gap: var(--pt-space-3);
+  padding: var(--pt-space-3) var(--pt-space-5);
+  border-top: 1px solid var(--pt-line);
+  border-radius: 0 0 var(--pt-r-panel) var(--pt-r-panel);
+  background: var(--pt-panel);
 }
 
 .dirty-note {
-  font-size: var(--mp-font-xs);
-  color: var(--mp-warning);
+  font-size: var(--pt-font-xs);
+  color: var(--pt-warn);
 }
 
 .savebar-actions {
   display: flex;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
 }
 
 @media (max-width: 1200px) {

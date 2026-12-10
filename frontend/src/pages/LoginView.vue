@@ -1,7 +1,7 @@
 <script setup>
 import { reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '../element'
 import { useAuthStore } from '../store/auth'
 
 const auth = useAuthStore()
@@ -111,7 +111,7 @@ async function submit() {
   box-shadow: 0 4px 12px rgba(79, 91, 213, 0.28);
 }
 .login-sub {
-  color: var(--mp-text-secondary);
+  color: var(--pt-muted);
   margin: 6px 0 24px;
   font-size: 13px;
 }
@@ -119,6 +119,6 @@ async function submit() {
   margin-top: 18px;
   font-size: 12px;
   line-height: 1.6;
-  color: var(--mp-text-tertiary);
+  color: var(--pt-faint);
 }
 </style>

@@ -25,6 +25,6 @@ const environmentLabel = computed(() =>
 
 <style scoped>
 .production-lock {
-  margin-bottom: var(--mp-space-4);
+  margin-bottom: var(--pt-space-4);
 }
 </style>

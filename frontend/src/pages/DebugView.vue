@@ -2,13 +2,14 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from '../element'
 import { useProjectStore } from '../store/project'
 import { listHttpRules } from '../api/httpRules'
 import { disableRule, enableRule } from '../api/collaboration'
 import { backendBaseUrl } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
 import PageHeader from '../components/ui/PageHeader.vue'
+import PtBadge from '../components/ui/PtBadge.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
@@ -399,7 +400,7 @@ function statusLabel(code, text) {
         <div v-else>
           <div class="response-meta">
             <StatusTag :status="statusType(response.status)" :label="statusLabel(response.status, response.statusText)" />
-            <el-tag v-if="traceId" type="success" class="mono trace-tag">{{ traceId }}</el-tag>
+            <PtBadge v-if="traceId" tone="ok" class="mono trace-tag">{{ traceId }}</PtBadge>
             <span class="muted">耗时 {{ response.durationMs }} ms</span>
           </div>
           <div v-if="matchedRule" class="match-banner">
@@ -431,7 +432,7 @@ function statusLabel(code, text) {
 .debug-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: var(--mp-space-4);
+  gap: var(--pt-space-4);
   align-items: start;
 }
 
@@ -471,17 +472,17 @@ function statusLabel(code, text) {
 
 .panel-actions {
   display: flex;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
 }
 
 .rule-picker {
-  margin-bottom: var(--mp-space-4);
+  margin-bottom: var(--pt-space-4);
 }
 
 .request-line {
   display: grid;
   grid-template-columns: 140px minmax(0, 1fr);
-  gap: var(--mp-space-3);
+  gap: var(--pt-space-3);
 }
 
 .full-width {
@@ -507,9 +508,9 @@ function statusLabel(code, text) {
 }
 
 .field-hint {
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-secondary);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-muted);
 }
 
 .url-line {
@@ -526,9 +527,9 @@ function statusLabel(code, text) {
 .response-meta {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
   flex-wrap: wrap;
-  margin-bottom: var(--mp-space-3);
+  margin-bottom: var(--pt-space-3);
 }
 
 .trace-tag {
@@ -541,15 +542,15 @@ function statusLabel(code, text) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--mp-space-3);
+  gap: var(--pt-space-3);
   flex-wrap: wrap;
-  padding: var(--mp-space-3);
-  margin-bottom: var(--mp-space-3);
-  background: var(--mp-success-soft);
-  border: 1px solid var(--mp-border-light);
-  border-radius: var(--mp-radius);
-  font-size: var(--mp-font-xs);
-  color: var(--mp-text);
+  padding: var(--pt-space-3);
+  margin-bottom: var(--pt-space-3);
+  background: var(--pt-ok-soft);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  font-size: var(--pt-font-xs);
+  color: var(--pt-text);
 }
 
 .match-copy {
@@ -566,7 +567,7 @@ function statusLabel(code, text) {
 }
 
 .response-block {
-  margin-top: var(--mp-space-3);
+  margin-top: var(--pt-space-3);
 }
 
 .block-label {

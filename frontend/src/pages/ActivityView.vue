@@ -1,11 +1,12 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '../element'
 import { exportActivity, listActivity } from '../api/collaboration'
 import { describeApiError } from '../api/client'
 import { useProjectStore } from '../store/project'
 import { actorLabel } from '../utils/actor'
 import PageHeader from '../components/ui/PageHeader.vue'
+import PtBadge from '../components/ui/PtBadge.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
@@ -237,11 +238,11 @@ function formatTime(value) {
             <template #default="{ row }"><span class="time-cell">{{ formatTime(row.createdAt) }}</span></template>
           </el-table-column>
           <el-table-column label="操作人" width="120">
-            <template #default="{ row }"><el-tag size="small">{{ actorLabel(row.actor) }}</el-tag></template>
+            <template #default="{ row }"><PtBadge tone="neutral">{{ actorLabel(row.actor) }}</PtBadge></template>
           </el-table-column>
           <el-table-column label="操作" width="110">
             <template #default="{ row }">
-              <el-tag size="small" :type="actionTag(row.action)">{{ actionLabel(row.action) }}</el-tag>
+              <PtBadge :type="actionTag(row.action)">{{ actionLabel(row.action) }}</PtBadge>
             </template>
           </el-table-column>
           <el-table-column label="资源" width="90">
@@ -276,7 +277,7 @@ function formatTime(value) {
 .filter-bar {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
   flex-wrap: wrap;
 }
 
@@ -295,7 +296,7 @@ function formatTime(value) {
 
 .filter-actions {
   display: flex;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
   margin-left: auto;
 }
 
@@ -313,7 +314,7 @@ function formatTime(value) {
   .filter-range,
   .filter-select,
   .filter-select-sm {
-    width: calc(50% - var(--mp-space-1));
+    width: calc(50% - var(--pt-space-1));
   }
   .filter-actions {
     width: 100%;
