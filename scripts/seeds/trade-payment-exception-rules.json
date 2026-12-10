@@ -1,0 +1,63 @@
+{
+  "description": "Replayable seed for the TradeAgent payment exception rules that used to live only in the H2 runtime database. Rules stay disabled and permanent, live under /templates/**, and never touch existing /pay /refund /query /close rules.",
+  "projectCode": "trade",
+  "environmentCode": "dev",
+  "rules": [
+    {
+      "name": "[TEMPLATE][DISABLED] pay-timeout 支付超时",
+      "path": "/templates/pay-timeout",
+      "method": "POST",
+      "matchHeaders": { "X-Mock-Scenario": "pay-timeout" },
+      "statusCode": 200,
+      "contentType": "application/json",
+      "responseBody": "{\"code\": \"SUCCESS\", \"gatewayTradeNo\": \"PGW-MOCK-TIMEOUT\", \"payUrl\": \"https://mock.local/pay\"}",
+      "responseHeaders": {},
+      "delayMs": 8000,
+      "priority": 100,
+      "enabled": false,
+      "permanent": true
+    },
+    {
+      "name": "[TEMPLATE][DISABLED] pay-5xx 渠道 5xx",
+      "path": "/templates/pay-5xx",
+      "method": "POST",
+      "matchHeaders": { "X-Mock-Scenario": "pay-5xx" },
+      "statusCode": 503,
+      "contentType": "application/json",
+      "responseBody": "{\"code\": \"GATEWAY_5XX\", \"message\": \"mock upstream 5xx\"}",
+      "responseHeaders": {},
+      "delayMs": 0,
+      "priority": 100,
+      "enabled": false,
+      "permanent": true
+    },
+    {
+      "name": "[TEMPLATE][DISABLED] pay-duplicate 重复支付",
+      "path": "/templates/pay-duplicate",
+      "method": "POST",
+      "matchHeaders": { "X-Mock-Scenario": "pay-duplicate" },
+      "statusCode": 200,
+      "contentType": "application/json",
+      "responseBody": "{\"success\": false, \"errorCode\": \"DUPLICATE_PAYMENT\", \"errorMessage\": \"重复支付\"}",
+      "responseHeaders": {},
+      "delayMs": 0,
+      "priority": 100,
+      "enabled": false,
+      "permanent": true
+    },
+    {
+      "name": "[TEMPLATE][DISABLED] pay-balance 余额不足",
+      "path": "/templates/pay-balance",
+      "method": "POST",
+      "matchHeaders": { "X-Mock-Scenario": "pay-balance" },
+      "statusCode": 200,
+      "contentType": "application/json",
+      "responseBody": "{\"success\": false, \"errorCode\": \"INSUFFICIENT_BALANCE\", \"errorMessage\": \"余额不足\"}",
+      "responseHeaders": {},
+      "delayMs": 0,
+      "priority": 100,
+      "enabled": false,
+      "permanent": true
+    }
+  ]
+}

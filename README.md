@@ -75,6 +75,8 @@ mock-platform/
 │   ├── verify-environments.sh  # 环境隔离验收（自动识别模式）
 │   ├── verify-import-export.sh # 导入导出验收（需认证实例 + 普通用户）
 │   ├── verify-rule-templates.sh # 规则模板版本/导出导入验收（自动识别模式）
+│   ├── seed-trade-payment-exception-rules.sh # 重建库后补回 trade/dev 支付异常规则（停用/permanent，幂等）
+│   ├── seeds/trade-payment-exception-rules.json # 上述 seed 的规则数据（/templates/pay-*，不碰现有规则）
 │   ├── verify-mq-cache-environments.sh # MQ 规则/缓存环境隔离验收（自动识别模式）
 │   ├── verify-user-isolation.sh # 用户隔离/个人环境/共享环境授权验收（需认证实例 + 第二账号）
 │   ├── verify-agent-status.sh  # 心跳/在线离线/规则校验验收（临时 8083）
