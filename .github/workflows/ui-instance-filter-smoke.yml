@@ -21,6 +21,14 @@ jobs:
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      # Retry CDP startup a couple of times to absorb runner flakiness, but keep
+      # SKIP-and-exit-0 when no browser/CDP is available. Set the repository
+      # variable UI_EXPECT_BROWSER_VERSION (e.g. "Google Chrome 143") to pin a
+      # known image; a mismatch then fails the (still non-blocking) job.
+      UI_CDP_START_ATTEMPTS: "3"
+      UI_CDP_RETRY_DELAY_SECONDS: "2"
+      UI_EXPECT_BROWSER_VERSION: ${{ vars.UI_EXPECT_BROWSER_VERSION }}
     steps:
       - uses: actions/checkout@v4
 

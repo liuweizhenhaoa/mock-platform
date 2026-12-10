@@ -1240,6 +1240,19 @@ UI_SHOT_DIR=/tmp/instance-filter-shots ./scripts/ui_instance_filter_smoke.sh
 
 没有 Chrome/Chromium 或 CDP 启动失败时打印 `SKIP` 并退出 0，便于接入 best-effort CI；`.github/workflows/ui-instance-filter-smoke.yml` 以独立 workflow 和 `continue-on-error` 运行，不影响主门禁。
 
+需要固定浏览器版本或收紧失败条件时可用：
+
+```bash
+# 版本不匹配直接失败；CDP 最多启动 3 次，每次间隔 2 秒
+UI_EXPECT_BROWSER_VERSION="Google Chrome 143" \
+UI_REQUIRE_BROWSER=1 \
+UI_CDP_START_ATTEMPTS=3 \
+UI_CDP_RETRY_DELAY_SECONDS=2 \
+UI_SHOT_DIR=/tmp/instance-filter-shots ./scripts/ui_instance_filter_smoke.sh
+```
+
+`UI_EXPECT_BROWSER_VERSION` 是 `--version` 输出的子串匹配，适合在受控镜像里锁定大版本；默认不校验，仍保持 best-effort。CI 可通过仓库变量 `UI_EXPECT_BROWSER_VERSION` 选择启用，脚本默认仍是“CDP 不可用则 SKIP”。
+
 ### 11.4 密码与敏感信息加固验收
 
 ```bash

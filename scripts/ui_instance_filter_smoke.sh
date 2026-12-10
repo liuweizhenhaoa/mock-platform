@@ -10,10 +10,20 @@
 # binary is optional: when neither the browser nor CDP is available the script
 # prints SKIP and exits 0, so it is safe as a best-effort CI step.
 #
+# Optional knobs:
+#   UI_BROWSER                    explicit Chrome/Chromium path
+#   UI_EXPECT_BROWSER_VERSION     substring that `--version` must contain
+#                                 (e.g. "Google Chrome 143"); mismatch fails
+#   UI_CDP_START_ATTEMPTS         Chrome start attempts when CDP is absent (default 2)
+#   UI_CDP_RETRY_DELAY_SECONDS    delay between attempts (default 1)
+#   UI_REQUIRE_BROWSER=1          fail instead of SKIP when no CDP is available
+#
 # Usage:
 #   scripts/ui_instance_filter_smoke.sh
 #   UI_SHOT_DIR=/tmp/shots KEEP_TEMP=1 scripts/ui_instance_filter_smoke.sh
 #   UI_BROWSER=/usr/bin/google-chrome scripts/ui_instance_filter_smoke.sh
+#   UI_EXPECT_BROWSER_VERSION="Google Chrome 143" \
+#     UI_REQUIRE_BROWSER=1 scripts/ui_instance_filter_smoke.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -72,15 +82,24 @@ PREVIEW_PID=""
 CHROME_PID=""
 CHROME_DIR="$TMP_DIR/chrome-profile"
 PROJECT_CODE="UIF$(date +%H%M%S)$$"
+CDP_START_ATTEMPTS="${UI_CDP_START_ATTEMPTS:-2}"
+CDP_RETRY_DELAY="${UI_CDP_RETRY_DELAY_SECONDS:-1}"
+[[ "$CDP_START_ATTEMPTS" =~ ^[1-9][0-9]*$ ]] || fail "UI_CDP_START_ATTEMPTS must be a positive integer"
+[[ "$CDP_RETRY_DELAY" =~ ^[0-9]+([.][0-9]+)?$ ]] || fail "UI_CDP_RETRY_DELAY_SECONDS must be a non-negative number"
+
+stop_chrome() {
+  if [[ -n "$CHROME_PID" ]]; then
+    kill "$CHROME_PID" >/dev/null 2>&1 || true
+    wait "$CHROME_PID" >/dev/null 2>&1 || true
+    CHROME_PID=""
+  fi
+  pkill -f "user-data-dir=$CHROME_DIR" >/dev/null 2>&1 || true
+}
 
 cleanup() {
   local code=$?
   trap - EXIT INT TERM
-  if [[ -n "$CHROME_PID" ]]; then
-    kill "$CHROME_PID" >/dev/null 2>&1 || true
-    wait "$CHROME_PID" >/dev/null 2>&1 || true
-    pkill -f "user-data-dir=$CHROME_DIR" >/dev/null 2>&1 || true
-  fi
+  stop_chrome
   if [[ -n "$PREVIEW_PID" ]]; then
     kill "$PREVIEW_PID" >/dev/null 2>&1 || true
     wait "$PREVIEW_PID" >/dev/null 2>&1 || true
@@ -229,19 +248,46 @@ if [[ -z "$BROWSER" ]]; then
   skip "no Chrome/Chromium binary found (set UI_BROWSER to enable)"
 fi
 log "browser $BROWSER"
+BROWSER_VERSION="$("$BROWSER" --version 2>/dev/null || true)"
+BROWSER_VERSION="${BROWSER_VERSION:-unknown}"
+log "browser version $BROWSER_VERSION"
+if [[ -n "${UI_EXPECT_BROWSER_VERSION:-}" ]]; then
+  [[ "$BROWSER_VERSION" == *"$UI_EXPECT_BROWSER_VERSION"* ]] \
+    || fail "browser version mismatch: expected substring '$UI_EXPECT_BROWSER_VERSION', got '$BROWSER_VERSION'"
+  log "browser version matches '$UI_EXPECT_BROWSER_VERSION'"
+fi
 
-"$BROWSER" \
-  --headless=new \
-  --disable-gpu \
-  --no-first-run \
-  --no-default-browser-check \
-  --remote-debugging-port="$CDP_PORT" \
-  --user-data-dir="$CHROME_DIR" \
-  about:blank >"$TMP_DIR/chrome.log" 2>&1 &
-CHROME_PID=$!
+start_chrome() {
+  local attempt
+  for (( attempt = 1; attempt <= CDP_START_ATTEMPTS; attempt++ )); do
+    rm -rf "$CHROME_DIR"
+    "$BROWSER" \
+      --headless=new \
+      --disable-gpu \
+      --no-first-run \
+      --no-default-browser-check \
+      --remote-debugging-port="$CDP_PORT" \
+      --user-data-dir="$CHROME_DIR" \
+      about:blank >"$TMP_DIR/chrome-$attempt.log" 2>&1 &
+    CHROME_PID=$!
+    if wait_http "http://127.0.0.1:$CDP_PORT/json/version" "Chrome CDP" 60; then
+      log "Chrome CDP ready on attempt $attempt/$CDP_START_ATTEMPTS"
+      return 0
+    fi
+    log "Chrome CDP unavailable on attempt $attempt/$CDP_START_ATTEMPTS"
+    stop_chrome
+    if (( attempt < CDP_START_ATTEMPTS )); then
+      sleep "$CDP_RETRY_DELAY"
+    fi
+  done
+  return 1
+}
 
-if ! wait_http "http://127.0.0.1:$CDP_PORT/json/version" "Chrome CDP" 60; then
-  skip "Chrome started but CDP is unavailable"
+if ! start_chrome; then
+  if [[ "${UI_REQUIRE_BROWSER:-0}" == "1" ]]; then
+    fail "Chrome did not expose CDP after $CDP_START_ATTEMPTS attempt(s)"
+  fi
+  skip "Chrome did not expose CDP after $CDP_START_ATTEMPTS attempt(s)"
 fi
 
 log "run CDP assertions"

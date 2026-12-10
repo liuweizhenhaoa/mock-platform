@@ -193,4 +193,9 @@ BASE_URL=http://127.0.0.1:18167 bash scripts/verify-all.sh
 # 调用日志实例筛选 UI 冒烟（需要 jar、frontend/dist 与 Chrome/Chromium）
 # 使用随机回环端口和临时 H2，不触碰 5173/8081；无浏览器时 SKIP 并以 0 退出。
 UI_SHOT_DIR=/tmp/instance-filter-shots bash scripts/ui_instance_filter_smoke.sh
+
+# 受控镜像中固定浏览器大版本，并把 CDP 启动失败视为错误（适合定时任务）
+UI_EXPECT_BROWSER_VERSION="Google Chrome 143" UI_REQUIRE_BROWSER=1 \
+UI_CDP_START_ATTEMPTS=3 UI_CDP_RETRY_DELAY_SECONDS=2 \
+UI_SHOT_DIR=/tmp/instance-filter-shots bash scripts/ui_instance_filter_smoke.sh
 ```
