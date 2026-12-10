@@ -285,7 +285,7 @@ check run 默认 90 天、diff 默认 30 天（`RUN_RETENTION_DAYS` / `RUN_DIFF_
 - **指纹**：`method + 相对路径 + 原始 query + Content-Type + 声明 Content-Length + body`（null 分隔）的 SHA-256；body 与日志采样一致，最多读取 1MiB+1。同键不同指纹返回 `409 IDEMPOTENCY_KEY_REUSED`。
 - **占位与租约**：执行前先 INSERT `request_idempotency` 占位并在独立事务提交。默认 TTL 24h（`MOCK_IDEMPOTENCY_TTL_HOURS`）、等待 5s（`MOCK_IDEMPOTENCY_WAIT_SECONDS`）、租约 90s（`MOCK_IDEMPOTENCY_LEASE_SECONDS`）、心跳 30s（`MOCK_IDEMPOTENCY_HEARTBEAT_SECONDS`）。持租约进程按 attempt 条件续租；进程崩溃、租约过期后，同键请求用条件 UPDATE 原地接管，`attempt` 递增。
 - **完成与重放**：执行成功后保存 status、headers、body 并置 `completed_at`；同键重复请求直接重放，响应头 `X-Mock-Idempotent-Replay: true`，并带 `X-Mock-Idempotency-Attempt`。等待超时返回 `409 IDEMPOTENCY_IN_PROGRESS` + `Retry-After: 1`。重放/冲突/进行中不写调用日志，实际执行只写一条。
-- **实例归属**：claim 的 `instance_id`（`MOCK_INSTANCE_ID`，缺省 `host:port`，≤128）记录最后持有或完成该 claim 的 mock 进程，在首次 claim、接管、回收过期完成行与完成写回时更新；旧库原地补列，历史行为 `null`。该字段只用于观测与按实例过滤，不参与作用域、唯一性、指纹、租约或接管仲裁。管理员可只读查询 `GET /api/maintenance/idempotency/claims?instanceId=<id>&limit=<1..200>`，返回 attempt、租约、心跳、完成状态与 `instanceId`，不返回 `idemKey` / `fingerprint`。
+- **实例归属**：claim 的 `instance_id`（`MOCK_INSTANCE_ID`，缺省 `host:port`，≤128）记录最后持有或完成该 claim 的 mock 进程，在首次 claim、接管、回收过期完成行与完成写回时更新；旧库原地补列，历史行保持 `null`。该字段只用于观测与按实例过滤，不参与作用域、唯一性、指纹、租约或接管仲裁。管理员可只读查询 `GET /api/maintenance/idempotency/claims?instanceId=<id>&limit=<1..200>`，返回 attempt、租约、心跳、完成状态与 `instanceId`，不返回 `idemKey` / `fingerprint`。
 - **边界**：claim 在项目/环境存在且非 production 之后才建立，项目/环境 404 与 production 403 不进入幂等；只覆盖 `/mock/**` HTTP 入口，METHOD/MQ/CACHE 不适用；完成状态更新与调用日志是两次提交，极端崩溃窗口仍可能重复副作用；过期 claim 随保留期任务清理，TTL 仍决定重放与回收窗口。
 - **已验证**：MySQL 8 与 PostgreSQL 16 各起两个共享同库实例——同键并发只执行一次（另一实例重放且 trace 相同）、租约过期接管 `attempt=2`、完成后重复请求无第二次副作用；H2 默认路径 `scripts/verify-all.sh` 28/28。
 
