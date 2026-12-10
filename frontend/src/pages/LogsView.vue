@@ -9,8 +9,8 @@ import { disableRule as apiDisableRule, enableRule, requestDisable } from '../ap
 import { backendBaseUrl } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
 import { exportLogParams, listLogParams } from '../utils/logQuery'
+import { useListSelection } from '../composables/useListSelection'
 import PageHeader from '../components/ui/PageHeader.vue'
-import TableToolbar from '../components/ui/TableToolbar.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
@@ -35,8 +35,20 @@ const loading = ref(false)
 const exporting = ref(false)
 const loadError = ref('')
 const detail = ref(null)
-const drawerVisible = ref(false)
 const actionLoading = ref(false)
+let loadedDetailId = null
+
+const selection = useListSelection({
+  items: logs,
+  getId: (row) => row.id,
+  param: 'id',
+  fallback: true,
+  onSelect: (row) => loadDetail(row),
+  onClear: () => {
+    detail.value = null
+    loadedDetailId = null
+  }
+})
 
 // The top switcher is the single environment scope for logs as well.
 watch(
@@ -45,8 +57,11 @@ watch(
     logs.value = []
     total.value = 0
     page.value = 1
+    detail.value = null
+    loadedDetailId = null
     if (!id) return
     await load()
+    selection.resume()
   },
   { immediate: true }
 )
@@ -145,9 +160,15 @@ async function exportCsv() {
   }
 }
 
-async function openDetail(row) {
+function openDetail(row) {
+  if (!row) return
+  selection.select(row)
+}
+
+async function loadDetail(row) {
   detail.value = row
-  drawerVisible.value = true
+  if (!row || loadedDetailId === row.id) return
+  loadedDetailId = row.id
   try {
     const { data } = await getLog(store.currentId, row.id)
     if (detail.value?.id === row.id) {
@@ -156,6 +177,10 @@ async function openDetail(row) {
   } catch (error) {
     ElMessage.warning('日志详情加载失败，已显示列表中的摘要')
   }
+}
+
+function closeDetail() {
+  selection.clear()
 }
 
 function filterByTrace(traceId) {
@@ -439,6 +464,8 @@ async function applyDisable() {
     <PageHeader title="调用日志" :subtitle="`HTTP / 方法 / 消息 / 缓存命中记录 · 当前环境 ${store.currentEnvironment ? store.currentEnvironment.name + ' (' + store.currentEnvironment.code + ')' : '默认环境'}`">
       <template #actions>
         <el-button v-if="returnTo" @click="router.push(returnTo)">返回来源</el-button>
+        <el-button :loading="exporting" @click="exportCsv">导出 CSV</el-button>
+        <el-button @click="load">刷新</el-button>
       </template>
     </PageHeader>
 
@@ -452,188 +479,153 @@ async function applyDisable() {
       </template>
     </EmptyState>
 
-    <div v-else class="data-panel">
-      <div class="panel-toolbar">
-        <TableToolbar dense>
-          <template #left>
-            <el-select v-model="type" placeholder="全部类型" clearable class="filter-select" @change="onFilterChange">
+    <div
+      v-else
+      class="md-layout"
+      :class="{ 'has-selection': Boolean(detail) }"
+      @keydown="selection.onKeydown"
+    >
+      <aside class="md-list-panel">
+        <div class="md-list-head">
+          <div class="md-list-title">
+            <span>调用记录</span>
+            <small>{{ total }} 条</small>
+          </div>
+          <div class="log-filter-row">
+            <el-select v-model="type" placeholder="全部类型" clearable size="small" class="log-filter-select" @change="onFilterChange">
               <el-option label="HTTP" value="HTTP" />
               <el-option label="METHOD" value="METHOD" />
               <el-option label="MQ" value="MQ" />
               <el-option label="CACHE" value="CACHE" />
             </el-select>
-            <el-select v-model="matched" placeholder="命中情况" clearable class="filter-select" @change="onFilterChange">
+            <el-select v-model="matched" placeholder="命中情况" clearable size="small" class="log-filter-select" @change="onFilterChange">
               <el-option label="仅命中" value="true" />
               <el-option label="仅未命中" value="false" />
             </el-select>
-            <el-input
-              v-model="traceFilter"
-              placeholder="按 Trace ID 定位"
-              clearable
-              class="trace-filter"
-              @keyup.enter="onFilterChange"
-              @clear="onFilterChange"
-            />
-            <el-input
-              v-model="instanceFilter"
-              placeholder="按实例筛选"
-              clearable
-              class="instance-filter"
-              @keyup.enter="onFilterChange"
-              @clear="onFilterChange"
-            />
-          </template>
-          <template #right>
-            <span class="result-count">{{ total }} 条记录</span>
-            <el-button size="small" :loading="exporting" @click="exportCsv">导出 CSV</el-button>
-            <el-button size="small" @click="load">刷新</el-button>
-          </template>
-        </TableToolbar>
-      </div>
+          </div>
+          <el-input
+            v-model="traceFilter"
+            placeholder="按 Trace ID 定位"
+            clearable
+            size="small"
+            class="md-list-search"
+            @keyup.enter="onFilterChange"
+            @clear="onFilterChange"
+          />
+          <el-input
+            v-model="instanceFilter"
+            placeholder="按实例筛选"
+            clearable
+            size="small"
+            class="md-list-search log-instance-filter"
+            @keyup.enter="onFilterChange"
+            @clear="onFilterChange"
+          />
+        </div>
 
-      <div v-if="loadError" class="panel-body">
-        <ErrorState title="调用日志加载失败" :message="loadError" @retry="load" />
-      </div>
-      <div v-else-if="loading && !logs.length" class="panel-body">
-        <LoadingSkeleton :rows="6" />
-      </div>
-      <EmptyState
-        v-else-if="!logs.length"
-        plain
-        title="当前筛选条件下没有调用日志"
-        description="发起一次 Mock 调用，或清空筛选条件后重试。"
-        icon="file"
-      >
-        <template #actions>
-          <el-button type="primary" @click="router.push(sectionPath('debug'))">前往调试台</el-button>
-        </template>
-      </EmptyState>
-      <template v-else>
-        <el-table :data="logs" v-loading="loading" row-key="id" :row-class-name="rowClass" @row-click="openDetail">
-          <el-table-column label="类型" width="104">
-            <template #default="{ row }">
-              <span class="pt-badge" :class="typeBadgeClass(row.type)">{{ row.type }}</span>
+        <div class="md-list-scroll">
+          <ErrorState v-if="loadError" title="调用日志加载失败" :message="loadError" @retry="load" />
+          <LoadingSkeleton v-else-if="loading && !logs.length" :rows="6" />
+          <EmptyState
+            v-else-if="!logs.length"
+            plain
+            title="没有调用日志"
+            description="发起一次 Mock 调用，或清空筛选条件后重试。"
+            icon="file"
+          >
+            <template #actions>
+              <el-button size="small" type="primary" @click="router.push(sectionPath('debug'))">前往调试台</el-button>
             </template>
-          </el-table-column>
-          <el-table-column label="Trace ID" width="158">
-            <template #default="{ row }">
-              <el-tooltip v-if="row.traceId" :content="row.traceId" placement="top">
-                <el-button link type="primary" class="mono trace-link" @click.stop="filterByTrace(row.traceId)">
-                  {{ shortTrace(row.traceId) }}
-                </el-button>
-              </el-tooltip>
-              <span v-else class="muted">-</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="目标" min-width="200" show-overflow-tooltip>
-            <template #default="{ row }">
-              <span class="mono">{{ row.target }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="来源 IP" width="132">
-            <template #default="{ row }">
-              <span v-if="row.remoteIp" class="mono">{{ row.remoteIp }}</span>
-              <span v-else class="muted">-</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="规则" min-width="150" show-overflow-tooltip>
-            <template #default="{ row }">
-              <template v-if="row.ruleId || row.ruleName">
-                <span class="rule-id">#{{ row.ruleId ?? '-' }}</span>
-                <span v-if="row.ruleName" class="rule-label">{{ row.ruleName }}</span>
-              </template>
-              <span v-else class="muted">-</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="命中" width="78">
-            <template #default="{ row }">
-              <StatusTag :status="row.matched ? 'success' : 'danger'" :label="row.matched ? '命中' : '未命中'" />
-            </template>
-          </el-table-column>
-          <el-table-column label="未命中原因" width="156" show-overflow-tooltip>
-            <template #default="{ row }">
-              <span v-if="row.missReason" class="pt-badge pt-badge--neutral">{{ row.missReason }}</span>
-              <span v-else class="muted">-</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="耗时" width="88">
-            <template #default="{ row }">
-              <span class="num-cell">{{ row.durationMs }}<small v-if="row.durationMs != null"> ms</small></span>
-            </template>
-          </el-table-column>
-          <el-table-column label="时间" width="172">
-            <template #default="{ row }"><span class="time-cell">{{ formatTime(row.createdAt) }}</span></template>
-          </el-table-column>
-          <el-table-column label="操作" width="124" fixed="right">
-            <template #default="{ row }">
-              <div class="row-actions" @click.stop>
-                <el-button link type="primary" @click="openDetail(row)">详情</el-button>
-                <el-dropdown trigger="click" @command="(command) => onRowCommand(command, row)">
-                  <el-button link>更多</el-button>
-                  <template #dropdown>
-                    <el-dropdown-menu>
-                      <el-dropdown-item v-if="row.type === 'HTTP'" command="replay">重放请求</el-dropdown-item>
-                      <el-dropdown-item v-if="row.type === 'HTTP'" command="curl">复制 curl</el-dropdown-item>
-                      <el-dropdown-item
-                        v-if="['HTTP', 'METHOD'].includes(row.type)"
-                        command="save"
-                        :divided="row.type === 'HTTP'"
-                      >存为规则</el-dropdown-item>
-                    </el-dropdown-menu>
-                  </template>
-                </el-dropdown>
-                <button type="button" class="row-chev-btn" aria-label="查看详情" @click="openDetail(row)">
-                  <PtIcon name="chev" :size="14" class="row-chev" />
-                </button>
-              </div>
-            </template>
-          </el-table-column>
-        </el-table>
+          </EmptyState>
+          <template v-else>
+            <button
+              v-for="row in logs"
+              :key="row.id"
+              type="button"
+              class="md-item"
+              :class="{ 'is-active': String(selection.selectedId.value) === String(row.id) }"
+              @click="openDetail(row)"
+            >
+              <span class="log-type-dot" :class="`is-${row.type.toLowerCase()}`" aria-hidden="true" />
+              <span class="md-item-main">
+                <span class="md-item-title">
+                  <span class="mono">{{ row.target || '-' }}</span>
+                </span>
+                <span class="md-item-meta">
+                  <span>{{ row.ruleName || (row.ruleId ? `#${row.ruleId}` : '未关联规则') }}</span>
+                  <span>·</span>
+                  <span>{{ formatTime(row.createdAt) }}</span>
+                </span>
+                <span class="md-item-meta">
+                  <span class="mono">{{ row.durationMs }} ms</span>
+                  <span v-if="row.missReason">· {{ row.missReason }}</span>
+                </span>
+              </span>
+              <span class="md-item-flags">
+                <StatusTag :status="row.matched ? 'success' : 'danger'" :label="row.matched ? '命中' : '未命中'" />
+              </span>
+            </button>
+          </template>
+        </div>
 
-        <div class="pager pagination-row">
+        <div class="md-list-foot">
           <el-pagination
             v-model:current-page="page"
             v-model:page-size="size"
             :total="total"
             :page-sizes="[10, 20, 50, 100]"
-            layout="total, sizes, prev, pager, next"
+            small
+            layout="prev, pager, next"
             @current-change="load"
             @size-change="onFilterChange"
           />
         </div>
-      </template>
+      </aside>
 
-      <el-drawer v-model="drawerVisible" title="调用详情" size="62%">
-        <template v-if="detail">
-          <div class="detail-summary">
-            <span class="pt-badge" :class="typeBadgeClass(detail.type)">{{ detail.type }}</span>
-            <StatusTag :status="detail.matched ? 'success' : 'danger'" :label="detail.matched ? '命中规则' : '未命中'" />
-            <span v-if="detail.traceId" class="mono detail-trace" :title="detail.traceId">{{ detail.traceId }}</span>
-            <span class="detail-meta">{{ formatTime(detail.createdAt) }} · {{ detail.durationMs }} ms</span>
-          </div>
-          <div class="detail-actions">
-            <el-button v-if="detail.type === 'HTTP'" size="small" @click="replay">重放请求</el-button>
-            <el-button v-if="detail.type === 'HTTP'" size="small" @click="copyCurl">复制 curl</el-button>
-            <el-button
-              v-if="detail.type === 'HTTP' || detail.type === 'METHOD'"
-              size="small"
-              type="primary"
-              plain
-              @click="saveAsRule"
-            >
-              存为规则
-            </el-button>
-            <el-button v-if="detail.ruleId" size="small" @click="editRule">查看规则</el-button>
-            <el-button v-if="detail.ruleId" size="small" type="danger" plain :loading="actionLoading" @click="disableRule">
-              停用这条规则
-            </el-button>
-            <el-button v-if="detail.ruleId" size="small" plain :loading="actionLoading" @click="enableOneHour">
-              临时开启 1 小时
-            </el-button>
-            <el-button v-if="detail.ruleId" size="small" plain @click="applyDisable">申请停用</el-button>
-            <el-button v-if="detail.type === 'HTTP'" size="small" plain @click="debugSame">去调试面板</el-button>
-          </div>
+      <button type="button" class="md-scrim" aria-label="关闭详情" @click="closeDetail" />
 
+      <section v-if="detail" class="md-detail-panel">
+        <button type="button" class="md-detail-close" aria-label="关闭详情" @click="closeDetail">
+          <PtIcon name="x" :size="16" />
+        </button>
+
+        <header class="md-detail-head">
+          <div class="md-detail-title">
+            <div class="md-tag-row">
+              <span class="pt-badge" :class="typeBadgeClass(detail.type)">{{ detail.type }}</span>
+              <StatusTag :status="detail.matched ? 'success' : 'danger'" :label="detail.matched ? '命中规则' : '未命中'" />
+              <span class="md-kbd-hint">#{{ detail.id }}</span>
+            </div>
+            <h2 class="log-detail-title mono">{{ detail.target || '-' }}</h2>
+            <p>
+              {{ formatTime(detail.createdAt) }} · {{ detail.durationMs }} ms
+              <template v-if="detail.instanceId"> · {{ detail.instanceId }}</template>
+            </p>
+          </div>
+        </header>
+
+        <div class="md-detail-actions log-detail-actions">
+          <el-button v-if="detail.type === 'HTTP'" size="small" @click="replay">重放请求</el-button>
+          <el-button v-if="detail.type === 'HTTP'" size="small" @click="copyCurl">复制 curl</el-button>
+          <el-button
+            v-if="detail.type === 'HTTP' || detail.type === 'METHOD'"
+            size="small"
+            type="primary"
+            plain
+            @click="saveAsRule"
+          >存为规则</el-button>
+          <el-button v-if="detail.ruleId" size="small" @click="editRule">查看规则</el-button>
+          <el-button v-if="detail.ruleId" size="small" type="danger" plain :loading="actionLoading" @click="disableRule">
+            停用规则
+          </el-button>
+          <el-button v-if="detail.ruleId" size="small" plain :loading="actionLoading" @click="enableOneHour">
+            开启 1 小时
+          </el-button>
+          <el-button v-if="detail.ruleId" size="small" plain @click="applyDisable">申请停用</el-button>
+          <el-button v-if="detail.type === 'HTTP'" size="small" plain @click="debugSame">去调试面板</el-button>
+        </div>
+
+        <div class="md-detail-body log-detail-body">
           <section class="detail-section">
             <div class="pt-sec-head">
               <h2>调用上下文</h2>
@@ -683,9 +675,7 @@ async function applyDisable() {
           </section>
 
           <section class="detail-section">
-            <div class="pt-sec-head">
-              <h2>命中与规则</h2>
-            </div>
+            <div class="pt-sec-head"><h2>命中与规则</h2></div>
             <dl class="detail-grid">
               <div class="detail-field">
                 <dt>命中结果</dt>
@@ -819,8 +809,21 @@ async function applyDisable() {
             <div class="pt-sec-head"><h2>请求头（敏感值脱敏）</h2></div>
             <pre class="json-box">{{ detail.requestHeaders || '-' }}</pre>
           </section>
-        </template>
-      </el-drawer>
+        </div>
+      </section>
+
+      <section v-else class="md-detail-panel">
+        <div class="md-empty">
+          <div class="md-empty-icon"><PtIcon name="file" :size="20" /></div>
+          <h3>选择一条调用记录</h3>
+          <p>右侧会展示请求上下文、命中或未命中原因、候选规则失败条件以及请求/响应 diff。</p>
+          <div class="md-empty-actions">
+            <el-button :disabled="!logs.length" @click="selection.resume()">回到默认选中</el-button>
+            <el-button @click="router.push(sectionPath('debug'))">前往调试台</el-button>
+          </div>
+          <div class="md-kbd-hint"><kbd>↑</kbd><kbd>↓</kbd> 切换记录 · <kbd>Esc</kbd> 取消选中</div>
+        </div>
+      </section>
     </div>
   </div>
 </template>
@@ -1284,6 +1287,69 @@ async function applyDisable() {
   font-size: 10.5px;
 }
 
+.log-filter-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--pt-space-2);
+  margin-bottom: var(--pt-space-2);
+}
+
+.log-filter-select {
+  width: 100%;
+}
+
+.log-instance-filter {
+  margin-top: var(--pt-space-2);
+}
+
+.log-type-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: var(--pt-text-disabled);
+}
+
+.log-type-dot.is-http {
+  background: var(--pt-accent);
+}
+
+.log-type-dot.is-method {
+  background: var(--pt-purple);
+}
+
+.log-type-dot.is-mq {
+  background: var(--pt-info);
+}
+
+.log-type-dot.is-cache {
+  background: var(--pt-p2);
+}
+
+.log-detail-title {
+  margin: 6px 0 0;
+  font-size: 17px;
+  line-height: 1.35;
+  font-weight: 650;
+  color: var(--pt-text);
+  overflow-wrap: anywhere;
+}
+
+.log-detail-actions {
+  padding: 10px var(--pt-space-5);
+  border-bottom: 1px solid var(--pt-line-soft);
+  background: var(--pt-panel);
+}
+
+.log-detail-body {
+  padding-top: var(--pt-space-4);
+}
+
+.md-list-foot :deep(.el-pagination) {
+  justify-content: center;
+}
+
 @media (max-width: 760px) {
   .detail-grid,
   .detail-duo {
@@ -1300,6 +1366,11 @@ async function applyDisable() {
 
   .detail-meta {
     margin-left: 0;
+  }
+
+  .log-detail-actions {
+    padding-left: var(--pt-space-4);
+    padding-right: var(--pt-space-4);
   }
 }
 </style>

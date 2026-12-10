@@ -15,7 +15,9 @@ import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
+import PtIcon from '../components/ui/PtIcon.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
+import { useListSelection } from '../composables/useListSelection'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -46,6 +48,34 @@ const environmentRules = computed(() =>
 )
 const invalidRules = computed(() => environmentRules.value.filter((rule) => rule.validationStatus === 'INVALID'))
 const unverifiedRules = computed(() => environmentRules.value.filter((rule) => rule.validationStatus === 'UNVERIFIED'))
+
+const ruleSelection = useListSelection({
+  items: invalidRules,
+  getId: (rule) => rule.id,
+  param: 'id',
+  fallback: true
+})
+const selectedInvalidRule = computed(() => ruleSelection.selected.value)
+
+function handleKeydown(event) {
+  ruleSelection.onKeydown(event)
+}
+
+function closeDetail() {
+  ruleSelection.clear()
+}
+
+async function copySignature() {
+  const rule = selectedInvalidRule.value
+  if (!rule) return
+  const text = rule.methodSignature || `${rule.className}#${rule.methodName}`
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success('方法签名已复制')
+  } catch (error) {
+    ElMessage.warning('复制失败，请手动选择文本')
+  }
+}
 
 function sectionPath(section) {
   return route.meta.scoped
@@ -209,32 +239,133 @@ function formatTime(value) {
       </el-col>
     </el-row>
 
-    <el-card shadow="never" class="section-card">
-      <template #header>
-        <div class="card-head">
-          <b>校验失败规则</b>
-          <span class="muted">
-            {{ invalidRules.length }} 条失败<template v-if="unverifiedRules.length"> · {{ unverifiedRules.length }} 条待校验</template>
-          </span>
+    <div
+      class="md-layout agent-diagnostics"
+      :class="{ 'has-selection': Boolean(selectedInvalidRule) }"
+      @keydown="handleKeydown"
+    >
+      <aside class="md-list-panel">
+        <div class="md-list-head">
+          <div class="md-list-title">
+            <span>校验失败规则</span>
+            <small>{{ invalidRules.length }} 条失败<template v-if="unverifiedRules.length"> · {{ unverifiedRules.length }} 条待校验</template></small>
+          </div>
         </div>
-      </template>
-      <EmptyState v-if="!invalidRules.length" plain title="当前环境没有校验失败的规则" />
-      <el-table v-else :data="invalidRules" size="small">
-        <el-table-column label="类 / 方法" min-width="260">
-          <template #default="{ row }">
-            <div class="mono">{{ row.className }}</div>
-            <div class="muted">{{ row.methodName }}</div>
+        <div class="md-list-scroll">
+          <EmptyState v-if="!invalidRules.length" plain title="当前环境没有校验失败的规则" description="探针下一轮上报后，失败项会自动出现在这里。" />
+          <template v-else>
+            <div
+              v-for="rule in invalidRules"
+              :key="rule.id"
+              class="md-item agent-rule-item"
+              :class="{ 'is-active': selectedInvalidRule?.id === rule.id }"
+              role="button"
+              tabindex="0"
+              @click="ruleSelection.select(rule)"
+              @keydown.enter.self="ruleSelection.select(rule)"
+            >
+              <div class="md-item-main">
+                <div class="md-item-title">
+                  <span class="mono">{{ rule.className }}</span>
+                </div>
+                <div class="agent-rule-method mono muted">#{{ rule.methodName }}</div>
+                <div class="md-item-flags">
+                  <PtBadge tone="danger">{{ rule.validationCode || 'INVALID' }}</PtBadge>
+                </div>
+                <div class="agent-rule-reason">{{ rule.validationMessage || '探针未返回具体原因' }}</div>
+              </div>
+            </div>
           </template>
-        </el-table-column>
-        <el-table-column prop="validationCode" label="错误码" width="150" />
-        <el-table-column prop="validationMessage" label="原因" min-width="220" show-overflow-tooltip />
-        <el-table-column label="操作" width="110">
-          <template #default="{ row }">
-            <el-button size="small" text type="primary" @click="openRule(row)">定位规则</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-    </el-card>
+        </div>
+        <div class="md-list-foot">
+          <div class="md-kbd-hint">
+            <kbd>↑</kbd><kbd>↓</kbd> 切换规则
+            <span class="muted">·</span>
+            <kbd>Esc</kbd> 取消选中
+          </div>
+        </div>
+      </aside>
+
+      <section class="md-detail-panel agent-detail-panel">
+        <template v-if="selectedInvalidRule">
+          <div class="md-detail-head">
+            <div>
+              <div class="md-detail-title mono">{{ selectedInvalidRule.className }}#{{ selectedInvalidRule.methodName }}</div>
+              <div class="muted" style="margin-top: 4px">
+                {{ selectedInvalidRule.validationCode || 'INVALID' }} · 最近校验 {{ formatTime(selectedInvalidRule.validatedAt) }}
+              </div>
+            </div>
+            <div class="md-detail-actions">
+              <el-button size="small" @click="copySignature">复制签名</el-button>
+              <el-button size="small" type="primary" @click="openRule(selectedInvalidRule)">打开规则编辑</el-button>
+            </div>
+          </div>
+          <div class="md-detail-body">
+            <section class="md-section">
+              <h4>校验失败原因</h4>
+              <p class="agent-reason-full">{{ selectedInvalidRule.validationMessage || '探针没有返回具体原因。' }}</p>
+              <div class="md-tag-row">
+                <PtBadge tone="danger">{{ selectedInvalidRule.validationCode || 'INVALID' }}</PtBadge>
+                <PtBadge tone="neutral">{{ selectedInvalidRule.environmentCode || selectedInvalidRule.environment || environmentCode || '-' }}</PtBadge>
+              </div>
+            </section>
+            <section class="md-section">
+              <h4>方法定位</h4>
+              <dl class="md-fields">
+                <div class="md-field">
+                  <dt>类名</dt>
+                  <dd class="mono">{{ selectedInvalidRule.className || '-' }}</dd>
+                </div>
+                <div class="md-field">
+                  <dt>方法名</dt>
+                  <dd class="mono">{{ selectedInvalidRule.methodName || '-' }}</dd>
+                </div>
+                <div class="md-field is-wide">
+                  <dt>签名</dt>
+                  <dd class="mono">{{ selectedInvalidRule.methodSignature || `${selectedInvalidRule.className}#${selectedInvalidRule.methodName}` }}</dd>
+                </div>
+                <div class="md-field">
+                  <dt>规则来源</dt>
+                  <dd>{{ selectedInvalidRule.source || '-' }}</dd>
+                </div>
+                <div class="md-field">
+                  <dt>启用状态</dt>
+                  <dd>{{ selectedInvalidRule.enabled ? '启用' : '停用' }}</dd>
+                </div>
+                <div class="md-field">
+                  <dt>有效期</dt>
+                  <dd>{{ selectedInvalidRule.expiresAt ? formatTime(selectedInvalidRule.expiresAt) : '永久' }}</dd>
+                </div>
+              </dl>
+            </section>
+            <section class="md-section">
+              <h4>怎么处理</h4>
+              <ul class="agent-fix-list">
+                <li>确认应用进程确实加载了 mock-agent，且当前环境与启动参数一致。</li>
+                <li>检查类名、方法名和参数类型是否与线上一致，必要时用签名复制后到 IDE 中核对。</li>
+                <li>修改规则后点击上方“重新校验规则”，探针下一轮刷新（约 3 秒）会更新结果。</li>
+              </ul>
+            </section>
+          </div>
+        </template>
+        <div v-else class="md-empty">
+          <div class="md-empty-icon"><PtIcon name="shield" :size="20" /></div>
+          <h3>当前没有需要处理的失败规则</h3>
+          <p>探针上报的校验错误会在这里展开详情。也可以先启动 javaagent，或重新触发一次校验。</p>
+          <div class="md-empty-actions">
+            <el-button :disabled="!invalidRules.length" @click="ruleSelection.resume()">回到默认选中</el-button>
+            <el-button type="primary" @click="revalidate">重新校验规则</el-button>
+          </div>
+          <div class="md-kbd-hint">
+            <kbd>↑</kbd><kbd>↓</kbd> 切换规则
+            <span class="muted">·</span>
+            <kbd>Esc</kbd> 取消选中
+          </div>
+        </div>
+      </section>
+
+      <div v-if="selectedInvalidRule" class="md-scrim" @click="closeDetail" />
+    </div>
     </template>
   </div>
 </template>
@@ -286,5 +417,60 @@ function formatTime(value) {
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 4px;
+}
+
+.agent-diagnostics {
+  margin-top: 16px;
+}
+
+.agent-rule-item {
+  align-items: flex-start;
+}
+
+.agent-rule-method {
+  margin-top: 1px;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.agent-rule-reason {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--pt-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.agent-detail-panel {
+  min-height: 460px;
+}
+
+.agent-reason-full {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--pt-danger-outline);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-p0-soft);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--pt-danger);
+}
+
+.agent-fix-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--pt-muted);
+}
+
+@media (max-width: 1100px) {
+  .md-detail-panel.is-editor {
+    border: none;
+    border-radius: 0;
+  }
 }
 </style>

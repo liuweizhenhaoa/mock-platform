@@ -30,6 +30,7 @@ import DrawerForm from '../components/ui/DrawerForm.vue'
 import EditableTitle from '../components/ui/EditableTitle.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
+import { useListSelection } from '../composables/useListSelection'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -174,6 +175,79 @@ const filteredMessages = computed(() => {
   )
 })
 
+const ruleSelection = useListSelection({
+  items: filteredRules,
+  getId: (rule) => rule.id,
+  param: 'id',
+  // The rules list lives in a tab; don't put a hidden rule id in the URL
+  // while the user is still on the publish tab.
+  fallback: () => activeTab.value === 'rules',
+  onSelect: (rule) => openEditRule(rule),
+  onClear: () => {
+    editingRuleId.value = null
+    ruleDrawer.value = false
+  }
+})
+const inlineRuleEditor = computed(() => Boolean(editingRuleId.value) && ruleDrawer.value)
+const ruleFormRef = ref(null)
+
+function revealRule(rule) {
+  if (!rule) return
+  const changed = String(ruleSelection.selectedId.value) !== String(rule.id)
+  if (changed) ruleSelection.select(rule)
+  else openEditRule(rule)
+}
+
+async function chooseRule(rule) {
+  if (!rule || rule.id === editingRuleId.value) return
+  if (ruleDirty.value) {
+    try {
+      await ElMessageBox.confirm('当前修改尚未保存，切换规则会放弃修改。', '放弃修改', {
+        type: 'warning',
+        confirmButtonText: '放弃并切换',
+        cancelButtonText: '继续编辑'
+      })
+    } catch (error) {
+      return
+    }
+  }
+  ruleSelection.select(rule)
+}
+
+function closeRuleDetail() {
+  if (inlineRuleEditor.value) {
+    ruleFormRef.value?.requestClose?.()
+    return
+  }
+  ruleSelection.clear()
+}
+
+function handleRuleKeydown(event) {
+  if (event.key === 'Escape' && inlineRuleEditor.value) {
+    event.preventDefault()
+    closeRuleDetail()
+    return
+  }
+  if (inlineRuleEditor.value && (event.key === 'ArrowUp' || event.key === 'ArrowDown') && ruleDirty.value) {
+    return
+  }
+  if (ruleDrawer.value && !editingRuleId.value) return
+  ruleSelection.onKeydown(event)
+}
+
+watch(ruleDrawer, (visible) => {
+  if (!visible && editingRuleId.value) {
+    editingRuleId.value = null
+    ruleSelection.clear({ notify: false })
+  }
+})
+
+watch(selectedTopicId, () => {
+  editingRuleId.value = null
+  ruleDrawer.value = false
+  ruleSelection.clear({ notify: false })
+})
+
 watch(
   () => store.currentId,
   async () => {
@@ -201,6 +275,14 @@ watch(selectedTopicId, async (id) => {
   consumeResult.value = null
   if (!id) return
   await Promise.all([loadRules(), loadMessages()])
+  // A shared ?id=... link / refresh should land on the rules tab so the
+  // selected rule (and its right-side editor) is actually visible.
+  if (route.query.id) activeTab.value = 'rules'
+  ruleSelection.resume()
+})
+
+watch(activeTab, (tab) => {
+  if (tab === 'rules') ruleSelection.resume()
 })
 
 function errorText(error, fallback) {
@@ -356,6 +438,7 @@ function openCreateRule() {
     ElMessage.warning('生产环境禁止创建 Mock 规则')
     return
   }
+  ruleSelection.clear()
   editingRuleId.value = null
   Object.assign(ruleForm, {
     name: '',
@@ -448,7 +531,12 @@ async function saveRule(runTest = false) {
     return
   }
   ruleDrawer.value = false
+  editingRuleId.value = null
+  ruleSelection.clear({ notify: false })
   await loadRules()
+  const savedRule = savedId ? rules.value.find((item) => item.id === savedId) : null
+  if (savedRule) ruleSelection.select(savedRule, { history: 'replace' })
+  else ruleSelection.resume()
   const topic = topics.value.find((item) => item.id === selectedTopicId.value)
   savedRuleBanner.value = {
     id: savedId,
@@ -492,8 +580,15 @@ async function sendSample(rule) {
 
 async function removeRule(rule) {
   await ElMessageBox.confirm(`确定删除规则「${rule.name}」吗？删除后进入回收站保留 30 天。`, '删除规则', { type: 'warning' })
+  const wasEditing = editingRuleId.value === rule.id
+  if (wasEditing) {
+    editingRuleId.value = null
+    ruleDrawer.value = false
+    ruleSelection.clear({ notify: false })
+  }
   const { data } = await deleteMqRule(rule.id)
   await loadRules()
+  if (wasEditing) ruleSelection.resume()
   ElNotification({
     title: '已删除 MQ 规则',
     message: `${rule.name} 已移入回收站，5 秒内可撤销`,
@@ -745,207 +840,96 @@ function pretty(value) {
         </el-tab-pane>
 
         <el-tab-pane :label="`自动回复规则${rules.length ? ` · ${rules.length}` : ''}`" name="rules">
-          <div class="data-panel">
-            <div class="panel-toolbar">
-              <TableToolbar dense>
-                <template #left>
-                  <el-input
-                    v-model="ruleKeyword"
-                    placeholder="搜索规则名称、匹配值"
-                    clearable
-                    class="filter-input"
-                  />
-                </template>
-                <template #right>
-                  <el-popover placement="bottom-end" :width="180" trigger="click">
-                    <template #reference>
-                      <el-button size="small">列设置</el-button>
-                    </template>
-                    <div class="column-setting">
-                      <el-checkbox v-model="extraColumns.owner">创建人</el-checkbox>
-                      <el-checkbox v-model="extraColumns.expiry">有效期至</el-checkbox>
-                      <el-checkbox v-model="extraColumns.delay">延迟(ms)</el-checkbox>
-                    </div>
-                  </el-popover>
-                  <el-button size="small" @click="loadRules">刷新</el-button>
-                  <el-button size="small" type="primary" :disabled="!selectedTopicId || isProduction" @click="openCreateRule">新增规则</el-button>
-                </template>
-              </TableToolbar>
-            </div>
-
-            <div v-if="rulesError" class="panel-body">
-              <ErrorState title="规则加载失败" :message="rulesError" @retry="loadRules" />
-            </div>
-            <div v-else-if="rulesLoading" class="panel-body">
-              <LoadingSkeleton :rows="5" />
-            </div>
-            <EmptyState
-              v-else-if="!rules.length"
-              plain
-              title="当前环境还没有自动回复规则"
-              description="规则只在本环境生效，发送消息时按匹配方式命中并延迟回复。"
-            >
-              <template #actions>
-                <el-button type="primary" :disabled="isProduction" @click="openCreateRule">新增规则</el-button>
-              </template>
-            </EmptyState>
-            <el-table v-else :data="filteredRules" row-key="id">
-              <el-table-column prop="name" label="名称" min-width="180" fixed="left">
-                <template #default="{ row }">
-                  <div class="rule-name">{{ row.name }}</div>
-                </template>
-              </el-table-column>
-              <el-table-column label="匹配" min-width="180">
-                <template #default="{ row }">
-                  <PtBadge :tone="row.matchType === 'ANY' ? 'neutral' : 'warn'">{{ row.matchType }}</PtBadge>
-                  <span v-if="row.matchValue" class="mono match-value">{{ row.matchValue }}</span>
-                  <span v-else class="muted match-value">任意消息</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="回复内容" min-width="240">
-                <template #default="{ row }">
-                  <div class="reply-preview" :title="row.replyBody">{{ row.replyBody }}</div>
-                </template>
-              </el-table-column>
-              <el-table-column label="启用" width="90">
-                <template #default="{ row }">
-                  <StatusTag :status="row.enabled ? 'enabled' : 'disabled'" />
-                </template>
-              </el-table-column>
-              <el-table-column v-if="extraColumns.owner" label="创建人" width="110">
-                <template #default="{ row }">
-                  <PtBadge v-if="row.createdBy" tone="neutral">{{ actorLabel(row.createdBy) }}</PtBadge>
-                  <span v-else class="muted">-</span>
-                </template>
-              </el-table-column>
-              <el-table-column v-if="extraColumns.expiry" label="有效期至" width="170">
-                <template #default="{ row }">
-                  <span v-if="row.expiresAt" class="mono">{{ formatExpiry(row.expiresAt) }}</span>
-                  <PtBadge v-else tone="ok">永久</PtBadge>
-                </template>
-              </el-table-column>
-              <el-table-column v-if="extraColumns.delay" prop="delayMs" label="延迟(ms)" width="100" />
-              <el-table-column label="操作" width="160" fixed="right">
-                <template #default="{ row }">
-                  <el-button link type="primary" @click="openEditRule(row)">编辑</el-button>
-                  <el-dropdown trigger="click" @command="(command) => onRuleCommand(command, row)">
-                    <el-button link>更多</el-button>
-                    <template #dropdown>
-                      <el-dropdown-menu>
-                        <el-dropdown-item command="history">版本</el-dropdown-item>
-                        <el-dropdown-item command="copy">复制回复内容</el-dropdown-item>
-                        <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
-                      </el-dropdown-menu>
-                    </template>
-                  </el-dropdown>
-                </template>
-              </el-table-column>
-              <template #empty>
-                <EmptyState plain title="没有匹配的规则" description="换个关键词，或清空搜索条件。" />
-              </template>
-            </el-table>
-          </div>
-        </el-tab-pane>
-
-        <el-tab-pane :label="`消息记录${messages.length ? ` · ${messages.length}` : ''}`" name="messages">
-          <div class="data-panel">
-            <div class="panel-toolbar">
-              <TableToolbar dense>
-                <template #left>
-                  <el-input
-                    v-model="messageKeyword"
-                    placeholder="搜索消息内容、Headers"
-                    clearable
-                    class="filter-input"
-                  />
-                </template>
-                <template #right>
-                  <el-popover placement="bottom-end" :width="180" trigger="click">
-                    <template #reference>
-                      <el-button size="small">列设置</el-button>
-                    </template>
-                    <div class="column-setting">
-                      <el-checkbox v-model="messageExtra.headers">Headers</el-checkbox>
-                      <el-checkbox v-model="messageExtra.ruleId">规则 ID</el-checkbox>
-                    </div>
-                  </el-popover>
-                  <el-button size="small" @click="loadMessages">刷新</el-button>
-                </template>
-              </TableToolbar>
-            </div>
-
-            <div v-if="messagesError" class="panel-body">
-              <ErrorState title="消息记录加载失败" :message="messagesError" @retry="loadMessages" />
-            </div>
-            <div v-else-if="messagesLoading" class="panel-body">
-              <LoadingSkeleton :rows="5" />
-            </div>
-            <EmptyState
-              v-else-if="!messages.length"
-              plain
-              title="还没有消息记录"
-              description="在「发送 / 消费」中发一条消息，记录会出现在这里。"
-            />
-            <el-table v-else :data="filteredMessages" row-key="id">
-            <el-table-column prop="id" label="ID" width="80" fixed="left" />
-            <el-table-column label="方向" width="120">
-              <template #default="{ row }">
-                <StatusTag
-                  :status="row.direction === 'PRODUCED' ? 'success' : 'warning'"
-                  :label="row.direction"
+          <div
+            class="md-layout mq-rule-layout"
+            :class="{ 'has-selection': inlineRuleEditor }"
+            @keydown="handleRuleKeydown"
+          >
+            <aside class="md-list-panel">
+              <div class="md-list-head">
+                <div class="md-list-title">
+                  <span>自动回复规则</span>
+                  <small>{{ filteredRules.length }}<template v-if="filteredRules.length !== rules.length"> / {{ rules.length }}</template></small>
+                </div>
+                <el-input
+                  v-model="ruleKeyword"
+                  class="md-list-search"
+                  placeholder="搜索名称、匹配值"
+                  clearable
                 />
-              </template>
-            </el-table-column>
-            <el-table-column label="内容" min-width="280">
-              <template #default="{ row }">
-                <div class="reply-preview" :title="row.content">{{ row.content }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column v-if="messageExtra.headers" label="Headers" min-width="180">
-              <template #default="{ row }">
-                <div class="reply-preview muted" :title="row.headers">{{ row.headers }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column v-if="messageExtra.ruleId" prop="matchedRuleId" label="规则 ID" width="100" />
-            <el-table-column label="消费状态" width="120">
-              <template #default="{ row }">
-                <StatusTag :status="row.consumed ? 'success' : 'neutral'" :label="row.consumed ? '已消费' : '未消费'" />
-              </template>
-            </el-table-column>
-            <el-table-column label="时间" width="168">
-              <template #default="{ row }"><span class="time-cell">{{ formatTime(row.createdAt) }}</span></template>
-            </el-table-column>
-            <template #empty>
-              <EmptyState plain title="没有匹配的消息" description="换个关键词，或清空搜索条件。" />
-            </template>
-          </el-table>
-          </div>
-        </el-tab-pane>
-      </el-tabs>
-    </template>
+                <div class="mq-list-actions">
+                  <el-button size="small" text @click="loadRules">刷新</el-button>
+                  <el-button size="small" type="primary" plain :disabled="!selectedTopicId || isProduction" @click="openCreateRule">新增</el-button>
+                </div>
+              </div>
 
-    <el-dialog v-model="topicDialog" title="新建 Topic" width="480px">
-      <el-form label-position="top" @submit.prevent>
-        <el-form-item label="名称" required :error="topicErrors.name">
-          <el-input v-model="topicForm.name" placeholder="order-topic" @input="topicErrors.name = ''" />
-        </el-form-item>
-        <el-form-item label="描述">
-          <el-input v-model="topicForm.description" type="textarea" :rows="2" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="topicDialog = false">取消</el-button>
-        <el-button type="primary" @click="saveTopic">创建</el-button>
-      </template>
-    </el-dialog>
+              <div class="md-list-scroll" v-loading="rulesLoading">
+                <ErrorState v-if="rulesError" title="规则加载失败" :message="rulesError" @retry="loadRules" />
+                <EmptyState
+                  v-else-if="!filteredRules.length && !rulesLoading"
+                  plain
+                  :title="rules.length ? '没有匹配的规则' : '当前环境还没有自动回复规则'"
+                  :description="rules.length
+                    ? '换个关键词，或清空搜索条件。'
+                    : '规则只在本环境生效，发送消息时按匹配方式命中并延迟回复。'"
+                >
+                  <template #actions>
+                    <el-button v-if="!rules.length" type="primary" :disabled="isProduction" @click="openCreateRule">新增规则</el-button>
+                    <el-button v-else @click="ruleKeyword = ''">清除搜索</el-button>
+                  </template>
+                </EmptyState>
 
-    <DrawerForm
-      v-model="ruleDrawer"
-      :title="ruleDrawerTitle"
-      :subtitle="ruleDrawerSubtitle"
-      :dirty="ruleDirty"
-      size="820px"
-    >
+                <template v-else>
+                  <div
+                    v-for="rule in filteredRules"
+                    :key="rule.id"
+                    class="md-item mq-rule-item"
+                    :class="{ 'is-active': editingRuleId === rule.id }"
+                    role="button"
+                    tabindex="0"
+                    @click="chooseRule(rule)"
+                    @keydown.enter.self="chooseRule(rule)"
+                  >
+                    <div class="md-item-main">
+                      <div class="md-item-title">
+                        <span>{{ rule.name }}</span>
+                      </div>
+                      <div class="md-item-meta">
+                        <span>{{ rule.matchType }}</span>
+                        <span>·</span>
+                        <span>{{ rule.matchValue || '任意消息' }}</span>
+                      </div>
+                      <div class="mq-rule-reply mono">{{ rule.replyBody }}</div>
+                      <div class="md-item-flags">
+                        <StatusTag :status="rule.enabled ? 'enabled' : 'disabled'" />
+                        <PtBadge tone="neutral">{{ rule.delayMs }} ms</PtBadge>
+                        <PtBadge v-if="!rule.expiresAt" tone="ok">永久</PtBadge>
+                        <span v-else class="muted">{{ formatExpiry(rule.expiresAt) }}</span>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+              </div>
+
+              <div class="md-list-foot">
+                <div class="md-kbd-hint">
+                  <kbd>↑</kbd><kbd>↓</kbd> 切换规则
+                  <span class="muted">·</span>
+                  <kbd>Esc</kbd> 取消选中
+                </div>
+              </div>
+            </aside>
+
+            <section class="md-detail-panel" :class="{ 'is-editor': inlineRuleEditor }">
+        <DrawerForm
+          ref="ruleFormRef"
+          v-model="ruleDrawer"
+          :inline="inlineRuleEditor"
+          :title="ruleDrawerTitle"
+          :subtitle="ruleDrawerSubtitle"
+          :dirty="ruleDirty"
+          size="820px"
+        >
       <template #title>
         <EditableTitle
           v-model="ruleForm.name"
@@ -1070,7 +1054,119 @@ function pretty(value) {
           {{ ruleForm.enabled ? '保存并生效' : '保存停用规则' }}
         </el-button>
       </template>
-    </DrawerForm>
+        </DrawerForm>
+              <div v-if="!inlineRuleEditor" class="md-empty">
+                <div class="md-empty-icon"><PtIcon name="send" :size="20" /></div>
+                <h3>选择一条自动回复规则</h3>
+                <p>点左侧任意规则即可在右侧直接调整触发条件、回复内容、延迟与有效期；新增等低频流程仍保留抽屉。</p>
+                <div class="md-empty-actions">
+                  <el-button type="primary" :disabled="isProduction" @click="openCreateRule">新增规则</el-button>
+                  <el-button :disabled="!filteredRules.length" @click="ruleSelection.resume()">回到默认选中</el-button>
+                </div>
+                <div class="md-kbd-hint">
+                  <kbd>↑</kbd><kbd>↓</kbd> 切换规则
+                  <span class="muted">·</span>
+                  <kbd>Esc</kbd> 取消选中
+                </div>
+              </div>
+            </section>
+
+            <div v-if="inlineRuleEditor" class="md-scrim" @click="closeRuleDetail" />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane :label="`消息记录${messages.length ? ` · ${messages.length}` : ''}`" name="messages">
+          <div class="data-panel">
+            <div class="panel-toolbar">
+              <TableToolbar dense>
+                <template #left>
+                  <el-input
+                    v-model="messageKeyword"
+                    placeholder="搜索消息内容、Headers"
+                    clearable
+                    class="filter-input"
+                  />
+                </template>
+                <template #right>
+                  <el-popover placement="bottom-end" :width="180" trigger="click">
+                    <template #reference>
+                      <el-button size="small">列设置</el-button>
+                    </template>
+                    <div class="column-setting">
+                      <el-checkbox v-model="messageExtra.headers">Headers</el-checkbox>
+                      <el-checkbox v-model="messageExtra.ruleId">规则 ID</el-checkbox>
+                    </div>
+                  </el-popover>
+                  <el-button size="small" @click="loadMessages">刷新</el-button>
+                </template>
+              </TableToolbar>
+            </div>
+
+            <div v-if="messagesError" class="panel-body">
+              <ErrorState title="消息记录加载失败" :message="messagesError" @retry="loadMessages" />
+            </div>
+            <div v-else-if="messagesLoading" class="panel-body">
+              <LoadingSkeleton :rows="5" />
+            </div>
+            <EmptyState
+              v-else-if="!messages.length"
+              plain
+              title="还没有消息记录"
+              description="在「发送 / 消费」中发一条消息，记录会出现在这里。"
+            />
+            <el-table v-else :data="filteredMessages" row-key="id">
+            <el-table-column prop="id" label="ID" width="80" fixed="left" />
+            <el-table-column label="方向" width="120">
+              <template #default="{ row }">
+                <StatusTag
+                  :status="row.direction === 'PRODUCED' ? 'success' : 'warning'"
+                  :label="row.direction"
+                />
+              </template>
+            </el-table-column>
+            <el-table-column label="内容" min-width="280">
+              <template #default="{ row }">
+                <div class="reply-preview" :title="row.content">{{ row.content }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="messageExtra.headers" label="Headers" min-width="180">
+              <template #default="{ row }">
+                <div class="reply-preview muted" :title="row.headers">{{ row.headers }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="messageExtra.ruleId" prop="matchedRuleId" label="规则 ID" width="100" />
+            <el-table-column label="消费状态" width="120">
+              <template #default="{ row }">
+                <StatusTag :status="row.consumed ? 'success' : 'neutral'" :label="row.consumed ? '已消费' : '未消费'" />
+              </template>
+            </el-table-column>
+            <el-table-column label="时间" width="168">
+              <template #default="{ row }"><span class="time-cell">{{ formatTime(row.createdAt) }}</span></template>
+            </el-table-column>
+            <template #empty>
+              <EmptyState plain title="没有匹配的消息" description="换个关键词，或清空搜索条件。" />
+            </template>
+          </el-table>
+          </div>
+        </el-tab-pane>
+      </el-tabs>
+    </template>
+
+    <el-dialog v-model="topicDialog" title="新建 Topic" width="480px">
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item label="名称" required :error="topicErrors.name">
+          <el-input v-model="topicForm.name" placeholder="order-topic" @input="topicErrors.name = ''" />
+        </el-form-item>
+        <el-form-item label="描述">
+          <el-input v-model="topicForm.description" type="textarea" :rows="2" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="topicDialog = false">取消</el-button>
+        <el-button type="primary" @click="saveTopic">创建</el-button>
+      </template>
+    </el-dialog>
+
 
     <RuleHistoryDrawer
       v-if="historyRule"
@@ -1481,6 +1577,53 @@ function pretty(value) {
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+/* ---------- rule master-detail ---------- */
+.mq-rule-layout {
+  margin-top: 4px;
+}
+
+.mq-list-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.mq-rule-item {
+  align-items: flex-start;
+}
+
+.mq-rule-reply {
+  margin-top: 3px;
+  max-height: 32px;
+  overflow: hidden;
+  font-size: 10.5px;
+  line-height: 16px;
+  color: var(--pt-muted);
+  word-break: break-all;
+}
+
+.mq-rule-item .md-item-flags {
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.md-list-panel :deep(.el-empty) {
+  padding: 24px 0;
+}
+
+@media (max-width: 1100px) {
+  .mq-rule-layout {
+    margin-top: 0;
+  }
+
+  .md-detail-panel.is-editor {
+    border: none;
+    border-radius: 0;
+  }
 }
 
 /* ---------- rule drawer ---------- */

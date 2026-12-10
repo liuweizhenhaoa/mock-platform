@@ -20,7 +20,6 @@ import RuleHistoryDrawer from '../components/RuleHistoryDrawer.vue'
 import RuleTemplateManager from '../components/RuleTemplateManager.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
-import TableToolbar from '../components/ui/TableToolbar.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
@@ -28,6 +27,7 @@ import DrawerForm from '../components/ui/DrawerForm.vue'
 import EditableTitle from '../components/ui/EditableTitle.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
+import { useListSelection } from '../composables/useListSelection'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -62,15 +62,8 @@ const errors = reactive({
   returnJson: ''
 })
 
-const extraColumns = reactive({
-  env: false,
-  source: false,
-  owner: false,
-  expiry: false,
-  argMatch: false,
-  returnJson: false,
-  priority: false
-})
+const editorSnapshot = ref('')
+const editorFormRef = ref(null)
 let liveTimer = null
 let handledFromLogId = null
 let handlingNewQuery = false
@@ -144,6 +137,34 @@ const filteredRules = computed(() => {
       .includes(keyword)
   })
 })
+
+const selection = useListSelection({
+  items: filteredRules,
+  getId: (rule) => rule.id,
+  param: 'id',
+  fallback: true,
+  onSelect: (rule) => openEdit(rule),
+  onClear: () => {
+    editingId.value = null
+    dialogVisible.value = false
+  }
+})
+const inlineEditor = computed(() => Boolean(editingId.value) && dialogVisible.value)
+const editorDirty = computed(() => {
+  if (!inlineEditor.value || !editorSnapshot.value) return false
+  return JSON.stringify({
+    ...form,
+    expiryMode: expiryMode.value,
+    templateId: templateId.value
+  }) !== editorSnapshot.value
+})
+const allVisibleSelected = computed(() =>
+  filteredRules.value.length > 0
+  && filteredRules.value.every((rule) => isRuleSelected(rule))
+)
+const someVisibleSelected = computed(() =>
+  filteredRules.value.some((rule) => isRuleSelected(rule))
+)
 // Agent applicability is per environment, not per project. A project may have an agent for
 // prod while staging has none; staging rules must say "未接入", never "待验证" forever.
 const environmentAgents = computed(() =>
@@ -357,6 +378,13 @@ watch(
   () => openDeepLink()
 )
 
+watch(dialogVisible, (visible) => {
+  if (!visible && editingId.value) {
+    editingId.value = null
+    selection.clear({ notify: false })
+  }
+})
+
 watch(
   () => route.query.fromLogId,
   (value) => {
@@ -395,7 +423,7 @@ function openDeepLink() {
   const id = Number(route.query.editRuleId)
   if (!id) return
   const rule = rules.value.find((item) => item.id === id)
-  if (rule) openEdit(rule)
+  if (rule) revealRule(rule, { history: 'replace' })
 }
 
 async function openFromLog(logId) {
@@ -595,11 +623,67 @@ function envCode(id) {
   return environments.value.find((environment) => environment.id === id)?.code || ''
 }
 
+function takeEditorSnapshot() {
+  editorSnapshot.value = JSON.stringify({
+    ...form,
+    expiryMode: expiryMode.value,
+    templateId: templateId.value
+  })
+}
+
+function revealRule(rule, { history = 'push', force = false } = {}) {
+  if (!rule) return
+  const changed = String(selection.selectedId.value) !== String(rule.id)
+  if (changed || force) {
+    selection.select(rule, { history })
+  } else {
+    openEdit(rule)
+  }
+}
+
+async function chooseRule(rule) {
+  if (!rule || rule.id === editingId.value) return
+  if (editorDirty.value) {
+    try {
+      await ElMessageBox.confirm('当前修改尚未保存，切换规则会放弃修改。', '放弃修改', {
+        type: 'warning',
+        confirmButtonText: '放弃并切换',
+        cancelButtonText: '继续编辑'
+      })
+    } catch (error) {
+      return
+    }
+  }
+  selection.select(rule)
+}
+
+function closeDetail() {
+  if (inlineEditor.value) {
+    editorFormRef.value?.requestClose?.()
+    return
+  }
+  selection.clear()
+}
+
+function handleKeydown(event) {
+  if (event.key === 'Escape' && inlineEditor.value) {
+    event.preventDefault()
+    closeDetail()
+    return
+  }
+  if (inlineEditor.value && (event.key === 'ArrowUp' || event.key === 'ArrowDown') && editorDirty.value) {
+    return
+  }
+  if (dialogVisible.value && !editingId.value) return
+  selection.onKeydown(event)
+}
+
 function openCreate() {
   if (isProduction.value) {
     ElMessage.warning('生产环境禁止创建 Mock 规则')
     return false
   }
+  selection.clear()
   editingId.value = null
   Object.assign(form, {
     className: '',
@@ -617,6 +701,7 @@ function openCreate() {
   templateId.value = null
   clearErrors()
   dialogVisible.value = true
+  takeEditorSnapshot()
   return true
 }
 
@@ -638,6 +723,7 @@ function openEdit(rule) {
   templateId.value = null
   clearErrors()
   dialogVisible.value = true
+  takeEditorSnapshot()
 }
 
 function payloadFromRule(rule, overrides = {}) {
@@ -739,6 +825,8 @@ async function save(confirmAnnotation = false, force = false) {
     confirmAnnotation
   }
   let savedRuleId = editingId.value
+  const wasNew = !editingId.value
+  const previousExpiresAt = editingRule.value?.expiresAt || null
   try {
     if (editingId.value) {
       await updateMethodRule(editingId.value, payload, force)
@@ -757,11 +845,13 @@ async function save(confirmAnnotation = false, force = false) {
     return
   }
   dialogVisible.value = false
+  editingId.value = null
+  selection.clear({ notify: false })
   await Promise.all([loadRules(), loadAgents()])
   if (form.environmentId && form.environmentId !== store.currentEnvironmentId) {
     store.selectEnvironment(form.environmentId)
   }
-  const confirmed = Boolean(confirmAnnotation || !editingRule.value)
+  const confirmed = Boolean(confirmAnnotation || wasNew)
   const online = onlineAgents.value.length
   savedBanner.value = {
     id: savedRuleId,
@@ -772,7 +862,7 @@ async function save(confirmAnnotation = false, force = false) {
     enabled,
     argSummary: argMatchSummary.value,
     expiresAt: expiryMode.value === 'keep'
-      ? editingRule.value?.expiresAt || null
+      ? previousExpiresAt
       : expiryPayload(expiryMode.value).expiresAt || null,
     title: !enabled
       ? '方法规则已保存（停用）'
@@ -784,6 +874,12 @@ async function save(confirmAnnotation = false, force = false) {
       : online
         ? `${online} 个探针在线，下一次方法调用即生效`
         : '接入探针后自动加载'
+  }
+  const savedRule = savedRuleId ? rules.value.find((rule) => rule.id === savedRuleId) : null
+  if (savedRule) {
+    selection.select(savedRule, { history: 'replace' })
+  } else {
+    selection.resume()
   }
   ElMessage.success(confirmAnnotation ? '已确认并启用' : (enabled ? '已保存并生效' : '已保存，规则处于停用状态'))
 }
@@ -808,7 +904,7 @@ function viewConflictRule(conflict) {
   const rule = rules.value.find((item) => item.id === conflict.ruleId)
   if (rule) {
     conflictVisible.value = false
-    openEdit(rule)
+    revealRule(rule, { history: 'replace' })
   } else {
     ElMessage.info(`冲突规则 #${conflict.ruleId} 不在当前环境列表中`)
   }
@@ -836,6 +932,10 @@ function onRowCommand(command, rule) {
 async function disable(rule) {
   await updateMethodRule(rule.id, payloadFromRule(rule, { enabled: false }))
   await Promise.all([loadRules(), loadAgents()])
+  if (editingId.value === rule.id) {
+    const refreshed = rules.value.find((item) => item.id === rule.id)
+    if (refreshed) openEdit(refreshed)
+  }
   notifyDisabled(rule)
 }
 
@@ -868,8 +968,15 @@ async function remove(rule) {
     '删除规则',
     { type: 'warning' }
   )
+  const wasEditing = editingId.value === rule.id
+  if (wasEditing) {
+    editingId.value = null
+    dialogVisible.value = false
+    selection.clear({ notify: false })
+  }
   const { data } = await deleteMethodRule(rule.id)
   await Promise.all([loadRules(), loadAgents()])
+  if (wasEditing) selection.resume()
   ElNotification({
     title: '已删除方法规则',
     message: `${rule.className}#${rule.methodName} 已移入回收站，5 秒内可撤销`,
@@ -927,8 +1034,24 @@ async function toggleEnabled(rule) {
   }
 }
 
-function onSelectionChange(rows) {
-  selectedRules.value = rows
+function isRuleSelected(rule) {
+  return selectedRules.value.some((item) => item.id === rule.id)
+}
+
+function toggleRuleSelection(rule, checked) {
+  if (checked) {
+    if (!isRuleSelected(rule)) selectedRules.value = [...selectedRules.value, rule]
+  } else {
+    selectedRules.value = selectedRules.value.filter((item) => item.id !== rule.id)
+  }
+}
+
+function toggleSelectAll(checked) {
+  if (checked) {
+    selectedRules.value = [...filteredRules.value]
+  } else {
+    selectedRules.value = []
+  }
 }
 
 async function batchSetEnabled(enabled) {
@@ -965,10 +1088,18 @@ async function batchDelete() {
     '批量删除',
     { type: 'warning' }
   )
+  const editingDeleted = selectedRules.value.some((rule) => rule.id === editingId.value)
   for (const rule of selectedRules.value) {
     await deleteMethodRule(rule.id)
   }
+  selectedRules.value = []
+  if (editingDeleted) {
+    editingId.value = null
+    dialogVisible.value = false
+    selection.clear({ notify: false })
+  }
   await Promise.all([loadRules(), loadAgents()])
+  if (editingDeleted) selection.resume()
   ElMessage.success('已批量删除')
 }
 </script>
@@ -1020,127 +1151,49 @@ async function batchDelete() {
       </template>
     </EmptyState>
 
-    <div v-else class="data-panel">
-      <div class="panel-toolbar">
-      <TableToolbar dense>
-        <template #left>
+    <div
+      v-else
+      class="md-layout method-workspace"
+      :class="{ 'has-selection': inlineEditor }"
+      @keydown="handleKeydown"
+    >
+      <aside class="md-list-panel">
+        <div class="md-list-head">
+          <div class="md-list-title">
+            <span>方法规则</span>
+            <small>{{ filteredRules.length }}<template v-if="filteredRules.length !== rules.length"> / {{ rules.length }}</template></small>
+          </div>
           <el-input
             v-model="searchKeyword"
+            class="md-list-search"
             placeholder="搜索类 / 方法 / 匹配值"
             clearable
-            style="width: 240px"
           />
-          <template v-if="selectedRules.length">
-            <span class="muted">已选 {{ selectedRules.length }} 条</span>
+          <div class="method-list-actions">
+            <el-button size="small" text @click="Promise.all([loadRules(), loadAgents()])">刷新</el-button>
+            <el-button size="small" type="primary" plain :disabled="isProduction" @click="openCreate">新建</el-button>
+          </div>
+          <div class="method-batch-head">
+            <el-checkbox
+              :model-value="allVisibleSelected"
+              :indeterminate="someVisibleSelected && !allVisibleSelected"
+              @change="toggleSelectAll"
+            >
+              全选
+            </el-checkbox>
+            <span v-if="selectedRules.length" class="muted">已选 {{ selectedRules.length }} 条</span>
+          </div>
+          <div v-if="selectedRules.length" class="method-batch-actions">
             <el-button size="small" :disabled="isProduction" @click="batchSetEnabled(true)">批量启用</el-button>
             <el-button size="small" @click="batchSetEnabled(false)">批量停用</el-button>
             <el-button size="small" type="danger" plain @click="batchDelete">批量删除</el-button>
-          </template>
-        </template>
-        <template #right>
-          <el-popover placement="bottom-end" :width="180" trigger="click">
-            <template #reference>
-              <el-button size="small">列设置</el-button>
-            </template>
-            <div class="column-setting">
-              <div class="column-setting-title">显示低频列</div>
-              <el-checkbox v-model="extraColumns.env">环境</el-checkbox>
-              <el-checkbox v-model="extraColumns.owner">创建人</el-checkbox>
-              <el-checkbox v-model="extraColumns.expiry">有效期至</el-checkbox>
-              <el-checkbox v-model="extraColumns.argMatch">参数匹配</el-checkbox>
-              <el-checkbox v-model="extraColumns.returnJson">返回 JSON</el-checkbox>
-              <el-checkbox v-model="extraColumns.priority">优先级</el-checkbox>
-            </div>
-          </el-popover>
-          <el-button size="small" @click="Promise.all([loadRules(), loadAgents()])">刷新</el-button>
-        </template>
-      </TableToolbar>
-      </div>
+          </div>
+        </div>
 
-      <div v-if="loadError" class="panel-body">
-        <ErrorState title="方法规则加载失败" :message="loadError" @retry="loadRules" />
-      </div>
-
-      <el-table
-        v-else
-        :data="filteredRules"
-        v-loading="loading"
-        @selection-change="onSelectionChange"
-      >
-        <el-table-column type="selection" width="44" fixed="left" />
-        <el-table-column label="类 / 方法" min-width="280" fixed="left">
-          <template #default="{ row }">
-            <div class="rule-main">
-              <span class="mono">{{ row.className }}</span>
-              <StatusTag v-if="isAnnotation(row)" status="warning" label="注解" />
-              <StatusTag v-if="row.targetIps || row.targetAgentIds" status="success" label="定向" />
-            </div>
-            <div class="mono muted">
-              #{{ row.methodName }}<template v-if="row.paramTypes">({{ row.paramTypes }})</template>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="状态" width="190">
-          <template #default="{ row }">
-            <template v-if="!row.enabled && !isAnnotation(row)">
-              <StatusTag status="disabled" label="停用" />
-            </template>
-            <el-tooltip v-else :content="validationDescriptor(row).detail" placement="top">
-              <StatusTag
-                :status="validationDescriptor(row).type"
-                :label="validationDescriptor(row).label"
-              />
-            </el-tooltip>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="extraColumns.env" label="环境" width="130">
-          <template #default="{ row }">
-            <span class="mono muted">{{ envCode(row.environmentId) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="extraColumns.owner" label="创建人" width="100">
-          <template #default="{ row }">
-            <span v-if="row.createdBy">{{ actorLabel(row.createdBy) }}</span>
-            <span v-else class="muted">-</span>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="extraColumns.expiry" label="有效期至" width="170">
-          <template #default="{ row }">
-            <span v-if="row.expiresAt" class="mono">{{ formatExpiry(row.expiresAt) }}</span>
-            <PtBadge v-else tone="ok">永久</PtBadge>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="extraColumns.argMatch" label="参数匹配" width="180">
-          <template #default="{ row }">
-            <PtBadge :tone="row.argMatchType === 'NONE' ? 'neutral' : 'warn'">{{ row.argMatchType }}</PtBadge>
-            <span v-if="row.argMatchValue" class="mono match-value">{{ row.argMatchValue }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="extraColumns.returnJson" label="返回 JSON" min-width="240">
-          <template #default="{ row }">
-            <span class="mono return-preview">{{ row.returnJson }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="extraColumns.priority" prop="priority" label="优先级" width="80" />
-        <el-table-column label="操作" width="160" fixed="right">
-          <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="openEdit(row)">
-              {{ isAnnotation(row) ? '确认/编辑' : '编辑' }}
-            </el-button>
-            <el-dropdown trigger="click" @command="(command) => onRowCommand(command, row)">
-              <el-button link type="primary" size="small">更多</el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item v-if="row.enabled" command="disable">停用</el-dropdown-item>
-                  <el-dropdown-item command="history">版本</el-dropdown-item>
-                  <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
-          </template>
-        </el-table-column>
-        <template #empty>
+        <div class="md-list-scroll" v-loading="loading">
+          <ErrorState v-if="loadError" title="方法规则加载失败" :message="loadError" @retry="loadRules" />
           <EmptyState
+            v-else-if="!filteredRules.length && !loading"
             plain
             :title="rules.length ? '没有匹配的规则' : '还没有方法 Mock 规则'"
             :description="rules.length
@@ -1152,16 +1205,70 @@ async function batchDelete() {
               <el-button v-else @click="searchKeyword = ''">清除搜索</el-button>
             </template>
           </EmptyState>
-        </template>
-      </el-table>
-    </div>
 
-    <DrawerForm
-      v-model="dialogVisible"
-      :title="editorTitle"
-      :subtitle="editorSubtitle"
-      size="900px"
-    >
+          <template v-else>
+            <div
+              v-for="rule in filteredRules"
+              :key="rule.id"
+              class="md-item method-item"
+              :class="{ 'is-active': editingId === rule.id }"
+              role="button"
+              tabindex="0"
+              @click="chooseRule(rule)"
+              @keydown.enter.self="chooseRule(rule)"
+            >
+              <el-checkbox
+                class="method-item-check"
+                :model-value="isRuleSelected(rule)"
+                @click.stop
+                @change="(checked) => toggleRuleSelection(rule, checked)"
+              />
+              <div class="md-item-main">
+                <div class="md-item-title">
+                  <span class="mono">{{ rule.className }}</span>
+                </div>
+                <div class="method-item-signature mono muted">
+                  #{{ rule.methodName }}<template v-if="rule.paramTypes">({{ rule.paramTypes }})</template>
+                </div>
+                <div class="md-item-meta">
+                  <span>{{ envCode(rule.environmentId) || '当前环境' }}</span>
+                  <span>·</span>
+                  <span>{{ rule.expiresAt ? formatExpiry(rule.expiresAt) : '永久' }}</span>
+                </div>
+                <div class="md-item-flags">
+                  <StatusTag v-if="isAnnotation(rule)" status="warning" label="注解" />
+                  <StatusTag v-if="rule.targetIps || rule.targetAgentIds" status="success" label="定向" />
+                  <template v-if="!rule.enabled && !isAnnotation(rule)">
+                    <StatusTag status="disabled" label="停用" />
+                  </template>
+                  <el-tooltip v-else :content="validationDescriptor(rule).detail" placement="top">
+                    <StatusTag :status="validationDescriptor(rule).type" :label="validationDescriptor(rule).label" />
+                  </el-tooltip>
+                </div>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <div class="md-list-foot">
+          <div class="md-kbd-hint">
+            <kbd>↑</kbd><kbd>↓</kbd> 切换规则
+            <span class="muted">·</span>
+            <kbd>Esc</kbd> 取消选中
+          </div>
+        </div>
+      </aside>
+
+      <section class="md-detail-panel" :class="{ 'is-editor': inlineEditor }">
+        <DrawerForm
+          ref="editorFormRef"
+          v-model="dialogVisible"
+          :inline="inlineEditor"
+          :dirty="editorDirty"
+          :title="editorTitle"
+          :subtitle="editorSubtitle"
+          size="900px"
+        >
       <template #title>
         <EditableTitle
           v-model="signature"
@@ -1197,7 +1304,18 @@ async function batchDelete() {
             </div>
             <div v-if="editingRule?.methodSignature" class="status-meta mono">签名：{{ editingRule.methodSignature }}</div>
           </div>
-          <el-button size="small" @click="openHistory(editingRule); dialogVisible = false">版本历史</el-button>
+          <div class="method-status-actions">
+            <el-button size="small" @click="openHistory(editingRule)">版本历史</el-button>
+            <el-dropdown v-if="editingRule" trigger="click" @command="(command) => onRowCommand(command, editingRule)">
+              <el-button size="small">更多</el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-if="editingRule.enabled" command="disable">停用</el-dropdown-item>
+                  <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </div>
         </div>
         <div v-else class="editor-status is-info">
           <div class="status-copy">
@@ -1398,6 +1516,25 @@ async function batchDelete() {
         <el-button v-else type="primary" @click="save(false)">保存并生效</el-button>
       </template>
     </DrawerForm>
+
+        <div v-if="!inlineEditor" class="md-empty">
+          <div class="md-empty-icon"><PtIcon name="edit" :size="20" /></div>
+          <h3>选择一条方法规则</h3>
+          <p>点左侧任意规则即可在右侧直接编辑拦截目标、参数匹配与返回内容；保存与启用状态都在右侧完成，不再打开抽屉。</p>
+          <div class="md-empty-actions">
+            <el-button type="primary" :disabled="isProduction" @click="openCreate">新建规则</el-button>
+            <el-button :disabled="!filteredRules.length" @click="selection.resume()">回到默认选中</el-button>
+          </div>
+          <div class="md-kbd-hint">
+            <kbd>↑</kbd><kbd>↓</kbd> 切换规则
+            <span class="muted">·</span>
+            <kbd>Esc</kbd> 取消选中
+          </div>
+        </div>
+      </section>
+
+      <div v-if="inlineEditor" class="md-scrim" @click="closeDetail" />
+    </div>
 
     <RuleTemplateManager
       v-model="templateManagerVisible"
@@ -1864,6 +2001,75 @@ async function batchDelete() {
   margin-right: auto;
   font-size: 11px;
   line-height: 16px;
+}
+
+.method-workspace {
+  margin-top: 12px;
+}
+
+.method-list-actions,
+.method-batch-actions,
+.method-status-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.method-list-actions {
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+.method-batch-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--pt-line-soft);
+}
+
+.method-batch-actions {
+  margin-top: 6px;
+}
+
+.method-item {
+  align-items: flex-start;
+}
+
+.method-item-check {
+  flex: none;
+  margin-top: 2px;
+}
+
+.method-item-signature {
+  margin-top: 1px;
+  font-size: 11px;
+  line-height: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.method-item .md-item-flags {
+  flex-wrap: wrap;
+  margin-top: 3px;
+}
+
+.md-list-panel :deep(.el-empty) {
+  padding: 24px 0;
+}
+
+@media (max-width: 1100px) {
+  .method-workspace {
+    margin-top: 0;
+  }
+
+  .md-detail-panel.is-editor {
+    border: none;
+    border-radius: 0;
+  }
 }
 
 @media (max-width: 760px) {

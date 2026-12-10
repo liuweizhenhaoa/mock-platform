@@ -9,7 +9,10 @@ const props = defineProps({
   size: { type: String, default: '900px' },
   dirty: { type: Boolean, default: false },
   tabs: { type: Array, default: () => [] },
-  activeTab: { type: String, default: '' }
+  activeTab: { type: String, default: '' },
+  // Inline renders the same shell in a master-detail right pane. The @media
+  // rule in styles.css turns that pane into a side drawer on narrow screens.
+  inline: { type: Boolean, default: false }
 })
 const emit = defineEmits(['update:modelValue', 'update:activeTab', 'closed'])
 
@@ -51,7 +54,51 @@ defineExpose({ requestClose })
 </script>
 
 <template>
+  <div v-if="inline" class="ui-inline-form">
+    <div class="ui-drawer-inner">
+      <header class="ui-drawer-head">
+        <div class="ui-drawer-title-block">
+          <slot name="title">
+            <h3 class="ui-drawer-title">{{ title }}</h3>
+          </slot>
+          <p v-if="subtitle || $slots.subtitle" class="ui-drawer-subtitle">
+            <slot name="subtitle">{{ subtitle }}</slot>
+          </p>
+        </div>
+        <div class="ui-drawer-head-actions">
+          <slot name="actions" />
+          <button type="button" class="ui-drawer-close" aria-label="关闭" @click="requestClose">
+            <PtIcon name="x" :size="16" />
+          </button>
+        </div>
+      </header>
+
+      <el-tabs
+        v-if="tabs.length"
+        class="ui-drawer-tabs"
+        :model-value="activeTab"
+        @update:model-value="(name) => emit('update:activeTab', name)"
+      >
+        <el-tab-pane
+          v-for="tab in tabs"
+          :key="tab.name"
+          :label="tab.label"
+          :name="tab.name"
+        />
+      </el-tabs>
+
+      <div class="ui-drawer-body">
+        <slot />
+      </div>
+
+      <footer v-if="$slots.footer" class="ui-drawer-footer el-drawer__footer">
+        <slot name="footer" />
+      </footer>
+    </div>
+  </div>
+
   <el-drawer
+    v-else
     :model-value="modelValue"
     :size="size"
     :with-header="false"
@@ -107,6 +154,16 @@ defineExpose({ requestClose })
   height: 100%;
   padding: 0;
   overflow: hidden;
+}
+
+.ui-inline-form {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ui-inline-form .ui-drawer-inner {
+  height: 100%;
 }
 
 .ui-drawer-inner {
