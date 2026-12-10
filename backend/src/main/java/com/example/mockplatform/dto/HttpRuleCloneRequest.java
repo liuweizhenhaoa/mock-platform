@@ -9,7 +9,13 @@ import jakarta.validation.constraints.Size;
  */
 public record HttpRuleCloneRequest(
         @Size(max = 128) String name,
+        @Size(max = 512) String path,
         Boolean enabled,
         Long environmentId
 ) {
+
+    /** Backwards-compatible constructor for callers that do not override the path. */
+    public HttpRuleCloneRequest(String name, Boolean enabled, Long environmentId) {
+        this(name, null, enabled, environmentId);
+    }
 }

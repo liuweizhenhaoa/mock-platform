@@ -141,8 +141,11 @@ public class HttpRuleService {
                 ? copyName(source.getName())
                 : truncate(request.name().trim(), 128);
         HttpRuleRequest base = toRequest(source);
+        String path = request.path() == null || request.path().isBlank()
+                ? base.path()
+                : truncate(request.path().trim(), 512);
         HttpRuleRequest copy = new HttpRuleRequest(
-                name, base.path(), base.method(), base.matchHeaders(), base.matchQuery(),
+                name, path, base.method(), base.matchHeaders(), base.matchQuery(),
                 base.bodyMatchType(), base.bodyMatchValue(), base.statusCode(), base.contentType(),
                 base.responseBody(), base.responseHeaders(), base.delayMs(), base.priority(),
                 enabled, environmentId, expiresAt, expiresAt == null, base.sourceIps(), base.targetHost());

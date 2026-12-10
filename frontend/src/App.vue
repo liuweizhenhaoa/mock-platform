@@ -1,12 +1,14 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from './element'
+import { ElButton, ElDialog, ElMessage } from './element'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { useProjectStore } from './store/project'
 import { useAuthStore } from './store/auth'
 import { listAgents } from './api/projects'
 import { listMethodRules } from './api/methodRules'
+import { backendBaseUrl } from './utils/endpoint'
+import { findDirtyDraftGuard } from './utils/draftGuard'
 import PtIcon from './components/ui/PtIcon.vue'
 
 const store = useProjectStore()
@@ -23,14 +25,25 @@ const mobileNavVisible = ref(false)
 let badgeTimer = null
 
 const agentOffline = computed(() => agentState.value === 'offline')
+// The probe only powers method mocks, MQ/cache subscriptions and outbound interception.
+// Never let its state read as "HTTP Mock is unavailable" — HTTP Mock works without a probe.
 const agentStatusText = computed(() => {
   if (agentState.value === 'online') {
     return `${onlineAgentCount.value} 个探针在线`
   }
-  if (agentState.value === 'offline') return '当前环境探针离线'
-  return '当前环境未接入探针'
+  if (agentState.value === 'offline') return '探针离线 · HTTP Mock 正常'
+  return '未接入探针 · HTTP Mock 正常'
+})
+const agentStatusHint = computed(() => {
+  if (agentState.value === 'online') return '方法 Mock、MQ/缓存订阅与出站拦截已可下发'
+  return '探针只影响方法 Mock、MQ/缓存订阅与出站拦截；HTTP Mock、调用日志和调试台不依赖探针'
 })
 const agentStatusClass = computed(() => `is-${agentState.value}`)
+const draftDialogVisible = ref(false)
+const draftSaving = ref(false)
+const pendingDraftGuard = ref(null)
+const pendingScopeAction = ref(null)
+const scopePickerKey = ref(0)
 const userInitial = computed(() => (auth.displayName || '本机用户').slice(0, 1).toUpperCase())
 const roleText = computed(() => {
   if (auth.isLocal) return '本机免登录'
@@ -206,33 +219,116 @@ async function refreshBadges() {
   }
 }
 
-async function onProjectChange(id) {
-  const target = store.projects.find((project) => project.id === id)
-  if (!target) return
-  const environments = await store.selectProject(id)
-  if (!environments || !environments.length) {
-    ElMessage.warning('该项目下还没有环境，请先在“项目与成员”中创建')
-    if (route.meta.scoped) router.push('/projects')
-    return
-  }
-  const keepCode = route.meta.scoped ? route.params.envCode : ''
-  const environment =
-    environments.find((item) => item.code === keepCode) ||
-    environments.find((item) => item.isDefault) ||
-    environments[0]
-  store.selectEnvironment(environment.id)
-  if (route.meta.scoped) {
-    router.push(`/p/${target.code}/e/${environment.code}/${currentSection.value}`)
-  }
+function resetDraftSwitch() {
+  pendingDraftGuard.value = null
+  pendingScopeAction.value = null
+  draftSaving.value = false
 }
 
-function onEnvironmentChange(id) {
-  store.selectEnvironment(id)
-  if (!route.meta.scoped) return
-  const project = store.currentProject
-  const environment = store.environments.find((item) => item.id === id)
-  if (!project || !environment) return
-  router.push(`/p/${project.code}/e/${environment.code}/${currentSection.value}`)
+function closeDraftDialog() {
+  draftDialogVisible.value = false
+  scopePickerKey.value += 1
+}
+
+function cancelDraftSwitch() {
+  closeDraftDialog()
+  resetDraftSwitch()
+}
+
+function onDraftDialogClosed() {
+  // Escape / backdrop close must not leave a pending scope change behind.
+  if (!pendingScopeAction.value) return
+  scopePickerKey.value += 1
+  resetDraftSwitch()
+}
+
+async function saveDraftAndSwitch() {
+  const guard = pendingDraftGuard.value
+  const action = pendingScopeAction.value
+  if (!guard || !action) {
+    closeDraftDialog()
+    resetDraftSwitch()
+    return
+  }
+  draftSaving.value = true
+  let saved = false
+  try {
+    saved = (await guard.save?.()) === true
+  } catch (error) {
+    saved = false
+  } finally {
+    draftSaving.value = false
+  }
+  closeDraftDialog()
+  resetDraftSwitch()
+  if (!saved) return
+  await action()
+}
+
+async function discardDraftAndSwitch() {
+  const guard = pendingDraftGuard.value
+  const action = pendingScopeAction.value
+  if (!guard || !action) {
+    closeDraftDialog()
+    resetDraftSwitch()
+    return
+  }
+  guard.discard?.()
+  closeDraftDialog()
+  resetDraftSwitch()
+  await action()
+}
+
+async function requestScopeChange(action) {
+  if (draftDialogVisible.value) return
+  let guard = null
+  try {
+    guard = findDirtyDraftGuard()
+  } catch (error) {
+    guard = null
+  }
+  if (!guard) {
+    await action()
+    return
+  }
+  pendingDraftGuard.value = guard
+  pendingScopeAction.value = action
+  draftDialogVisible.value = true
+}
+
+async function onProjectChange(id) {
+  if (id === store.currentId) return
+  await requestScopeChange(async () => {
+    const target = store.projects.find((project) => project.id === id)
+    if (!target) return
+    const environments = await store.selectProject(id)
+    if (!environments || !environments.length) {
+      ElMessage.warning('该项目下还没有环境，请先在“项目与成员”中创建')
+      if (route.meta.scoped) router.push('/projects')
+      return
+    }
+    const keepCode = route.meta.scoped ? route.params.envCode : ''
+    const environment =
+      environments.find((item) => item.code === keepCode) ||
+      environments.find((item) => item.isDefault) ||
+      environments[0]
+    store.selectEnvironment(environment.id)
+    if (route.meta.scoped) {
+      router.push(`/p/${target.code}/e/${environment.code}/${currentSection.value}`)
+    }
+  })
+}
+
+async function onEnvironmentChange(id) {
+  if (id === store.currentEnvironmentId) return
+  await requestScopeChange(async () => {
+    store.selectEnvironment(id)
+    if (!route.meta.scoped) return
+    const project = store.currentProject
+    const environment = store.environments.find((item) => item.id === id)
+    if (!project || !environment) return
+    router.push(`/p/${project.code}/e/${environment.code}/${currentSection.value}`)
+  })
 }
 
 function go(target) {
@@ -247,7 +343,8 @@ function go(target) {
     return
   }
   if (target === 'api') {
-    window.open('/swagger-ui.html', '_blank', 'noopener')
+    // The UI dev server does not proxy Swagger, so a relative URL would open the SPA.
+    window.open(`${backendBaseUrl}/swagger-ui.html`, '_blank', 'noopener')
     return
   }
   router.push(sectionPath(target))
@@ -332,6 +429,7 @@ watch(
           type="button"
           class="side-oncall"
           :class="agentStatusClass"
+          :title="agentStatusHint"
           @click="go('agent')"
         >
           <span class="oncall-dot" aria-hidden="true" />
@@ -370,7 +468,7 @@ watch(
         </div>
 
         <div class="topbar-actions">
-          <div class="scope-picker">
+          <div class="scope-picker" :key="scopePickerKey">
             <el-select
               :model-value="store.currentId"
               placeholder="选择项目"
@@ -506,6 +604,28 @@ watch(
       </main>
     </div>
   </div>
+
+  <el-dialog
+    v-model="draftDialogVisible"
+    title="切换范围前处理未保存的规则"
+    width="440px"
+    append-to-body
+    :show-close="false"
+    :close-on-click-modal="false"
+    @closed="onDraftDialogClosed"
+  >
+    <p class="draft-dialog-text">
+      当前规则还有未保存的修改。切换项目或环境会清空编辑区，请先选择处理方式。
+    </p>
+    <p class="draft-dialog-hint">保存会按表单里选择的环境写入，不会改变副本默认停用的安全设置。</p>
+    <template #footer>
+      <div class="draft-dialog-actions">
+        <el-button :disabled="draftSaving" @click="cancelDraftSwitch">取消切换</el-button>
+        <el-button :disabled="draftSaving" @click="discardDraftAndSwitch">放弃并切换</el-button>
+        <el-button type="primary" :loading="draftSaving" @click="saveDraftAndSwitch">保存并切换</el-button>
+      </div>
+    </template>
+  </el-dialog>
   </el-config-provider>
 </template>
 
@@ -773,9 +893,9 @@ watch(
 .oncall-text {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 
 .oncall-action {
@@ -1185,5 +1305,25 @@ watch(
   .create-btn .create-plus {
     font-size: 16px;
   }
+}
+
+.draft-dialog-text {
+  margin: 0;
+  color: var(--pt-text);
+  line-height: 1.65;
+}
+
+.draft-dialog-hint {
+  margin: 8px 0 0;
+  color: var(--pt-faint);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.draft-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
 }
 </style>

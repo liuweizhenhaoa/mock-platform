@@ -86,6 +86,21 @@ class CloneIntegrationTest {
     }
 
     @Test
+    void ruleCloneCanOverrideNameAndPath() {
+        Project project = project("RULEPATHCLONE");
+        HttpMockRule source = httpRuleService.create(project.getId(), request("refund",
+                "/refund", true, null));
+
+        HttpMockRule clone = httpRuleService.clone(source.getId(),
+                new HttpRuleCloneRequest("refund-v2", "/refund/v2", false, null));
+
+        assertThat(clone.getName()).isEqualTo("refund-v2");
+        assertThat(clone.getPath()).isEqualTo("/refund/v2");
+        assertThat(clone.isEnabled()).isFalse();
+        assertThat(source.getPath()).isEqualTo("/refund");
+    }
+
+    @Test
     void environmentCloneCopiesItsRulesAndIsNeverDefaultOrProduction() {
         Project project = project("ENVCLONE");
         Environment source = projectService.createEnvironment(project.getId(),

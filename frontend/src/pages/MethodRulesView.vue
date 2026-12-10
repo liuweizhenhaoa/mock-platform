@@ -14,6 +14,7 @@ import { createRuleTemplate, deleteRuleTemplate, listRuleTemplates } from '../ap
 import { listAgents, listEnvironments } from '../api/projects'
 import { getLog } from '../api/logs'
 import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry } from '../utils/expiry'
+import { registerDraftGuard } from '../utils/draftGuard'
 import { agentCommand } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
 import RuleHistoryDrawer from '../components/RuleHistoryDrawer.vue'
@@ -808,12 +809,13 @@ async function validate() {
   return true
 }
 
-async function save(confirmAnnotation = false, force = false) {
+async function save(confirmAnnotation = false, force = false, options = {}) {
+  const fromGuard = options.fromGuard === true
   if (isProduction.value && (confirmAnnotation || form.enabled)) {
     ElMessage.warning('生产环境禁止启用 Mock 规则，请先关闭“启用”再保存')
-    return
+    return false
   }
-  if (!(await validate())) return
+  if (!(await validate())) return false
   const enabled = confirmAnnotation ? true : form.enabled
   const payload = {
     ...form,
@@ -839,17 +841,27 @@ async function save(confirmAnnotation = false, force = false) {
       conflicts.value = error.response.data?.conflicts || []
       pendingSave.value = { confirmAnnotation }
       conflictVisible.value = true
-      return
+      return false
     }
     ElMessage.error(error.response?.data?.message || '保存失败')
-    return
+    return false
   }
   dialogVisible.value = false
   editingId.value = null
   selection.clear({ notify: false })
   await Promise.all([loadRules(), loadAgents()])
-  if (form.environmentId && form.environmentId !== store.currentEnvironmentId) {
+  if (!fromGuard && form.environmentId && form.environmentId !== store.currentEnvironmentId) {
+    const targetEnvironment = environments.value.find((item) => item.id === form.environmentId)
     store.selectEnvironment(form.environmentId)
+    if (targetEnvironment && route.meta.scoped && route.params.envCode !== targetEnvironment.code) {
+      // Keep the address bar in sync with the environment the rule was actually saved into.
+      router.replace({
+        name: route.name,
+        params: { ...route.params, envCode: targetEnvironment.code },
+        query: route.query,
+        hash: route.hash
+      })
+    }
   }
   const confirmed = Boolean(confirmAnnotation || wasNew)
   const online = onlineAgents.value.length
@@ -882,7 +894,18 @@ async function save(confirmAnnotation = false, force = false) {
     selection.resume()
   }
   ElMessage.success(confirmAnnotation ? '已确认并启用' : (enabled ? '已保存并生效' : '已保存，规则处于停用状态'))
+  return true
 }
+
+const unregisterDraftGuard = registerDraftGuard({
+  isDirty: () => editorDirty.value,
+  save: () => save(false, false, { fromGuard: true }),
+  discard: () => {
+    selection.clear({ notify: false })
+    takeEditorSnapshot()
+  }
+})
+onUnmounted(unregisterDraftGuard)
 
 function goLogs() {
   router.push({

@@ -5,13 +5,15 @@ import PageHeader from '../components/ui/PageHeader.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
 import { useAuthStore } from '../store/auth'
 import { useProjectStore } from '../store/project'
+import { backendBaseUrl } from '../utils/endpoint'
 
 const auth = useAuthStore()
 const store = useProjectStore()
 const router = useRouter()
 
 function openSwagger() {
-  window.open('/swagger-ui.html', '_blank', 'noopener')
+  // Same-origin works in production; the Vite dev UI must point at the backend origin.
+  window.open(`${backendBaseUrl}/swagger-ui.html`, '_blank', 'noopener')
 }
 
 const roles = computed(() => auth.user?.roles || [])

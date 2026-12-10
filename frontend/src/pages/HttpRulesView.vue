@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { ElMessage, ElMessageBox, ElNotification } from '../element'
@@ -19,6 +19,8 @@ import {
 import { restoreRecycleItem } from '../api/collaboration'
 import { createRuleTemplate, deleteRuleTemplate, listRuleTemplates } from '../api/templates'
 import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry } from '../utils/expiry'
+import { registerDraftGuard } from '../utils/draftGuard'
+import { parseCurl } from '../utils/curl'
 import RuleTemplateManager from '../components/RuleTemplateManager.vue'
 import RuleVersionPanel from '../components/RuleVersionPanel.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
@@ -55,6 +57,13 @@ const templates = ref([])
 const templateId = ref(null)
 const templateSaving = ref(false)
 const templateManagerVisible = ref(false)
+const cloneVisible = ref(false)
+const cloneLoading = ref(false)
+const cloneSource = ref(null)
+const cloneForm = reactive({ name: '', path: '' })
+const curlVisible = ref(false)
+const curlText = ref('')
+const curlError = ref('')
 
 const titleRef = ref(null)
 const pathInputRef = ref(null)
@@ -150,6 +159,7 @@ const listDrawerOpen = ref(false)
 const selectionDismissed = ref(false)
 const recentLogs = ref([])
 const recentLoading = ref(false)
+const recentOnlyRule = ref(false)
 const testMatched = computed(() => Boolean(testLog.value?.matched))
 const testDiagnostics = computed(() => {
   if (!testLog.value?.diagnostics) return null
@@ -385,9 +395,11 @@ async function loadRecentLogs() {
   }
   recentLoading.value = true
   try {
+    const ruleId = recentOnlyRule.value && editingId.value ? editingId.value : undefined
     const { data } = await listLogs(store.currentId, {
       type: 'HTTP',
       environment: store.currentEnvironmentCode,
+      ...(ruleId ? { ruleId } : {}),
       page: 0,
       size: 20
     })
@@ -398,6 +410,13 @@ async function loadRecentLogs() {
     recentLoading.value = false
   }
 }
+
+watch(
+  () => editingId.value,
+  () => {
+    if (recentOnlyRule.value) loadRecentLogs()
+  }
+)
 
 function lastRuleStorageKey() {
   if (!store.currentId || !store.currentEnvironmentId) return ''
@@ -582,6 +601,7 @@ async function openCreate(skipGuard = false) {
   templateId.value = null
   contextLog.value = null
   savedBanner.value = null
+  recentOnlyRule.value = false
   advancedOpen.value = []
   moreOpen.value = []
   matchOpen.value = []
@@ -699,7 +719,7 @@ function applyTemplate(id) {
   queryRows.value = rowsFromJson(payload.matchQuery)
   responseHeaderRows.value = rowsFromJson(payload.responseHeaders)
   expiryMode.value = 'permanent'
-  markClean()
+  // Applying a template is an edit: keep the draft dirty until the user saves it.
   ElMessage.success(`已应用模板「${template.name}」`)
 }
 
@@ -957,25 +977,26 @@ function autoRuleName() {
   return `${method} ${form.path.trim() || '/'}`.slice(0, 128)
 }
 
-async function save(runAfter = false, force = false) {
+async function save(runAfter = false, force = false, options = {}) {
+  const fromGuard = options.fromGuard === true
   if (isProduction.value) {
     if (editorMode.value === 'create') {
       ElMessage.warning('生产环境禁止创建 Mock 规则')
-      return
+      return false
     }
     if (form.enabled) {
       ElMessage.warning('生产环境禁止启用 Mock 规则，请先关闭“启用”再保存')
-      return
+      return false
     }
   }
-  if (!(await validate())) return
+  if (!(await validate())) return false
   if (!form.name.trim()) form.name = autoRuleName()
   let payload
   try {
     payload = buildPayload()
   } catch (buildError) {
     ElMessage.error(buildError.message)
-    return
+    return false
   }
   saving.value = true
   try {
@@ -990,9 +1011,19 @@ async function save(runAfter = false, force = false) {
     await loadRules()
     await loadRecentLogs()
     markClean()
-    if (form.environmentId && form.environmentId !== store.currentEnvironmentId) {
+    if (!fromGuard && form.environmentId && form.environmentId !== store.currentEnvironmentId) {
+      const targetEnvironment = environmentFor(form.environmentId)
       store.selectEnvironment(form.environmentId)
       rememberRule({ id: savedId })
+      if (targetEnvironment && route.meta.scoped && route.params.envCode !== targetEnvironment.code) {
+        // Keep the address bar in sync with the environment the rule was actually saved into.
+        router.replace({
+          name: route.name,
+          params: { ...route.params, envCode: targetEnvironment.code },
+          query: route.query,
+          hash: route.hash
+        })
+      }
     }
     const savedRule = rules.value.find((rule) => rule.id === savedId)
     const snippets = buildRequestSnippets({
@@ -1020,18 +1051,29 @@ async function save(runAfter = false, force = false) {
     if (runAfter) {
       await runTest()
     }
+    return true
   } catch (saveError) {
     if (saveError.response?.status === 409) {
       conflicts.value = saveError.response.data?.conflicts || []
       pendingSave.value = { runAfter }
       conflictVisible.value = true
-      return
+      return false
     }
     ElMessage.error(saveError.response?.data?.message || '保存失败')
+    return false
   } finally {
     saving.value = false
   }
 }
+
+const unregisterDraftGuard = registerDraftGuard({
+  isDirty: () => dirty.value,
+  save: () => save(false, false, { fromGuard: true }),
+  discard: () => {
+    baseline.value = JSON.stringify(snapshot())
+  }
+})
+onBeforeUnmount(unregisterDraftGuard)
 
 async function confirmForceSave() {
   const pending = pendingSave.value
@@ -1319,25 +1361,116 @@ function openDebug(rule) {
   })
 }
 
+function openRuleLogs(rule) {
+  if (!rule?.id) return
+  router.push({
+    path: route.meta.scoped
+      ? `/p/${route.params.projectCode}/e/${route.params.envCode}/logs`
+      : '/logs',
+    query: {
+      type: 'HTTP',
+      ruleId: rule.id,
+      returnTo: returnTo.value || route.path
+    }
+  })
+}
+
 function onRowCommand(command, rule) {
   if (command === 'copy-url') copyMockUrl(rule)
   else if (command === 'copy-curl') copyCurl(rule)
   else if (command === 'copy-fetch') copyFetch(rule)
+  else if (command === 'logs') openRuleLogs(rule)
   else if (command === 'debug') openDebug(rule)
   else if (command === 'history') openVersionTab()
   else if (command === 'clone') cloneRule(rule)
   else if (command === 'delete') remove(rule)
 }
 
-async function cloneRule(rule) {
+function openCurlPaste() {
+  curlText.value = ''
+  curlError.value = ''
+  curlVisible.value = true
+}
+
+function applyCurlPaste() {
+  let parsed
   try {
-    const { data } = await cloneHttpRule(rule.id)
+    parsed = parseCurl(curlText.value)
+  } catch (error) {
+    curlError.value = error.message || 'curl 解析失败'
+    return
+  }
+  form.method = parsed.method
+  form.path = parsed.path
+  headerRows.value = parsed.headers.map(([name, value]) => ({ name, value }))
+  queryRows.value = parsed.query.map(([name, value]) => ({ name, value }))
+  if (parsed.body) {
+    try {
+      JSON.parse(parsed.body)
+      form.bodyMatchType = 'JSON'
+      form.bodyMatchValue = prettyJson(parsed.body)
+    } catch (error) {
+      form.bodyMatchType = 'CONTAINS'
+      form.bodyMatchValue = parsed.body
+    }
+  } else {
+    form.bodyMatchType = 'NONE'
+    form.bodyMatchValue = ''
+  }
+  if (!form.name.trim()) {
+    form.name = `${parsed.method} ${parsed.path}`.slice(0, 128)
+  }
+  curlError.value = ''
+  curlVisible.value = false
+  ElMessage.success(`已从 curl 填充 ${parsed.method} ${parsed.path}`)
+  if (parsed.notes.length) {
+    ElMessage.info(parsed.notes.join('；'))
+  }
+}
+
+function cloneRule(rule) {
+  if (!rule?.id) return
+  cloneSource.value = rule
+  cloneForm.name = `${rule.name || '规则'} 副本`.slice(0, 128)
+  cloneForm.path = rule.path || '/'
+  cloneVisible.value = true
+}
+
+async function submitClone(enable = false) {
+  const source = cloneSource.value
+  if (!source?.id) return
+  const name = cloneForm.name.trim()
+  const path = cloneForm.path.trim()
+  if (!name) {
+    ElMessage.warning('请填写副本名称')
+    return
+  }
+  if (!path) {
+    ElMessage.warning('请填写副本路径')
+    return
+  }
+  cloneLoading.value = true
+  try {
+    const { data } = await cloneHttpRule(source.id, {
+      name,
+      path,
+      enabled: enable && !isProduction.value
+    })
+    cloneVisible.value = false
     await loadRules()
     const created = rules.value.find((item) => item.id === data.id)
     if (created) openEdit(created)
-    ElMessage.success(`已复制为停用规则「${data.name}」`)
+    if (data.enabled) {
+      ElMessage.success(`已复制并启用「${data.name}」`)
+    } else {
+      ElMessage.success(enable && isProduction.value
+        ? `生产环境副本已复制为停用规则「${data.name}」`
+        : `已复制为停用规则「${data.name}」`)
+    }
   } catch (error) {
     ElMessage.error(error.response?.data?.message || '复制规则失败')
+  } finally {
+    cloneLoading.value = false
   }
 }
 
@@ -1648,6 +1781,30 @@ function testStatusType(code) {
                 >出站</span>
                 <span v-if="isExpired(rule)" class="rule-flag danger">过期</span>
                 <span v-else-if="!rule.enabled" class="rule-flag">停用</span>
+                <el-dropdown
+                  trigger="click"
+                  class="row-more"
+                  @command="(command) => onRowCommand(command, rule)"
+                  @click.stop
+                >
+                  <button
+                    type="button"
+                    class="row-more-btn"
+                    aria-label="规则操作"
+                    title="规则操作"
+                    @click.stop
+                  >
+                    <PtIcon name="more" :size="16" />
+                  </button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item command="logs">查看本规则日志</el-dropdown-item>
+                      <el-dropdown-item command="debug">去调试台</el-dropdown-item>
+                      <el-dropdown-item command="clone" divided>复制规则</el-dropdown-item>
+                      <el-dropdown-item command="delete">删除规则</el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
               </div>
             </div>
           </template>
@@ -1750,6 +1907,9 @@ function testStatusType(code) {
             <div class="editor-actions">
               <el-button size="small" class="list-toggle" @click="listDrawerOpen = true">
                 规则列表 · {{ filteredRules.length }}
+              </el-button>
+              <el-button v-if="editorMode === 'create'" size="small" @click="openCurlPaste">
+                粘贴 curl
               </el-button>
               <div class="editor-enable">
                 <el-switch v-model="form.enabled" size="small" :disabled="isProduction && !form.enabled" />
@@ -2069,6 +2229,9 @@ function testStatusType(code) {
                   </div>
                   <div class="expiry-note muted">
                     <template v-if="expiryMode === 'keep'">保持现有有效期不变。</template>
+                    <template v-else-if="editorMode === 'create' && expiryMode === 'permanent'">
+                      新建默认永久有效；需要自动失效时选择具体时长。
+                    </template>
                     <template v-else>保存后按所选时长计算到期时间。</template>
                     <template v-if="currentRule">
                       当前：{{ currentRule.expiresAt ? `${formatExpiry(currentRule.expiresAt)} 到期` : '永久有效' }}。
@@ -2236,11 +2399,21 @@ function testStatusType(code) {
                     <span class="rail-kicker">最近调用</span>
                     <h3>这个环境刚刚发生了什么</h3>
                   </div>
-                  <el-button size="small" text type="primary" @click="openSavedLogs">全部日志</el-button>
+                  <div class="rail-head-actions">
+                    <el-checkbox
+                      v-if="editorMode === 'edit' && editingId"
+                      v-model="recentOnlyRule"
+                      size="small"
+                      @change="loadRecentLogs"
+                    >
+                      只看本规则
+                    </el-checkbox>
+                    <el-button size="small" text type="primary" @click="openSavedLogs">全部日志</el-button>
+                  </div>
                 </header>
                 <div v-if="recentLoading" class="recent-empty">加载中…</div>
                 <div v-else-if="!recentLogs.length" class="recent-empty">
-                  当前环境还没有 HTTP 调用，试跑一次或从调试台发请求。
+                  {{ recentOnlyRule ? '本规则还没有调用记录，关闭“只看本规则”可查看环境内其他请求。' : '当前环境还没有 HTTP 调用，试跑一次或从调试台发请求。' }}
                 </div>
                 <ul v-else class="recent-list">
                   <li v-for="log in recentLogs" :key="log.id">
@@ -2282,6 +2455,66 @@ function testStatusType(code) {
         @rolled-back="onRolledBack"
       />
     </el-drawer>
+
+    <el-dialog
+      v-model="curlVisible"
+      title="粘贴 curl 预填请求"
+      width="640px"
+      append-to-body
+    >
+      <p class="clone-hint">
+        支持单条 curl 的 -X / -H / -d / --data-raw / -G；不支持多段命令、shell 变量与 -F/-T 文件上传。
+        解析失败时不会改写当前表单。
+      </p>
+      <el-alert v-if="curlError" type="error" :closable="false" show-icon :title="curlError" class="curl-error" />
+      <el-input
+        v-model="curlText"
+        type="textarea"
+        :rows="8"
+        class="mono"
+        placeholder="curl 'https://api.example.com/users/1?active=true' -H 'Accept: application/json'"
+        @input="curlError = ''"
+      />
+      <template #footer>
+        <el-button @click="curlVisible = false">取消</el-button>
+        <el-button type="primary" @click="applyCurlPaste">解析并填充</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="cloneVisible"
+      title="复制 HTTP 规则"
+      width="520px"
+      append-to-body
+      :close-on-click-modal="!cloneLoading"
+      @closed="cloneSource = null"
+    >
+      <p class="clone-hint">副本默认停用，不会开始响应流量；确认名称和路径后再启用。</p>
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item label="副本名称">
+          <el-input v-model="cloneForm.name" maxlength="128" show-word-limit />
+        </el-form-item>
+        <el-form-item label="副本路径">
+          <el-input v-model="cloneForm.path" maxlength="512" placeholder="/api/users/1" />
+        </el-form-item>
+      </el-form>
+      <p v-if="cloneSource" class="clone-source muted">
+        复制自：<span class="mono">{{ cloneSource.method }} {{ cloneSource.path }}</span>
+      </p>
+      <template #footer>
+        <el-button :disabled="cloneLoading" @click="cloneVisible = false">取消</el-button>
+        <el-button :loading="cloneLoading" @click="submitClone(false)">复制（停用）</el-button>
+        <el-button
+          type="primary"
+          :loading="cloneLoading"
+          :disabled="isProduction"
+          :title="isProduction ? '生产环境只能复制为停用规则' : '复制后立即启用'"
+          @click="submitClone(true)"
+        >
+          复制并启用
+        </el-button>
+      </template>
+    </el-dialog>
 
     <RuleTemplateManager
       v-model="templateManagerVisible"
@@ -2535,6 +2768,28 @@ function testStatusType(code) {
 
 .rule-flag.danger {
   color: var(--pt-danger);
+}
+
+.row-more {
+  flex: none;
+}
+
+.row-more-btn {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pt-faint);
+  cursor: pointer;
+}
+
+.row-more-btn:hover,
+.row-more-btn:focus-visible {
+  background: var(--pt-row-hover);
+  color: var(--pt-text);
 }
 
 .method-chip {
@@ -2822,6 +3077,8 @@ function testStatusType(code) {
   align-items: center;
   gap: var(--pt-space-2);
   flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .context-banner,
@@ -3382,6 +3639,30 @@ function testStatusType(code) {
   color: var(--pt-text);
 }
 
+.rail-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 8px;
+}
+
+.clone-hint {
+  margin: 0 0 12px;
+  color: var(--pt-faint);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.clone-source {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+.curl-error {
+  margin-bottom: 10px;
+}
+
 .rail-head-side {
   display: flex;
   align-items: center;
@@ -3849,6 +4130,15 @@ function testStatusType(code) {
 }
 
 @media (max-width: 760px) {
+  .editor-head {
+    flex-wrap: wrap;
+  }
+
+  .editor-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
   .editor-head,
   .editor-body,
   .editor-savebar {
@@ -3905,6 +4195,7 @@ function testStatusType(code) {
 
   .savebar-actions {
     width: 100%;
+    flex-wrap: wrap;
     justify-content: flex-end;
   }
 }
