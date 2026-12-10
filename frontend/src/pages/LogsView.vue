@@ -26,7 +26,8 @@ const logs = ref([])
 const total = ref(0)
 const page = ref(1)
 const size = ref(20)
-const type = ref('')
+const logTypes = ['HTTP', 'METHOD', 'MQ', 'CACHE']
+const type = ref(logTypes.includes(route.query.type) ? route.query.type : '')
 const matched = ref('')
 const traceFilter = ref(route.query.traceId || '')
 const instanceFilter = ref('')
@@ -54,6 +55,14 @@ watch(
   () => route.query.traceId,
   (value) => {
     traceFilter.value = value || ''
+    onFilterChange()
+  }
+)
+
+watch(
+  () => route.query.type,
+  (value) => {
+    type.value = logTypes.includes(value) ? value : ''
     onFilterChange()
   }
 )
