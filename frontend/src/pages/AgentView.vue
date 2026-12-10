@@ -65,6 +65,34 @@ function closeDetail() {
   ruleSelection.clear()
 }
 
+const guideRef = ref(null)
+
+function scrollToGuide() {
+  guideRef.value?.$el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+async function copyDiagnostics() {
+  const online = environmentAgents.value.filter((agent) => agent.online).length
+  const lines = [
+    '# Mock Platform 探针诊断',
+    `项目：${project.value?.name || '-'} (${project.value?.code || '-'})`,
+    `环境：${environment.value?.name || '-'} (${environmentCode.value || '-'})`,
+    hasAgent.value
+      ? `探针：${online} 个在线 / ${environmentAgents.value.length} 个已注册`
+      : '探针：当前环境还未接入',
+    `校验失败规则：${invalidRules.value.length} 条 · 待校验：${unverifiedRules.value.length} 条`,
+    '',
+    '启动命令：',
+    command.value
+  ]
+  try {
+    await navigator.clipboard.writeText(lines.join('\n'))
+    ElMessage.success('诊断信息与启动命令已复制')
+  } catch (error) {
+    ElMessage.warning('复制失败，请手动选择命令文本')
+  }
+}
+
 async function copySignature() {
   const rule = selectedInvalidRule.value
   if (!rule) return
@@ -196,7 +224,7 @@ function formatTime(value) {
 
     <el-row :gutter="16">
       <el-col :xs="24" :md="14">
-        <el-card shadow="never" class="section-card">
+        <el-card ref="guideRef" shadow="never" class="section-card agent-guide-card">
           <template #header>
             <div class="card-head">
               <b>启动命令</b>
@@ -252,7 +280,18 @@ function formatTime(value) {
           </div>
         </div>
         <div class="md-list-scroll">
-          <EmptyState v-if="!invalidRules.length" plain title="当前环境没有校验失败的规则" description="探针下一轮上报后，失败项会自动出现在这里。" />
+          <EmptyState
+            v-if="!invalidRules.length"
+            plain
+            title="当前环境没有校验失败的规则"
+            description="探针下一轮上报后，失败项会自动出现在这里。也可以主动重新扫描，或复制诊断信息排查接入。"
+          >
+            <template #actions>
+              <el-button size="small" type="primary" :loading="revalidating" @click="revalidate">重新扫描</el-button>
+              <el-button size="small" @click="copyDiagnostics">复制诊断命令</el-button>
+              <el-button size="small" text @click="scrollToGuide">查看接入说明</el-button>
+            </template>
+          </EmptyState>
           <template v-else>
             <div
               v-for="rule in invalidRules"
@@ -277,7 +316,7 @@ function formatTime(value) {
             </div>
           </template>
         </div>
-        <div class="md-list-foot">
+        <div v-if="invalidRules.length" class="md-list-foot">
           <div class="md-kbd-hint">
             <kbd>↑</kbd><kbd>↓</kbd> 切换规则
             <span class="muted">·</span>
@@ -348,15 +387,23 @@ function formatTime(value) {
             </section>
           </div>
         </template>
-        <div v-else class="md-empty">
+        <div v-else class="md-empty agent-empty">
           <div class="md-empty-icon"><PtIcon name="shield" :size="20" /></div>
           <h3>当前没有需要处理的失败规则</h3>
-          <p>探针上报的校验错误会在这里展开详情。也可以先启动 javaagent，或重新触发一次校验。</p>
-          <div class="md-empty-actions">
-            <el-button :disabled="!invalidRules.length" @click="ruleSelection.resume()">回到默认选中</el-button>
-            <el-button type="primary" @click="revalidate">重新校验规则</el-button>
+          <p>探针上报的校验错误会在这里展开详情。没有失败项时，可以直接重新扫描、查看接入说明，或复制诊断信息排查环境。</p>
+          <div class="md-tag-row">
+            <PtBadge :tone="hasAgent ? (onlineAgent ? 'ok' : 'warn') : 'neutral'">
+              {{ hasAgent ? (onlineAgent ? '探针在线' : '探针心跳超时') : '当前环境未接入探针' }}
+            </PtBadge>
+            <PtBadge tone="neutral">待校验 {{ unverifiedRules.length }} 条</PtBadge>
           </div>
-          <div class="md-kbd-hint">
+          <div class="md-empty-actions">
+            <el-button type="primary" :loading="revalidating" @click="revalidate">重新扫描规则</el-button>
+            <el-button @click="scrollToGuide">查看接入说明</el-button>
+            <el-button @click="copyDiagnostics">复制诊断命令</el-button>
+            <el-button v-if="invalidRules.length" text @click="ruleSelection.resume()">回到默认选中</el-button>
+          </div>
+          <div v-if="invalidRules.length" class="md-kbd-hint">
             <kbd>↑</kbd><kbd>↓</kbd> 切换规则
             <span class="muted">·</span>
             <kbd>Esc</kbd> 取消选中
@@ -421,6 +468,10 @@ function formatTime(value) {
 
 .agent-diagnostics {
   margin-top: 16px;
+}
+
+.agent-guide-card {
+  scroll-margin-top: 16px;
 }
 
 .agent-rule-item {

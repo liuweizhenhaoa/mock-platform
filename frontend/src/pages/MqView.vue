@@ -21,7 +21,6 @@ import { actorLabel } from '../utils/actor'
 import RuleHistoryDrawer from '../components/RuleHistoryDrawer.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
-import TableToolbar from '../components/ui/TableToolbar.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
@@ -58,7 +57,6 @@ const messagesError = ref('')
 const ruleKeyword = ref('')
 const messageKeyword = ref('')
 const extraColumns = reactive({ owner: false, expiry: false, delay: false })
-const messageExtra = reactive({ headers: false, ruleId: false })
 
 const topicDialog = ref(false)
 const topicForm = reactive({ name: '', description: '' })
@@ -191,6 +189,26 @@ const ruleSelection = useListSelection({
 const inlineRuleEditor = computed(() => Boolean(editingRuleId.value) && ruleDrawer.value)
 const ruleFormRef = ref(null)
 
+const messageSelection = useListSelection({
+  items: filteredMessages,
+  getId: (message) => message.id,
+  param: 'msg',
+  // Same rule as the rule tab: only expose ?msg= while the messages tab is in
+  // front of the user.
+  fallback: () => activeTab.value === 'messages'
+})
+const selectedMessage = computed(() => messageSelection.selected.value)
+const selectedMessageHeaders = computed(() => {
+  const raw = selectedMessage.value?.headers
+  return raw ? pretty(raw) : ''
+})
+const selectedMessageRule = computed(() => {
+  const id = selectedMessage.value?.matchedRuleId
+  if (!id) return null
+  return rules.value.find((rule) => rule.id === id) || null
+})
+const selectedTopic = computed(() => topics.value.find((topic) => topic.id === selectedTopicId.value) || null)
+
 function revealRule(rule) {
   if (!rule) return
   const changed = String(ruleSelection.selectedId.value) !== String(rule.id)
@@ -279,14 +297,36 @@ watch(selectedTopicId, async (id) => {
   consumeResult.value = null
   if (!id) return
   await Promise.all([loadRules(), loadMessages()])
-  // A shared ?id=... link / refresh should land on the rules tab so the
-  // selected rule (and its right-side editor) is actually visible.
+  // A shared ?id=... / ?msg=... link should land on the tab that can show the
+  // selected row, otherwise the right pane would stay hidden.
   if (route.query.id) activeTab.value = 'rules'
+  else if (route.query.msg) activeTab.value = 'messages'
   ruleSelection.resume()
+  if (activeTab.value === 'messages') messageSelection.resume()
 })
 
+async function stripQueryParam(key) {
+  if (!(key in route.query)) return
+  const query = { ...route.query }
+  delete query[key]
+  await router.replace({ query })
+}
+
+// Tab switches rewrite the query (via router.replace), so callers that jump
+// across tabs must wait for the rewrite before selecting their own row.
+let tabSwitchPromise = Promise.resolve()
 watch(activeTab, (tab) => {
-  if (tab === 'rules') ruleSelection.resume()
+  // Keep the URL single-purpose: whichever tab is in front owns the selected
+  // id, so reload/back never lands on a hidden selection in the other tab.
+  tabSwitchPromise = (async () => {
+    if (tab === 'rules') {
+      await stripQueryParam('msg')
+      ruleSelection.resume()
+    } else if (tab === 'messages') {
+      await stripQueryParam('id')
+      messageSelection.resume()
+    }
+  })()
 })
 
 function errorText(error, fallback) {
@@ -642,6 +682,54 @@ async function copyReply(rule) {
   } catch (error) {
     ElMessage.error('复制失败，请手动选择内容')
   }
+}
+
+async function copyText(text, successMessage) {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success(successMessage)
+  } catch (error) {
+    ElMessage.error('复制失败，请手动选择内容')
+  }
+}
+
+function parseJsonSafe(value) {
+  if (value === null || value === undefined || value === '') return null
+  try {
+    return JSON.parse(value)
+  } catch (error) {
+    return value
+  }
+}
+
+function copyMessageContent(message) {
+  if (!message) return
+  copyText(pretty(message.content) || '', '消息载荷已复制')
+}
+
+function copyMessage(message) {
+  if (!message) return
+  const payload = {
+    id: message.id,
+    direction: message.direction,
+    consumed: message.consumed,
+    matchedRuleId: message.matchedRuleId ?? null,
+    createdAt: message.createdAt,
+    headers: parseJsonSafe(message.headers),
+    content: parseJsonSafe(message.content)
+  }
+  copyText(JSON.stringify(payload, null, 2), '整条消息已复制')
+}
+
+async function openMessageRule(message) {
+  const rule = rules.value.find((item) => item.id === message?.matchedRuleId)
+  if (!rule) return
+  activeTab.value = 'rules'
+  await nextTick()
+  // Let the tab watcher drop ?msg first, otherwise this push would snapshot
+  // the old query and leave both ids in the URL.
+  await tabSwitchPromise
+  ruleSelection.select(rule)
 }
 
 function formatTime(value) {
@@ -1080,77 +1168,193 @@ function pretty(value) {
         </el-tab-pane>
 
         <el-tab-pane :label="`消息记录${messages.length ? ` · ${messages.length}` : ''}`" name="messages">
-          <div class="data-panel">
-            <div class="panel-toolbar">
-              <TableToolbar dense>
-                <template #left>
-                  <el-input
-                    v-model="messageKeyword"
-                    placeholder="搜索消息内容、Headers"
-                    clearable
-                    class="filter-input"
+          <div
+            class="md-layout mq-message-layout"
+            :class="{ 'has-selection': Boolean(selectedMessage) }"
+            @keydown="messageSelection.onKeydown"
+          >
+            <aside class="md-list-panel">
+              <div class="md-list-head">
+                <div class="md-list-title">
+                  <span>消息记录</span>
+                  <small>{{ filteredMessages.length }}<template v-if="filteredMessages.length !== messages.length"> / {{ messages.length }}</template></small>
+                </div>
+                <el-input
+                  v-model="messageKeyword"
+                  class="md-list-search"
+                  placeholder="搜索消息内容、Headers"
+                  clearable
+                />
+                <div class="mq-list-actions">
+                  <el-button size="small" text @click="loadMessages">刷新</el-button>
+                </div>
+              </div>
+
+              <div class="md-list-scroll" v-loading="messagesLoading">
+                <ErrorState v-if="messagesError" title="消息记录加载失败" :message="messagesError" @retry="loadMessages" />
+                <LoadingSkeleton v-else-if="messagesLoading && !messages.length" :rows="5" />
+                <EmptyState
+                  v-else-if="!messages.length"
+                  plain
+                  title="还没有消息记录"
+                  description="在「发送 / 消费」中发一条消息，记录会出现在这里。"
+                >
+                  <template #actions>
+                    <el-button size="small" type="primary" @click="activeTab = 'publish'">去发送一条</el-button>
+                  </template>
+                </EmptyState>
+                <template v-else>
+                  <div
+                    v-for="message in filteredMessages"
+                    :key="message.id"
+                    class="md-item mq-message-item"
+                    :class="{ 'is-active': selectedMessage?.id === message.id }"
+                    role="button"
+                    tabindex="0"
+                    @click="messageSelection.select(message)"
+                    @keydown.enter.self="messageSelection.select(message)"
+                  >
+                    <div class="md-item-main">
+                      <div class="md-item-title">
+                        <span class="mono">#{{ message.id }}</span>
+                        <StatusTag
+                          :status="message.direction === 'PRODUCED' ? 'success' : 'warning'"
+                          :label="message.direction"
+                        />
+                        <StatusTag
+                          :status="message.consumed ? 'success' : 'neutral'"
+                          :label="message.consumed ? '已消费' : '未消费'"
+                        />
+                      </div>
+                      <div class="mq-message-preview mono" :title="message.content">{{ message.content }}</div>
+                      <div class="md-item-meta">
+                        <span>{{ formatTime(message.createdAt) }}</span>
+                        <template v-if="message.matchedRuleId">
+                          <span>·</span>
+                          <span>规则 #{{ message.matchedRuleId }}</span>
+                        </template>
+                      </div>
+                    </div>
+                  </div>
+                  <EmptyState
+                    v-if="!filteredMessages.length"
+                    plain
+                    title="没有匹配的消息"
+                    description="换个关键词，或清空搜索条件。"
                   />
                 </template>
-                <template #right>
-                  <el-popover placement="bottom-end" :width="180" trigger="click">
-                    <template #reference>
-                      <el-button size="small">列设置</el-button>
-                    </template>
-                    <div class="column-setting">
-                      <el-checkbox v-model="messageExtra.headers">Headers</el-checkbox>
-                      <el-checkbox v-model="messageExtra.ruleId">规则 ID</el-checkbox>
-                    </div>
-                  </el-popover>
-                  <el-button size="small" @click="loadMessages">刷新</el-button>
-                </template>
-              </TableToolbar>
-            </div>
+              </div>
 
-            <div v-if="messagesError" class="panel-body">
-              <ErrorState title="消息记录加载失败" :message="messagesError" @retry="loadMessages" />
-            </div>
-            <div v-else-if="messagesLoading" class="panel-body">
-              <LoadingSkeleton :rows="5" />
-            </div>
-            <EmptyState
-              v-else-if="!messages.length"
-              plain
-              title="还没有消息记录"
-              description="在「发送 / 消费」中发一条消息，记录会出现在这里。"
-            />
-            <el-table v-else :data="filteredMessages" row-key="id">
-            <el-table-column prop="id" label="ID" width="80" fixed="left" />
-            <el-table-column label="方向" width="120">
-              <template #default="{ row }">
-                <StatusTag
-                  :status="row.direction === 'PRODUCED' ? 'success' : 'warning'"
-                  :label="row.direction"
-                />
+              <div class="md-list-foot">
+                <div class="md-kbd-hint">
+                  <kbd>↑</kbd><kbd>↓</kbd> 切换消息
+                  <span class="muted">·</span>
+                  <kbd>Esc</kbd> 取消选中
+                </div>
+              </div>
+            </aside>
+
+            <section class="md-detail-panel mq-message-detail">
+              <button
+                v-if="selectedMessage"
+                type="button"
+                class="md-detail-close"
+                aria-label="关闭详情"
+                @click="messageSelection.clear()"
+              >
+                <PtIcon name="x" :size="16" />
+              </button>
+              <template v-if="selectedMessage">
+                <div class="md-detail-head">
+                  <div class="md-detail-title">
+                    <h2 class="mono">消息 #{{ selectedMessage.id }}</h2>
+                    <p>
+                      {{ selectedMessage.direction }} · {{ selectedMessage.consumed ? '已消费' : '未消费' }}
+                      · {{ formatTime(selectedMessage.createdAt) }}
+                    </p>
+                  </div>
+                  <div class="md-detail-actions">
+                    <el-button size="small" @click="copyMessageContent(selectedMessage)">复制载荷</el-button>
+                    <el-button size="small" @click="copyMessage(selectedMessage)">复制整条</el-button>
+                    <el-button
+                      v-if="selectedMessageRule"
+                      size="small"
+                      type="primary"
+                      @click="openMessageRule(selectedMessage)"
+                    >查看命中规则</el-button>
+                  </div>
+                </div>
+                <div class="md-detail-body">
+                  <section class="md-section">
+                    <div class="md-section-title">
+                      消息头
+                      <small>{{ selectedTopic?.name || '-' }}</small>
+                    </div>
+                    <dl class="md-fields">
+                      <div class="md-field">
+                        <dt>消息 ID</dt>
+                        <dd class="mono">#{{ selectedMessage.id }}</dd>
+                      </div>
+                      <div class="md-field">
+                        <dt>方向</dt>
+                        <dd>
+                          <StatusTag
+                            :status="selectedMessage.direction === 'PRODUCED' ? 'success' : 'warning'"
+                            :label="selectedMessage.direction"
+                          />
+                        </dd>
+                      </div>
+                      <div class="md-field">
+                        <dt>消费状态</dt>
+                        <dd>
+                          <StatusTag
+                            :status="selectedMessage.consumed ? 'success' : 'neutral'"
+                            :label="selectedMessage.consumed ? '已消费' : '未消费'"
+                          />
+                        </dd>
+                      </div>
+                      <div class="md-field">
+                        <dt>命中规则</dt>
+                        <dd>{{ selectedMessageRule?.name || (selectedMessage.matchedRuleId ? `规则 #${selectedMessage.matchedRuleId}` : '无') }}</dd>
+                      </div>
+                      <div class="md-field">
+                        <dt>产生时间</dt>
+                        <dd>{{ formatTime(selectedMessage.createdAt) }}</dd>
+                      </div>
+                      <div class="md-field">
+                        <dt>Headers</dt>
+                        <dd>{{ selectedMessageHeaders ? '已携带' : '无' }}</dd>
+                      </div>
+                    </dl>
+                  </section>
+                  <section class="md-section">
+                    <div class="md-section-title">属性 <small>Headers</small></div>
+                    <pre v-if="selectedMessageHeaders" class="md-json">{{ selectedMessageHeaders }}</pre>
+                    <p v-else class="muted mq-message-empty-tip">这条消息没有额外 Headers。</p>
+                  </section>
+                  <section class="md-section">
+                    <div class="md-section-title">载荷 <small>Payload</small></div>
+                    <pre class="md-json mq-message-payload">{{ pretty(selectedMessage.content) }}</pre>
+                  </section>
+                </div>
               </template>
-            </el-table-column>
-            <el-table-column label="内容" min-width="280">
-              <template #default="{ row }">
-                <div class="reply-preview" :title="row.content">{{ row.content }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column v-if="messageExtra.headers" label="Headers" min-width="180">
-              <template #default="{ row }">
-                <div class="reply-preview muted" :title="row.headers">{{ row.headers }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column v-if="messageExtra.ruleId" prop="matchedRuleId" label="规则 ID" width="100" />
-            <el-table-column label="消费状态" width="120">
-              <template #default="{ row }">
-                <StatusTag :status="row.consumed ? 'success' : 'neutral'" :label="row.consumed ? '已消费' : '未消费'" />
-              </template>
-            </el-table-column>
-            <el-table-column label="时间" width="168">
-              <template #default="{ row }"><span class="time-cell">{{ formatTime(row.createdAt) }}</span></template>
-            </el-table-column>
-            <template #empty>
-              <EmptyState plain title="没有匹配的消息" description="换个关键词，或清空搜索条件。" />
-            </template>
-          </el-table>
+              <div v-else class="md-empty">
+                <div class="md-empty-icon"><PtIcon name="inbox" :size="20" /></div>
+                <h3>选择一条消息查看详情</h3>
+                <p>点左侧任意消息即可在这里查看消息头、Headers 与完整载荷，支持复制载荷或整条消息。</p>
+                <div class="md-empty-actions">
+                  <el-button :disabled="!filteredMessages.length" @click="messageSelection.resume()">查看最新一条</el-button>
+                  <el-button @click="loadMessages">刷新</el-button>
+                </div>
+                <div class="md-kbd-hint">
+                  <kbd>↑</kbd><kbd>↓</kbd> 切换消息
+                  <span class="muted">·</span>
+                  <kbd>Esc</kbd> 取消选中
+                </div>
+              </div>
+            </section>
+
+            <div v-if="selectedMessage" class="md-scrim" @click="messageSelection.clear()" />
           </div>
         </el-tab-pane>
       </el-tabs>
@@ -1615,12 +1819,50 @@ function pretty(value) {
   margin-top: 4px;
 }
 
+/* ---------- message master-detail ---------- */
+.mq-message-layout {
+  margin-top: 4px;
+}
+
+.mq-message-item {
+  align-items: flex-start;
+}
+
+.mq-message-item .md-item-title {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mq-message-preview {
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  line-height: 16px;
+  color: var(--pt-muted);
+}
+
+.mq-message-detail {
+  min-height: 420px;
+}
+
+.mq-message-payload {
+  max-height: 380px;
+}
+
+.mq-message-empty-tip {
+  margin: 0;
+  font-size: var(--pt-font-sm);
+}
+
 .md-list-panel :deep(.el-empty) {
   padding: 24px 0;
 }
 
 @media (max-width: 1100px) {
-  .mq-rule-layout {
+  .mq-rule-layout,
+  .mq-message-layout {
     margin-top: 0;
   }
 

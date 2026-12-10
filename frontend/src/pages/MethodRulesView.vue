@@ -1207,9 +1207,11 @@ async function batchDelete() {
             <span v-if="selectedRules.length" class="muted">已选 {{ selectedRules.length }} 条</span>
           </div>
           <div v-if="selectedRules.length" class="method-batch-actions">
+            <span class="method-batch-count">已选 {{ selectedRules.length }} 条</span>
             <el-button size="small" :disabled="isProduction" @click="batchSetEnabled(true)">批量启用</el-button>
             <el-button size="small" @click="batchSetEnabled(false)">批量停用</el-button>
             <el-button size="small" type="danger" plain @click="batchDelete">批量删除</el-button>
+            <el-button size="small" text class="method-batch-clear" @click="selectedRules = []">取消选择</el-button>
           </div>
         </div>
 
@@ -2057,6 +2059,19 @@ async function batchDelete() {
   margin-top: 6px;
 }
 
+/* The selected-count and dismiss button only matter once the bar floats. */
+.method-batch-count,
+.method-batch-clear {
+  display: none;
+}
+
+.method-batch-count {
+  margin-right: auto;
+  font-size: 11px;
+  color: var(--pt-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .method-item {
   align-items: flex-start;
 }
@@ -2092,6 +2107,32 @@ async function batchDelete() {
   .md-detail-panel.is-editor {
     border: none;
     border-radius: 0;
+  }
+
+  /* Keep batch actions out of the list header: float them over the bottom edge
+     so checking rows never shrinks the visible list. Below the drawer scrim
+     (2099) on purpose, so an open editor covers them instead of stacking. */
+  .method-batch-actions {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    z-index: 2060;
+    margin: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--pt-line);
+    border-radius: var(--pt-r-md);
+    background: var(--pt-panel);
+    box-shadow: var(--pt-shadow);
+    justify-content: flex-end;
+  }
+
+  .method-batch-count {
+    display: inline;
+  }
+
+  .method-batch-clear {
+    display: inline-flex;
   }
 }
 

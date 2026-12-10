@@ -69,6 +69,19 @@ const selection = useListSelection({
 const selectedEntry = computed(() => selection.selected.value)
 const detailOpen = computed(() => Boolean(selectedEntry.value) || creating.value)
 
+// Cache edits are plain form fields, so track a baseline to match the dirty
+// guard used by the rule/template editors when closing the drawer or switching.
+const cacheBaseline = ref('')
+function cacheSnapshot() {
+  return JSON.stringify({ key: form.key, value: form.value, ttlSeconds: form.ttlSeconds })
+}
+function markCacheClean() {
+  cacheBaseline.value = cacheSnapshot()
+}
+const cacheDirty = computed(() =>
+  detailOpen.value && cacheBaseline.value !== '' && cacheSnapshot() !== cacheBaseline.value
+)
+
 watch(
   () => [store.currentId, store.currentEnvironmentId],
   async ([id]) => {
@@ -127,6 +140,7 @@ async function save() {
     await loadEntries()
     const row = entries.value.find((item) => item.cacheKey === data.cacheKey)
     if (row) selection.select(row)
+    markCacheClean()
     ElMessage.success('已写入缓存')
   } catch (error) {
     ElMessage.error(errorText(error, '写入缓存失败'))
@@ -196,6 +210,7 @@ function loadEntry(row) {
   form.value = row.value
   form.ttlSeconds = 0
   formError.value = ''
+  markCacheClean()
 }
 
 function resetEditor() {
@@ -205,15 +220,38 @@ function resetEditor() {
   form.value = ''
   form.ttlSeconds = 0
   formError.value = ''
+  markCacheClean()
 }
 
-function startCreate() {
+async function confirmDiscard(message) {
+  try {
+    await ElMessageBox.confirm(message, '放弃修改', {
+      type: 'warning',
+      confirmButtonText: '放弃修改',
+      cancelButtonText: '继续编辑'
+    })
+    return true
+  } catch (error) {
+    return false
+  }
+}
+
+async function chooseEntry(row) {
+  if (!row || selection.selectedId.value === row.cacheKey) return
+  if (cacheDirty.value && !(await confirmDiscard('当前 Key 的修改尚未保存，切换后会丢弃。'))) return
+  selection.select(row)
+}
+
+async function startCreate() {
+  if (cacheDirty.value && !(await confirmDiscard('当前 Key 的修改尚未保存，新建会丢弃。'))) return false
   selection.clear()
   creating.value = true
   resetEditor()
+  return true
 }
 
-function closeDetail() {
+async function closeDetail() {
+  if (cacheDirty.value && !(await confirmDiscard('当前缓存 Key 的修改尚未保存，关闭后会丢弃。'))) return
   selection.clear()
   creating.value = false
   resetEditor()
@@ -224,6 +262,7 @@ function readEntry(key) {
   operation.value = 'GET'
   form.key = key
   load()
+  markCacheClean()
 }
 
 function editEntry(row) {
@@ -285,8 +324,8 @@ function onTableCommand(command) {
   if (command === 'flush') flushAll()
 }
 
-function fillSample() {
-  if (!creating.value) startCreate()
+async function fillSample() {
+  if (!creating.value && !(await startCreate())) return
   operation.value = 'SET'
   form.key = 'demo:key'
   form.value = 'hello-cache'
@@ -365,7 +404,7 @@ function handleKeydown(event) {
               type="button"
               class="md-item"
               :class="{ 'is-active': selection.selectedId.value === row.cacheKey }"
-              @click="selection.select(row)"
+              @click="chooseEntry(row)"
             >
               <span class="md-item-main">
                 <span class="md-item-title">

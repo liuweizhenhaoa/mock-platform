@@ -893,6 +893,12 @@ kbd {
   box-shadow: var(--pt-shadow);
 }
 
+/* Confirmation dialogs must stack above the <=1100px master-detail drawer
+   (2100). Element Plus sets the overlay z-index inline, hence !important. */
+.el-overlay.is-message-box {
+  z-index: 2200 !important;
+}
+
 .el-message-box__title {
   font-size: 15px;
   font-weight: 700;
