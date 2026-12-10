@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, ElNotification } from '../element'
 import { useProjectStore } from '../store/project'
@@ -25,6 +25,7 @@ import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
 import DrawerForm from '../components/ui/DrawerForm.vue'
+import EditableTitle from '../components/ui/EditableTitle.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
 
@@ -51,8 +52,6 @@ const templateSaving = ref(false)
 const templateManagerVisible = ref(false)
 const advancedOpen = ref([])
 const savedBanner = ref(null)
-const classInputRef = ref(null)
-const methodInputRef = ref(null)
 const loadError = ref('')
 const errors = reactive({
   className: '',
@@ -100,6 +99,26 @@ const returnTo = computed(() => {
 const editorTitle = computed(() => {
   if (!editingId.value) return '新建方法规则'
   return isAnnotation(editingRule.value) ? '确认 / 编辑方法规则' : '编辑方法规则'
+})
+// The drawer title doubles as the identity editor: 方法规则没有独立名称，
+// 人眼识别靠 类名#方法名，所以直接让标题承担这个输入。
+const signature = computed({
+  get: () => (form.className || form.methodName ? `${form.className}#${form.methodName}` : ''),
+  set: (value) => {
+    const text = String(value || '').trim()
+    if (!text) {
+      form.className = ''
+      form.methodName = ''
+      return
+    }
+    const index = text.indexOf('#')
+    if (index <= 0 || index === text.length - 1) {
+      ElMessage.warning('请用 类名#方法名 的格式，例如 com.example.demo.UserService#getUser')
+      return
+    }
+    form.className = text.slice(0, index).trim()
+    form.methodName = text.slice(index + 1).trim()
+  }
 })
 const editorSubtitle = computed(() => {
   const parts = []
@@ -583,10 +602,10 @@ function openCreate() {
   }
   editingId.value = null
   Object.assign(form, {
-    className: 'com.example.demo.UserService',
-    methodName: 'getUser',
-    argMatchType: 'EQUALS',
-    argMatchValue: '1',
+    className: '',
+    methodName: '',
+    argMatchType: 'NONE',
+    argMatchValue: '',
     returnJson: '{\n  "id": "1",\n  "name": "Mocked Alice"\n}',
     targetIps: '',
     targetAgentIds: '',
@@ -594,7 +613,7 @@ function openCreate() {
     enabled: true,
     environmentId: store.currentEnvironmentId ?? environments.value[0]?.id ?? null
   })
-  expiryMode.value = '24h'
+  expiryMode.value = 'permanent'
   templateId.value = null
   clearErrors()
   dialogVisible.value = true
@@ -697,11 +716,6 @@ async function validate() {
     errors.className || errors.methodName || errors.environmentId
     || errors.argMatchValue || errors.targetIps
   if (basicError || errors.returnJson) {
-    if (basicError) {
-      await nextTick()
-      if (errors.className) classInputRef.value?.focus()
-      else if (errors.methodName) methodInputRef.value?.focus()
-    }
     ElMessage.warning(basicError || errors.returnJson)
     return false
   }
@@ -1148,6 +1162,27 @@ async function batchDelete() {
       :subtitle="editorSubtitle"
       size="900px"
     >
+      <template #title>
+        <EditableTitle
+          v-model="signature"
+          :fallback="editorTitle"
+          :disabled="editingRule?.source === 'ANNOTATION'"
+          :invalid="Boolean(errors.className || errors.methodName)"
+          placeholder="com.example.demo.UserService#getUser"
+          input-width="560px"
+          class="method-title"
+        />
+      </template>
+      <template #actions>
+        <div class="drawer-enable">
+          <el-switch
+            v-model="form.enabled"
+            size="small"
+            :disabled="(isProduction && !form.enabled) || editingRule?.annotationState === 'ORPHANED' || (editingRule && isDraft(editingRule))"
+          />
+          <span>{{ form.enabled ? '启用' : '停用' }}</span>
+        </div>
+      </template>
       <div class="method-form">
         <div v-if="editingValidation" class="editor-status" :class="`is-${editingValidation.type}`">
           <div class="status-copy">
@@ -1200,29 +1235,11 @@ async function batchDelete() {
                   />
                 </el-select>
               </el-form-item>
-              <el-form-item label="类名" required :error="errors.className">
-                <el-input
-                  ref="classInputRef"
-                  v-model="form.className"
-                  placeholder="com.example.demo.UserService"
-                  :disabled="editingRule?.source === 'ANNOTATION'"
-                  @input="errors.className = ''"
-                />
-              </el-form-item>
-              <el-form-item label="方法名" required :error="errors.methodName">
-                <el-input
-                  ref="methodInputRef"
-                  v-model="form.methodName"
-                  placeholder="getUser"
-                  :disabled="editingRule?.source === 'ANNOTATION'"
-                  @input="errors.methodName = ''"
-                />
-              </el-form-item>
             </div>
             <div class="signature-preview">
               <PtIcon name="target" :size="14" />
               <span class="mono">{{ form.className || 'com.example.Class' }}#{{ form.methodName || 'method' }}()</span>
-              <span class="muted">同一方法的所有重载都会被拦截，再按参数匹配筛选</span>
+              <span class="muted">点顶部标题可改类名/方法名；同一方法的所有重载都会被拦截</span>
             </div>
             <div v-if="editingRule?.source === 'ANNOTATION'" class="field-hint muted">
               类名/方法名/重载参数由注解与扫描结果决定，不能在平台修改。
@@ -1324,14 +1341,6 @@ async function batchDelete() {
                       :value="option.value"
                     />
                   </el-select>
-                </el-form-item>
-                <el-form-item label="启用">
-                  <el-switch
-                    v-model="form.enabled"
-                    :disabled="(isProduction && !form.enabled) || editingRule?.annotationState === 'ORPHANED' || (editingRule && isDraft(editingRule))"
-                  />
-                  <div v-if="isProduction" class="muted">生产环境只能停用，不能启用</div>
-                  <div v-else-if="editingRule?.annotationState === 'ORPHANED'" class="muted">孤立规则不能启用</div>
                 </el-form-item>
               </div>
               <div class="field-hint muted">
@@ -1675,8 +1684,25 @@ async function batchDelete() {
 
 .target-grid {
   display: grid;
-  grid-template-columns: 190px minmax(0, 1.5fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 0 12px;
+}
+
+.method-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--pt-text);
+}
+
+.drawer-enable {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--pt-muted);
 }
 
 .signature-preview,

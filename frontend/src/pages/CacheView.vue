@@ -29,14 +29,15 @@ const keyword = ref('')
 const formError = ref('')
 const operation = ref('SET')
 const resultOp = ref('SET')
-const form = reactive({ key: 'demo:key', value: 'hello-cache', ttlSeconds: 0 })
+const form = reactive({ key: '', value: '', ttlSeconds: 0 })
 
 const commandPreview = computed(() => {
-  const key = (form.key || 'demo:key').trim()
+  const key = (form.key || '').trim() || '<key>'
   if (operation.value === 'GET') return `GET ${key}`
   if (operation.value === 'DEL') return `DEL ${key}`
+  const value = form.value === '' ? '<value>' : JSON.stringify(form.value)
   const ttl = form.ttlSeconds > 0 ? ` EX ${form.ttlSeconds}` : ''
-  return `SET ${key} ${JSON.stringify(form.value)}${ttl}`
+  return `SET ${key} ${value}${ttl}`
 })
 
 const resultTitle = computed(() => {
@@ -217,15 +218,23 @@ function onEntryCommand(command, row) {
   if (command === 'edit') editEntry(row)
   if (command === 'delete') removeKey(row.cacheKey)
 }
+
+function onTableCommand(command) {
+  if (command === 'flush') flushAll()
+}
+
+function fillSample() {
+  operation.value = 'SET'
+  form.key = 'demo:key'
+  form.value = 'hello-cache'
+  form.ttlSeconds = 0
+  formError.value = ''
+}
 </script>
 
 <template>
   <div class="page">
-    <PageHeader title="缓存 Mock" :subtitle="`模拟 Redis key/value 与 TTL · 当前环境 ${envLabel}`">
-      <template #actions>
-        <el-button type="danger" plain :disabled="!project || isProduction" @click="flushAll">清空缓存</el-button>
-      </template>
-    </PageHeader>
+    <PageHeader title="缓存 Mock" :subtitle="`模拟 Redis key/value 与 TTL · 当前环境 ${envLabel}`" />
 
     <ProductionMockAlert :environment="currentEnvironment" />
 
@@ -330,6 +339,16 @@ function onEntryCommand(command, row) {
           </template>
           <template #right>
             <el-button @click="loadEntries">刷新</el-button>
+            <el-dropdown trigger="click" @command="onTableCommand">
+              <el-button>更多</el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="flush" :disabled="isProduction || !entries.length">
+                    清空当前环境缓存
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </template>
         </TableToolbar>
 
@@ -341,7 +360,7 @@ function onEntryCommand(command, row) {
           description="在左侧写入一个 Key，或从其他环境复制数据后写入。"
         >
           <template #actions>
-            <el-button type="primary" :disabled="isProduction" @click="save">写入示例缓存</el-button>
+            <el-button type="primary" :disabled="isProduction" @click="fillSample">载入示例 Key</el-button>
           </template>
         </EmptyState>
         <template v-else>

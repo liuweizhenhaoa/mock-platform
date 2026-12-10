@@ -27,6 +27,7 @@ import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
 import DrawerForm from '../components/ui/DrawerForm.vue'
+import EditableTitle from '../components/ui/EditableTitle.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
 
@@ -64,7 +65,6 @@ const topicErrors = reactive({ name: '' })
 
 const ruleDrawer = ref(false)
 const editingRuleId = ref(null)
-const nameInputRef = ref(null)
 const matchInputRef = ref(null)
 const replyInputRef = ref(null)
 const ruleErrors = reactive({ name: '', matchValue: '', replyBody: '' })
@@ -370,7 +370,6 @@ function openCreateRule() {
   clearRuleErrors()
   ruleSnapshot.value = JSON.stringify({ ...ruleForm, expiry: expiryMode.value })
   ruleDrawer.value = true
-  nextTick(() => nameInputRef.value?.focus())
 }
 
 function openEditRule(rule) {
@@ -388,7 +387,6 @@ function openEditRule(rule) {
   clearRuleErrors()
   ruleSnapshot.value = JSON.stringify({ ...ruleForm, expiry: expiryMode.value })
   ruleDrawer.value = true
-  nextTick(() => nameInputRef.value?.focus())
 }
 
 function clearRuleErrors() {
@@ -399,12 +397,17 @@ function clearRuleErrors() {
 
 function validateRule() {
   clearRuleErrors()
-  if (!ruleForm.name.trim()) ruleErrors.name = '请填写规则名称'
   if (ruleForm.matchType !== 'ANY' && !ruleForm.matchValue.trim()) ruleErrors.matchValue = '匹配方式不是 ANY 时必须填写匹配值'
   if (!ruleForm.replyBody.trim()) ruleErrors.replyBody = '请填写回复内容'
-  const first = ruleErrors.name ? nameInputRef : ruleErrors.matchValue ? matchInputRef : ruleErrors.replyBody ? replyInputRef : null
+  const first = ruleErrors.matchValue ? matchInputRef : ruleErrors.replyBody ? replyInputRef : null
   if (first) first.value?.focus()
   return !first
+}
+
+function autoRuleName() {
+  if (ruleForm.matchType === 'ANY') return '任意消息自动回复'
+  const label = ruleForm.matchType === 'REGEX' ? `正则 ${ruleForm.matchValue}` : `包含 ${ruleForm.matchValue}`
+  return `${label} · 自动回复`.slice(0, 128)
 }
 
 async function saveRule(runTest = false) {
@@ -419,6 +422,7 @@ async function saveRule(runTest = false) {
     }
   }
   if (!validateRule()) return
+  if (!ruleForm.name.trim()) ruleForm.name = autoRuleName()
   if (runTest && !ruleForm.enabled) {
     ElMessage.warning('停用规则不会命中，无法发送示例')
     return
@@ -942,6 +946,22 @@ function pretty(value) {
       :dirty="ruleDirty"
       size="820px"
     >
+      <template #title>
+        <EditableTitle
+          v-model="ruleForm.name"
+          :fallback="ruleDrawerTitle"
+          :invalid="Boolean(ruleErrors.name)"
+          placeholder="例如：订单创建回执"
+          input-width="460px"
+          class="mq-title"
+        />
+      </template>
+      <template #actions>
+        <div class="drawer-enable">
+          <el-switch v-model="ruleForm.enabled" size="small" :disabled="isProduction && !ruleForm.enabled" />
+          <span>{{ ruleForm.enabled ? '启用' : '停用' }}</span>
+        </div>
+      </template>
       <div class="mq-form">
         <section class="form-card">
           <header class="form-card-head">
@@ -952,14 +972,6 @@ function pretty(value) {
             </div>
           </header>
           <el-form label-position="top" @submit.prevent>
-            <el-form-item label="规则名称" required :error="ruleErrors.name">
-              <el-input
-                ref="nameInputRef"
-                v-model="ruleForm.name"
-                placeholder="例如：订单创建回执"
-                @input="ruleErrors.name = ''"
-              />
-            </el-form-item>
             <div class="form-grid">
               <el-form-item label="匹配方式">
                 <el-select v-model="ruleForm.matchType" class="full-width">
@@ -994,15 +1006,6 @@ function pretty(value) {
             </div>
           </header>
           <el-form label-position="top" @submit.prevent>
-            <div class="delay-row">
-              <el-form-item label="回复延迟">
-                <el-input-number v-model="ruleForm.delayMs" :min="0" :max="60000" class="full-width" />
-              </el-form-item>
-              <div class="delay-note">
-                <PtIcon name="clock" :size="14" />
-                <span>命中后约 {{ ruleForm.delayMs || 0 }} ms 生成回复</span>
-              </div>
-            </div>
             <el-form-item label="回复内容" required :error="ruleErrors.replyBody">
               <el-input
                 ref="replyInputRef"
@@ -1030,13 +1033,12 @@ function pretty(value) {
         </section>
 
         <el-collapse v-model="advancedOpen" class="more-settings">
-          <el-collapse-item name="advanced" title="更多设置：启用与有效期">
+          <el-collapse-item name="advanced" title="更多设置：回复延迟 / 有效期">
             <el-form label-position="top" @submit.prevent>
               <div class="form-grid">
-                <el-form-item label="启用">
-                  <el-switch v-model="ruleForm.enabled" :disabled="isProduction && !ruleForm.enabled" />
-                  <div v-if="isProduction" class="field-hint">生产环境只能停用，不能启用</div>
-                  <div v-else class="field-hint">停用后消息不会命中这条规则</div>
+                <el-form-item label="回复延迟（ms）">
+                  <el-input-number v-model="ruleForm.delayMs" :min="0" :max="60000" class="full-width" />
+                  <div class="field-hint">命中后约 {{ ruleForm.delayMs || 0 }} ms 生成回复</div>
                 </el-form-item>
                 <el-form-item label="有效期">
                   <el-select v-model="expiryMode" class="full-width">
@@ -1486,6 +1488,23 @@ function pretty(value) {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.mq-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--pt-text);
+}
+
+.drawer-enable {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--pt-muted);
 }
 
 .form-card {
