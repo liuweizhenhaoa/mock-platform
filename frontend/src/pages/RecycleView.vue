@@ -116,12 +116,13 @@ function formatTime(value) {
         plain
         title="回收站是空的"
         description="删除的规则会在这里保留 30 天，期间可以恢复或彻底删除。"
+        icon="box"
       />
       <el-table v-else :data="rows" v-loading="loading">
         <el-table-column prop="name" label="规则" min-width="200" show-overflow-tooltip />
         <el-table-column label="类型" width="96">
           <template #default="{ row }">
-            <el-tag size="small">{{ typeLabel(row.type) }}</el-tag>
+            <span class="pt-badge pt-badge--neutral">{{ typeLabel(row.type) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="来源" width="96">
@@ -131,9 +132,9 @@ function formatTime(value) {
               :content="`注解 ${row.annotationKey || '-'} · 探针 ${row.agentId || '-'}`"
               placement="top"
             >
-              <el-tag size="small" type="warning">注解</el-tag>
+              <span class="pt-badge pt-badge--warn">注解</span>
             </el-tooltip>
-            <el-tag v-else size="small" type="info">手工</el-tag>
+            <span v-else class="pt-badge pt-badge--neutral">手工</span>
           </template>
         </el-table-column>
         <el-table-column label="环境" width="130">
@@ -147,9 +148,7 @@ function formatTime(value) {
         </el-table-column>
         <el-table-column label="剩余保留" width="104">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.remainingDays <= 3 ? 'danger' : 'info'">
-              {{ row.remainingDays }} 天
-            </el-tag>
+            <span class="pt-pill" :class="{ 'is-danger': row.remainingDays <= 3 }">{{ row.remainingDays }} 天</span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="150" fixed="right">

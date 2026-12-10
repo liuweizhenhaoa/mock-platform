@@ -394,6 +394,7 @@ function statusLabel(code, text) {
           v-if="!response"
           title="尚未发送请求"
           description="填写左侧请求信息后发送，这里会展示状态、命中规则与响应内容。"
+          icon="terminal"
         />
         <div v-else>
           <div class="response-meta">
@@ -402,8 +403,10 @@ function statusLabel(code, text) {
             <span class="muted">耗时 {{ response.durationMs }} ms</span>
           </div>
           <div v-if="matchedRule" class="match-banner">
-            <div>
-              命中规则 #{{ matchedRule.id }}「{{ matchedRule.name }}」· owner {{ actorLabel(matchedRule.createdBy) }}
+            <div class="match-copy">
+              <span class="pt-badge pt-badge--ok">命中</span>
+              <span>规则 #{{ matchedRule.id }}「{{ matchedRule.name }}」</span>
+              <span class="muted">owner {{ actorLabel(matchedRule.createdBy) }}</span>
             </div>
             <div class="match-actions">
               <el-button link type="danger" size="small" @click="stopMatchedRule">停用这条规则</el-button>
@@ -439,26 +442,31 @@ function statusLabel(code, text) {
 }
 
 .panel {
-  padding: var(--mp-space-4);
-  background: var(--mp-surface);
-  border: 1px solid var(--mp-border-light);
-  border-radius: var(--mp-radius);
+  padding: 16px;
+  background: var(--pt-panel);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-panel);
+  box-shadow: var(--pt-shadow-card);
 }
 
 .panel-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--mp-space-2);
-  margin-bottom: var(--mp-space-3);
+  gap: var(--pt-space-2);
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--pt-line-soft);
 }
 
 .panel-title {
   margin: 0;
-  font-size: var(--mp-font-md);
-  line-height: var(--mp-line-md);
-  font-weight: 600;
-  color: var(--mp-text);
+  font-size: 10.5px;
+  line-height: 16px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--pt-faint);
 }
 
 .panel-actions {
@@ -505,8 +513,13 @@ function statusLabel(code, text) {
 }
 
 .url-line {
-  margin-top: var(--mp-space-4);
-  color: var(--mp-text-secondary);
+  margin-top: var(--pt-space-4);
+  padding: 7px 10px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 7px;
+  background: var(--pt-panel-2);
+  color: var(--pt-muted);
+  font-size: 11px;
   word-break: break-all;
 }
 
@@ -539,9 +552,17 @@ function statusLabel(code, text) {
   color: var(--mp-text);
 }
 
+.match-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
 .match-actions {
   display: flex;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
 }
 
 .response-block {
@@ -549,9 +570,12 @@ function statusLabel(code, text) {
 }
 
 .block-label {
-  margin-bottom: var(--mp-space-1);
-  font-size: var(--mp-font-xs);
-  color: var(--mp-text-secondary);
+  margin-bottom: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--pt-faint);
 }
 
 .response-headers {

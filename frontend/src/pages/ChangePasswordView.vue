@@ -107,16 +107,23 @@ async function logout() {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--mp-login-bg);
+  padding: 24px;
+  background:
+    radial-gradient(720px 420px at 50% -10%, rgba(79, 91, 213, 0.12), transparent 68%),
+    var(--pt-bg);
 }
 .change-card {
   width: 420px;
-  padding: 12px 8px;
+  padding: 14px 8px;
+  border-radius: var(--pt-r-panel);
+  border-color: var(--pt-line-soft);
+  box-shadow: var(--pt-shadow);
 }
 .change-brand {
-  font-size: 22px;
+  font-size: 21px;
   font-weight: 700;
-  color: var(--mp-brand);
+  letter-spacing: -0.2px;
+  color: var(--pt-text);
 }
 .change-sub {
   color: var(--mp-text-secondary);

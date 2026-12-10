@@ -14,6 +14,7 @@ import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
+import PtIcon from '../components/ui/PtIcon.vue'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -270,29 +271,27 @@ async function copyBaseUrl() {
   <div class="page workbench">
     <PageHeader title="运行工作台" subtitle="当前环境的服务状态、最近调用与快捷入口">
       <template #actions>
-        <el-tag v-if="isDemo" type="warning" effect="plain">示例项目</el-tag>
+        <span v-if="isDemo" class="pt-badge pt-badge--warn">示例项目</span>
         <el-button :loading="loading" @click="reload">刷新</el-button>
       </template>
     </PageHeader>
 
     <ProductionMockAlert :environment="environment" />
 
-    <section class="metric-strip" aria-label="当前环境关键指标">
-      <div class="metric">
-        <div class="metric-label">服务状态</div>
-        <div class="metric-value">
+    <section class="pt-cards" aria-label="当前环境关键指标">
+      <div class="pt-stat">
+        <div class="pt-stat-label"><PtIcon name="activity" :size="13" />服务状态</div>
+        <div class="pt-stat-value is-text">
           <span class="dot" :class="`dot-${service.status}`" />
           <span>{{ serviceText }}</span>
         </div>
-        <div class="metric-sub" :class="{ 'sub-error': service.status === 'down' }">{{ serviceSub }}</div>
+        <div class="pt-stat-foot" :class="{ 'is-error': service.status === 'down' }">{{ serviceSub }}</div>
       </div>
 
-      <div class="metric">
-        <div class="metric-label">生效规则</div>
-        <div class="metric-value">
-          <span class="metric-number">{{ activeSummary ? activeSummary.activeCount : '—' }}</span>
-        </div>
-        <div class="metric-sub" :class="{ 'sub-error': activeError }">
+      <div class="pt-stat">
+        <div class="pt-stat-label"><PtIcon name="shield" :size="13" />生效规则</div>
+        <div class="pt-stat-value num-accent">{{ activeSummary ? activeSummary.activeCount : '—' }}</div>
+        <div class="pt-stat-foot" :class="{ 'is-error': activeError }">
           <template v-if="activeError">加载失败 · 点击刷新重试</template>
           <template v-else>
             当前环境 · HTTP 与方法规则<template v-if="activeSummary?.notMineCount">，{{ activeSummary.notMineCount }} 条非本人</template>
@@ -300,25 +299,23 @@ async function copyBaseUrl() {
         </div>
       </div>
 
-      <div class="metric">
-        <div class="metric-label">探针在线</div>
-        <div class="metric-value">
-          <span class="metric-number">{{ onlineAgents }}</span>
-        </div>
-        <div class="metric-sub" :class="{ 'sub-error': agentsError }">
+      <div class="pt-stat">
+        <div class="pt-stat-label"><PtIcon name="target" :size="13" />探针在线</div>
+        <div class="pt-stat-value">{{ onlineAgents }}</div>
+        <div class="pt-stat-foot" :class="{ 'is-error': agentsError }">
           <template v-if="agentsError">状态加载失败</template>
           <template v-else>{{ environmentAgents.length }} 个已注册 · 当前环境</template>
         </div>
       </div>
 
-      <div class="metric">
-        <div class="metric-label">近 1 小时命中 / 未命中</div>
-        <div class="metric-value">
-          <span class="metric-number value-success">{{ hourStats.matched }}</span>
-          <span class="metric-divider">/</span>
-          <span class="metric-number value-danger">{{ hourStats.unmatched }}</span>
+      <div class="pt-stat">
+        <div class="pt-stat-label"><PtIcon name="zap" :size="13" />近 1 小时命中 / 未命中</div>
+        <div class="pt-stat-value">
+          <span class="num-ok">{{ hourStats.matched }}</span>
+          <span class="stat-slash">/</span>
+          <span class="num-danger">{{ hourStats.unmatched }}</span>
         </div>
-        <div class="metric-sub">
+        <div class="pt-stat-foot">
           <template v-if="hitRate === null">近 1 小时暂无调用</template>
           <template v-else>命中率 {{ hitRate }}% · 共 {{ hourStats.total }} 次</template>
         </div>
@@ -346,6 +343,7 @@ async function copyBaseUrl() {
           v-else-if="!recentLogs.length"
           title="当前环境还没有 HTTP 调用"
           description="创建规则并发送一次请求后，这里会出现命中与未命中的时间线。"
+          icon="inbox"
         >
           <template #actions>
             <el-button type="primary" :disabled="isProduction" @click="go('http-rules', { new: '1' })">新建规则</el-button>
@@ -375,7 +373,7 @@ async function copyBaseUrl() {
               </span>
               <span class="code mono" :class="codeClass(log)">{{ statusCode(log) || '-' }}</span>
               <span class="duration mono">{{ log.durationMs ?? '-' }}<small>ms</small></span>
-              <span class="chev">{{ expandedId === log.id ? '▾' : '▸' }}</span>
+              <PtIcon name="chev" :size="13" class="chev" :class="{ 'is-open': expandedId === log.id }" />
             </button>
 
             <div v-if="expandedId === log.id" class="tl-detail">
@@ -442,21 +440,21 @@ async function copyBaseUrl() {
                 <span class="quick-title">新建规则</span>
                 <span class="quick-desc">在当前环境创建 HTTP Mock</span>
               </span>
-              <span class="quick-arrow">›</span>
+              <PtIcon name="chev" :size="14" class="quick-arrow" />
             </button>
             <button type="button" class="quick" @click="go('debug')">
               <span class="quick-copy">
                 <span class="quick-title">打开调试</span>
                 <span class="quick-desc">发送请求并查看命中过程</span>
               </span>
-              <span class="quick-arrow">›</span>
+              <PtIcon name="chev" :size="14" class="quick-arrow" />
             </button>
             <button type="button" class="quick" @click="go('logs')">
               <span class="quick-copy">
                 <span class="quick-title">查看日志</span>
                 <span class="quick-desc">按命中、环境、trace 检索</span>
               </span>
-              <span class="quick-arrow">›</span>
+              <PtIcon name="chev" :size="14" class="quick-arrow" />
             </button>
           </div>
         </section>
@@ -480,7 +478,7 @@ async function copyBaseUrl() {
               <dt>环境</dt>
               <dd>
                 <template v-if="environment">{{ environment.name }} <span class="muted mono">{{ environment.code }}</span>
-                  <el-tag v-if="isProduction" size="small" type="danger" effect="plain" style="margin-left: 6px">生产 · 禁止 Mock</el-tag>
+                  <span v-if="isProduction" class="pt-badge pt-badge--danger" style="margin-left: 6px">生产 · 禁止 Mock</span>
                 </template>
                 <template v-else>未选择环境</template>
               </dd>
@@ -505,73 +503,10 @@ async function copyBaseUrl() {
   padding-bottom: var(--mp-space-7);
 }
 
-.metric-strip {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  background: var(--mp-surface);
-  border: 1px solid var(--mp-border-light);
-  border-radius: var(--mp-radius-lg);
-  overflow: hidden;
-}
-
-.metric {
-  min-width: 0;
-  padding: var(--mp-space-4) var(--mp-space-5);
-  border-left: 1px solid var(--mp-border-light);
-}
-
-.metric:first-child {
-  border-left: none;
-}
-
-.metric-label {
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-secondary);
-}
-
-.metric-value {
-  display: flex;
-  align-items: baseline;
-  gap: var(--mp-space-2);
-  margin-top: var(--mp-space-2);
-  font-size: var(--mp-font-lg);
-  line-height: var(--mp-line-lg);
-  font-weight: 600;
-  color: var(--mp-text);
-}
-
-.metric-number {
-  font-family: var(--mp-font-mono);
-  font-size: 26px;
-  line-height: 30px;
-}
-
-.metric-divider {
-  color: var(--mp-text-disabled);
+.stat-slash {
+  margin: 0 3px;
+  color: var(--pt-line);
   font-weight: 400;
-}
-
-.value-success {
-  color: var(--mp-success);
-}
-
-.value-danger {
-  color: var(--mp-danger);
-}
-
-.metric-sub {
-  margin-top: var(--mp-space-1);
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.metric-sub.sub-error {
-  color: var(--mp-danger);
 }
 
 .dot {
@@ -757,9 +692,22 @@ async function copyBaseUrl() {
 }
 
 .chev {
-  color: var(--mp-text-tertiary);
-  font-size: var(--mp-font-sm);
-  text-align: right;
+  color: var(--pt-faint);
+  justify-self: end;
+  transition: transform 0.16s ease, color 0.16s ease;
+}
+
+.tl-item.open .chev {
+  transform: rotate(90deg);
+  color: var(--pt-accent-text);
+}
+
+.tl-item.miss {
+  box-shadow: inset 2px 0 var(--pt-p0);
+}
+
+.tl-item.miss .tl-sub {
+  color: var(--pt-muted);
 }
 
 .tl-detail {
@@ -865,13 +813,8 @@ async function copyBaseUrl() {
   background: var(--mp-surface);
 }
 
-.quick.primary {
-  background: var(--mp-primary-soft);
-  border-color: var(--mp-primary-soft);
-}
-
 .quick.primary:hover {
-  border-color: var(--mp-primary);
+  border-color: var(--pt-accent);
 }
 
 .quick-copy {
@@ -897,26 +840,7 @@ async function copyBaseUrl() {
   }
 }
 
-@media (max-width: 960px) {
-  .metric-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .metric:nth-child(3) {
-    border-left: none;
-  }
-  .metric:nth-child(n + 3) {
-    border-top: 1px solid var(--mp-border-light);
-  }
-}
-
 @media (max-width: 720px) {
-  .metric {
-    padding: var(--mp-space-3) var(--mp-space-4);
-  }
-  .metric-number {
-    font-size: var(--mp-font-xl);
-    line-height: 28px;
-  }
   .tl-row {
     grid-template-columns: 56px 8px 44px minmax(0, 1fr) 40px 16px;
     gap: var(--mp-space-2);
@@ -927,17 +851,6 @@ async function copyBaseUrl() {
 }
 
 @media (max-width: 520px) {
-  .metric-strip {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .metric,
-  .metric:first-child,
-  .metric:nth-child(3) {
-    border-left: none;
-  }
-  .metric + .metric {
-    border-top: 1px solid var(--mp-border-light);
-  }
   .tl-row {
     grid-template-columns: 52px 8px 40px minmax(0, 1fr) 16px;
   }
@@ -947,8 +860,17 @@ async function copyBaseUrl() {
 }
 
 .quick-arrow {
-  color: var(--mp-text-tertiary);
-  font-size: var(--mp-font-md);
+  color: var(--pt-faint);
+  flex: none;
+}
+
+.quick.primary {
+  background: var(--pt-accent-soft);
+  border-color: var(--pt-accent-line);
+}
+
+.quick.primary .quick-title {
+  color: var(--pt-accent-text);
 }
 
 .env-list {

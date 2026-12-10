@@ -15,6 +15,7 @@ import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
+import PtIcon from '../components/ui/PtIcon.vue'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -169,8 +170,17 @@ function shortTrace(value) {
   return value.length > 14 ? `${value.slice(0, 14)}…` : value
 }
 
-function typeTag(typeValue) {
-  return { HTTP: 'success', METHOD: 'warning', MQ: 'primary', CACHE: 'info' }[typeValue] || 'info'
+function typeBadgeClass(typeValue) {
+  return {
+    HTTP: 'pt-badge--accent',
+    METHOD: 'pt-badge--purple',
+    MQ: 'pt-badge--info',
+    CACHE: 'pt-badge--p2'
+  }[typeValue] || 'pt-badge--neutral'
+}
+
+function rowClass({ row }) {
+  return row.matched ? '' : 'row-miss'
 }
 
 function pretty(value) {
@@ -410,6 +420,7 @@ async function applyDisable() {
             />
           </template>
           <template #right>
+            <span class="result-count">{{ total }} 条记录</span>
             <el-button size="small" :loading="exporting" @click="exportCsv">导出 CSV</el-button>
             <el-button size="small" @click="load">刷新</el-button>
           </template>
@@ -427,16 +438,17 @@ async function applyDisable() {
         plain
         title="当前筛选条件下没有调用日志"
         description="发起一次 Mock 调用，或清空筛选条件后重试。"
+        icon="file"
       >
         <template #actions>
           <el-button type="primary" @click="router.push(sectionPath('debug'))">前往调试台</el-button>
         </template>
       </EmptyState>
       <template v-else>
-        <el-table :data="logs" v-loading="loading" row-key="id">
-          <el-table-column label="类型" width="78">
+        <el-table :data="logs" v-loading="loading" row-key="id" :row-class-name="rowClass">
+          <el-table-column label="类型" width="82">
             <template #default="{ row }">
-              <el-tag size="small" :type="typeTag(row.type)">{{ row.type }}</el-tag>
+              <span class="pt-badge" :class="typeBadgeClass(row.type)">{{ row.type }}</span>
             </template>
           </el-table-column>
           <el-table-column label="Trace ID" width="158">
@@ -476,7 +488,7 @@ async function applyDisable() {
           </el-table-column>
           <el-table-column label="未命中原因" width="140" show-overflow-tooltip>
             <template #default="{ row }">
-              <el-tag v-if="row.missReason" size="small" type="info">{{ row.missReason }}</el-tag>
+              <span v-if="row.missReason" class="pt-badge pt-badge--neutral">{{ row.missReason }}</span>
               <span v-else class="muted">-</span>
             </template>
           </el-table-column>
@@ -488,7 +500,7 @@ async function applyDisable() {
           <el-table-column label="时间" width="172">
             <template #default="{ row }"><span class="time-cell">{{ formatTime(row.createdAt) }}</span></template>
           </el-table-column>
-          <el-table-column label="操作" width="112" fixed="right">
+          <el-table-column label="操作" width="124" fixed="right">
             <template #default="{ row }">
               <div class="row-actions">
                 <el-button link type="primary" @click="openDetail(row)">详情</el-button>
@@ -506,6 +518,9 @@ async function applyDisable() {
                     </el-dropdown-menu>
                   </template>
                 </el-dropdown>
+                <button type="button" class="row-chev-btn" aria-label="查看详情" @click="openDetail(row)">
+                  <PtIcon name="chev" :size="14" class="row-chev" />
+                </button>
               </div>
             </template>
           </el-table-column>
@@ -526,6 +541,12 @@ async function applyDisable() {
 
       <el-drawer v-model="drawerVisible" title="调用详情" size="62%">
         <template v-if="detail">
+          <div class="detail-summary">
+            <span class="pt-badge" :class="typeBadgeClass(detail.type)">{{ detail.type }}</span>
+            <StatusTag :status="detail.matched ? 'success' : 'danger'" :label="detail.matched ? '命中规则' : '未命中'" />
+            <span v-if="detail.traceId" class="mono detail-trace" :title="detail.traceId">{{ detail.traceId }}</span>
+            <span class="detail-meta">{{ formatTime(detail.createdAt) }} · {{ detail.durationMs }} ms</span>
+          </div>
           <div class="detail-actions">
             <el-button v-if="detail.type === 'HTTP'" size="small" @click="replay">重放请求</el-button>
             <el-button v-if="detail.type === 'HTTP'" size="small" @click="copyCurl">复制 curl</el-button>
@@ -549,7 +570,7 @@ async function applyDisable() {
             <el-button v-if="detail.type === 'HTTP'" size="small" plain @click="debugSame">去调试面板</el-button>
           </div>
 
-          <el-descriptions :column="2" border>
+          <el-descriptions :column="2" class="detail-desc">
             <el-descriptions-item label="ID">{{ detail.id }}</el-descriptions-item>
             <el-descriptions-item label="Trace ID">
               <el-button v-if="detail.traceId" link type="primary" class="mono" @click="filterByTrace(detail.traceId)">
@@ -589,7 +610,13 @@ async function applyDisable() {
               <template v-if="diagnostics.matchedRuleId">，命中规则 #{{ diagnostics.matchedRuleId }}</template>
               <template v-else-if="diagnostics.hint">，{{ diagnostics.hint }}</template>
             </div>
-            <el-empty v-if="!(diagnostics.candidates || []).length" description="没有类名/方法名或路径匹配的候选规则" :image-size="60" />
+            <EmptyState
+              v-if="!(diagnostics.candidates || []).length"
+              plain
+              icon="search"
+              title="没有候选规则"
+              description="没有类名/方法名或路径匹配的候选规则。"
+            />
             <div v-for="candidate in diagnostics.candidates || []" :key="candidate.ruleId" class="candidate">
               <div class="candidate-head">
                 <span>
@@ -597,9 +624,7 @@ async function applyDisable() {
                   <span style="margin-left: 6px">{{ candidate.ruleName }}</span>
                 </span>
                 <span class="candidate-actions">
-                  <el-tag size="small" :type="candidate.matched ? 'success' : 'danger'">
-                    {{ candidate.matched ? '命中' : '未命中' }}
-                  </el-tag>
+                  <StatusTag :status="candidate.matched ? 'success' : 'danger'" :label="candidate.matched ? '命中' : '未命中'" />
                   <el-button v-if="candidate.ruleId" link type="primary" size="small" @click="editCandidate(candidate)">
                     编辑规则
                   </el-button>
@@ -607,7 +632,7 @@ async function applyDisable() {
               </div>
               <div v-if="candidate.failedConditions?.length" class="condition-list">
                 <div v-for="(condition, index) in candidate.failedConditions" :key="index" class="condition">
-                  <el-tag size="small" type="warning">{{ condition.type }} · {{ condition.key }}</el-tag>
+                  <span class="pt-badge pt-badge--warn">{{ condition.type }} · {{ condition.key }}</span>
                   <span class="condition-text">
                     期望：<code>{{ condition.expected ?? '-' }}</code>
                     · 实际：<code>{{ condition.actual ?? '-' }}</code>
@@ -670,11 +695,65 @@ async function applyDisable() {
   white-space: nowrap;
 }
 
+.result-count {
+  margin-right: 2px;
+  font-size: 11.5px;
+  color: var(--pt-faint);
+  font-variant-numeric: tabular-nums;
+}
+
 .row-actions {
   display: flex;
   align-items: center;
   gap: var(--mp-space-2);
   white-space: nowrap;
+}
+
+.row-chev-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pt-faint);
+  cursor: pointer;
+}
+
+.row-chev-btn:hover {
+  background: var(--pt-panel-2);
+  color: var(--pt-accent-text);
+}
+
+.detail-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 9px;
+  background: var(--pt-row-hover);
+}
+
+.detail-trace {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--pt-accent-text);
+  font-size: 11.5px;
+}
+
+.detail-meta {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--pt-faint);
+  font-variant-numeric: tabular-nums;
 }
 
 .rule-id {
@@ -705,14 +784,43 @@ async function applyDisable() {
   justify-content: flex-end;
 }
 
+.detail-desc {
+  padding: 2px 14px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 9px;
+  background: var(--pt-panel);
+}
+
+.detail-desc :deep(.el-descriptions__cell) {
+  padding: 8px 12px 8px 0;
+  border-bottom: 1px solid var(--pt-line-soft);
+  vertical-align: top;
+}
+
+.detail-desc :deep(.el-descriptions__label) {
+  width: 104px;
+  padding-right: 12px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--pt-faint);
+}
+
+.detail-desc :deep(.el-descriptions__content) {
+  font-size: 12.5px;
+  color: var(--pt-text);
+}
+
 .detail-section {
   margin-top: var(--mp-space-4);
 }
 
 .detail-section h4 {
   margin: 0 0 var(--mp-space-2);
-  font-size: var(--mp-font-base);
-  color: var(--mp-text);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--pt-faint);
 }
 
 .detail-actions {

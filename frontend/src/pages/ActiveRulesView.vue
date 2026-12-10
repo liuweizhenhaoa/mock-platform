@@ -176,6 +176,18 @@ async function restoreAll() {
 function formatTime(value) {
   return value ? new Date(value).toLocaleString() : '-'
 }
+
+function typeBadgeClass(type) {
+  return type === 'METHOD' ? 'pt-badge--purple' : 'pt-badge--accent'
+}
+
+function rowClass({ row }) {
+  return row.expiringSoon ? 'row-expiring' : ''
+}
+
+function ownerInitial(owner) {
+  return actorLabel(owner).slice(0, 1).toUpperCase()
+}
 </script>
 
 <template>
@@ -280,15 +292,16 @@ function formatTime(value) {
         plain
         title="当前环境还没有生效中的 Mock"
         description="创建并启用 HTTP / 方法规则后，会在这里集中展示有效期与命中情况。"
+        icon="activity"
       >
         <template #actions>
           <el-button type="primary" @click="router.push(sectionPath('http-rules'))">前往 HTTP Mock</el-button>
         </template>
       </EmptyState>
-      <el-table v-else :data="rules" v-loading="loading" row-key="ruleId">
+      <el-table v-else :data="rules" v-loading="loading" row-key="ruleId" :row-class-name="rowClass">
         <el-table-column label="类型" width="104">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.type === 'METHOD' ? 'warning' : 'success'">{{ row.type }}</el-tag>
+            <span class="pt-badge" :class="typeBadgeClass(row.type)">{{ row.type }}</span>
           </template>
         </el-table-column>
         <el-table-column prop="name" label="规则" min-width="180" fixed="left" show-overflow-tooltip />
@@ -307,9 +320,12 @@ function formatTime(value) {
         <el-table-column label="目标" min-width="220" show-overflow-tooltip>
           <template #default="{ row }"><span class="mono">{{ row.target }}</span></template>
         </el-table-column>
-        <el-table-column label="所有者" width="116">
+        <el-table-column label="所有者" width="126">
           <template #default="{ row }">
-            <StatusTag :status="row.notMine ? 'warning' : 'success'" :label="actorLabel(row.owner)" />
+            <span class="owner-cell">
+              <span class="pt-avatar" :class="{ me: !row.notMine }">{{ ownerInitial(row.owner) }}</span>
+              <span class="owner-name">{{ actorLabel(row.owner) }}</span>
+            </span>
           </template>
         </el-table-column>
         <el-table-column v-if="extraColumns.updatedAt" label="更新时间" width="168">
@@ -320,8 +336,9 @@ function formatTime(value) {
         </el-table-column>
         <el-table-column label="剩余有效期" width="150">
           <template #default="{ row }">
-            <StatusTag v-if="row.expiringSoon" status="danger" :label="remainingText(row.remainingSeconds)" />
-            <span v-else :class="{ muted: !row.expiresAt }">{{ remainingText(row.remainingSeconds) }}</span>
+            <span class="pt-pill" :class="{ 'is-danger': row.expiringSoon, 'is-warn': row.expiresAt && !row.expiringSoon && row.remainingSeconds < 86400 }">
+              {{ remainingText(row.remainingSeconds) }}
+            </span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="120" fixed="right">
@@ -385,6 +402,21 @@ function formatTime(value) {
 .time-cell {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+.owner-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.owner-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--pt-muted);
 }
 
 .notice {

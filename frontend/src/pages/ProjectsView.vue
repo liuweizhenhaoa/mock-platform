@@ -65,6 +65,7 @@ const envGrants = ref([])
 const grantForm = reactive({ username: '', permission: 'VIEW' })
 
 const canManageProject = (project) => ['OWNER', 'ADMIN'].includes(project?.access)
+const projectInitial = (project) => String(project?.code || project?.name || 'P').slice(0, 2).toUpperCase()
 const isPersonalEnvironment = (environment) => Boolean(environment?.personal)
 const isProductionCode = (code) => ['prod', 'production'].includes(String(code || '').trim().toLowerCase())
 const isProductionEnvironment = (environment) => environment?.production === true
@@ -665,6 +666,7 @@ async function removeGrant(member) {
       v-else-if="!projects.length"
       title="还没有项目"
       description="创建第一个项目，配置 Mock 规则、环境与成员；已有配置也可以直接导入。"
+      icon="box"
     >
       <template #actions>
         <el-button type="primary" @click="openCreate">新建项目</el-button>
@@ -675,6 +677,7 @@ async function removeGrant(member) {
       v-else-if="!filteredProjects.length"
       title="没有匹配的项目"
       description="换个关键词，或清空搜索条件。"
+      icon="search"
     >
       <template #actions>
         <el-button @click="projectKeyword = ''">清空搜索</el-button>
@@ -688,17 +691,18 @@ async function removeGrant(member) {
         :class="{ current: project.id === store.currentId }"
       >
         <header class="card-head">
+          <span class="project-mark" aria-hidden="true">{{ projectInitial(project) }}</span>
           <div class="card-title">
             <div class="name-line">
               <h3>{{ project.name }}</h3>
-              <el-tag v-if="project.id === store.currentId" size="small" type="success" effect="light">当前</el-tag>
+              <span v-if="project.id === store.currentId" class="pt-badge pt-badge--accent">当前</span>
             </div>
             <span class="mono code">{{ project.code }}</span>
           </div>
           <div class="card-head-right">
-            <el-tag size="small" :type="canManageProject(project) ? 'success' : 'info'" effect="plain">
+            <span class="pt-badge" :class="canManageProject(project) ? 'pt-badge--ok' : 'pt-badge--neutral'">
               {{ projectRoleLabel(project) }}
-            </el-tag>
+            </span>
             <el-dropdown trigger="click" @command="(command) => onProjectCommand(command, project)">
               <button type="button" class="more-btn" aria-label="项目操作">···</button>
               <template #dropdown>
@@ -1198,33 +1202,52 @@ async function removeGrant(member) {
 }
 
 .project-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 248px;
-  padding: var(--mp-space-4);
-  background: var(--mp-surface);
-  border: 1px solid var(--mp-border-light);
-  border-radius: var(--mp-radius-lg);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  padding: 16px;
+  background: var(--pt-panel);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-panel);
+  box-shadow: var(--pt-shadow-card);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
 }
 
 .project-card:hover {
-  border-color: var(--mp-border);
-  box-shadow: var(--mp-shadow-popover);
+  border-color: var(--pt-line);
+  box-shadow: var(--pt-shadow);
+  transform: translateY(-1px);
 }
 
 .project-card.current {
-  border-color: var(--mp-primary);
+  border-color: var(--pt-accent-line);
+  box-shadow: inset 0 0 0 1px var(--pt-accent-line), var(--pt-shadow-card);
+}
+
+.project-mark {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--pt-accent-soft);
+  border: 1px solid var(--pt-accent-line);
+  color: var(--pt-accent-text);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
 }
 
 .card-head {
   display: flex;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--mp-space-2);
+  gap: 10px;
 }
 
 .card-title {
+  flex: 1;
   min-width: 0;
 }
 
@@ -1302,31 +1325,31 @@ async function removeGrant(member) {
   align-items: center;
   gap: 4px;
   padding: 1px 8px;
-  border: 1px solid var(--mp-border-light);
-  border-radius: 999px;
-  background: var(--mp-surface-hover);
-  font-family: var(--mp-font-mono);
-  font-size: var(--mp-font-xs);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 99px;
+  background: var(--pt-row-hover);
+  font-family: var(--pt-mono);
+  font-size: 10.5px;
   line-height: 18px;
-  color: var(--mp-text-secondary);
+  color: var(--pt-muted);
 }
 
 .env-chip.default {
-  background: var(--mp-primary-soft);
-  border-color: var(--mp-primary-soft);
-  color: var(--mp-primary);
+  background: var(--pt-accent-soft);
+  border-color: var(--pt-accent-line);
+  color: var(--pt-accent-text);
 }
 
 .env-chip.personal {
-  background: var(--mp-warning-soft);
-  border-color: var(--mp-warning-soft);
-  color: var(--mp-warning);
+  background: var(--pt-warn-soft);
+  border-color: var(--pt-warn-line);
+  color: var(--pt-warn-text);
 }
 
 .env-chip.production {
-  background: var(--mp-danger-soft, #fef2f2);
-  border-color: var(--mp-danger-soft, #fef2f2);
-  color: var(--mp-danger, #dc2626);
+  background: var(--pt-p0-soft);
+  border-color: var(--pt-p0-line);
+  color: var(--pt-p0-text);
 }
 
 .env-chip.loading {
@@ -1352,10 +1375,10 @@ async function removeGrant(member) {
 .card-meta {
   display: flex;
   justify-content: space-between;
-  gap: var(--mp-space-3);
-  margin-top: var(--mp-space-4);
-  padding-top: var(--mp-space-3);
-  border-top: 1px dashed var(--mp-border-light);
+  gap: var(--pt-space-3);
+  margin-top: var(--pt-space-4);
+  padding-top: var(--pt-space-3);
+  border-top: 1px dashed var(--pt-line);
 }
 
 .meta-item {
@@ -1377,11 +1400,13 @@ async function removeGrant(member) {
 }
 
 .meta-value {
-  font-family: var(--mp-font-mono);
-  font-size: var(--mp-font-lg);
-  line-height: var(--mp-line-lg);
-  font-weight: 600;
-  color: var(--mp-text);
+  font-family: var(--pt-sans);
+  font-size: 20px;
+  line-height: 26px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
+  font-variant-numeric: tabular-nums;
+  color: var(--pt-text);
 }
 
 .meta-value.small {

@@ -42,7 +42,7 @@ async function submit() {
 <template>
   <div class="login-page">
     <el-card class="login-card" shadow="always">
-      <div class="login-brand">Mock Platform</div>
+      <div class="login-brand"><span class="login-mark" aria-hidden="true">M</span><span>Mock Platform</span></div>
       <p class="login-sub">团队内部 Mock 平台 · 请先登录</p>
       <el-form @submit.prevent="submit">
         <el-form-item>
@@ -77,16 +77,38 @@ async function submit() {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--mp-login-bg);
+  padding: 24px;
+  background:
+    radial-gradient(720px 420px at 50% -10%, rgba(79, 91, 213, 0.12), transparent 68%),
+    var(--pt-bg);
 }
 .login-card {
   width: 380px;
-  padding: 12px 8px;
+  padding: 14px 8px;
+  border-radius: var(--pt-r-panel);
+  border-color: var(--pt-line-soft);
+  box-shadow: var(--pt-shadow);
 }
 .login-brand {
-  font-size: 24px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 22px;
   font-weight: 700;
-  color: var(--mp-brand);
+  letter-spacing: -0.3px;
+  color: var(--pt-text);
+}
+.login-mark {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #4f5bd5, #8a5cf0);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 800;
+  box-shadow: 0 4px 12px rgba(79, 91, 213, 0.28);
 }
 .login-sub {
   color: var(--mp-text-secondary);
