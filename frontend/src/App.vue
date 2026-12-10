@@ -6,6 +6,7 @@ import { useProjectStore } from './store/project'
 import { useAuthStore } from './store/auth'
 import { listAgents } from './api/projects'
 import { listMethodRules } from './api/methodRules'
+import PtIcon from './components/ui/PtIcon.vue'
 
 const store = useProjectStore()
 const auth = useAuthStore()
@@ -101,37 +102,34 @@ const menuGroups = computed(() => [
   {
     title: '运行态',
     items: [
-      { key: 'overview', label: '概览' },
-      { key: 'active-rules', label: '生效中的 Mock' },
-      { key: 'logs', label: '调用日志' }
+      { key: 'overview', label: '概览', icon: 'grid' },
+      { key: 'active-rules', label: '生效中的 Mock', icon: 'activity' },
+      { key: 'logs', label: '调用日志', icon: 'file' }
     ]
   },
   {
     title: '规则配置',
     items: [
-      { key: 'http-rules', label: 'HTTP Mock' },
-      { key: 'method-rules', label: '方法 Mock', badge: invalidRuleCount.value },
-      { key: 'templates', label: '规则模板' },
-      { key: 'mq', label: '消息 Mock' },
-      { key: 'cache', label: '缓存 Mock' }
+      { key: 'http-rules', label: 'HTTP Mock', icon: 'link' },
+      { key: 'method-rules', label: '方法 Mock', icon: 'zap', badge: invalidRuleCount.value },
+      { key: 'templates', label: '规则模板', icon: 'layers' },
+      { key: 'mq', label: '消息 Mock', icon: 'send' },
+      { key: 'cache', label: '缓存 Mock', icon: 'database' }
     ]
   },
   {
     title: '接入调试',
     items: [
-      { key: 'debug', label: '调试台' },
-      { key: 'agent', label: '探针接入', badgeText: agentOffline.value ? '离线' : '' }
+      { key: 'debug', label: '调试台', icon: 'terminal' },
+      { key: 'agent', label: '探针接入', icon: 'target', badgeText: agentOffline.value ? '离线' : '' }
     ]
   }
 ])
 
-const activeMenu = computed(() => {
-  if (route.path === '/projects' || route.path === '/settings') {
-    return route.path
-  }
-  if (route.meta.scoped || route.path === '/') return route.path
-  return route.path
-})
+const isGlobalRoute = computed(() => ['/projects', '/settings'].includes(route.path))
+const activeSection = computed(() => (isGlobalRoute.value ? '' : currentSection.value))
+const currentProjectName = computed(() => store.currentProject?.name || '未选择项目')
+const currentEnvName = computed(() => store.currentEnvironment?.name || '未选择环境')
 
 function projectLabel(project) {
   if (!project) return ''
@@ -285,157 +283,59 @@ watch(
 <template>
   <router-view v-if="isStandalone" />
 
-  <el-container v-else class="app-shell">
+  <div v-else class="pt-shell">
     <a class="skip-link" href="#main-content">跳到主内容</a>
-    <el-header class="app-header">
-      <button
-        type="button"
-        class="nav-toggle"
-        aria-label="打开导航"
-        :aria-expanded="mobileNavVisible"
-        @click="mobileNavVisible = !mobileNavVisible"
-      >
-        <span class="nav-toggle-bars" aria-hidden="true"><i /><i /><i /></span>
-      </button>
 
-      <router-link to="/" class="app-brand">
-        <span class="brand-mark">MP</span>
-        <span class="brand-name">Mock Platform</span>
+    <aside class="pt-side" :class="{ 'is-open': mobileNavVisible }">
+      <router-link to="/" class="side-brand" @click="mobileNavVisible = false">
+        <span class="brand-mark" aria-hidden="true">M</span>
+        <span class="brand-text">
+          <strong>Mock Platform</strong>
+          <small>接口 Mock 协作平台</small>
+        </span>
       </router-link>
 
-      <div class="app-scope">
-        <div class="scope-picker">
-          <el-select
-            :model-value="store.currentId"
-            placeholder="选择项目"
-            size="small"
-            filterable
-            class="scope-select scope-project"
-            :disabled="!store.projects.length"
-            @change="onProjectChange"
+      <nav class="side-nav" aria-label="主导航">
+        <div v-for="group in menuGroups" :key="group.title" class="nav-group">
+          <div class="nav-group-title">{{ group.title }}</div>
+          <button
+            v-for="item in group.items"
+            :key="item.key"
+            type="button"
+            class="side-link"
+            :class="{ 'is-active': activeSection === item.key }"
+            @click="go(item.key)"
           >
-            <el-option
-              v-for="project in store.projects"
-              :key="project.id"
-              :label="projectLabel(project)"
-              :value="project.id"
-            />
-          </el-select>
-          <span class="scope-divider" aria-hidden="true" />
-          <el-select
-            :model-value="store.currentEnvironmentId"
-            placeholder="选择环境"
-            size="small"
-            class="scope-select scope-environment"
-            :disabled="!store.environments.length"
-            @change="onEnvironmentChange"
-          >
-            <el-option
-              v-for="environment in store.environments"
-              :key="environment.id"
-              :label="environmentLabel(environment)"
-              :value="environment.id"
-            />
-          </el-select>
+            <PtIcon :name="item.icon" :size="15" class="side-link-icon" />
+            <span class="side-link-label">{{ item.label }}</span>
+            <span v-if="item.badge" class="side-count">{{ item.badge }}</span>
+            <span v-else-if="item.badgeText" class="side-count is-warn">{{ item.badgeText }}</span>
+          </button>
         </div>
-      </div>
+      </nav>
 
-      <div class="app-header-actions">
-        <el-dropdown trigger="click" placement="bottom-end" @command="onQuickCreate">
-          <el-button type="primary" size="small" class="create-btn">
-            <span class="create-plus" aria-hidden="true">+</span>
-            <span class="create-label">新建 Mock</span>
-          </el-button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="http">HTTP 接口 Mock</el-dropdown-item>
-              <el-dropdown-item command="method">Java 方法 Mock</el-dropdown-item>
-              <el-dropdown-item command="mq">消息 Topic</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
+      <div class="side-foot">
+        <button type="button" class="side-workspace" @click="go('projects')">
+          <span class="workspace-avatar">{{ (store.currentProject?.code || 'P').slice(0, 2).toUpperCase() }}</span>
+          <span class="workspace-text">
+            <strong>{{ currentProjectName }}</strong>
+            <small>{{ currentEnvName }}</small>
+          </span>
+          <PtIcon name="chev" :size="14" class="workspace-chev" />
+        </button>
 
-        <el-popover
-          v-model:visible="adminMenuVisible"
-          placement="bottom-end"
-          :width="292"
-          trigger="click"
-          popper-class="account-popover"
-          :show-arrow="false"
-          :offset="10"
+        <button
+          type="button"
+          class="side-oncall"
+          :class="agentStatusClass"
+          @click="go('agent')"
         >
-          <template #reference>
-            <button
-              type="button"
-              class="account-trigger"
-              :aria-expanded="adminMenuVisible"
-              aria-haspopup="menu"
-            >
-              <span class="account-avatar" aria-hidden="true">{{ userInitial }}</span>
-              <span class="account-name">{{ auth.displayName || '本机用户' }}</span>
-              <span class="account-caret" aria-hidden="true" />
-            </button>
-          </template>
-
-          <div class="admin-menu" role="menu">
-            <div class="admin-user">
-              <div class="admin-user-name">
-                {{ auth.displayName || '本机用户' }}
-                <el-tag v-if="auth.isLocal" size="small" effect="plain">本机</el-tag>
-              </div>
-              <div class="admin-user-meta">{{ roleText }}</div>
-            </div>
-
-            <button
-              type="button"
-              class="admin-status"
-              :class="agentStatusClass"
-              @click="go('agent')"
-            >
-              <span class="admin-status-dot" aria-hidden="true" />
-              <span class="admin-status-text">{{ agentStatusText }}</span>
-              <span class="admin-status-action">查看</span>
-            </button>
-
-            <div class="admin-group-label">管理与审计</div>
-            <button type="button" class="admin-item" role="menuitem" @click="go('projects')">
-              <span>项目与成员</span>
-              <small>项目、环境与访问权限</small>
-            </button>
-            <button type="button" class="admin-item" role="menuitem" @click="go('activity')">
-              <span>活动流</span>
-              <small>规则的变更与审计记录</small>
-            </button>
-            <button type="button" class="admin-item" role="menuitem" @click="go('recycle')">
-              <span>回收站</span>
-              <small>恢复 30 天内删除的规则</small>
-            </button>
-            <button type="button" class="admin-item" role="menuitem" @click="go('settings')">
-              <span>设置</span>
-              <small>账号与默认范围</small>
-            </button>
-
-            <div class="admin-divider" />
-            <button type="button" class="admin-item" role="menuitem" @click="go('api')">
-              <span>接口文档</span>
-              <small>Swagger UI</small>
-            </button>
-            <button
-              v-if="!auth.isLocal"
-              type="button"
-              class="admin-item admin-item-danger"
-              role="menuitem"
-              @click="logout"
-            >
-              <span>退出登录</span>
-            </button>
-            <p v-else class="admin-footnote">
-              本机模式免登录，仅供 127.0.0.1 使用。
-            </p>
-          </div>
-        </el-popover>
+          <span class="oncall-dot" aria-hidden="true" />
+          <span class="oncall-text">{{ agentStatusText }}</span>
+          <span class="oncall-action">查看</span>
+        </button>
       </div>
-    </el-header>
+    </aside>
 
     <div
       v-if="mobileNavVisible"
@@ -443,57 +343,515 @@ watch(
       aria-hidden="true"
       @click="mobileNavVisible = false"
     />
-    <el-container class="app-body">
-      <el-aside
-        width="216px"
-        class="app-aside"
-        :class="{ 'is-open': mobileNavVisible }"
-      >
-        <nav class="app-nav" aria-label="主导航">
-          <el-menu class="side-menu" router :default-active="activeMenu">
-            <template v-for="group in menuGroups" :key="group.title">
-              <div class="menu-group-title">{{ group.title }}</div>
-              <el-menu-item
-                v-for="item in group.items"
-                :key="item.key"
-                :index="item.path || sectionPath(item.key)"
-              >
-                <span>{{ item.label }}</span>
-                <el-badge
-                  v-if="item.badge"
-                  :value="item.badge"
-                  type="danger"
-                  class="menu-badge"
-                />
-                <span v-else-if="item.badgeText" class="menu-badge-text">{{ item.badgeText }}</span>
-              </el-menu-item>
-            </template>
-          </el-menu>
-        </nav>
-        <div class="aside-foot">
-          <button type="button" class="aside-foot-link" @click="go('activity')">活动流</button>
-          <span aria-hidden="true">·</span>
-          <button type="button" class="aside-foot-link" @click="go('recycle')">回收站</button>
+
+    <div class="pt-app">
+      <header class="pt-topbar">
+        <div class="topbar-left">
+          <button
+            type="button"
+            class="nav-toggle"
+            aria-label="打开导航"
+            :aria-expanded="mobileNavVisible"
+            @click="mobileNavVisible = !mobileNavVisible"
+          >
+            <span class="nav-toggle-bars" aria-hidden="true"><i /><i /><i /></span>
+          </button>
+          <div class="crumb">
+            <span class="crumb-current">{{ SECTION_LABELS[currentSection] || '概览' }}</span>
+            <span class="crumb-sep" aria-hidden="true">/</span>
+            <span class="crumb-muted">{{ currentProjectName }}</span>
+            <span class="crumb-sep" aria-hidden="true">/</span>
+            <span class="crumb-muted">{{ currentEnvName }}</span>
+          </div>
         </div>
-      </el-aside>
-      <el-main id="main-content">
+
+        <div class="topbar-actions">
+          <div class="scope-picker">
+            <el-select
+              :model-value="store.currentId"
+              placeholder="选择项目"
+              size="small"
+              filterable
+              class="scope-select scope-project"
+              :disabled="!store.projects.length"
+              @change="onProjectChange"
+            >
+              <el-option
+                v-for="project in store.projects"
+                :key="project.id"
+                :label="projectLabel(project)"
+                :value="project.id"
+              />
+            </el-select>
+            <span class="scope-divider" aria-hidden="true" />
+            <el-select
+              :model-value="store.currentEnvironmentId"
+              placeholder="选择环境"
+              size="small"
+              class="scope-select scope-environment"
+              :disabled="!store.environments.length"
+              @change="onEnvironmentChange"
+            >
+              <el-option
+                v-for="environment in store.environments"
+                :key="environment.id"
+                :label="environmentLabel(environment)"
+                :value="environment.id"
+              />
+            </el-select>
+          </div>
+
+          <el-dropdown trigger="click" placement="bottom-end" @command="onQuickCreate">
+            <el-button type="primary" size="small" class="create-btn">
+              <span class="create-plus" aria-hidden="true">+</span>
+              <span class="create-label">新建 Mock</span>
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="http">HTTP 接口 Mock</el-dropdown-item>
+                <el-dropdown-item command="method">Java 方法 Mock</el-dropdown-item>
+                <el-dropdown-item command="mq">消息 Topic</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+
+          <el-popover
+            v-model:visible="adminMenuVisible"
+            placement="bottom-end"
+            :width="292"
+            trigger="click"
+            popper-class="account-popover"
+            :show-arrow="false"
+            :offset="10"
+          >
+            <template #reference>
+              <button
+                type="button"
+                class="account-trigger"
+                :aria-expanded="adminMenuVisible"
+                aria-haspopup="menu"
+              >
+                <span class="account-avatar" aria-hidden="true">{{ userInitial }}</span>
+                <span class="account-name">{{ auth.displayName || '本机用户' }}</span>
+                <span class="account-caret" aria-hidden="true" />
+              </button>
+            </template>
+
+            <div class="admin-menu" role="menu">
+              <div class="admin-user">
+                <div class="admin-user-name">
+                  {{ auth.displayName || '本机用户' }}
+                  <span v-if="auth.isLocal" class="pt-badge pt-badge--neutral">本机</span>
+                </div>
+                <div class="admin-user-meta">{{ roleText }}</div>
+              </div>
+
+              <button
+                type="button"
+                class="admin-status"
+                :class="agentStatusClass"
+                @click="go('agent')"
+              >
+                <span class="admin-status-dot" aria-hidden="true" />
+                <span class="admin-status-text">{{ agentStatusText }}</span>
+                <span class="admin-status-action">查看</span>
+              </button>
+
+              <div class="admin-group-label">管理与审计</div>
+              <button type="button" class="admin-item" role="menuitem" @click="go('projects')">
+                <span>项目与成员</span>
+                <small>项目、环境与访问权限</small>
+              </button>
+              <button type="button" class="admin-item" role="menuitem" @click="go('activity')">
+                <span>活动流</span>
+                <small>规则的变更与审计记录</small>
+              </button>
+              <button type="button" class="admin-item" role="menuitem" @click="go('recycle')">
+                <span>回收站</span>
+                <small>恢复 30 天内删除的规则</small>
+              </button>
+              <button type="button" class="admin-item" role="menuitem" @click="go('settings')">
+                <span>设置</span>
+                <small>账号与默认范围</small>
+              </button>
+
+              <div class="admin-divider" />
+              <button type="button" class="admin-item" role="menuitem" @click="go('api')">
+                <span>接口文档</span>
+                <small>Swagger UI</small>
+              </button>
+              <button
+                v-if="!auth.isLocal"
+                type="button"
+                class="admin-item admin-item-danger"
+                role="menuitem"
+                @click="logout"
+              >
+                <span>退出登录</span>
+              </button>
+              <p v-else class="admin-footnote">
+                本机模式免登录，仅供 127.0.0.1 使用。
+              </p>
+            </div>
+          </el-popover>
+        </div>
+      </header>
+
+      <main id="main-content" class="pt-content">
         <router-view />
-      </el-main>
-    </el-container>
-  </el-container>
+      </main>
+    </div>
+  </div>
 </template>
 
 <style scoped>
+.pt-shell {
+  display: flex;
+  min-height: 100vh;
+  background: var(--pt-bg);
+}
+
+/* ---------- Sidebar ---------- */
+.pt-side {
+  width: var(--pt-side-w);
+  flex: none;
+  height: 100vh;
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 12px 12px;
+  background: var(--pt-side-bg);
+  border-right: 1px solid var(--pt-line-soft);
+  z-index: 30;
+}
+
+.side-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px 18px;
+  text-decoration: none;
+  color: inherit;
+}
+
+.brand-mark {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #4f5bd5, #8a5cf0);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: -0.4px;
+  box-shadow: 0 4px 10px rgba(79, 91, 213, 0.28);
+}
+
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.brand-text strong {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--pt-text);
+  letter-spacing: -0.1px;
+}
+
+.brand-text small {
+  margin-top: 1px;
+  font-size: 10.5px;
+  color: var(--pt-faint);
+}
+
+.side-nav {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 4px;
+}
+
+.nav-group + .nav-group {
+  margin-top: 14px;
+}
+
+.nav-group-title {
+  padding: 0 8px 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--pt-faint);
+  text-transform: uppercase;
+}
+
+.side-link {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 32px;
+  padding: 0 9px;
+  margin-bottom: 1px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--pt-muted);
+  font-size: 13px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.side-link:hover {
+  background: var(--pt-row-hover);
+  color: var(--pt-text);
+}
+
+.side-link.is-active {
+  background: var(--pt-accent-soft);
+  color: var(--pt-accent-text);
+  font-weight: 600;
+}
+
+.side-link-icon {
+  flex: none;
+  color: var(--pt-faint);
+}
+
+.side-link.is-active .side-link-icon {
+  color: var(--pt-accent);
+}
+
+.side-link-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-count {
+  flex: none;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 99px;
+  background: var(--pt-p0-soft);
+  color: var(--pt-p0-text);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.side-count.is-warn {
+  background: var(--pt-warn-soft);
+  color: var(--pt-warn-text);
+}
+
+.side-foot {
+  flex: none;
+  padding-top: 10px;
+  margin-top: 8px;
+  border-top: 1px solid var(--pt-line-soft);
+}
+
+.side-workspace {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 9px;
+  background: var(--pt-panel);
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.side-workspace:hover {
+  border-color: var(--pt-line);
+  box-shadow: var(--pt-shadow-card);
+}
+
+.workspace-avatar {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  background: var(--pt-panel-2);
+  border: 1px solid var(--pt-line-soft);
+  color: var(--pt-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.workspace-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+}
+
+.workspace-text strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pt-text);
+}
+
+.workspace-text small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--pt-faint);
+}
+
+.workspace-chev {
+  flex: none;
+  color: var(--pt-faint);
+}
+
+.side-oncall {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--pt-faint);
+  font-size: 11px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.side-oncall:hover {
+  background: var(--pt-row-hover);
+}
+
+.oncall-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--pt-faint);
+}
+
+.side-oncall.is-online .oncall-dot {
+  background: var(--pt-ok);
+  box-shadow: 0 0 0 3px rgba(24, 154, 96, 0.12);
+}
+
+.side-oncall.is-offline .oncall-dot {
+  background: var(--pt-warn);
+}
+
+.oncall-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oncall-action {
+  flex: none;
+  color: var(--pt-accent-text);
+}
+
+/* ---------- App column / topbar ---------- */
+.pt-app {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pt-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  height: var(--pt-header-h);
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 22px;
+  background: var(--pt-topbar);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--pt-line-soft);
+}
+
+.topbar-left {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.crumb {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.crumb-current {
+  color: var(--pt-text);
+  font-weight: 600;
+}
+
+.crumb-sep {
+  color: var(--pt-line);
+}
+
+.crumb-muted {
+  color: var(--pt-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
 .scope-picker {
   display: flex;
   align-items: center;
   gap: 0;
-  width: 520px;
-  max-width: 100%;
+  width: 430px;
+  max-width: 40vw;
   padding: 2px;
-  border: 1px solid var(--mp-white-40);
-  border-radius: var(--mp-radius-lg);
-  background: var(--mp-white-12);
+  border: 1px solid var(--pt-line);
+  border-radius: 9px;
+  background: var(--pt-panel);
 }
 
 .scope-select {
@@ -502,10 +860,12 @@ watch(
 }
 
 .scope-select :deep(.el-select__wrapper) {
-  min-height: 28px;
+  min-height: 26px;
+  padding: 1px 8px;
   border: none;
   background: transparent;
   box-shadow: none;
+  font-size: 12px;
 }
 
 .scope-select :deep(.el-select__wrapper.is-focused) {
@@ -513,21 +873,21 @@ watch(
 }
 
 .scope-select :deep(.el-select__selected-item) {
-  color: var(--mp-text-inverse);
+  color: var(--pt-muted);
 }
 
 .scope-select :deep(.el-select__placeholder) {
-  color: var(--mp-header-text-muted);
+  color: var(--pt-faint);
 }
 
 .scope-select :deep(.el-select__caret) {
-  color: var(--mp-header-text);
+  color: var(--pt-faint);
 }
 
 .scope-divider {
   width: 1px;
-  height: 18px;
-  background: var(--mp-white-40);
+  height: 16px;
+  background: var(--pt-line-soft);
   flex: none;
 }
 
@@ -545,33 +905,35 @@ watch(
 .account-trigger {
   display: inline-flex;
   align-items: center;
-  gap: var(--mp-space-2);
-  padding: 4px 6px 4px 4px;
+  gap: 8px;
+  padding: 3px 6px 3px 3px;
   border: 1px solid transparent;
-  border-radius: var(--mp-radius-lg);
+  border-radius: 99px;
   background: transparent;
-  color: var(--mp-header-text);
+  color: var(--pt-muted);
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease;
+  font-family: inherit;
 }
 
 .account-trigger:hover,
 .account-trigger[aria-expanded='true'] {
-  background: var(--mp-white-12);
-  border-color: var(--mp-white-40);
+  background: var(--pt-panel);
+  border-color: var(--pt-line);
 }
 
 .account-avatar {
-  width: 24px;
-  height: 24px;
+  width: 25px;
+  height: 25px;
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  background: var(--mp-primary);
-  color: var(--mp-text-inverse);
-  font-size: var(--mp-font-xs);
+  background: var(--pt-accent-soft);
+  color: var(--pt-accent-text);
+  box-shadow: 0 0 0 1.5px var(--pt-accent-line);
+  font-size: 11px;
   font-weight: 700;
 }
 
@@ -580,7 +942,7 @@ watch(
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--mp-font-xs);
+  font-size: 12px;
 }
 
 .account-caret {
@@ -588,54 +950,60 @@ watch(
   height: 0;
   border-left: 4px solid transparent;
   border-right: 4px solid transparent;
-  border-top: 5px solid var(--mp-header-text-muted);
-  margin-left: 2px;
+  border-top: 5px solid var(--pt-faint);
+  margin-left: 1px;
 }
 
-/* Account / management panel */
+.pt-content {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---------- Account / management panel ---------- */
 .admin-menu {
-  margin: calc(var(--mp-space-2) * -1);
-  padding: var(--mp-space-2) 0;
+  margin: -4px;
+  padding: 6px 0;
 }
 
 .admin-user {
-  padding: var(--mp-space-2) var(--mp-space-4) var(--mp-space-3);
+  padding: 8px 16px 12px;
 }
 
 .admin-user-name {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
-  font-size: var(--mp-font-base);
+  gap: 8px;
+  font-size: 13.5px;
   font-weight: 600;
-  color: var(--mp-text);
+  color: var(--pt-text);
 }
 
 .admin-user-meta {
   margin-top: 2px;
-  font-size: var(--mp-font-xs);
-  color: var(--mp-text-secondary);
+  font-size: 11.5px;
+  color: var(--pt-faint);
 }
 
 .admin-status {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
-  width: calc(100% - var(--mp-space-4));
-  margin: 0 var(--mp-space-2) var(--mp-space-2);
-  padding: var(--mp-space-2) var(--mp-space-3);
-  border: 1px solid var(--mp-border-light);
-  border-radius: var(--mp-radius);
-  background: var(--mp-surface-hover);
-  color: var(--mp-text-secondary);
-  font-size: var(--mp-font-xs);
+  gap: 8px;
+  width: calc(100% - 16px);
+  margin: 0 8px 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 8px;
+  background: var(--pt-row-hover);
+  color: var(--pt-muted);
+  font-size: 11.5px;
+  font-family: inherit;
   text-align: left;
   cursor: pointer;
 }
 
 .admin-status:hover {
-  border-color: var(--mp-border);
-  color: var(--mp-text);
+  border-color: var(--pt-line);
+  color: var(--pt-text);
 }
 
 .admin-status-dot {
@@ -643,15 +1011,15 @@ watch(
   height: 7px;
   flex: none;
   border-radius: 50%;
-  background: var(--mp-text-disabled);
+  background: var(--pt-faint);
 }
 
 .admin-status.is-online .admin-status-dot {
-  background: var(--mp-success);
+  background: var(--pt-ok);
 }
 
 .admin-status.is-offline .admin-status-dot {
-  background: var(--mp-warning);
+  background: var(--pt-warn);
 }
 
 .admin-status-text {
@@ -664,17 +1032,18 @@ watch(
 
 .admin-status-action {
   flex: none;
-  color: var(--mp-primary);
+  color: var(--pt-accent-text);
   font-weight: 500;
 }
 
 .admin-group-label {
-  padding: var(--mp-space-2) var(--mp-space-4) var(--mp-space-1);
-  font-size: 11px;
+  padding: 8px 16px 4px;
+  font-size: 10px;
   line-height: 16px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--mp-text-tertiary);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--pt-faint);
+  text-transform: uppercase;
 }
 
 .admin-item {
@@ -682,78 +1051,54 @@ watch(
   flex-direction: column;
   gap: 1px;
   width: 100%;
-  padding: var(--mp-space-2) var(--mp-space-4);
+  padding: 7px 16px;
   border: none;
   background: transparent;
   text-align: left;
-  color: var(--mp-text);
-  font-size: var(--mp-font-sm);
+  color: var(--pt-text);
+  font-size: 12.5px;
+  font-family: inherit;
   cursor: pointer;
 }
 
 .admin-item:hover {
-  background: var(--mp-surface-hover);
+  background: var(--pt-row-hover);
 }
 
 .admin-item small {
-  color: var(--mp-text-secondary);
-  font-size: var(--mp-font-xs);
+  color: var(--pt-faint);
+  font-size: 11px;
 }
 
 .admin-item-danger {
-  color: var(--mp-danger);
+  color: var(--pt-p0-text);
 }
 
 .admin-divider {
   height: 1px;
-  margin: var(--mp-space-2) 0;
-  background: var(--mp-border-light);
+  margin: 6px 0;
+  background: var(--pt-line-soft);
 }
 
 .admin-footnote {
   margin: 0;
-  padding: var(--mp-space-1) var(--mp-space-4) var(--mp-space-2);
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-secondary);
+  padding: 4px 16px 6px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--pt-faint);
 }
 
-/* Sidebar footer shortcuts */
-.aside-foot {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--mp-space-2);
-  padding: var(--mp-space-3);
-  border-top: 1px solid var(--mp-border-light);
-  color: var(--mp-text-tertiary);
-  font-size: var(--mp-font-xs);
-}
-
-.aside-foot-link {
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--mp-text-secondary);
-  font-size: var(--mp-font-xs);
-  cursor: pointer;
-}
-
-.aside-foot-link:hover {
-  color: var(--mp-primary);
-}
-
-/* Mobile navigation */
+/* ---------- Mobile navigation ---------- */
 .nav-toggle {
   display: none;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   flex: none;
-  border: 1px solid var(--mp-white-40);
-  border-radius: var(--mp-radius);
-  background: transparent;
+  border: 1px solid var(--pt-line);
+  border-radius: 7px;
+  background: var(--pt-panel);
   cursor: pointer;
 }
 
@@ -761,72 +1106,69 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 3px;
-  width: 14px;
+  width: 13px;
 }
 
 .nav-toggle-bars i {
   display: block;
   height: 1.5px;
   border-radius: 1px;
-  background: var(--mp-header-text);
+  background: var(--pt-muted);
 }
 
 .nav-scrim {
   display: none;
 }
 
-.app-body {
-  height: calc(100% - var(--mp-header-height));
-}
-
-@media (max-width: 1100px) {
-  .scope-picker {
-    width: 380px;
+@media (max-width: 1060px) {
+  .pt-side {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    height: 100vh;
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+    box-shadow: 12px 0 32px rgba(23, 26, 33, 0.16);
   }
-}
-
-@media (max-width: 960px) {
-  .app-header {
-    gap: var(--mp-space-3);
-    padding: 0 var(--mp-space-3);
+  .pt-side.is-open {
+    transform: translateX(0);
   }
   .nav-toggle {
     display: inline-flex;
   }
-  .scope-picker {
-    width: 100%;
-  }
-  .account-name {
-    display: none;
-  }
-  .account-caret {
-    display: none;
-  }
-  .app-aside {
-    position: fixed;
-    top: var(--mp-header-height);
-    bottom: 0;
-    left: 0;
-    z-index: 30;
-    width: 232px !important;
-    transform: translateX(-100%);
-    transition: transform 0.18s ease;
-    box-shadow: 8px 0 24px rgba(15, 23, 42, 0.18);
-  }
-  .app-aside.is-open {
-    transform: translateX(0);
-  }
   .nav-scrim {
     display: block;
     position: fixed;
-    inset: var(--mp-header-height) 0 0;
+    inset: 0;
     z-index: 25;
-    background: rgba(15, 23, 42, 0.38);
+    background: rgba(23, 26, 33, 0.32);
+  }
+  .scope-picker {
+    width: 340px;
   }
 }
 
-@media (max-width: 720px) {
-  .brand-name {
+@media (max-width: 760px) {
+  .pt-topbar {
+    padding: 0 12px;
+    gap: 8px;
+  }
+  .crumb {
+    display: none;
+  }
+  .scope-picker {
+    width: auto;
+    max-width: 44vw;
+  }
+  .scope-project {
+    max-width: 132px;
+  }
+  .scope-environment {
+    max-width: 108px;
+  }
+  .account-name,
+  .account-caret {
     display: none;
   }
   .create-btn {

@@ -21,12 +21,12 @@ defineProps({
 
 <style scoped>
 .ui-page-head {
-  min-height: 56px;
+  min-height: 52px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--mp-space-4);
-  margin-bottom: var(--mp-space-4);
+  gap: var(--pt-space-4);
+  margin-bottom: var(--pt-space-4);
   flex-wrap: wrap;
 }
 
@@ -36,17 +36,18 @@ defineProps({
 
 .ui-page-title {
   margin: 0;
-  font-size: var(--mp-font-lg);
-  line-height: var(--mp-line-lg);
-  font-weight: 600;
-  color: var(--mp-text);
+  font-size: 19px;
+  line-height: 1.35;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  color: var(--pt-text);
 }
 
 .ui-page-subtitle {
-  margin: 2px 0 0;
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-secondary);
+  margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--pt-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -55,14 +56,17 @@ defineProps({
 .ui-page-actions {
   display: flex;
   align-items: center;
-  gap: var(--mp-space-2);
+  gap: var(--pt-space-2);
   flex-wrap: wrap;
   flex: none;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 760px) {
   .ui-page-head {
     align-items: flex-start;
+  }
+  .ui-page-title {
+    font-size: 16.5px;
   }
   .ui-page-subtitle {
     white-space: normal;

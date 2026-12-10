@@ -1,5 +1,6 @@
 <script setup>
 import { ElMessageBox } from 'element-plus'
+import PtIcon from './PtIcon.vue'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -64,7 +65,9 @@ defineExpose({ requestClose })
           <h3 class="ui-drawer-title">{{ title }}</h3>
           <p v-if="subtitle" class="ui-drawer-subtitle">{{ subtitle }}</p>
         </div>
-        <el-button text class="ui-drawer-close" @click="requestClose">关闭</el-button>
+        <button type="button" class="ui-drawer-close" aria-label="关闭" @click="requestClose">
+          <PtIcon name="x" :size="16" />
+        </button>
       </header>
 
       <el-tabs
@@ -111,9 +114,9 @@ defineExpose({ requestClose })
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--mp-space-4);
-  padding: var(--mp-space-4) var(--mp-space-6);
-  border-bottom: 1px solid var(--mp-border-light);
+  gap: var(--pt-space-4);
+  padding: 18px 22px 15px;
+  border-bottom: 1px solid var(--pt-line-soft);
 }
 
 .ui-drawer-title-block {
@@ -122,21 +125,38 @@ defineExpose({ requestClose })
 
 .ui-drawer-title {
   margin: 0;
-  font-size: var(--mp-font-md);
-  line-height: var(--mp-line-md);
-  font-weight: 600;
-  color: var(--mp-text);
+  font-size: 17px;
+  line-height: 24px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  color: var(--pt-text);
 }
 
 .ui-drawer-subtitle {
-  margin: 2px 0 0;
-  font-size: var(--mp-font-xs);
-  line-height: var(--mp-line-xs);
-  color: var(--mp-text-secondary);
+  margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--pt-muted);
 }
 
 .ui-drawer-close {
   flex: none;
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--pt-faint);
+  cursor: pointer;
+}
+
+.ui-drawer-close:hover {
+  background: var(--pt-panel-2);
+  border-color: var(--pt-line-soft);
+  color: var(--pt-text);
 }
 
 .ui-drawer-tabs {
@@ -158,7 +178,7 @@ defineExpose({ requestClose })
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: var(--mp-space-5) var(--mp-space-6);
+  padding: 18px 22px 22px;
 }
 
 .ui-drawer-footer {
@@ -166,9 +186,9 @@ defineExpose({ requestClose })
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--mp-space-2);
-  padding: var(--mp-space-3) var(--mp-space-6);
-  border-top: 1px solid var(--mp-border-light);
-  background: var(--mp-surface);
+  gap: var(--pt-space-2);
+  padding: 12px 22px;
+  border-top: 1px solid var(--pt-line-soft);
+  background: var(--pt-panel);
 }
 </style>
