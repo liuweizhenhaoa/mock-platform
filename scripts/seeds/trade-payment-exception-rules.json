@@ -1,11 +1,11 @@
 {
-  "description": "Replayable seed for the TradeAgent payment exception rules that used to live only in the H2 runtime database. Rules stay disabled and permanent, live under /templates/**, and never touch existing /pay /refund /query /close rules.",
+  "description": "Replayable seed for the TradeAgent payment exception scenarios. Each rule lives on the real /pay path and is selected only by the X-Mock-Scenario request header (priority 100 beats the base pay rule). Without the header the base rule answers, so the scenarios are inactive by default. All rules are enabled and permanent.",
   "projectCode": "trade",
   "environmentCode": "dev",
   "rules": [
     {
-      "name": "[TEMPLATE][DISABLED] pay-timeout 支付超时",
-      "path": "/templates/pay-timeout",
+      "name": "pay-timeout 支付超时（X-Mock-Scenario）",
+      "path": "/pay",
       "method": "POST",
       "matchHeaders": { "X-Mock-Scenario": "pay-timeout" },
       "statusCode": 200,
@@ -14,12 +14,12 @@
       "responseHeaders": {},
       "delayMs": 8000,
       "priority": 100,
-      "enabled": false,
+      "enabled": true,
       "permanent": true
     },
     {
-      "name": "[TEMPLATE][DISABLED] pay-5xx 渠道 5xx",
-      "path": "/templates/pay-5xx",
+      "name": "pay-5xx 渠道 5xx（X-Mock-Scenario）",
+      "path": "/pay",
       "method": "POST",
       "matchHeaders": { "X-Mock-Scenario": "pay-5xx" },
       "statusCode": 503,
@@ -28,12 +28,12 @@
       "responseHeaders": {},
       "delayMs": 0,
       "priority": 100,
-      "enabled": false,
+      "enabled": true,
       "permanent": true
     },
     {
-      "name": "[TEMPLATE][DISABLED] pay-duplicate 重复支付",
-      "path": "/templates/pay-duplicate",
+      "name": "pay-duplicate 重复支付（X-Mock-Scenario）",
+      "path": "/pay",
       "method": "POST",
       "matchHeaders": { "X-Mock-Scenario": "pay-duplicate" },
       "statusCode": 200,
@@ -42,12 +42,12 @@
       "responseHeaders": {},
       "delayMs": 0,
       "priority": 100,
-      "enabled": false,
+      "enabled": true,
       "permanent": true
     },
     {
-      "name": "[TEMPLATE][DISABLED] pay-balance 余额不足",
-      "path": "/templates/pay-balance",
+      "name": "pay-balance 余额不足（X-Mock-Scenario）",
+      "path": "/pay",
       "method": "POST",
       "matchHeaders": { "X-Mock-Scenario": "pay-balance" },
       "statusCode": 200,
@@ -56,7 +56,7 @@
       "responseHeaders": {},
       "delayMs": 0,
       "priority": 100,
-      "enabled": false,
+      "enabled": true,
       "permanent": true
     }
   ]

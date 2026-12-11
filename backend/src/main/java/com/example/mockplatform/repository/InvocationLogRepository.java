@@ -19,7 +19,8 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
             + "and (:matched is null or l.matched = :matched) "
             + "and (:environment is null or l.environment = :environment) "
             + "and (:instanceId is null or l.instanceId = :instanceId) "
-            + "and (:traceId is null or l.traceId = :traceId) "
+            + "and (:traceId is null or l.traceId = :traceId or l.clientTraceId = :traceId) "
+            + "and (:tradeBatch is null or l.tradeBatch = :tradeBatch) "
             + "and (:ruleId is null or l.ruleId = :ruleId) "
             + "and (:pathPattern is null or lower(l.requestPath) like :pathPattern "
             + "     or lower(l.target) like :pathPattern)")
@@ -29,6 +30,7 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
                                @Param("environment") String environment,
                                @Param("instanceId") String instanceId,
                                @Param("traceId") String traceId,
+                               @Param("tradeBatch") String tradeBatch,
                                @Param("ruleId") Long ruleId,
                                @Param("pathPattern") String pathPattern,
                                Pageable pageable);
@@ -38,7 +40,8 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
             + "and (:matched is null or l.matched = :matched) "
             + "and l.environment in :environments "
             + "and (:instanceId is null or l.instanceId = :instanceId) "
-            + "and (:traceId is null or l.traceId = :traceId) "
+            + "and (:traceId is null or l.traceId = :traceId or l.clientTraceId = :traceId) "
+            + "and (:tradeBatch is null or l.tradeBatch = :tradeBatch) "
             + "and (:ruleId is null or l.ruleId = :ruleId) "
             + "and (:pathPattern is null or lower(l.requestPath) like :pathPattern "
             + "     or lower(l.target) like :pathPattern)")
@@ -48,6 +51,7 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
                                      @Param("environments") List<String> environments,
                                      @Param("instanceId") String instanceId,
                                      @Param("traceId") String traceId,
+                                     @Param("tradeBatch") String tradeBatch,
                                      @Param("ruleId") Long ruleId,
                                      @Param("pathPattern") String pathPattern,
                                      Pageable pageable);

@@ -50,6 +50,14 @@ public class HttpMockService {
     private static final int DIAGNOSTIC_VALUE_LIMIT = 200;
 
     public static final String RULE_VERSION_HEADER = "X-Mock-Rule-Version";
+    /** Tells the caller whether the environment came from X-Mock-Env or the project default. */
+    public static final String ENV_SOURCE_HEADER = "X-Mock-Env-Source";
+    /** exact = all configured conditions matched; fallback = only the body condition differed. */
+    public static final String MATCH_MODE_HEADER = "X-Mock-Match-Mode";
+    /** Incoming caller correlation id, echoed into the log (never trusted for routing). */
+    public static final String CLIENT_TRACE_HEADER = "X-Trace-Id";
+    /** TradeAgent batch id used only as an extra log filter. */
+    public static final String TRADE_BATCH_HEADER = "X-Trade-Batch";
 
     private final ProjectRepository projectRepository;
     private final HttpMockRuleRepository ruleRepository;
@@ -58,6 +66,7 @@ public class HttpMockService {
     private final JsonSupport jsonSupport;
     private final ProjectService projectService;
     private final RequestIdempotencyService requestIdempotencyService;
+    private final ResponseTemplateRenderer templateRenderer;
     private final TransactionTemplate ownedTransaction;
 
     public HttpMockService(ProjectRepository projectRepository,
@@ -67,6 +76,7 @@ public class HttpMockService {
                            JsonSupport jsonSupport,
                            ProjectService projectService,
                            RequestIdempotencyService requestIdempotencyService,
+                           ResponseTemplateRenderer templateRenderer,
                            PlatformTransactionManager transactionManager) {
         this.projectRepository = projectRepository;
         this.ruleRepository = ruleRepository;
@@ -75,6 +85,7 @@ public class HttpMockService {
         this.jsonSupport = jsonSupport;
         this.projectService = projectService;
         this.requestIdempotencyService = requestIdempotencyService;
+        this.templateRenderer = templateRenderer;
         this.ownedTransaction = new TransactionTemplate(transactionManager);
     }
 
@@ -91,6 +102,8 @@ public class HttpMockService {
         String headers = LogSanitizer.headers(request);
         String body = LogSanitizer.body(request.getContentType(), rawBody);
         String remoteIp = request.getRemoteAddr();
+        String clientTraceId = trimToNull(request.getHeader(CLIENT_TRACE_HEADER));
+        String tradeBatch = trimToNull(request.getHeader(TRADE_BATCH_HEADER));
 
         Project project = projectRepository.findByCode(projectCode).orElse(null);
         if (project == null) {
@@ -99,7 +112,7 @@ public class HttpMockService {
             String traceId = logService.recordDetailed(null, null, "HTTP", target, false, null, null,
                     "PROJECT_NOT_FOUND", requestSummary(method, path, queryString), headers, body,
                     "404 project code '" + projectCode + "' not found", elapsedMsCeil(startedAt),
-                    method, path, safeQuery, diagnostics, null, null, remoteIp);
+                    method, path, safeQuery, diagnostics, null, null, remoteIp, clientTraceId, tradeBatch);
             return error(HttpStatus.NOT_FOUND, Map.of(
                     "matched", false,
                     "message", "Project code '" + projectCode + "' not found"), traceId);
@@ -108,9 +121,31 @@ public class HttpMockService {
         // X-Mock-Env only accepts the immutable environment code. A present but unknown code is
         // a hard 404 and must never silently fall back to the default environment.
         String requestedEnvironment = trimToNull(request.getHeader("X-Mock-Env"));
+        boolean envFromDefault = requestedEnvironment == null;
         Environment environment;
-        if (requestedEnvironment == null) {
-            environment = projectService.ensureDefaultEnvironment(project.getId());
+        if (envFromDefault) {
+            // The default is only a convenience fallback: no environment is auto-created here,
+            // because a silently invented default would hide a missing X-Mock-Env header.
+            environment = projectService.findDefaultEnvironment(project.getId()).orElse(null);
+            if (environment == null) {
+                String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
+                        requestBody, List.of(), null);
+                String traceId = logService.recordDetailed(project.getId(), null, "HTTP", target,
+                        false, null, null, "NO_DEFAULT_ENVIRONMENT",
+                        requestSummary(method, path, queryString), headers, body,
+                        "400 X-Mock-Env header is required and the project has no default environment",
+                        elapsedMsCeil(startedAt), method, path, safeQuery, diagnostics, null, null,
+                        remoteIp, clientTraceId, tradeBatch);
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("matched", false);
+                payload.put("missReason", "NO_DEFAULT_ENVIRONMENT");
+                payload.put("message", "Missing X-Mock-Env header and project '" + projectCode
+                        + "' has no default environment; send X-Mock-Env with an environment code");
+                payload.put("project", projectCode);
+                payload.put("method", method);
+                payload.put("path", path);
+                return error(HttpStatus.BAD_REQUEST, payload, traceId);
+            }
         } else {
             environment = projectService.findEnvironment(project.getId(), requestedEnvironment).orElse(null);
             if (environment == null) {
@@ -120,7 +155,8 @@ public class HttpMockService {
                         target, false, null, null, "ENV_NOT_FOUND",
                         requestSummary(method, path, queryString), headers, body,
                         "404 environment code '" + requestedEnvironment + "' not found",
-                        elapsedMsCeil(startedAt), method, path, safeQuery, diagnostics, null, null, remoteIp);
+                        elapsedMsCeil(startedAt), method, path, safeQuery, diagnostics, null, null,
+                        remoteIp, clientTraceId, tradeBatch);
                 Map<String, Object> payload = new LinkedHashMap<>();
                 payload.put("matched", false);
                 payload.put("missReason", "ENV_NOT_FOUND");
@@ -140,7 +176,7 @@ public class HttpMockService {
                     false, null, null, ProductionGuard.REASON,
                     requestSummary(method, path, queryString), headers, body,
                     "403 production environment blocks mocking", elapsedMsCeil(startedAt),
-                    method, path, safeQuery, diagnostics);
+                    method, path, safeQuery, diagnostics, null, null, remoteIp, clientTraceId, tradeBatch);
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("matched", false);
             payload.put("mockAllowed", false);
@@ -182,8 +218,9 @@ public class HttpMockService {
                 requestBody = new BodyContext(rawBody, jsonSupport);
                 body = LogSanitizer.body(request.getContentType(), rawBody);
             }
-            return dispatch(project, environmentCode, rules, request, method, path, queryString,
-                    safeQuery, headers, body, requestBody, startedAt, remoteIp, target);
+            return withEnvSource(dispatch(project, environmentCode, rules, request, method, path, queryString,
+                    safeQuery, headers, body, requestBody, startedAt, remoteIp, target,
+                    envFromDefault, clientTraceId, tradeBatch), envFromDefault);
         }
 
         // Opt-in idempotency: the fingerprint must cover the full (capped) body, not only the
@@ -195,9 +232,14 @@ public class HttpMockService {
         }
         String fingerprint = requestIdempotencyService.fingerprint(method, path, queryString,
                 request.getContentType(), request.getContentLengthLong(), rawBody);
-        return dispatchIdempotent(project, environmentCode, idemKey, fingerprint, rules, request,
+        return withEnvSource(dispatchIdempotent(project, environmentCode, idemKey, fingerprint, rules, request,
                 method, path, queryString, safeQuery, headers, body, requestBody, startedAt,
-                remoteIp, target);
+                remoteIp, target, envFromDefault, clientTraceId, tradeBatch), envFromDefault);
+    }
+
+    /** Marks a response produced through the implicit default environment. */
+    private ResponseEntity<byte[]> withEnvSource(ResponseEntity<byte[]> response, boolean envFromDefault) {
+        return envFromDefault ? withHeader(response, ENV_SOURCE_HEADER, "default") : response;
     }
 
     private ResponseEntity<byte[]> dispatchIdempotent(Project project, String environmentCode,
@@ -207,7 +249,9 @@ public class HttpMockService {
                                                       String method, String path, String queryString,
                                                       String safeQuery, String headers, String body,
                                                       BodyContext requestBody, long startedAt,
-                                                      String remoteIp, String target) {
+                                                      String remoteIp, String target,
+                                                      boolean envFromDefault,
+                                                      String clientTraceId, String tradeBatch) {
         RequestIdempotencyService.AcquireResult result = requestIdempotencyService.acquire(
                 project.getId(), environmentCode, idemKey, fingerprint);
         switch (result.status()) {
@@ -245,7 +289,8 @@ public class HttpMockService {
                     try {
                         response = dispatch(project, environmentCode, rules, request, method, path,
                                 queryString, safeQuery, headers, body, requestBody,
-                                startedAt, remoteIp, target);
+                                startedAt, remoteIp, target, envFromDefault,
+                                clientTraceId, tradeBatch);
                     } catch (RuntimeException e) {
                         logService.discardDeferredLogs();
                         requestIdempotencyService.release(claim);
@@ -301,19 +346,37 @@ public class HttpMockService {
                                             String method, String path, String queryString,
                                             String safeQuery, String headers, String body,
                                             BodyContext requestBody, long startedAt,
-                                            String remoteIp, String target) {
+                                            String remoteIp, String target,
+                                            boolean envFromDefault,
+                                            String clientTraceId, String tradeBatch) {
         String missReason = "NO_RULE";
+        // Compatibility fallback: when the only failing condition is the body, the first rule that
+        // matches every other condition still answers, so older callers that do not send the new
+        // body field (for example orderNo) keep working instead of receiving a 404.
+        HttpMockRule fallbackRule = null;
         for (HttpMockRule rule : rules) {
             if (matches(rule, request, path, requestBody)) {
                 String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
                         requestBody, rules, rule);
                 return respond(project, environmentCode, rule, request, method, path, queryString,
-                        headers, body, startedAt, diagnostics);
+                        headers, body, startedAt, diagnostics, "exact",
+                        clientTraceId, tradeBatch);
             }
             String reason = missReasonFor(rule, request, path, requestBody);
             if ("NO_RULE".equals(missReason) && reason != null) {
                 missReason = reason;
             }
+            if (fallbackRule == null && matchesIgnoringBody(rule, request, path)) {
+                fallbackRule = rule;
+            }
+        }
+
+        if (fallbackRule != null) {
+            String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
+                    requestBody, rules, fallbackRule);
+            return respond(project, environmentCode, fallbackRule, request, method, path, queryString,
+                    headers, body, startedAt, diagnostics, "fallback",
+                    clientTraceId, tradeBatch);
         }
 
         String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
@@ -322,13 +385,18 @@ public class HttpMockService {
                 null, null, missReason,
                 requestSummary(method, path, queryString), headers, body,
                 "404 No mock rule matched", elapsedMsCeil(startedAt),
-                method, path, safeQuery, diagnostics, null, null, remoteIp);
+                method, path, safeQuery, diagnostics, null, null, remoteIp,
+                clientTraceId, tradeBatch);
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("matched", false);
         payload.put("missReason", missReason);
         payload.put("environment", environmentCode);
-        payload.put("message", "No mock rule matched this request");
+        payload.put("environmentSource", envFromDefault ? "default" : "header");
+        payload.put("message", envFromDefault
+                ? "No mock rule matched this request; X-Mock-Env header is missing, so the default "
+                        + "environment '" + environmentCode + "' was used"
+                : "No mock rule matched this request");
         payload.put("project", project.getCode());
         payload.put("method", method);
         payload.put("path", path);
@@ -336,11 +404,19 @@ public class HttpMockService {
         return error(HttpStatus.NOT_FOUND, payload, traceId);
     }
 
+    /** All non-body conditions that a rule declares matched. Used only for compatibility fallback. */
+    private boolean matchesIgnoringBody(HttpMockRule rule, HttpServletRequest request, String path) {
+        return methodMatches(rule, request) && pathMatches(rule.getPath(), path)
+                && sourceIpMatches(rule, request)
+                && headersMatch(rule, request) && queryMatch(rule, request);
+    }
+
     private ResponseEntity<byte[]> respond(Project project, String environmentCode, HttpMockRule rule,
                                            HttpServletRequest request,
                                            String method, String path, String queryString,
                                            String headers, String body, long startedAt,
-                                           String diagnostics) {
+                                           String diagnostics, String matchMode,
+                                           String clientTraceId, String tradeBatch) {
         try {
             if (rule.getDelayMs() > 0) {
                 Thread.sleep(rule.getDelayMs());
@@ -352,12 +428,13 @@ public class HttpMockService {
                     requestSummary(method, path, queryString), headers, body,
                     "500 mock delay interrupted", elapsedMsCeil(startedAt),
                     method, path, sanitizeQuery(queryString), diagnostics,
-                    null, null, request.getRemoteAddr());
+                    null, null, request.getRemoteAddr(), clientTraceId, tradeBatch);
             return error(HttpStatus.INTERNAL_SERVER_ERROR,
                     Map.of("matched", false, "message", "Mock delay interrupted"), traceId);
         }
 
-        String responseBody = rule.getResponseBody() == null ? "" : rule.getResponseBody();
+        String responseBody = templateRenderer.render(
+                rule.getResponseBody() == null ? "" : rule.getResponseBody());
         HttpHeaders responseHeaders = new HttpHeaders();
         // Custom headers first; Content-Type and platform headers below always win.
         ResponseHeaderPolicy.apply(responseHeaders, rule.getResponseHeaders());
@@ -371,6 +448,7 @@ public class HttpMockService {
         // Explicit hit marker for agents: a rule is allowed to return any status (including 404),
         // so the agent cannot infer "rewritten" from the status code alone.
         responseHeaders.set("X-Mock-Result", "HIT");
+        responseHeaders.set(MATCH_MODE_HEADER, matchMode);
         // The header is the caller-facing half of the version evidence; the log row keeps the
         // immutable version id as well so a trace can be joined to the exact snapshot.
         RuleVersion ruleVersion = ruleVersionRepository
@@ -388,7 +466,7 @@ public class HttpMockService {
                 method, path, sanitizeQuery(queryString), diagnostics,
                 ruleVersion == null ? null : ruleVersion.getId(),
                 ruleVersion == null ? null : ruleVersion.getVersionNumber(),
-                request.getRemoteAddr());
+                request.getRemoteAddr(), clientTraceId, tradeBatch);
         responseHeaders.set("X-Mock-Trace-Id", traceId);
 
         return ResponseEntity.status(rule.getStatusCode())
@@ -523,12 +601,16 @@ public class HttpMockService {
 
     /**
      * Subset rule for JSON body matching. Objects: every expected field must exist and
-     * match; extra fields are allowed. Arrays: same length and index-by-index match.
-     * Scalars: same JSON type and value (numbers compared numerically).
+     * match; extra fields are allowed. A string value {@code "*"} accepts any value as long
+     * as the field is present. Arrays: same length and index-by-index match. Scalars: same
+     * JSON type and value (numbers compared numerically).
      */
     private boolean jsonSubset(JsonNode expected, JsonNode actual) {
         if (expected == null || actual == null) {
             return false;
+        }
+        if (expected.isTextual() && "*".equals(expected.asText())) {
+            return true;
         }
         if (expected.isObject()) {
             if (!actual.isObject()) {

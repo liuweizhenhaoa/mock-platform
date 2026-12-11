@@ -89,6 +89,16 @@ public class LogService {
     public Page<InvocationLog> query(Long projectId, String type, Boolean matched,
                                      String environment, String instanceId, String traceId,
                                      Long ruleId, String path, int page, int size) {
+        return query(projectId, type, matched, environment, instanceId, traceId, ruleId, path, null,
+                page, size);
+    }
+
+    /** Same query plus the X-Trade-Batch filter (null keeps older callers unchanged). */
+    @Transactional(readOnly = true)
+    public Page<InvocationLog> query(Long projectId, String type, Boolean matched,
+                                     String environment, String instanceId, String traceId,
+                                     Long ruleId, String path, String tradeBatch,
+                                     int page, int size) {
         projectService.get(projectId);
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)),
                 Sort.by(Sort.Direction.DESC, "id"));
@@ -97,8 +107,9 @@ public class LogService {
                 ? null : environment.trim();
         String normalizedInstance = normalizeInstanceId(instanceId);
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
+        String normalizedBatch = normalizeTradeBatch(tradeBatch);
         Page<InvocationLog> result = logRepository.search(projectId, normalizedType, matched,
-                normalizedEnvironment, normalizedInstance, normalizedTrace, ruleId,
+                normalizedEnvironment, normalizedInstance, normalizedTrace, normalizedBatch, ruleId,
                 normalizePathPattern(path), pageable);
         result.getContent().forEach(this::enrichOwner);
         return result;
@@ -128,6 +139,16 @@ public class LogService {
                                            List<String> environments, String instanceId,
                                            String traceId, Long ruleId, String path,
                                            int page, int size) {
+        return queryScoped(projectId, type, matched, environments, instanceId, traceId, ruleId,
+                path, null, page, size);
+    }
+
+    /** Scoped variant with the additive X-Trade-Batch filter. */
+    @Transactional(readOnly = true)
+    public Page<InvocationLog> queryScoped(Long projectId, String type, Boolean matched,
+                                           List<String> environments, String instanceId,
+                                           String traceId, Long ruleId, String path,
+                                           String tradeBatch, int page, int size) {
         projectService.get(projectId);
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)),
                 Sort.by(Sort.Direction.DESC, "id"));
@@ -137,8 +158,9 @@ public class LogService {
         String normalizedType = type == null || type.isBlank() ? null : type.trim().toUpperCase();
         String normalizedInstance = normalizeInstanceId(instanceId);
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
+        String normalizedBatch = normalizeTradeBatch(tradeBatch);
         Page<InvocationLog> result = logRepository.searchScoped(projectId, normalizedType, matched,
-                environments, normalizedInstance, normalizedTrace, ruleId,
+                environments, normalizedInstance, normalizedTrace, normalizedBatch, ruleId,
                 normalizePathPattern(path), pageable);
         result.getContent().forEach(this::enrichOwner);
         return result;
@@ -164,6 +186,13 @@ public class LogService {
     public LogExport export(Long projectId, String type, Boolean matched,
                             String environment, String instanceId, String traceId,
                             Long ruleId, String path) {
+        return export(projectId, type, matched, environment, instanceId, traceId, ruleId, path, null);
+    }
+
+    @Transactional(readOnly = true)
+    public LogExport export(Long projectId, String type, Boolean matched,
+                            String environment, String instanceId, String traceId,
+                            Long ruleId, String path, String tradeBatch) {
         projectService.get(projectId);
         Pageable pageable = PageRequest.of(0, EXPORT_LIMIT + 1,
                 Sort.by(Sort.Direction.DESC, "id"));
@@ -172,8 +201,9 @@ public class LogService {
                 ? null : environment.trim();
         String normalizedInstance = normalizeInstanceId(instanceId);
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
+        String normalizedBatch = normalizeTradeBatch(tradeBatch);
         return toExport(logRepository.search(projectId, normalizedType, matched,
-                normalizedEnvironment, normalizedInstance, normalizedTrace, ruleId,
+                normalizedEnvironment, normalizedInstance, normalizedTrace, normalizedBatch, ruleId,
                 normalizePathPattern(path), pageable).getContent());
     }
 
@@ -193,6 +223,14 @@ public class LogService {
     public LogExport exportScoped(Long projectId, String type, Boolean matched,
                                   List<String> environments, String instanceId, String traceId,
                                   Long ruleId, String path) {
+        return exportScoped(projectId, type, matched, environments, instanceId, traceId, ruleId,
+                path, null);
+    }
+
+    @Transactional(readOnly = true)
+    public LogExport exportScoped(Long projectId, String type, Boolean matched,
+                                  List<String> environments, String instanceId, String traceId,
+                                  Long ruleId, String path, String tradeBatch) {
         projectService.get(projectId);
         if (environments == null || environments.isEmpty()) {
             return new LogExport(List.of(), false);
@@ -202,13 +240,18 @@ public class LogService {
         String normalizedType = type == null || type.isBlank() ? null : type.trim().toUpperCase();
         String normalizedInstance = normalizeInstanceId(instanceId);
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
+        String normalizedBatch = normalizeTradeBatch(tradeBatch);
         return toExport(logRepository.searchScoped(projectId, normalizedType, matched,
-                environments, normalizedInstance, normalizedTrace, ruleId,
+                environments, normalizedInstance, normalizedTrace, normalizedBatch, ruleId,
                 normalizePathPattern(path), pageable).getContent());
     }
 
     private static String normalizeInstanceId(String instanceId) {
         return instanceId == null || instanceId.isBlank() ? null : instanceId.trim();
+    }
+
+    private static String normalizeTradeBatch(String tradeBatch) {
+        return tradeBatch == null || tradeBatch.isBlank() ? null : tradeBatch.trim();
     }
 
     /** Case-insensitive contains pattern; null keeps the filter disabled. */
@@ -376,8 +419,27 @@ public class LogService {
                                  String httpMethod, String requestPath, String requestQuery,
                                  String diagnostics, Long ruleVersionId, Integer ruleVersion,
                                  String remoteIp) {
+        return recordDetailed(projectId, environment, type, target, matched, ruleId, ruleName,
+                missReason, requestSummary, requestHeaders, requestBody, responseSummary, durationMs,
+                httpMethod, requestPath, requestQuery, diagnostics, ruleVersionId, ruleVersion,
+                remoteIp, null, null);
+    }
+
+    /**
+     * HTTP variant that also persists the caller-provided X-Trace-Id / X-Trade-Batch.
+     * The platform trace id stays authoritative; these columns are only extra lookup keys.
+     */
+    public String recordDetailed(Long projectId, String environment, String type, String target,
+                                 boolean matched, Long ruleId, String ruleName, String missReason,
+                                 String requestSummary, String requestHeaders, String requestBody,
+                                 String responseSummary, long durationMs,
+                                 String httpMethod, String requestPath, String requestQuery,
+                                 String diagnostics, Long ruleVersionId, Integer ruleVersion,
+                                 String remoteIp, String clientTraceId, String tradeBatch) {
         InvocationLog entry = new InvocationLog();
         entry.setTraceId(TraceIds.next());
+        entry.setClientTraceId(LogSanitizer.truncate(clientTraceId, 128));
+        entry.setTradeBatch(LogSanitizer.truncate(tradeBatch, 128));
         entry.setProjectId(projectId);
         entry.setInstanceId(LogSanitizer.truncate(instanceId, 128));
         entry.setEnvironment(LogSanitizer.truncate(environment, 64));

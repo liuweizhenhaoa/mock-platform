@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Replays the TradeAgent payment exception rules (pay-timeout / 5xx / duplicate-pay /
-# balance-insufficient) that previously existed only in the H2 runtime database.
+# Replays the TradeAgent payment exception scenarios (pay-timeout / 5xx / duplicate-pay /
+# balance-insufficient).
 #
 # Behaviour:
 #   - Resolves the project and environment by code through the existing REST API.
-#   - Creates only missing rules; a rule with the same method + path in the target environment
-#     is skipped, so an existing runtime rule (enabled or not) is never modified.
-#   - Created rules are disabled, permanent and live under /templates/**, so they do not collide
-#     with the active /pay /refund /query /close rules.
+#   - Creates only missing rules; method + path + matchHeaders must all differ, so the four
+#     scenario rules can coexist on /pay. Existing runtime rules are never modified.
+#   - Created rules are enabled and permanent. They live on the real /pay path and are selected
+#     only by X-Mock-Scenario; without that header the base /pay rule answers.
 #   - Safe to re-run: the second run reports "skipped" for every rule.
 #
 # Usage:
@@ -99,18 +99,21 @@ for ((i = 0; i < rule_count; i++)); do
   name="$(printf '%s' "$rule_json" | jq -r '.name')"
   method="$(printf '%s' "$rule_json" | jq -r '.method')"
   path="$(printf '%s' "$rule_json" | jq -r '.path')"
+  headers="$(printf '%s' "$rule_json" | jq -c '.matchHeaders // {}')"
 
   existing="$(printf '%s' "$rules_json" | jq -r \
     --arg method "$method" --arg path "$path" --argjson envId "$environment_id" \
-    '[.[] | select(.environmentId == $envId and .method == $method and .path == $path)] | length')"
+    --argjson headers "$headers" \
+    '[.[] | select(.environmentId == $envId and .method == $method and .path == $path
+                   and ((.matchHeaders // {}) == $headers))] | length')"
   if [[ "$existing" != "0" ]]; then
-    echo "  [skip]  $method $path already exists (id kept untouched): $name"
+    echo "  [skip]  $method $path $headers already exists (id kept untouched): $name"
     skipped=$((skipped + 1))
     continue
   fi
 
   if [[ "$DRY_RUN" == "1" || "$DRY_RUN" == "true" ]]; then
-    echo "  [plan]  $method $path -> disabled/permanent: $name"
+    echo "  [plan]  $method $path $headers -> enabled/permanent: $name"
     created=$((created + 1))
     continue
   fi
@@ -121,7 +124,7 @@ for ((i = 0; i < rule_count; i++)); do
     "$BASE/api/projects/$project_id/http-rules")"
   if [[ "$http_code" == "201" || "$http_code" == "200" ]]; then
     created_id="$(jq -r '.id' "$WORK_DIR/create-$i.json")"
-    echo "  [create] $method $path -> id=$created_id disabled/permanent: $name"
+    echo "  [create] $method $path $headers -> id=$created_id enabled/permanent: $name"
     created=$((created + 1))
   else
     echo "  [fail]  $method $path -> HTTP $http_code: $(cat "$WORK_DIR/create-$i.json")" >&2

@@ -31,6 +31,9 @@ function filterParams(filters) {
   if (filters.traceId) {
     params.traceId = filters.traceId
   }
+  if (filters.tradeBatch) {
+    params.tradeBatch = filters.tradeBatch
+  }
   if (filters.instanceId) {
     params.instanceId = filters.instanceId
   }

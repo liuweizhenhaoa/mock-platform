@@ -230,6 +230,11 @@ public class ProjectService {
     }
 
     @Transactional(readOnly = true)
+    public java.util.Optional<Environment> findDefaultEnvironment(Long projectId) {
+        return environmentRepository.findByProjectIdAndIsDefaultTrue(projectId).stream().findFirst();
+    }
+
+    @Transactional(readOnly = true)
     public Environment getDefaultEnvironment(Long projectId) {
         return environmentRepository.findByProjectIdAndIsDefaultTrue(projectId).stream()
                 .findFirst()

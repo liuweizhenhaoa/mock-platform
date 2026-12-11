@@ -75,8 +75,8 @@ mock-platform/
 │   ├── verify-environments.sh  # 环境隔离验收（自动识别模式）
 │   ├── verify-import-export.sh # 导入导出验收（需认证实例 + 普通用户）
 │   ├── verify-rule-templates.sh # 规则模板版本/导出导入验收（自动识别模式）
-│   ├── seed-trade-payment-exception-rules.sh # 重建库后补回 trade/dev 支付异常规则（停用/permanent，幂等）
-│   ├── seeds/trade-payment-exception-rules.json # 上述 seed 的规则数据（/templates/pay-*，不碰现有规则）
+│   ├── seed-trade-payment-exception-rules.sh # 重建库后补回 trade/dev 支付场景规则（/pay + X-Mock-Scenario，幂等）
+│   ├── seeds/trade-payment-exception-rules.json # 上述 seed 的规则数据（启用/permanent，不覆盖同 method+path+header 的现有规则）
 │   ├── verify-mq-cache-environments.sh # MQ 规则/缓存环境隔离验收（自动识别模式）
 │   ├── verify-user-isolation.sh # 用户隔离/个人环境/共享环境授权验收（需认证实例 + 第二账号）
 │   ├── verify-agent-status.sh  # 心跳/在线离线/规则校验验收（临时 8083）
@@ -649,25 +649,54 @@ mvn -B -pl mock-agent -Dtest=HttpRuleRegistryPerformanceTest,HttpRuleRegistryCon
 mvn -B -pl mock-agent -Dtest=WebClientInterceptTest test
 ```
 
-### 6.8 TradeAgent 支付场景模板与 `X-Mock-Scenario`
+### 6.8 TradeAgent 支付场景：模板变量、Body 匹配与 `X-Mock-Scenario`
 
-`trade` 项目 `dev` 环境有两条互不重叠的规则组：
+`trade` 项目 `dev` 环境的基础支付规则 68–71（`/pay`、`/refund`、`/query`、`/close`）与场景规则 72–75 现在共用真实业务路径 `/pay`，通过不同条件分流：
 
-- **基础支付规则 68–71**（`/pay`、`/refund`、`/query`、`/close`）：只按 method + path 匹配，**没有 `matchHeaders` 条件**，也不做场景分流。`X-Mock-Scenario` 对它们不生效——`POST /mock/trade/pay` 无论带不带 `X-Mock-Scenario: pay-timeout` 都命中规则 68。
-- **支付异常模板 72–75**（`/templates/pay-timeout`、`/templates/pay-5xx`、`/templates/pay-duplicate`、`/templates/pay-balance`）：每条都要求 `X-Mock-Scenario` 等于自己的场景值，路径也与基础规则不同；按 seed 语义为**停用且 permanent**，验证时先临时启用，用完恢复停用。
+- **基础规则 68–71**：method + path + `bodyMatchType=JSON`。`/pay`、`/query`、`/close` 要求请求体含 `orderNo`，`/refund` 要求含 `refundNo`；值为 `"*"` 表示“字段必须存在、值不限”。字段名与响应契约不变。
+- **兼容回退**：如果只有 body 条件不满足（例如老调用方不传 `orderNo`），平台不再直接 404，而是用第一条满足 method/path/header/query/IP 的规则响应，并在响应头返回 `X-Mock-Match-Mode: fallback`；完全匹配时该头为 `exact`。回退不改变规则优先级，只在“严格匹配为零”时发生。
+- **场景规则 72–75**：路径同样是 `/pay`，`priority=100`，各自要求 `X-Mock-Scenario` 等于 `pay-timeout` / `pay-5xx` / `pay-duplicate` / `pay-balance`。不带场景头时它们不会命中，请求落回基础规则——因此场景默认不生效，按需加头即可注入。
+- **退款查询 `/refund-query`**：已启用，返回 `success` / `code` / `refundNo` / `refundStatus` / `gatewayRefundNo`，字段与 69/70 对齐。
 
-命中模板必须同时满足方法、路径和请求头：
+响应体支持最小模板变量，按每次调用渲染后写入响应与日志：
+
+| 变量 | 说明 |
+| --- | --- |
+| `{{random.uuid}}` | 新的 UUID v4 字符串 |
+| `{{random.int:a:b}}` | `[a, b]` 闭区间随机整数（a、b 顺序不限） |
+| `{{now}}` | 当前时间的 ISO-8601 UTC 字符串 |
+| `{{seq}}` | 进程内自增序号，从 1 开始 |
+
+未知或格式错误的变量保持原样，不会被替换为空。68–71 中的网关单号已改为动态值（如 `PGW-{{random.uuid}}`），字段名和类型不变。
 
 ```bash
-# 命中 72（8s 延迟），响应头 X-Mock-Rule-Id: 72
-curl -i -X POST http://127.0.0.1:8081/mock/trade/templates/pay-timeout \
-  -H 'X-Mock-Env: dev' -H 'X-Mock-Scenario: pay-timeout'
+# 基础规则：orderNo 命中（X-Mock-Match-Mode: exact）
+curl -i -X POST http://127.0.0.1:8081/mock/trade/pay \
+  -H 'X-Mock-Env: dev' -H 'Content-Type: application/json' \
+  -d '{"orderNo":"ORD-1","amount":100}'
 
-# 同一路径缺少或写错 X-Mock-Scenario -> 404 HEADERS_MISMATCH
-# /mock/trade/pay 带 X-Mock-Scenario: pay-timeout -> 仍命中 68，不会命中 72
+# 不带 orderNo：同一条规则回退响应（X-Mock-Match-Mode: fallback）
+curl -i -X POST http://127.0.0.1:8081/mock/trade/pay \
+  -H 'X-Mock-Env: dev' -H 'Content-Type: application/json' -d '{"amount":100}'
+
+# 场景注入：命中 72（8s 延迟），响应头 X-Mock-Rule-Id: 72
+curl -i -X POST http://127.0.0.1:8081/mock/trade/pay \
+  -H 'X-Mock-Env: dev' -H 'X-Mock-Scenario: pay-timeout' \
+  -d '{"orderNo":"ORD-1"}'
+
+# 退款查询
+curl -i -X POST http://127.0.0.1:8081/mock/trade/refund-query \
+  -H 'X-Mock-Env: dev' -H 'Content-Type: application/json' \
+  -d '{"refundNo":"RF-1"}'
 ```
 
-排障时先看响应头 `X-Mock-Rule-Id` / `X-Mock-Result`，再看调用日志的 `HEADERS_MISMATCH`：只有路径匹配但 header 不匹配才是 header 条件问题；`/pay` 与 `/templates/**` 是不同路径，不能用场景头把 `/pay` 切到模板规则。
+排障时先看 `X-Mock-Rule-Id` / `X-Mock-Result` / `X-Mock-Match-Mode`，再看调用日志的候选规则失败条件。
+
+**环境回退**：省略 `X-Mock-Env` 时仍会使用项目默认环境，但响应头会带 `X-Mock-Env-Source: default`（显式传环境头时没有该头）。若项目没有任何默认环境，`/mock/**` 返回 400 与 `missReason=NO_DEFAULT_ENVIRONMENT`，不会再隐式创建默认环境；未命中规则的 404 消息也会明确提示缺少 `X-Mock-Env`。
+
+**调用日志关联**：请求头 `X-Trace-Id` 会记录为客户端 Trace ID，`X-Trade-Batch` 记录为批次号；日志页可按两者筛选（Trace ID 同时匹配平台 `X-Mock-Trace-Id` 与客户端值），请求头在详情页以键值表格展示且敏感值保持脱敏。CSV 导出同样接受 `tradeBatch` 参数。
+
+场景规则可通过 `scripts/seed-trade-payment-exception-rules.sh` 重放（已存在同 method/path/header 的规则会跳过）；基础规则与 `/refund-query` 通过 `python3 scripts/update-trade-payment-contract-rules.py --apply` 对齐，脚本会创建缺失规则并同步 matcher。
 
 ---
 

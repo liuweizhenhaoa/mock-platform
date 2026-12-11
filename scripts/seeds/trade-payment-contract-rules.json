@@ -1,27 +1,47 @@
 {
-  "description": "Response bodies for the active TradeAgent payment gateway rules. TradeAgent parses these flat JSON objects directly (no {code,message,data} envelope): pay reads gatewayTradeNo/payUrl, refund reads refundStatus/gatewayRefundNo, query reads paid/status/gatewayTradeNo and also serves refund-query via refundStatus/gatewayRefundNo, close treats a successful response as closed.",
+  "description": "Active TradeAgent payment gateway rules. Bodies are flat JSON (no {code,message,data} envelope). Gateway ids are rendered per call with {{random.uuid}} so repeated calls are distinguishable. Body matching is preference-based: orderNo/refundNo must match when present, and a body-only mismatch falls back to the same rule with X-Mock-Match-Mode: fallback. /refund-query returns the refund-query contract (success/code/refundNo/refundStatus/gatewayRefundNo).",
   "projectCode": "trade",
   "environmentCode": "dev",
   "rules": [
     {
+      "name": "支付下单 /pay",
       "method": "POST",
       "path": "/pay",
-      "responseBody": "{\"success\":true,\"code\":\"SUCCESS\",\"gatewayTradeNo\":\"PGW-MOCK-001\",\"payUrl\":\"https://mock.local/pay\"}"
+      "bodyMatchType": "JSON",
+      "bodyMatchValue": "{\"orderNo\":\"*\"}",
+      "responseBody": "{\"success\":true,\"code\":\"SUCCESS\",\"gatewayTradeNo\":\"PGW-{{random.uuid}}\",\"payUrl\":\"https://mock.local/pay\"}"
     },
     {
+      "name": "支付退款 /refund",
       "method": "POST",
       "path": "/refund",
-      "responseBody": "{\"success\":true,\"code\":\"SUCCESS\",\"refundStatus\":\"SUCCESS\",\"gatewayRefundNo\":\"PGR-MOCK-001\",\"refundNo\":\"RF-MOCK-001\"}"
+      "bodyMatchType": "JSON",
+      "bodyMatchValue": "{\"refundNo\":\"*\"}",
+      "responseBody": "{\"success\":true,\"code\":\"SUCCESS\",\"refundStatus\":\"SUCCESS\",\"gatewayRefundNo\":\"PGR-{{random.uuid}}\",\"refundNo\":\"RF-{{random.uuid}}\"}"
     },
     {
+      "name": "支付查询 /query",
       "method": "POST",
       "path": "/query",
-      "responseBody": "{\"success\":true,\"code\":\"SUCCESS\",\"paid\":true,\"status\":\"SUCCESS\",\"gatewayTradeNo\":\"PGW-MOCK-001\",\"refundStatus\":\"SUCCESS\",\"gatewayRefundNo\":\"PGR-MOCK-001\"}"
+      "bodyMatchType": "JSON",
+      "bodyMatchValue": "{\"orderNo\":\"*\"}",
+      "responseBody": "{\"success\":true,\"code\":\"SUCCESS\",\"paid\":true,\"status\":\"SUCCESS\",\"gatewayTradeNo\":\"PGW-{{random.uuid}}\",\"refundStatus\":\"SUCCESS\",\"gatewayRefundNo\":\"PGR-{{random.uuid}}\"}"
     },
     {
+      "name": "支付关单 /close",
       "method": "POST",
       "path": "/close",
+      "bodyMatchType": "JSON",
+      "bodyMatchValue": "{\"orderNo\":\"*\"}",
       "responseBody": "{\"success\":true,\"code\":\"SUCCESS\",\"closed\":true}"
+    },
+    {
+      "name": "退款查询 /refund-query",
+      "method": "POST",
+      "path": "/refund-query",
+      "bodyMatchType": "JSON",
+      "bodyMatchValue": "{\"refundNo\":\"*\"}",
+      "responseBody": "{\"success\":true,\"code\":\"SUCCESS\",\"refundNo\":\"RF-{{random.uuid}}\",\"refundStatus\":\"SUCCESS\",\"gatewayRefundNo\":\"PGR-{{random.uuid}}\"}"
     }
   ]
 }

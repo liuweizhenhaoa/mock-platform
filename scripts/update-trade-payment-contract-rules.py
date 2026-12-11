@@ -2,14 +2,18 @@
 """Align the active TradeAgent payment mock rules with TradeAgent's gateway contract.
 
 TradeAgent parses mock responses as a flat JSON object (it never unwraps a
-``{code,message,data}`` envelope). The four rules updated here are the live
-``/pay``, ``/refund``, ``/query`` and ``/close`` rules used by
-``MockChannelGateway``.
+``{code,message,data}`` envelope). Rules are matched by method + path in the
+``dev`` environment.
 
-Only ``responseBody`` is changed. Every other rule property (name, method,
-path, matcher, delay, priority, enabled state, environment and expiry/permanent
-state) is sent back unchanged, so running this script never enables/disables a
-rule or moves it to another environment. Rules 72-75 are not touched.
+For each rule in the spec:
+  * ``responseBody`` is applied;
+  * ``bodyMatchType`` / ``bodyMatchValue`` are applied when present in the spec;
+  * a missing rule (for example ``/refund-query``) is created enabled and
+    permanent in the target environment.
+
+Everything else already on an existing rule (name, delay, priority, enabled
+state, environment, expiry/permanent state) is preserved. Scenario rules 72-75
+live on ``/pay`` and are managed by ``seed-trade-payment-exception-rules.sh``.
 
 Usage:
     python3 scripts/update-trade-payment-contract-rules.py --dry-run
@@ -88,23 +92,30 @@ def pick_by_code(items: list[dict], code: str, label: str) -> dict:
     raise ApiError(f"{label} '{code}' not found; available: {available}")
 
 
-def request_payload(rule: dict, response_body: str) -> dict:
+def desired_match(rule: dict, target: dict) -> tuple[str, str | None]:
+    body_type = target.get("bodyMatchType", rule.get("bodyMatchType") or "NONE")
+    body_value = target.get("bodyMatchValue", rule.get("bodyMatchValue"))
+    return (str(body_type).upper(), body_value)
+
+
+def request_payload(rule: dict, target: dict) -> dict:
     """Build a full update request while preserving expiry/permanent state.
 
     Omitting ``permanent``/``expiresAt`` makes the update endpoint keep the
     rule's current expiry, which is what we want for permanent rules.
     """
+    body_type, body_value = desired_match(rule, target)
     return {
         "name": rule["name"],
         "path": rule["path"],
         "method": rule["method"],
         "matchHeaders": rule.get("matchHeaders") or {},
         "matchQuery": rule.get("matchQuery") or {},
-        "bodyMatchType": rule.get("bodyMatchType"),
-        "bodyMatchValue": rule.get("bodyMatchValue"),
+        "bodyMatchType": body_type,
+        "bodyMatchValue": body_value,
         "statusCode": rule.get("statusCode"),
         "contentType": rule.get("contentType"),
-        "responseBody": response_body,
+        "responseBody": target["responseBody"],
         "responseHeaders": rule.get("responseHeaders") or {},
         "delayMs": rule.get("delayMs"),
         "priority": rule.get("priority"),
@@ -113,6 +124,39 @@ def request_payload(rule: dict, response_body: str) -> dict:
         "sourceIps": rule.get("sourceIps"),
         "targetHost": rule.get("targetHost"),
     }
+
+
+def create_payload(target: dict, environment_id: int) -> dict:
+    """Create a missing rule enabled/permanent with contract defaults."""
+    method = target["method"].upper()
+    path = target["path"]
+    return {
+        "name": target.get("name") or f"{method} {path}",
+        "path": path,
+        "method": method,
+        "matchHeaders": target.get("matchHeaders") or {},
+        "matchQuery": target.get("matchQuery") or {},
+        "bodyMatchType": target.get("bodyMatchType") or "NONE",
+        "bodyMatchValue": target.get("bodyMatchValue"),
+        "statusCode": target.get("statusCode", 200),
+        "contentType": target.get("contentType", "application/json"),
+        "responseBody": target["responseBody"],
+        "responseHeaders": target.get("responseHeaders") or {},
+        "delayMs": target.get("delayMs", 0),
+        "priority": target.get("priority", 0),
+        "enabled": target.get("enabled", True),
+        "environmentId": environment_id,
+        "permanent": target.get("permanent", True),
+        "sourceIps": target.get("sourceIps"),
+        "targetHost": target.get("targetHost"),
+    }
+
+
+def body_equal(left: str | None, right: str | None) -> bool:
+    try:
+        return json.loads(left or "null") == json.loads(right or "null")
+    except json.JSONDecodeError:
+        return left == right
 
 
 def main() -> int:
@@ -147,6 +191,7 @@ def main() -> int:
     )
 
     updated = 0
+    created = 0
     unchanged = 0
     for target in spec["rules"]:
         method = target["method"].upper()
@@ -158,35 +203,57 @@ def main() -> int:
             and str(rule.get("method", "")).upper() == method
             and rule.get("path") == path
         ]
-        if len(matches) != 1:
+        if len(matches) > 1:
             raise ApiError(
-                f"expected exactly one {method} {path} rule in environment "
+                f"expected at most one {method} {path} rule in environment "
                 f"{environment['code']}, found {len(matches)}"
             )
+        if not matches:
+            payload = create_payload(target, environment["id"])
+            print(f"  [create] {method} {path} name={payload['name']}")
+            print(f"           body: {payload['responseBody']}")
+            if not args.apply:
+                created += 1
+                continue
+            status, saved = client.request(
+                "POST", f"/api/projects/{project['id']}/http-rules", payload
+            )
+            if status not in (200, 201):
+                raise ApiError(f"create {method} {path} returned HTTP {status}")
+            print(f"           wrote id={saved.get('id')} enabled={saved.get('enabled')} "
+                  f"environmentId={saved.get('environmentId')}")
+            created += 1
+            continue
+
         rule = matches[0]
         new_body = target["responseBody"]
-        try:
-            same = json.loads(rule.get("responseBody") or "null") == json.loads(new_body)
-        except json.JSONDecodeError:
-            same = rule.get("responseBody") == new_body
+        want_type, want_value = desired_match(rule, target)
+        current_type = str(rule.get("bodyMatchType") or "NONE").upper()
+        same = (
+            body_equal(rule.get("responseBody"), new_body)
+            and current_type == want_type
+            and (rule.get("bodyMatchValue") or None) == (want_value or None)
+        )
         if same:
             print(f"  [ok]    {method} {path} id={rule['id']} already aligned")
             unchanged += 1
             continue
         print(f"  [plan]  {method} {path} id={rule['id']} name={rule.get('name')}")
-        print(f"          before: {rule.get('responseBody')}")
-        print(f"          after : {new_body}")
+        print(f"          before: {rule.get('responseBody')} matcher={current_type}")
+        print(f"          after : {new_body} matcher={want_type} {want_value or ''}".rstrip())
         if not args.apply:
             updated += 1
             continue
-        payload = request_payload(rule, new_body)
+        payload = request_payload(rule, target)
         status, saved = client.request(
             "PUT", f"/api/http-rules/{rule['id']}", payload
         )
         if status != 200:
             raise ApiError(f"update {rule['id']} returned HTTP {status}")
-        if saved.get("responseBody") != new_body:
+        if not body_equal(saved.get("responseBody"), new_body):
             raise ApiError(f"update {rule['id']} did not persist the new body")
+        if str(saved.get("bodyMatchType") or "NONE").upper() != want_type:
+            raise ApiError(f"update {rule['id']} did not persist bodyMatchType")
         for field in ("enabled", "environmentId", "permanent", "expiresAt"):
             if field in rule and saved.get(field) != rule.get(field):
                 raise ApiError(
@@ -197,7 +264,7 @@ def main() -> int:
               f"environmentId={saved.get('environmentId')}")
         updated += 1
 
-    print(f"== Done: changed={updated} unchanged={unchanged} mode="
+    print(f"== Done: changed={updated} created={created} unchanged={unchanged} mode="
           f"{'apply' if args.apply else 'dry-run'}")
     return 0
 

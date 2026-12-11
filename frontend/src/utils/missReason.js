@@ -16,6 +16,7 @@ export const MISS_REASON_TEXT = {
   BODY_INVALID: '请求体无法按规则要求解析。',
   BODY_TOO_LARGE: '请求体超过规则允许的大小。',
   ENV_NOT_FOUND: 'X-Mock-Env 环境编码不存在或当前账号无权访问（编码区分大小写）。',
+  NO_DEFAULT_ENVIRONMENT: '请求缺少 X-Mock-Env 头，且项目没有默认环境，无法选择 Mock 环境。',
   PRODUCTION_ENVIRONMENT: '当前环境标记为生产环境，平台禁止 Mock。',
   PROJECT_NOT_FOUND: '项目编码不存在，请检查入口 URL。',
   DELAY_INTERRUPTED: 'Mock 延迟被中断，规则没有返回预期响应。',

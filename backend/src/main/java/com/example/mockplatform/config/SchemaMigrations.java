@@ -337,6 +337,16 @@ public class SchemaMigrations implements ApplicationRunner {
         } catch (RuntimeException e) {
             log.debug("invocation_logs created_at index skipped: {}", e.getMessage());
         }
+        // Caller-side correlation keys for the TradeAgent log filters. Explicit ALTERs keep
+        // SQLite/fresh ddl-auto orderings identical; Hibernate may already have added them.
+        try {
+            addColumnIfMissing("invocation_logs", "client_trace_id", "VARCHAR(128)");
+            addColumnIfMissing("invocation_logs", "trade_batch", "VARCHAR(128)");
+            createIndexIfMissing("invocation_logs", "idx_log_client_trace", "client_trace_id", false);
+            createIndexIfMissing("invocation_logs", "idx_log_trade_batch", "trade_batch", false);
+        } catch (RuntimeException e) {
+            log.debug("invocation_logs correlation columns skipped: {}", e.getMessage());
+        }
     }
 
     private void ensureProjectDefault(Long projectId) {

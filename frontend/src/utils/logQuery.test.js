@@ -74,3 +74,27 @@ test('ruleId and path filters are additive and omitted when empty', () => {
   assert.equal('ruleId' in listLogParams({ ruleId: '' }), false)
   assert.equal('path' in listLogParams({ path: '' }), false)
 })
+
+test('tradeBatch is additive for list and export and omitted when empty', () => {
+  assert.deepEqual(listLogParams({
+    type: 'HTTP',
+    traceId: 'tr-1',
+    tradeBatch: 'BATCH-20261211',
+    page: 0,
+    size: 20
+  }), {
+    type: 'HTTP',
+    traceId: 'tr-1',
+    tradeBatch: 'BATCH-20261211',
+    page: 0,
+    size: 20
+  })
+  assert.deepEqual(exportLogParams({
+    type: 'HTTP',
+    tradeBatch: 'BATCH-20261211'
+  }), {
+    type: 'HTTP',
+    tradeBatch: 'BATCH-20261211'
+  })
+  assert.equal('tradeBatch' in exportLogParams({ tradeBatch: '' }), false)
+})

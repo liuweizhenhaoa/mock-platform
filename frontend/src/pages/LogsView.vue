@@ -31,6 +31,7 @@ const logTypes = ['HTTP', 'METHOD', 'MQ', 'CACHE']
 const type = ref(logTypes.includes(route.query.type) ? route.query.type : '')
 const matched = ref('')
 const traceFilter = ref(route.query.traceId || '')
+const tradeBatchFilter = ref(typeof route.query.tradeBatch === 'string' ? route.query.tradeBatch : '')
 const instanceFilter = ref('')
 const pathFilter = ref(typeof route.query.path === 'string' ? route.query.path : '')
 const ruleFilter = ref(route.query.ruleId ? String(route.query.ruleId) : '')
@@ -85,6 +86,16 @@ watch(
 )
 
 watch(
+  () => route.query.tradeBatch,
+  (value) => {
+    const next = typeof value === 'string' ? value : ''
+    if (next === tradeBatchFilter.value) return
+    tradeBatchFilter.value = next
+    onFilterChange()
+  }
+)
+
+watch(
   () => route.query.type,
   (value) => {
     type.value = logTypes.includes(value) ? value : ''
@@ -122,6 +133,7 @@ async function load() {
       matched: matched.value,
       environment: store.currentEnvironmentCode,
       traceId: traceFilter.value,
+      tradeBatch: tradeBatchFilter.value.trim(),
       instanceId: instanceFilter.value,
       ruleId: ruleIdParam.value,
       path: pathFilter.value.trim(),
@@ -169,6 +181,7 @@ async function exportCsv() {
       matched: matched.value,
       environment: store.currentEnvironmentCode,
       traceId: traceFilter.value,
+      tradeBatch: tradeBatchFilter.value.trim(),
       instanceId: instanceFilter.value,
       ruleId: ruleIdParam.value,
       path: pathFilter.value.trim()
@@ -225,6 +238,25 @@ function filterByTrace(traceId) {
   traceFilter.value = traceId
   onFilterChange()
 }
+
+function filterByTradeBatch(batch) {
+  tradeBatchFilter.value = batch
+  onFilterChange()
+}
+
+/**
+ * The backend stores request headers as sanitized "Name: value" lines. The detail page renders
+ * them as a two-column table instead of one text blob, keeping the raw line when it has no colon.
+ */
+const requestHeaderEntries = computed(() => {
+  const lines = (detail.value?.requestHeaders || '').split('\n').filter(Boolean)
+  return lines.map((line, index) => {
+    const separator = line.indexOf(':')
+    const name = separator < 0 ? '' : line.slice(0, separator).trim()
+    const value = separator < 0 ? line : line.slice(separator + 1).trim()
+    return { key: `${index}-${name}`, name, value }
+  })
+})
 
 function pad(value) {
   return String(value).padStart(2, '0')
@@ -559,6 +591,15 @@ async function applyDisable() {
             @keyup.enter="onFilterChange"
             @clear="onFilterChange"
           />
+          <el-input
+            v-model="tradeBatchFilter"
+            placeholder="按 X-Trade-Batch 筛选"
+            clearable
+            size="small"
+            class="md-list-search log-batch-filter"
+            @keyup.enter="onFilterChange"
+            @clear="onFilterChange"
+          />
           <div class="log-filter-row">
             <el-input
               v-model="pathFilter"
@@ -702,6 +743,36 @@ async function applyDisable() {
                     {{ detail.traceId }}
                   </el-button>
                   <span v-else>-</span>
+                </dd>
+              </div>
+              <div class="detail-field">
+                <dt>客户端 Trace ID（X-Trace-Id）</dt>
+                <dd>
+                  <el-button
+                    v-if="detail.clientTraceId"
+                    link
+                    type="primary"
+                    class="mono"
+                    @click="filterByTrace(detail.clientTraceId)"
+                  >
+                    {{ detail.clientTraceId }}
+                  </el-button>
+                  <span v-else class="muted">-</span>
+                </dd>
+              </div>
+              <div class="detail-field">
+                <dt>Trade Batch（X-Trade-Batch）</dt>
+                <dd>
+                  <el-button
+                    v-if="detail.tradeBatch"
+                    link
+                    type="primary"
+                    class="mono"
+                    @click="filterByTradeBatch(detail.tradeBatch)"
+                  >
+                    {{ detail.tradeBatch }}
+                  </el-button>
+                  <span v-else class="muted">-</span>
                 </dd>
               </div>
               <div class="detail-field">
@@ -869,8 +940,17 @@ async function applyDisable() {
           </div>
 
           <section class="detail-section">
-            <div class="pt-sec-head"><h2>请求头（敏感值脱敏）</h2></div>
-            <pre class="json-box">{{ detail.requestHeaders || '-' }}</pre>
+            <div class="pt-sec-head">
+              <h2>请求头（敏感值脱敏）</h2>
+              <span class="cnt">{{ requestHeaderEntries.length }} 项</span>
+            </div>
+            <div v-if="requestHeaderEntries.length" class="header-table">
+              <div v-for="entry in requestHeaderEntries" :key="entry.key" class="header-row">
+                <span class="header-name mono">{{ entry.name || '（无名称）' }}</span>
+                <span class="header-value mono">{{ entry.value || '-' }}</span>
+              </div>
+            </div>
+            <p v-else class="muted">无请求头</p>
           </section>
         </div>
       </section>
@@ -1348,6 +1428,41 @@ async function applyDisable() {
 .json-box.compact {
   max-height: 120px;
   font-size: 10.5px;
+}
+
+.header-table {
+  border: 1px solid var(--pt-border);
+  border-radius: var(--pt-radius-sm, 6px);
+  overflow: hidden;
+  font-size: 11px;
+}
+
+.header-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 34%) minmax(0, 1fr);
+  gap: var(--pt-space-2);
+  padding: 6px 10px;
+  border-top: 1px solid var(--pt-border);
+  background: var(--pt-surface);
+}
+
+.header-row:first-child {
+  border-top: none;
+}
+
+.header-name {
+  color: var(--pt-faint);
+  word-break: break-all;
+}
+
+.header-value {
+  color: var(--pt-text);
+  word-break: break-all;
+}
+
+.log-instance-filter,
+.log-batch-filter {
+  margin-top: var(--pt-space-2);
 }
 
 .log-filter-row {
