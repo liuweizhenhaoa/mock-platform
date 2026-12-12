@@ -171,6 +171,40 @@ class HttpRuleRegistryTest {
     }
 
     @Test
+    void matchBodySelectsRulesByAmountAndRequiresTheBody() throws Exception {
+        AgentHttpRule small = matchBodyRule("api.example.com", "/pay", 1L,
+                "amount", "equals", "100");
+        AgentHttpRule large = matchBodyRule("api.example.com", "/pay", 2L,
+                "amount", "gte", "1000");
+        HttpRuleRegistry.setRules(List.of(small, large));
+
+        URI uri = URI.create("https://api.example.com/pay");
+        assertThat(HttpRuleRegistry.match("POST", uri, Map.of(), json("{\"amount\":100}")).getRuleId())
+                .isEqualTo(1L);
+        assertThat(HttpRuleRegistry.match("POST", uri, Map.of(), json("{\"amount\":\"1000.00\"}")).getRuleId())
+                .isEqualTo(2L);
+        assertThat(HttpRuleRegistry.match("POST", uri, Map.of(), json("{\"amount\":500}"))).isNull();
+        assertThat(HttpRuleRegistry.match("POST", uri, Map.of(), null)).isNull();
+        assertThat(HttpRuleRegistry.needsBody("POST", uri, Map.of())).isTrue();
+    }
+
+    @Test
+    void matchBodyReadsNestedPathsAndCombinesWithHeaders() throws Exception {
+        AgentHttpRule rule = matchBodyRule("api.example.com", "/pay", 1L,
+                "order.amount", "gte", "100");
+        rule.setMatchHeaders(Map.of("X-Channel", "vip"));
+        HttpRuleRegistry.setRules(List.of(rule));
+
+        URI uri = URI.create("https://api.example.com/pay");
+        byte[] body = json("{\"order\":{\"amount\":\"100.00\"}}");
+        assertThat(HttpRuleRegistry.match("POST", uri, Map.of("X-Channel", List.of("vip")), body))
+                .isNotNull();
+        assertThat(HttpRuleRegistry.match("POST", uri, Map.of("X-Channel", List.of("web")), body)).isNull();
+        assertThat(HttpRuleRegistry.match("POST", uri, Map.of("X-Channel", List.of("vip")),
+                json("{\"order\":{\"amount\":99}}"))).isNull();
+    }
+
+    @Test
     void rulesWithoutTargetHostAreDropped() {
         AgentHttpRule noTarget = HttpTestSupport.rule(null, "/**", "GET");
         AgentHttpRule withTarget = HttpTestSupport.rule("api.example.com", "/**", "GET");
@@ -179,6 +213,23 @@ class HttpRuleRegistryTest {
         assertThat(HttpRuleRegistry.getRules()).containsExactly(withTarget);
         assertThat(HttpRuleRegistry.hasTarget("GET", URI.create("https://api.example.com/x")))
                 .isTrue();
+    }
+
+    private static byte[] json(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static AgentHttpRule matchBodyRule(String host, String path, long ruleId,
+                                               String field, String operator, String valueJson)
+            throws Exception {
+        AgentHttpRule rule = HttpTestSupport.rule(host, path, "POST");
+        rule.setRuleId(ruleId);
+        AgentHttpRule.BodyCondition condition = new AgentHttpRule.BodyCondition();
+        condition.setPath(field);
+        condition.setOperator(operator);
+        condition.setValue(new com.fasterxml.jackson.databind.ObjectMapper().readTree(valueJson));
+        rule.setMatchBody(List.of(condition));
+        return rule;
     }
 
     @Test

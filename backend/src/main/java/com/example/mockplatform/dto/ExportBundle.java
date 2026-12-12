@@ -55,7 +55,9 @@ public record ExportBundle(
             int priority,
             boolean enabled,
             /** Source IP/CIDR list; blank means any caller. Absent in schemaVersion 1 packs. */
-            String sourceIps
+            String sourceIps,
+            /** Optional JSON body field conditions; absent in packs exported before this field. */
+            List<BodyCondition> matchBody
     ) {
     }
 

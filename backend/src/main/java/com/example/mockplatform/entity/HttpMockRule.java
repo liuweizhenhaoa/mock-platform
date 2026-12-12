@@ -72,6 +72,15 @@ public class HttpMockRule extends Auditable {
     @Column(name = "body_match_value", length = Integer.MAX_VALUE, columnDefinition = "text")
     private String bodyMatchValue;
 
+    /**
+     * Optional JSON array of field conditions ({@code [{"path":"amount","operator":"gte",
+     * "value":1000}]}). Stored as text so existing rows stay valid and keep matching by
+     * method/path/headers only; null/blank means no field condition.
+     */
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
+    @Column(name = "match_body", length = Integer.MAX_VALUE, columnDefinition = "text")
+    private String matchBody;
+
     @Convert(converter = StringListMapConverter.class)
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "response_headers", length = Integer.MAX_VALUE, columnDefinition = "text")

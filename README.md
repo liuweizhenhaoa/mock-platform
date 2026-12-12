@@ -407,7 +407,7 @@ Token 子系统已整体移除：不再生成、展示、轮换或校验 Token�
 
 1. `priority` 降序；
 2. 带来源 IP 条件（`sourceIps` 非空）优先于不限来源；
-3. 有 body 匹配（`bodyMatchType != NONE`）优先于无 body；
+3. 有 body 匹配（`bodyMatchType != NONE` 或 `matchBody` 非空）优先于无 body；
 4. header + query 条件数量多者优先；
 5. path 字面段数量多者优先；
 6. path 通配段（`*` / `**` / `{var}`）数量少者优先；
@@ -432,6 +432,45 @@ Token 子系统已整体移除：不再生成、展示、轮换或校验 Token�
   - 数组：长度必须相等，按下标逐个递归匹配；
   - 标量：JSON 类型必须一致且值相等；数字按数值比较（`1` 与 `1.0` 视为相等）。
 - 请求体不是合法 JSON（尾随多余内容也算非法）时记录 `BODY_INVALID`；合法但与规则不满足子集关系时记录 `BODY_MISMATCH`。
+
+#### 6.2.1 字段条件 `matchBody`（按金额/批次分流）
+
+`bodyMatchType` 只能整体比较请求体；需要“金额 100 走小单、金额 ≥1000 走大单”时使用 `matchBody`：
+
+```json
+[
+  { "path": "amount", "operator": "gte", "value": 1000 },
+  { "path": "order.batchNo", "operator": "regex", "value": "B-\\d{4}" }
+]
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `path` | 字段路径；支持嵌套对象与数组下标，如 `amount`、`order.amount`、`order.items[0].sku`；可省略开头的 `$` / `$.` |
+| `operator` | `equals` / `notEquals` / `gt` / `gte` / `lt` / `lte` / `regex` / `exists` |
+| `value` | 比较值；`gt/gte/lt/lte` 接受数字或数字字符串，`regex` 接受正则字符串，`exists` 省略或填 `true/false` |
+
+- 多个条件之间、以及与其他匹配条件（method、path、`matchHeaders`、`matchQuery`、`sourceIps`）之间均为 **AND**。
+- `regex` 是整串匹配；数字比较会把 `"1000.00"` 按数值处理；`equals` 对字符串/布尔类型严格比较。
+- `exists` 不带 `value` 时默认要求字段存在；`exists: false` 要求字段不存在。
+- `matchBody` 最多 50 条，path 最长 256，正则最长 512；保存、导入、复制项目时都会重新校验，非法操作符/路径/正则/数值直接报错。
+- 请求体不是合法 JSON 时记录 `BODY_INVALID`；条件不满足记录 `BODY_MISMATCH`，日志 `diagnostics.candidates[].failedConditions[]` 会带 `type=BODY_CONDITION`、`path`、`operator`、`expected`、`actual` 与中文说明。
+- **不回退**：旧规则的 body-only fallback 只适用于没有 `matchBody` 的规则；带 `matchBody` 的规则条件不满足时严格 404，避免按金额分流的规则被错误兜底。
+- 旧规则不配置 `matchBody` 时行为与之前完全一致；`bodyMatchType` 与 `matchBody` 可以同时使用，两者都需满足。
+
+```bash
+# 金额 100 命中“小单”规则（规则需先按示例创建）
+curl -i -X POST http://127.0.0.1:8081/mock/<project>/pay \
+  -H 'Content-Type: application/json' -d '{"amount":100}'
+
+# 1000.00 按数值命中“大单”规则
+curl -i -X POST http://127.0.0.1:8081/mock/<project>/pay \
+  -H 'Content-Type: application/json' -d '{"amount":"1000.00"}'
+
+# 500 两边都不满足：404 BODY_MISMATCH，不会落回任何旧规则
+curl -i -X POST http://127.0.0.1:8081/mock/<project>/pay \
+  -H 'Content-Type: application/json' -d '{"amount":500}'
+```
 
 ### 6.3 响应头
 
@@ -654,7 +693,7 @@ mvn -B -pl mock-agent -Dtest=WebClientInterceptTest test
 `trade` 项目 `dev` 环境的基础支付规则 68–71（`/pay`、`/refund`、`/query`、`/close`）与场景规则 72–75 现在共用真实业务路径 `/pay`，通过不同条件分流：
 
 - **基础规则 68–71**：method + path + `bodyMatchType=JSON`。`/pay`、`/query`、`/close` 要求请求体含 `orderNo`，`/refund` 要求含 `refundNo`；值为 `"*"` 表示“字段必须存在、值不限”。字段名与响应契约不变。
-- **兼容回退**：如果只有 body 条件不满足（例如老调用方不传 `orderNo`），平台不再直接 404，而是用第一条满足 method/path/header/query/IP 的规则响应，并在响应头返回 `X-Mock-Match-Mode: fallback`；完全匹配时该头为 `exact`。回退不改变规则优先级，只在“严格匹配为零”时发生。
+- **兼容回退**：如果只有 body 条件不满足（例如老调用方不传 `orderNo`），平台不再直接 404，而是用第一条满足 method/path/header/query/IP 的规则响应，并在响应头返回 `X-Mock-Match-Mode: fallback`；完全匹配时该头为 `exact`。回退不改变规则优先级，只在“严格匹配为零”时发生。该回退**不适用于配置了 `matchBody` 的规则**，这类规则条件不满足时严格 404，避免金额/批次分流被兜底。
 - **场景规则 72–75**：路径同样是 `/pay`，`priority=100`，各自要求 `X-Mock-Scenario` 等于 `pay-timeout` / `pay-5xx` / `pay-duplicate` / `pay-balance`。不带场景头时它们不会命中，请求落回基础规则——因此场景默认不生效，按需加头即可注入。
 - **退款查询 `/refund-query`**：已启用，返回 `success` / `code` / `refundNo` / `refundStatus` / `gatewayRefundNo`，字段与 69/70 对齐。
 

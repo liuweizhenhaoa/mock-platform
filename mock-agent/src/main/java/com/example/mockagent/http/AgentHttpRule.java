@@ -1,7 +1,9 @@
 package com.example.mockagent.http;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.databind.JsonNode;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -20,7 +22,40 @@ public class AgentHttpRule {
     private Map<String, String> matchQuery;
     private String bodyMatchType;
     private String bodyMatchValue;
+    private List<BodyCondition> matchBody;
     private Integer priority;
+
+    /** Mirrors the platform-side condition shape; kept as JSON nodes for type fidelity. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class BodyCondition {
+        private String path;
+        private String operator;
+        private JsonNode value;
+
+        public String getPath() {
+            return path;
+        }
+
+        public void setPath(String path) {
+            this.path = path;
+        }
+
+        public String getOperator() {
+            return operator;
+        }
+
+        public void setOperator(String operator) {
+            this.operator = operator;
+        }
+
+        public JsonNode getValue() {
+            return value;
+        }
+
+        public void setValue(JsonNode value) {
+            this.value = value;
+        }
+    }
 
     public Long getRuleId() {
         return ruleId;
@@ -92,6 +127,14 @@ public class AgentHttpRule {
 
     public void setBodyMatchValue(String bodyMatchValue) {
         this.bodyMatchValue = bodyMatchValue;
+    }
+
+    public List<BodyCondition> getMatchBody() {
+        return matchBody;
+    }
+
+    public void setMatchBody(List<BodyCondition> matchBody) {
+        this.matchBody = matchBody;
     }
 
     public Integer getPriority() {

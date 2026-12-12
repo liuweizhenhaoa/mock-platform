@@ -22,6 +22,7 @@ import { createRuleTemplate, deleteRuleTemplate, listRuleTemplates } from '../ap
 import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry } from '../utils/expiry'
 import { registerDraftGuard } from '../utils/draftGuard'
 import { parseCurl } from '../utils/curl'
+import { matchBodyPayload, prettyMatchBody, validateMatchBody } from '../utils/matchBody'
 import RuleTemplateManager from '../components/RuleTemplateManager.vue'
 import RuleVersionPanel from '../components/RuleVersionPanel.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
@@ -82,6 +83,7 @@ const errors = reactive({
   path: '',
   environmentId: '',
   bodyMatchValue: '',
+  matchBody: '',
   sourceIps: '',
   targetHost: '',
   responseBody: ''
@@ -93,6 +95,7 @@ const form = reactive({
   method: 'GET',
   bodyMatchType: 'NONE',
   bodyMatchValue: '',
+  matchBodyText: '',
   sourceIps: '',
   targetHost: '',
   statusCode: 200,
@@ -123,6 +126,7 @@ const matchConditionCount = computed(() =>
   headerRows.value.filter((row) => row.name).length
   + queryRows.value.filter((row) => row.name).length
   + (form.bodyMatchType !== 'NONE' ? 1 : 0)
+  + (form.matchBodyText.trim() ? 1 : 0)
   + (form.targetHost ? 1 : 0)
   + (form.sourceIps ? 1 : 0)
 )
@@ -220,6 +224,7 @@ const hasMatchConditions = computed(
   () => headerRows.value.some((row) => row.name)
     || queryRows.value.some((row) => row.name)
     || form.bodyMatchType !== 'NONE'
+    || Boolean(form.matchBodyText.trim())
 )
 const editorSubtitle = computed(() => {
   if (!editorMode.value) return ''
@@ -581,6 +586,7 @@ async function openCreate(skipGuard = false) {
     method: 'GET',
     bodyMatchType: 'NONE',
     bodyMatchValue: '',
+    matchBodyText: '',
     sourceIps: '',
     targetHost: '',
     statusCode: 200,
@@ -706,6 +712,7 @@ function applyTemplate(id) {
     method: payload.method || 'GET',
     bodyMatchType: payload.bodyMatchType || 'NONE',
     bodyMatchValue: payload.bodyMatchValue || '',
+    matchBodyText: prettyMatchBody(payload.matchBody),
     sourceIps: payload.sourceIps || '',
     targetHost: payload.targetHost || '',
     statusCode: payload.statusCode ?? 200,
@@ -746,6 +753,7 @@ async function saveAsTemplate() {
       method: payload.method,
       bodyMatchType: payload.bodyMatchType,
       bodyMatchValue: payload.bodyMatchValue,
+      matchBody: payload.matchBody,
       sourceIps: payload.sourceIps,
       targetHost: payload.targetHost,
       statusCode: payload.statusCode,
@@ -795,6 +803,7 @@ function openEdit(rule) {
     method: rule.method,
     bodyMatchType: rule.bodyMatchType || 'NONE',
     bodyMatchValue: rule.bodyMatchValue || '',
+    matchBodyText: prettyMatchBody(rule.matchBody),
     sourceIps: rule.sourceIps || '',
     targetHost: rule.targetHost || '',
     statusCode: rule.statusCode,
@@ -852,10 +861,12 @@ function buildPayload() {
   } catch (error) {
     throw error
   }
+  const { matchBodyText, ...ruleForm } = form
   return {
-    ...form,
+    ...ruleForm,
     ...expiryPayload(expiryMode.value),
     bodyMatchValue: form.bodyMatchType === 'NONE' ? null : form.bodyMatchValue,
+    matchBody: matchBodyPayload(matchBodyText),
     sourceIps: (form.sourceIps || '').trim() || null,
     targetHost: (form.targetHost || '').trim() || null,
     matchHeaders,
@@ -869,6 +880,7 @@ function clearErrors() {
   errors.path = ''
   errors.environmentId = ''
   errors.bodyMatchValue = ''
+  errors.matchBody = ''
   errors.sourceIps = ''
   errors.targetHost = ''
   errors.responseBody = ''
@@ -955,6 +967,8 @@ async function validate() {
     const bodyError = bodyMatchError()
     if (bodyError) errors.bodyMatchValue = bodyError
   }
+  const conditionError = validateMatchBody(form.matchBodyText)
+  if (conditionError) errors.matchBody = conditionError
   if (responseJsonError.value) errors.responseBody = responseJsonError.value
   const sourceIpError = ipSpecError(form.sourceIps)
   if (sourceIpError) errors.sourceIps = sourceIpError
@@ -962,7 +976,8 @@ async function validate() {
   if (targetHostIssue) errors.targetHost = targetHostIssue
 
   const basicError = errors.path || errors.environmentId
-  const contentError = errors.bodyMatchValue || errors.sourceIps || errors.targetHost || errors.responseBody
+  const contentError = errors.bodyMatchValue || errors.matchBody
+    || errors.sourceIps || errors.targetHost || errors.responseBody
   if (!basicError && !contentError) return true
 
   if (basicError) {
@@ -2105,6 +2120,29 @@ function testStatusType(code) {
                       {{ errors.bodyMatchValue || bodyMatchError() }}
                     </div>
                   </div>
+
+                      <div class="condition-block">
+                        <div class="condition-head">
+                          <b>JSON 字段条件（matchBody）</b>
+                          <span class="condition-note">按金额/批次等字段区分，全部满足才命中</span>
+                        </div>
+                        <el-input
+                          v-model="form.matchBodyText"
+                          type="textarea"
+                          :rows="4"
+                          class="mono"
+                          placeholder='[{"path":"amount","operator":"gte","value":1000}]'
+                          @input="errors.matchBody = ''"
+                        />
+                        <div class="field-hint">
+                          JSON 数组；path 支持嵌套 order.amount 与数组 items[0].sku；
+                          operator 支持 equals / notEquals / gt / gte / lt / lte / regex / exists。
+                          与 Header、Query、bodyMatchType 等条件同时满足才命中。
+                        </div>
+                        <div v-if="errors.matchBody || validateMatchBody(form.matchBodyText)" class="field-error">
+                          {{ errors.matchBody || validateMatchBody(form.matchBodyText) }}
+                        </div>
+                      </div>
                     </el-collapse-item>
                   </el-collapse>
 

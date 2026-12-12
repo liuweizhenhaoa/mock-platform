@@ -13,6 +13,7 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -152,7 +153,7 @@ public final class HttpRuleRegistry {
             if (!nonBodyMatches(rule, method, uri, headers)) {
                 continue;
             }
-            if (bodyType(rule) != BodyType.NONE) {
+            if (bodyType(rule) != BodyType.NONE || hasMatchBody(rule)) {
                 return true;
             }
         }
@@ -414,20 +415,194 @@ public final class HttpRuleRegistry {
 
     private static boolean bodyMatches(AgentHttpRule rule, byte[] body) {
         BodyType type = bodyType(rule);
-        if (type == BodyType.NONE) {
+        List<AgentHttpRule.BodyCondition> conditions = rule.getMatchBody();
+        boolean hasConditions = conditions != null && !conditions.isEmpty();
+        if (type == BodyType.NONE && !hasConditions) {
             return true;
         }
-        if (body == null || rule.getBodyMatchValue() == null) {
+        if (body == null) {
             return false;
         }
         String text = new String(body, StandardCharsets.UTF_8);
-        return switch (type) {
-            case EXACT -> rule.getBodyMatchValue().equals(text);
-            case CONTAINS -> !rule.getBodyMatchValue().isEmpty()
+        boolean legacyMatched = switch (type) {
+            case EXACT -> rule.getBodyMatchValue() != null && rule.getBodyMatchValue().equals(text);
+            case CONTAINS -> rule.getBodyMatchValue() != null && !rule.getBodyMatchValue().isEmpty()
                     && text.contains(rule.getBodyMatchValue());
-            case JSON -> jsonSubset(rule.getBodyMatchValue(), text);
+            case JSON -> rule.getBodyMatchValue() != null && jsonSubset(rule.getBodyMatchValue(), text);
             case NONE -> true;
         };
+        if (!legacyMatched) {
+            return false;
+        }
+        if (!hasConditions) {
+            return true;
+        }
+        try {
+            JsonNode actual = MAPPER.readTree(text);
+            return conditionsMatch(conditions, actual);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static boolean hasMatchBody(AgentHttpRule rule) {
+        return rule.getMatchBody() != null && !rule.getMatchBody().isEmpty();
+    }
+
+    /** Mirrors BodyConditionMatcher: every condition must pass; missing fields fail except exists=false. */
+    private static boolean conditionsMatch(List<AgentHttpRule.BodyCondition> conditions, JsonNode body) {
+        for (AgentHttpRule.BodyCondition condition : conditions) {
+            if (condition == null || condition.getPath() == null || condition.getOperator() == null) {
+                return false;
+            }
+            String operator = condition.getOperator().trim().toLowerCase(Locale.ROOT)
+                    .replace("-", "").replace("_", "");
+            JsonNode expected = condition.getValue();
+            JsonNode actual = readPath(body, condition.getPath());
+            switch (operator) {
+                case "exists" -> {
+                    boolean shouldExist = expected == null || expected.isNull() || expected.asBoolean(true);
+                    if ((actual != null) != shouldExist) {
+                        return false;
+                    }
+                }
+                default -> {
+                    if (actual == null) {
+                        return false;
+                    }
+                    switch (operator) {
+                        case "equals" -> {
+                            if (!scalarEquals(expected, actual)) {
+                                return false;
+                            }
+                        }
+                        case "notequals" -> {
+                            if (scalarEquals(expected, actual)) {
+                                return false;
+                            }
+                        }
+                        case "gt", "gte", "lt", "lte" -> {
+                            BigDecimal left = decimalValue(actual);
+                            BigDecimal right = decimalValue(expected);
+                            if (left == null || right == null) {
+                                return false;
+                            }
+                            int compare = left.compareTo(right);
+                            boolean matched = switch (operator) {
+                                case "gt" -> compare > 0;
+                                case "gte" -> compare >= 0;
+                                case "lt" -> compare < 0;
+                                default -> compare <= 0;
+                            };
+                            if (!matched) {
+                                return false;
+                            }
+                        }
+                        case "regex" -> {
+                            if (expected == null || !expected.isTextual() || !actual.isValueNode()
+                                    || actual.isNull()) {
+                                return false;
+                            }
+                            try {
+                                if (!actual.asText().matches(expected.asText())) {
+                                    return false;
+                                }
+                            } catch (RuntimeException e) {
+                                return false;
+                            }
+                        }
+                        default -> {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private static JsonNode readPath(JsonNode root, String path) {
+        if (root == null || path == null || path.isBlank()) {
+            return null;
+        }
+        String probe = path.trim();
+        if (probe.startsWith("$")) {
+            probe = probe.substring(1);
+        }
+        if (probe.startsWith(".")) {
+            probe = probe.substring(1);
+        }
+        JsonNode node = root;
+        int i = 0;
+        while (i < probe.length() && node != null) {
+            char c = probe.charAt(i);
+            if (c == '.') {
+                i++;
+                continue;
+            }
+            if (c == '[') {
+                int close = probe.indexOf(']', i + 1);
+                if (close < 0) {
+                    return null;
+                }
+                String index = probe.substring(i + 1, close).trim();
+                if (!index.matches("\\d+")) {
+                    return null;
+                }
+                int position = Integer.parseInt(index);
+                if (!node.isArray() || position >= node.size()) {
+                    return null;
+                }
+                node = node.get(position);
+                i = close + 1;
+                continue;
+            }
+            int next = i;
+            while (next < probe.length() && probe.charAt(next) != '.'
+                    && probe.charAt(next) != '[' && probe.charAt(next) != ']') {
+                next++;
+            }
+            String field = probe.substring(i, next);
+            if (field.isEmpty() || !node.isObject()) {
+                return null;
+            }
+            node = node.get(field);
+            i = next;
+        }
+        return node;
+    }
+
+    private static boolean scalarEquals(JsonNode expected, JsonNode actual) {
+        if (expected == null || actual == null) {
+            return false;
+        }
+        if (expected.isNumber() && actual.isNumber()) {
+            return expected.decimalValue().compareTo(actual.decimalValue()) == 0;
+        }
+        if (expected.isTextual() && actual.isTextual()) {
+            return expected.textValue().equals(actual.textValue());
+        }
+        if (expected.isBoolean() && actual.isBoolean()) {
+            return expected.booleanValue() == actual.booleanValue();
+        }
+        return expected.isNull() && actual.isNull();
+    }
+
+    private static BigDecimal decimalValue(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (node.isNumber()) {
+            return node.decimalValue();
+        }
+        if (node.isTextual()) {
+            try {
+                return new BigDecimal(node.asText().trim());
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return null;
     }
 
     private static boolean jsonSubset(String expectedJson, String actualJson) {

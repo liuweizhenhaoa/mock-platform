@@ -1,5 +1,6 @@
 package com.example.mockplatform.dto;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -18,6 +19,7 @@ public record AgentHttpRule(
         Map<String, String> matchQuery,
         String bodyMatchType,
         String bodyMatchValue,
+        List<BodyCondition> matchBody,
         Integer priority
 ) {
 }

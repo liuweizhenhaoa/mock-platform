@@ -1,5 +1,6 @@
 package com.example.mockplatform.service;
 
+import com.example.mockplatform.dto.BodyCondition;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.entity.Project;
@@ -366,7 +367,8 @@ public class HttpMockService {
             if ("NO_RULE".equals(missReason) && reason != null) {
                 missReason = reason;
             }
-            if (fallbackRule == null && matchesIgnoringBody(rule, request, path)) {
+            if (fallbackRule == null && !hasMatchBody(rule)
+                    && matchesIgnoringBody(rule, request, path)) {
                 fallbackRule = rule;
             }
         }
@@ -478,7 +480,7 @@ public class HttpMockService {
         return methodMatches(rule, request) && pathMatches(rule.getPath(), path)
                 && sourceIpMatches(rule, request)
                 && headersMatch(rule, request) && queryMatch(rule, request)
-                && bodyMatch(rule, body) == BodyMatch.MATCH;
+                && evaluateBody(rule, body).status() == BodyMatch.MATCH;
     }
 
     /** Only the TCP peer address is used; X-Forwarded-For is never trusted for matching. */
@@ -499,7 +501,7 @@ public class HttpMockService {
         if (!queryMatch(rule, request)) {
             return "QUERY_MISMATCH";
         }
-        return switch (bodyMatch(rule, body)) {
+        return switch (evaluateBody(rule, body).status()) {
             case MISMATCH -> "BODY_MISMATCH";
             case INVALID -> "BODY_INVALID";
             case TOO_LARGE -> "BODY_TOO_LARGE";
@@ -532,7 +534,25 @@ public class HttpMockService {
     }
 
     private int bodySpecificity(HttpMockRule rule) {
-        return "NONE".equalsIgnoreCase(rule.getBodyMatchType()) ? 0 : 1;
+        return "NONE".equalsIgnoreCase(rule.getBodyMatchType()) && !hasMatchBody(rule) ? 0 : 1;
+    }
+
+    private boolean hasMatchBody(HttpMockRule rule) {
+        List<BodyCondition> conditions = bodyConditions(rule);
+        return conditions != null && !conditions.isEmpty();
+    }
+
+    /** Null means the stored text cannot be parsed; empty means no field conditions. */
+    private List<BodyCondition> bodyConditions(HttpMockRule rule) {
+        String json = rule.getMatchBody();
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return jsonSupport.readList(json, BodyCondition.class);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     private int conditionSpecificity(HttpMockRule rule) {
@@ -565,14 +585,64 @@ public class HttpMockService {
                 || (segment.startsWith("{") && segment.endsWith("}"));
     }
 
-    private BodyMatch bodyMatch(HttpMockRule rule, BodyContext body) {
+    /**
+     * Evaluates both body mechanisms as one AND: the legacy bodyMatchType/value pair and the
+     * optional JSON field conditions. A rule with neither keeps matching as before. Parse
+     * failures are reported as INVALID instead of being silently ignored.
+     */
+    private BodyEvaluation evaluateBody(HttpMockRule rule, BodyContext body) {
         String type = rule.getBodyMatchType() == null ? "NONE"
                 : rule.getBodyMatchType().trim().toUpperCase(Locale.ROOT);
-        if ("NONE".equals(type) || type.isEmpty()) {
-            return BodyMatch.MATCH;
+        boolean hasLegacy = !"NONE".equals(type) && !type.isEmpty();
+        List<BodyCondition> conditions = bodyConditions(rule);
+        if (conditions == null) {
+            return new BodyEvaluation(BodyMatch.INVALID, List.of(bodyFailure("body", "matchBody",
+                    rule.getMatchBody(), null, "规则 matchBody 不是合法 JSON，请重新保存该规则")));
+        }
+        boolean hasConditions = !conditions.isEmpty();
+        if (!hasLegacy && !hasConditions) {
+            return new BodyEvaluation(BodyMatch.MATCH, List.of());
         }
         if (body.tooLarge) {
-            return BodyMatch.TOO_LARGE;
+            return new BodyEvaluation(BodyMatch.TOO_LARGE, List.of(bodyFailure("body",
+                    "bodyMatch", "≤ 1MB", "> 1MB", "请求体超过 1MB 匹配上限")));
+        }
+        List<BodyConditionMatcher.Failure> failures = new ArrayList<>();
+        if (hasConditions) {
+            JsonNode actual = body.json();
+            if (actual == null) {
+                return new BodyEvaluation(BodyMatch.INVALID, List.of(bodyFailure("body",
+                        "matchBody", "JSON body", snippet(body.text),
+                        "规则要求按 JSON 字段匹配，但实际请求体不是合法 JSON")));
+            }
+            failures.addAll(BodyConditionMatcher.evaluate(conditions, actual));
+        }
+        if (hasLegacy) {
+            BodyMatch legacy = legacyBodyMatch(rule, type, body);
+            if (legacy == BodyMatch.INVALID) {
+                return new BodyEvaluation(BodyMatch.INVALID, List.of(bodyFailure("body", type,
+                        snippet(rule.getBodyMatchValue()), snippet(body.text),
+                        "规则要求请求体是合法 JSON，但实际请求体不是")));
+            }
+            if (legacy == BodyMatch.MISMATCH) {
+                failures.add(bodyFailure("body", type, snippet(rule.getBodyMatchValue()),
+                        snippet(body.text), "请求体与规则不匹配"));
+            }
+        }
+        return failures.isEmpty()
+                ? new BodyEvaluation(BodyMatch.MATCH, List.of())
+                : new BodyEvaluation(BodyMatch.MISMATCH, failures);
+    }
+
+    private BodyConditionMatcher.Failure bodyFailure(String path, String operator, String expected,
+                                                     String actual, String message) {
+        return new BodyConditionMatcher.Failure("BODY", path, operator, expected, actual, message);
+    }
+
+    /** Legacy bodyMatchType semantics; matchBody conditions are evaluated separately. */
+    private BodyMatch legacyBodyMatch(HttpMockRule rule, String type, BodyContext body) {
+        if ("NONE".equals(type) || type.isEmpty()) {
+            return BodyMatch.MATCH;
         }
         String expectedText = rule.getBodyMatchValue();
         if (expectedText == null) {
@@ -774,6 +844,9 @@ public class HttpMockService {
         MATCH, MISMATCH, INVALID, TOO_LARGE
     }
 
+    private record BodyEvaluation(BodyMatch status, List<BodyConditionMatcher.Failure> failures) {
+    }
+
     private static final class BodyContext {
         private final String text;
         private final boolean tooLarge;
@@ -940,15 +1013,21 @@ public class HttpMockService {
                     }
                 }
             }
-            BodyMatch bodyMatch = bodyMatch(rule, body);
-            if (bodyMatch != BodyMatch.MATCH) {
-                String message = switch (bodyMatch) {
-                    case INVALID -> "规则要求请求体是合法 JSON，但实际请求体不是";
-                    case TOO_LARGE -> "请求体超过 1MB 匹配上限";
-                    default -> "请求体与规则不匹配";
-                };
-                failures.add(condition("BODY", rule.getBodyMatchType(),
-                        snippet(rule.getBodyMatchValue()), snippet(body.text), message));
+            BodyEvaluation bodyEvaluation = evaluateBody(rule, body);
+            if (bodyEvaluation.status() != BodyMatch.MATCH) {
+                if (bodyEvaluation.failures().isEmpty()) {
+                    failures.add(condition("BODY", rule.getBodyMatchType(),
+                            snippet(rule.getBodyMatchValue()), snippet(body.text),
+                            "请求体与规则不匹配"));
+                } else {
+                    for (BodyConditionMatcher.Failure failure : bodyEvaluation.failures()) {
+                        Map<String, Object> item = condition(failure.type(), failure.path(),
+                                failure.expected(), failure.actual(), failure.message());
+                        item.put("path", failure.path());
+                        item.put("operator", failure.operator());
+                        failures.add(item);
+                    }
+                }
             }
             Map<String, Object> candidate = new LinkedHashMap<>();
             candidate.put("ruleId", rule.getId());

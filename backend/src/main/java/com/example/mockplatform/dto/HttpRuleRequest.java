@@ -41,6 +41,24 @@ public record HttpRuleRequest(
          * {@code host:port} (a leading {@code *.} wildcard is allowed). Blank/null means the rule
          * is only reachable through the platform's {@code /mock/**} entry.
          */
-        @Size(max = 255) String targetHost
+        @Size(max = 255) String targetHost,
+        /**
+         * Optional JSON body field conditions, all ANDed with each other and with the other
+         * matchers. Null/empty keeps the legacy bodyMatchType behaviour unchanged.
+         */
+        List<BodyCondition> matchBody
 ) {
+
+    /** Backwards-compatible constructor for callers that do not use matchBody. */
+    public HttpRuleRequest(String name, String path, String method,
+                           Map<String, String> matchHeaders, Map<String, String> matchQuery,
+                           String bodyMatchType, String bodyMatchValue,
+                           Integer statusCode, String contentType, String responseBody,
+                           Map<String, List<String>> responseHeaders, Integer delayMs,
+                           Integer priority, Boolean enabled, Long environmentId, Instant expiresAt,
+                           Boolean permanent, String sourceIps, String targetHost) {
+        this(name, path, method, matchHeaders, matchQuery, bodyMatchType, bodyMatchValue,
+                statusCode, contentType, responseBody, responseHeaders, delayMs, priority,
+                enabled, environmentId, expiresAt, permanent, sourceIps, targetHost, null);
+    }
 }

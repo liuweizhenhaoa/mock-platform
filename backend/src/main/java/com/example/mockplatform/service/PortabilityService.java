@@ -2,6 +2,7 @@ package com.example.mockplatform.service;
 
 import com.example.mockplatform.common.ImportException;
 import com.example.mockplatform.common.NotFoundException;
+import com.example.mockplatform.dto.BodyCondition;
 import com.example.mockplatform.dto.EnvironmentRequest;
 import com.example.mockplatform.dto.EnvironmentUpdateRequest;
 import com.example.mockplatform.dto.ExportBundle;
@@ -29,6 +30,7 @@ import com.example.mockplatform.repository.ProjectRepository;
 import com.example.mockplatform.security.CurrentUser;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.core.type.TypeReference;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -134,7 +136,7 @@ public class PortabilityService {
                                 readListMap(rule.getResponseHeaders()),
                                 rule.getStatusCode(), rule.getContentType(), rule.getResponseBody(),
                                 rule.getDelayMs(), rule.getPriority(), rule.isEnabled(),
-                                rule.getSourceIps()))
+                                rule.getSourceIps(), matchBodyOf(rule.getMatchBody())))
                         .toList();
         List<ExportBundle.MethodRuleData> methodRules =
                 methodRuleRepository.findByProjectIdOrderByPriorityDescIdAsc(projectId).stream()
@@ -201,7 +203,7 @@ public class PortabilityService {
                         rule.matchHeaders(), rule.matchQuery(), rule.bodyMatchType(),
                         rule.bodyMatchValue(), rule.responseHeaders(), rule.statusCode(),
                         rule.contentType(), rule.responseBody(), rule.delayMs(), rule.priority(),
-                        false, rule.sourceIps()))
+                        false, rule.sourceIps(), rule.matchBody()))
                 .toList();
         List<ExportBundle.MethodRuleData> methodRules = data.methodRules().stream()
                 .map(rule -> new ExportBundle.MethodRuleData(
@@ -363,7 +365,7 @@ public class PortabilityService {
                     entry.bodyMatchType(), entry.bodyMatchValue(), entry.statusCode(), entry.contentType(),
                     entry.responseBody(), entry.responseHeaders(), entry.delayMs(), entry.priority(),
                     entry.enabled(), environment.getId(), null, true,
-                    entry.sourceIps(), entry.targetHost());
+                    entry.sourceIps(), entry.targetHost(), entry.matchBody());
             if (action.kind() == Kind.CREATE) {
                 httpRuleService.create(target.getId(), request);
             } else {
@@ -826,9 +828,43 @@ public class PortabilityService {
         int priority = intValue(node, "priority", 0, -9999, 9999, file, label, errors);
         boolean enabled = boolValue(node, "enabled", true, file, label, errors);
         String sourceIps = optionalIpSpec(node, "sourceIps", file, label, errors);
+        List<BodyCondition> matchBody = parseMatchBody(node.get("matchBody"), file, label, errors);
         return new HttpEntry(file, environment, ruleName, path, method, targetHost, matchHeaders, matchQuery,
                 bodyMatchType, bodyMatchValue, responseHeaders, statusCode, contentType,
-                responseBody == null ? "" : responseBody, delayMs, priority, enabled, sourceIps);
+                responseBody == null ? "" : responseBody, delayMs, priority, enabled, sourceIps,
+                matchBody);
+    }
+
+    /** Optional array of JSON field conditions; older packs simply omit it. */
+    private List<BodyCondition> parseMatchBody(JsonNode node, String file, String label,
+                                               List<ImportError> errors) {
+        if (node == null || node.isNull()) {
+            return List.of();
+        }
+        try {
+            List<BodyCondition> raw = objectMapper.convertValue(node,
+                    new TypeReference<List<BodyCondition>>() {
+                    });
+            return BodyConditionMatcher.normalize(raw);
+        } catch (IllegalArgumentException e) {
+            errors.add(new ImportError(file, label, "matchBody", e.getMessage()));
+            return List.of();
+        }
+    }
+
+    /** Stored matchBody JSON -> typed conditions; malformed rows export as "no conditions". */
+    private List<BodyCondition> matchBodyOf(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<BodyCondition> conditions = objectMapper.readValue(json,
+                    new TypeReference<List<BodyCondition>>() {
+                    });
+            return conditions == null ? List.of() : conditions;
+        } catch (Exception e) {
+            return List.of();
+        }
     }
 
     private MethodEntry parseMethod(JsonNode node, String file, Set<String> environmentCodes,
@@ -1168,7 +1204,9 @@ public class PortabilityService {
                 && entry.delayMs() == rule.getDelayMs()
                 && entry.priority() == rule.getPriority()
                 && entry.enabled() == rule.isEnabled()
-                && ipSpecEquals(entry.sourceIps(), rule.getSourceIps());
+                && ipSpecEquals(entry.sourceIps(), rule.getSourceIps())
+                && Objects.equals(entry.matchBody() == null ? List.of() : entry.matchBody(),
+                        matchBodyOf(rule.getMatchBody()));
     }
 
     private boolean methodEquals(MethodEntry entry, MethodMockRule rule) {
@@ -1262,7 +1300,7 @@ public class PortabilityService {
                      String bodyMatchType, String bodyMatchValue,
                      Map<String, List<String>> responseHeaders, int statusCode, String contentType,
                      String responseBody, int delayMs, int priority, boolean enabled,
-                     String sourceIps) {
+                     String sourceIps, List<BodyCondition> matchBody) {
     }
 
     record MethodEntry(String file, String environment, String className, String methodName,

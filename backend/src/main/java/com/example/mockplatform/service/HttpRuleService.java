@@ -3,6 +3,7 @@ package com.example.mockplatform.service;
 import com.example.mockplatform.common.ConflictException;
 import com.example.mockplatform.common.NotFoundException;
 import com.example.mockplatform.dto.AgentHttpRule;
+import com.example.mockplatform.dto.BodyCondition;
 import com.example.mockplatform.dto.HttpRuleCloneRequest;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.entity.Environment;
@@ -97,7 +98,8 @@ public class HttpRuleService {
                         rule.getMethod(),
                         jsonSupport.readStringMap(rule.getMatchHeaders()),
                         jsonSupport.readStringMap(rule.getMatchQuery()),
-                        rule.getBodyMatchType(), rule.getBodyMatchValue(), rule.getPriority()))
+                        rule.getBodyMatchType(), rule.getBodyMatchValue(),
+                        bodyConditions(rule.getMatchBody()), rule.getPriority()))
                 .toList();
     }
 
@@ -148,7 +150,8 @@ public class HttpRuleService {
                 name, path, base.method(), base.matchHeaders(), base.matchQuery(),
                 base.bodyMatchType(), base.bodyMatchValue(), base.statusCode(), base.contentType(),
                 base.responseBody(), base.responseHeaders(), base.delayMs(), base.priority(),
-                enabled, environmentId, expiresAt, expiresAt == null, base.sourceIps(), base.targetHost());
+                enabled, environmentId, expiresAt, expiresAt == null, base.sourceIps(), base.targetHost(),
+                base.matchBody());
         return createInternal(projectId, copy, true,
                 "复制 HTTP 规则「" + source.getName() + "」", ActivityService.ACTION_CREATED);
     }
@@ -285,6 +288,7 @@ public class HttpRuleService {
         rule.setMatchQuery(toJson(request.matchQuery()));
         rule.setSourceIps(IpMatcher.normalize(request.sourceIps()));
         applyBodyMatch(rule, request);
+        applyMatchBody(rule, request);
         rule.setStatusCode(request.statusCode() == null ? 200 : request.statusCode());
         rule.setContentType(isBlank(request.contentType()) ? "application/json" : request.contentType());
         rule.setResponseBody(request.responseBody() == null ? "" : request.responseBody());
@@ -403,7 +407,30 @@ public class HttpRuleService {
                 rule.getStatusCode(), rule.getContentType(), rule.getResponseBody(),
                 rule.getResponseHeaders(), rule.getDelayMs(), rule.getPriority(),
                 rule.isEnabled(), rule.getEnvironmentId(), rule.getExpiresAt(),
-                rule.getExpiresAt() == null, rule.getSourceIps(), rule.getTargetHost());
+                rule.getExpiresAt() == null, rule.getSourceIps(), rule.getTargetHost(),
+                bodyConditions(rule.getMatchBody()));
+    }
+
+    private void applyMatchBody(HttpMockRule rule, HttpRuleRequest request) {
+        List<BodyCondition> conditions;
+        try {
+            conditions = BodyConditionMatcher.normalize(request.matchBody());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("matchBody: " + e.getMessage());
+        }
+        rule.setMatchBody(conditions.isEmpty() ? null : jsonSupport.write(conditions));
+    }
+
+    /** Stored text -> typed conditions; malformed legacy/manual rows never break rule listing. */
+    private List<BodyCondition> bodyConditions(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return jsonSupport.readList(json, BodyCondition.class);
+        } catch (IllegalArgumentException e) {
+            return List.of();
+        }
     }
 
     /**
