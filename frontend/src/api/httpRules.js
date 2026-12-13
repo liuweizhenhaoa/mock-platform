@@ -8,3 +8,26 @@ export const updateHttpRule = (ruleId, payload, force = false) =>
 export const deleteHttpRule = (ruleId) => api.delete(`/http-rules/${ruleId}`)
 export const cloneHttpRule = (ruleId, payload = {}) =>
   api.post(`/http-rules/${ruleId}/clone`, payload)
+
+const openApiForm = (file, options = {}) => {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('environmentId', String(options.environmentId))
+  form.append('onlyWithExample', String(options.onlyWithExample === true))
+  form.append('includeMatchConditions', String(options.includeMatchConditions === true))
+  form.append('stripBasePath', String(options.stripBasePath === true))
+  if (options.expiresAt) form.append('expiresAt', options.expiresAt)
+  if (options.specHash) form.append('specHash', options.specHash)
+  if (options.conflictStrategy) form.append('conflictStrategy', options.conflictStrategy)
+  ;(options.include || []).forEach((key) => form.append('include', key))
+  return form
+}
+
+// Parsing up to 20MB documents can exceed the default 20s budget.
+export const previewOpenApiImport = (projectId, file, options) =>
+  api.post(`/projects/${projectId}/http-rules/import/openapi/preview`,
+    openApiForm(file, options), { timeout: 60000 })
+
+export const executeOpenApiImport = (projectId, file, options) =>
+  api.post(`/projects/${projectId}/http-rules/import/openapi/execute`,
+    openApiForm(file, options), { timeout: 60000 })
