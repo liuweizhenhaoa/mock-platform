@@ -109,7 +109,7 @@ async function logout() {
   justify-content: center;
   padding: 24px;
   background:
-    radial-gradient(720px 420px at 50% -10%, rgba(79, 91, 213, 0.12), transparent 68%),
+    radial-gradient(720px 420px at 50% -10%, var(--pt-brand-glow), transparent 68%),
     var(--pt-bg);
 }
 .change-card {

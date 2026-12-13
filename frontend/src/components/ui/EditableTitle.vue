@@ -142,7 +142,6 @@ defineExpose({ start, focus: start })
 }
 
 .editable-title-text:focus-visible {
-  outline: none;
   border-color: var(--pt-accent);
   background: var(--pt-panel-2);
 }
@@ -167,7 +166,7 @@ defineExpose({ start, focus: start })
 .editable-title-pen {
   flex: none;
   opacity: 0.35;
-  transition: opacity 0.15s ease;
+  transition: opacity var(--pt-dur-fast) var(--pt-ease-out);
 }
 
 .editable-title-text:hover .editable-title-pen,

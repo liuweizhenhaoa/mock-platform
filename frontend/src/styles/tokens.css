@@ -17,7 +17,9 @@
   --pt-line-soft: #e8eaef;
   --pt-text: #171a21;
   --pt-muted: #575e6d;
-  --pt-faint: #8b92a0;
+  /* AA on white (5.1:1), panel-2 (4.6:1) and thead (5.0:1). */
+  --pt-faint: #666e7d;
+  --pt-placeholder: #6b7280;
   --pt-accent: #4f5bd5;
   --pt-accent-hover: #3f4ac0;
   --pt-accent-soft: rgba(79, 91, 213, 0.09);
@@ -38,7 +40,7 @@
   --pt-p3-text: #5c6370;
   --pt-ok-text: #128052;
   --pt-warn-text: #8a5e0b;
-  --pt-info-text: #2b7fd4;
+  --pt-info-text: #1c6ac0;
   --pt-purple-text: #6a4fc7;
   --pt-p0-soft: rgba(214, 69, 80, 0.08);
   --pt-p1-soft: rgba(191, 106, 38, 0.08);
@@ -57,7 +59,7 @@
   --pt-info-line: rgba(43, 127, 212, 0.35);
   --pt-purple-line: rgba(122, 91, 214, 0.32);
   --pt-side-bg: #fbfcfd;
-  --pt-topbar: rgba(245, 246, 248, 0.86);
+  --pt-topbar: rgba(245, 246, 248, 0.82);
   --pt-row-hover: #f6f7fa;
   --pt-thead: #fafbfc;
   --pt-scroll-thumb: #c8cdd8;
@@ -65,6 +67,7 @@
   --pt-code-line: #232735;
   --pt-code-text: #a6b0c3;
   --pt-glow: radial-gradient(120px 60px at 85% -10%, rgba(79, 91, 213, 0.1), transparent);
+  --pt-r-xs: 6px;
   --pt-r-sm: 8px;
   --pt-r-md: 10px;
   --pt-r-panel: 12px;
@@ -100,6 +103,31 @@
   --pt-drawer-shadow: rgba(23, 26, 33, 0.16);
   --pt-loading-mask: rgba(255, 255, 255, 0.7);
 
+  /* ---------- Motion ----------
+     Short, purposeful durations. Only state changes / expand / drawer. */
+  --pt-dur-fast: 150ms;
+  --pt-dur-base: 200ms;
+  --pt-dur-slow: 240ms;
+  --pt-ease-out: cubic-bezier(0.2, 0, 0, 1);
+
+  /* ---------- Focus ----------
+     Solid accent ring (5.1:1 against white) plus a soft halo on fields. */
+  --pt-focus: var(--pt-accent);
+  --pt-focus-halo: rgba(79, 91, 213, 0.22);
+
+  /* ---------- Glass ----------
+     Only for the topbar, overlay scrims and toasts. Never on tables,
+     form fields or content panels: data legibility comes first. */
+  --pt-glass-bg: rgba(255, 255, 255, 0.86);
+  --pt-glass-blur: 14px;
+  --pt-scrim: rgba(23, 26, 34, 0.42);
+  --pt-scrim-soft: rgba(23, 26, 34, 0.32);
+
+  /* ---------- Brand ---------- */
+  --pt-brand-gradient: linear-gradient(135deg, #4f5bd5, #8a5cf0);
+  --pt-brand-shadow: 0 4px 10px rgba(79, 91, 213, 0.28);
+  --pt-brand-glow: rgba(79, 91, 213, 0.12);
+
   /* Typography */
   --pt-font-xs: 11.5px;
   --pt-font-sm: 12.5px;
@@ -113,6 +141,10 @@
   --pt-lh-md: 24px;
   --pt-lh-lg: 27px;
   --pt-lh-xl: 32px;
+  --pt-weight-regular: 400;
+  --pt-weight-medium: 500;
+  --pt-weight-semibold: 600;
+  --pt-weight-bold: 700;
 
   /* Spacing */
   --pt-space-1: 4px;
@@ -174,7 +206,7 @@
   --el-text-color-primary: var(--pt-text);
   --el-text-color-regular: var(--pt-muted);
   --el-text-color-secondary: var(--pt-faint);
-  --el-text-color-placeholder: #a7adb9;
+  --el-text-color-placeholder: var(--pt-placeholder);
   --el-text-color-disabled: #b0b6c2;
 
   --el-border-color: var(--pt-line);

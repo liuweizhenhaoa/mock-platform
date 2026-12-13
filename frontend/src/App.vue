@@ -667,12 +667,12 @@ watch(
   display: grid;
   place-items: center;
   border-radius: 8px;
-  background: linear-gradient(135deg, #4f5bd5, #8a5cf0);
-  color: #fff;
+  background: var(--pt-brand-gradient);
+  color: var(--pt-white);
   font-size: 14px;
   font-weight: 800;
   letter-spacing: -0.4px;
-  box-shadow: 0 4px 10px rgba(79, 91, 213, 0.28);
+  box-shadow: var(--pt-brand-shadow);
 }
 
 .brand-text {
@@ -731,7 +731,9 @@ watch(
   font-family: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease;
+  transition:
+    background-color var(--pt-dur-fast) var(--pt-ease-out),
+    color var(--pt-dur-fast) var(--pt-ease-out);
 }
 
 .side-link:hover {
@@ -800,7 +802,9 @@ watch(
   text-align: left;
   font-family: inherit;
   cursor: pointer;
-  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+  transition:
+    border-color var(--pt-dur-fast) var(--pt-ease-out),
+    box-shadow var(--pt-dur-base) var(--pt-ease-out);
 }
 
 .side-workspace:hover {
@@ -923,8 +927,8 @@ watch(
   gap: 16px;
   padding: 0 22px;
   background: var(--pt-topbar);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(var(--pt-glass-blur)) saturate(140%);
+  -webkit-backdrop-filter: blur(var(--pt-glass-blur)) saturate(140%);
   border-bottom: 1px solid var(--pt-line-soft);
 }
 
@@ -1037,7 +1041,9 @@ watch(
   background: transparent;
   color: var(--pt-muted);
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  transition:
+    background-color var(--pt-dur-fast) var(--pt-ease-out),
+    border-color var(--pt-dur-fast) var(--pt-ease-out);
   font-family: inherit;
 }
 
@@ -1253,7 +1259,7 @@ watch(
     left: 0;
     height: 100vh;
     transform: translateX(-100%);
-    transition: transform 0.2s ease;
+    transition: transform var(--pt-dur-slow) var(--pt-ease-out);
     box-shadow: 12px 0 32px rgba(23, 26, 33, 0.16);
   }
   .pt-side.is-open {
@@ -1267,10 +1273,16 @@ watch(
     position: fixed;
     inset: 0;
     z-index: 25;
-    background: rgba(23, 26, 33, 0.32);
+    background: var(--pt-scrim-soft);
   }
   .scope-picker {
     width: 340px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pt-side {
+    transition: none;
   }
 }
 

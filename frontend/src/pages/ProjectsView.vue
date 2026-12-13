@@ -1293,7 +1293,10 @@ async function removeGrant(member) {
   border: 1px solid var(--pt-line-soft);
   border-radius: var(--pt-r-panel);
   box-shadow: var(--pt-shadow-card);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+  transition:
+    border-color var(--pt-dur-base) var(--pt-ease-out),
+    box-shadow var(--pt-dur-base) var(--pt-ease-out),
+    transform var(--pt-dur-base) var(--pt-ease-out);
 }
 
 .project-card:hover {

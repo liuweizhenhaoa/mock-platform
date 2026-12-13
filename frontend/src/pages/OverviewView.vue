@@ -777,7 +777,9 @@ async function copyAccessSnippet(kind) {
 .chev {
   color: var(--pt-faint);
   justify-self: end;
-  transition: transform 0.16s ease, color 0.16s ease;
+  transition:
+    transform var(--pt-dur-base) var(--pt-ease-out),
+    color var(--pt-dur-fast) var(--pt-ease-out);
 }
 
 .tl-item.open .chev {
@@ -983,7 +985,9 @@ async function copyAccessSnippet(kind) {
   flex: none;
   margin-left: auto;
   color: var(--pt-faint);
-  transition: transform 0.15s ease, color 0.15s ease;
+  transition:
+    transform var(--pt-dur-base) var(--pt-ease-out),
+    color var(--pt-dur-fast) var(--pt-ease-out);
 }
 
 @media (max-width: 1100px) {

@@ -2721,8 +2721,9 @@ function testStatusType(code) {
   border: 1px solid transparent;
   border-radius: var(--pt-r-md);
   cursor: pointer;
-  outline: none;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition:
+    background-color var(--pt-dur-fast) var(--pt-ease-out),
+    border-color var(--pt-dur-fast) var(--pt-ease-out);
 }
 
 .rule-item:hover {
@@ -4100,13 +4101,15 @@ function testStatusType(code) {
     border-radius: 0 var(--pt-r-panel) var(--pt-r-panel) 0;
     transform: translateX(-100%);
     visibility: hidden;
-    transition: transform 0.2s ease, visibility 0.2s ease;
+    transition:
+      transform var(--pt-dur-slow) var(--pt-ease-out),
+      visibility var(--pt-dur-slow) var(--pt-ease-out);
   }
 
   .rule-list-panel.is-open {
     transform: translateX(0);
     visibility: visible;
-    box-shadow: 16px 0 42px rgba(23, 26, 33, 0.18);
+    box-shadow: 16px 0 42px var(--pt-drawer-shadow);
   }
 
   .list-scrim {
@@ -4114,7 +4117,7 @@ function testStatusType(code) {
     position: fixed;
     inset: 0;
     z-index: 55;
-    background: rgba(23, 26, 33, 0.34);
+    background: var(--pt-scrim-soft);
   }
 
   .el-button.list-toggle,
