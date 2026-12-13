@@ -3,6 +3,7 @@ package com.example.mockplatform.service;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -61,5 +62,41 @@ class ResponseTemplateRendererTest {
     void whitespaceInsideTokenIsAccepted() {
         assertThat(renderer.render("{{ seq }}")).matches("\\d+");
         assertThat(renderer.render("{{ random.uuid }}")).matches("[0-9a-f-]{36}");
+    }
+
+    @Test
+    void rendersRequestContextTokensCaseInsensitively() {
+        Map<String, String> context = Map.of(
+                "request.method", "GET",
+                "request.path", "/users/42",
+                "request.query.id", "42",
+                "request.header.x-trace-id", "trace-1",
+                "request.pathvar.id", "42",
+                "request.body", "{\"name\":\"Ada\"}");
+
+        String rendered = renderer.render(
+                "{{request.method}} {{request.path}} {{request.query.id}} "
+                        + "{{request.header.X-Trace-Id}} {{request.pathvar.id}} {{request.body}}",
+                context);
+
+        assertThat(rendered).isEqualTo(
+                "GET /users/42 42 trace-1 42 {\"name\":\"Ada\"}");
+    }
+
+    @Test
+    void missingRequestContextValueExpandsToEmptyAndNoContextKeepsLiteral() {
+        assertThat(renderer.render("a{{request.query.missing}}b", Map.of()))
+                .isEqualTo("ab");
+        assertThat(renderer.render("{{request.method}}")).isEqualTo("{{request.method}}");
+    }
+
+    @Test
+    void pathVariablesCaptureNamedSegmentsAndIgnoreWildcards() {
+        assertThat(HttpMockService.pathVariables("/orders/{id}/items/{sku}", "/orders/9/items/A-1"))
+                .containsEntry("id", "9")
+                .containsEntry("sku", "A-1");
+        assertThat(HttpMockService.pathVariables("/files/**/meta", "/files/a/b/meta"))
+                .isEmpty();
+        assertThat(HttpMockService.pathVariables("/orders/{id}", "/other/9")).isEmpty();
     }
 }

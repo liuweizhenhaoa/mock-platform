@@ -31,3 +31,7 @@ export const previewOpenApiImport = (projectId, file, options) =>
 export const executeOpenApiImport = (projectId, file, options) =>
   api.post(`/projects/${projectId}/http-rules/import/openapi/execute`,
     openApiForm(file, options), { timeout: 60000 })
+
+export const exportOpenApiDocument = (projectId, environment) =>
+  api.get(`/projects/${projectId}/http-rules/export/openapi`,
+    { params: { environment }, responseType: 'blob', timeout: 30000 })

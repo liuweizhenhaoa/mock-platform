@@ -3,6 +3,7 @@ package com.example.mockplatform.service;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
@@ -17,10 +18,13 @@ import java.util.regex.Pattern;
  *   <li>{@code {{random.int:a:b}}} – random integer in [a, b] (order is not important)</li>
  *   <li>{@code {{now}}} – current time as an ISO-8601 instant (UTC)</li>
  *   <li>{@code {{seq}}} – process-wide monotonically increasing counter starting at 1</li>
+ *   <li>{@code {{request.*}}} – values captured from the actual request (method, path, body,
+ *       query.<name>, header.<name>, pathvar.<name>); missing values render as an empty string</li>
  * </ul>
  *
  * <p>Unknown tokens and malformed arguments are kept literally so a typo never silently turns
- * into an empty response. Tokens are rendered once per response, before the body is logged.</p>
+ * into an empty response. Request tokens are only resolved when a request context is supplied;
+ * without it they stay literal, which keeps older call sites backward compatible.</p>
  */
 @Component
 public class ResponseTemplateRenderer {
@@ -30,14 +34,22 @@ public class ResponseTemplateRenderer {
     private final AtomicLong sequence = new AtomicLong();
 
     public String render(String template) {
+        return render(template, null);
+    }
+
+    public String render(String template, Map<String, String> requestContext) {
         if (template == null || !template.contains("{{")) {
             return template;
         }
+        // A null context means "no request available" (legacy callers); an empty map means a
+        // real request whose fields are all absent, which must expand to empty strings.
+        boolean requestAware = requestContext != null;
+        Map<String, String> context = requestAware ? requestContext : Map.of();
         Matcher matcher = PLACEHOLDER.matcher(template);
         StringBuilder out = new StringBuilder(template.length() + 32);
         while (matcher.find()) {
             String token = matcher.group(1);
-            String replacement = renderToken(token);
+            String replacement = renderToken(token, context, requestAware);
             matcher.appendReplacement(out, Matcher.quoteReplacement(
                     replacement == null ? matcher.group() : replacement));
         }
@@ -45,7 +57,8 @@ public class ResponseTemplateRenderer {
         return out.toString();
     }
 
-    private String renderToken(String token) {
+    private String renderToken(String token, Map<String, String> requestContext,
+                               boolean requestAware) {
         if ("random.uuid".equals(token)) {
             return UUID.randomUUID().toString();
         }
@@ -57,6 +70,15 @@ public class ResponseTemplateRenderer {
         }
         if (token.startsWith("random.int:")) {
             return renderRandomInt(token);
+        }
+        if (token.startsWith("request.")) {
+            if (!requestAware) {
+                return null;
+            }
+            String key = token.toLowerCase(java.util.Locale.ROOT);
+            // Header names and query keys are case-insensitive by contract; emitters store them
+            // lower-cased. A missing field intentionally expands to an empty string.
+            return requestContext.getOrDefault(key, "");
         }
         return null;
     }

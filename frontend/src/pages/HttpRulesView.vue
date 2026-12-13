@@ -14,6 +14,7 @@ import {
   cloneHttpRule,
   createHttpRule,
   deleteHttpRule,
+  exportOpenApiDocument,
   listHttpRules,
   updateHttpRule
 } from '../api/httpRules'
@@ -68,6 +69,7 @@ const curlVisible = ref(false)
 const curlText = ref('')
 const curlError = ref('')
 const openApiImportVisible = ref(false)
+const exportingOpenApi = ref(false)
 
 const titleRef = ref(null)
 const pathInputRef = ref(null)
@@ -749,6 +751,59 @@ function openOpenApiImport() {
     return
   }
   openApiImportVisible.value = true
+}
+
+function exportFileName(disposition, fallback) {
+  if (!disposition) return fallback
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition)
+  if (utf8) {
+    try {
+      return decodeURIComponent(utf8[1])
+    } catch (error) {
+      return fallback
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(disposition)
+  return plain ? plain[1] : fallback
+}
+
+async function exportOpenApi() {
+  if (!project.value || !currentEnvironment.value) {
+    ElMessage.warning('请先选择项目与环境')
+    return
+  }
+  exportingOpenApi.value = true
+  try {
+    const response = await exportOpenApiDocument(project.value.id, currentEnvironment.value.code)
+    const fallback = `${project.value.code}-${currentEnvironment.value.code}-openapi.json`
+    const filename = exportFileName(response.headers?.['content-disposition'], fallback)
+    const url = URL.createObjectURL(response.data)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+
+    const warningCount = Number(response.headers?.['x-mock-warnings-count'] || 0)
+    const encoded = response.headers?.['x-mock-export-warnings']
+    const warnings = encoded ? decodeURIComponent(encoded).split('\n').filter(Boolean) : []
+    if (warningCount > 0) {
+      ElNotification({
+        type: 'warning',
+        title: `已导出，有 ${warningCount} 处兼容性说明`,
+        message: warnings.slice(0, 3).join('；') + (warnings.length > 3 ? ' 等' : ''),
+        duration: 9000
+      })
+    } else {
+      ElMessage.success(`已导出 ${filename}`)
+    }
+  } catch (error) {
+    ElMessage.error('导出 OpenAPI 失败，请确认当前环境可读')
+  } finally {
+    exportingOpenApi.value = false
+  }
 }
 
 // The import wizard has finer expiry choices than the editor; map to the closest editor option.
@@ -1722,6 +1777,14 @@ function testStatusType(code) {
         >
           从 OpenAPI 导入
         </el-button>
+        <el-button
+          :disabled="!project || !currentEnvironment"
+          :loading="exportingOpenApi"
+          title="把当前环境的规则导出为 OpenAPI 3 文档"
+          @click="exportOpenApi"
+        >
+          导出 OpenAPI
+        </el-button>
         <el-button :loading="loading" @click="loadRules">刷新</el-button>
         <el-button type="primary" :disabled="!project || isProduction" @click="openCreate()">新建规则</el-button>
       </template>
@@ -2279,6 +2342,11 @@ function testStatusType(code) {
                       <span v-else class="muted">右侧实时预览最终返回，语法错误会就地提示。</span>
                       <span class="muted">{{ previewBytes }} B</span>
                     </div>
+                    <p class="muted token-hint" v-pre>
+                      动态占位：{{random.uuid}} {{random.int:1:100}} {{now}} {{seq}} ·
+                      请求上下文：{{request.method}} {{request.path}} {{request.pathvar.id}}
+                      {{request.query.x}} {{request.header.X-Demo}} {{request.body}}
+                    </p>
                   </el-form-item>
 
                   <el-collapse v-model="responseMoreOpen" class="form-collapse">
@@ -3632,6 +3700,13 @@ function testStatusType(code) {
   margin-top: 5px;
   width: 100%;
   font-size: 11px;
+}
+
+.token-hint {
+  margin: 5px 0 0;
+  font-size: 10.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .response-grid {

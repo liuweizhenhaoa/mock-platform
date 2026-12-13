@@ -1,0 +1,98 @@
+package com.example.mockplatform.service;
+
+import com.example.mockplatform.entity.HttpMockRule;
+import com.example.mockplatform.entity.Project;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class OpenApiExportServiceTest {
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final HttpRuleService ruleService = mock(HttpRuleService.class);
+    private final ProjectService projectService = mock(ProjectService.class);
+    private final OpenApiExportService service = new OpenApiExportService(
+            ruleService, projectService, new JsonSupport(objectMapper), objectMapper);
+
+    @Test
+    void exportsRulesWithRequestExtensionsAndDuplicateAlternates() throws Exception {
+        Project project = new Project();
+        project.setId(7L);
+        project.setCode("demo");
+        project.setName("Demo API");
+        when(projectService.get(7L)).thenReturn(project);
+        when(ruleService.list(7L, "dev")).thenReturn(List.of(
+                rule(1L, "GET", "/users/{id}", 200, "{\"id\":\"{{request.pathvar.id}}\"}"),
+                rule(2L, "POST", "/orders", 201, "{\"ok\":true}"),
+                rule(3L, "POST", "/orders", 202, "{\"queued\":true}"),
+                rule(4L, "ANY", "/health", 200, "{\"up\":true}"),
+                rule(5L, "GET", "/files/**/meta", 200, "{}")));
+
+        OpenApiExportService.Result result = service.export(7L, "dev");
+        JsonNode document = objectMapper.readTree(result.content());
+
+        assertThat(document.path("openapi").asText()).isEqualTo("3.0.3");
+        assertThat(document.path("servers").get(0).path("url").asText()).isEqualTo("/mock/demo");
+        assertThat(result.fileName()).isEqualTo("demo-dev-openapi.json");
+
+        JsonNode get = document.path("paths").path("/users/{id}").path("get");
+        assertThat(get.path("x-mock-rule-id").asLong()).isEqualTo(1);
+        assertThat(get.path("responses").path("200").path("content")
+                .path("application/json").path("example").path("id").asText())
+                .isEqualTo("{{request.pathvar.id}}");
+
+        JsonNode orders = document.path("paths").path("/orders").path("post");
+        assertThat(orders.path("x-mock-rule-id").asLong()).isEqualTo(2);
+        assertThat(orders.path("x-mock-alternates").get(0).path("x-mock-rule-id").asLong())
+                .isEqualTo(3);
+
+        assertThat(document.path("paths").path("/health").path("x-mock-any-method")
+                .path("x-mock-any-method").asBoolean()).isTrue();
+        assertThat(document.path("paths").has("/files/{wildcard1}/meta")).isTrue();
+        assertThat(result.warnings()).anyMatch(warning -> warning.contains("任意方法"));
+        assertThat(result.warnings()).anyMatch(warning -> warning.contains("通配路径"));
+        assertThat(result.warnings()).anyMatch(warning -> warning.contains("重复"));
+    }
+
+    @Test
+    void exportsQueryHeaderAndResponseDetails() throws Exception {
+        Project project = new Project();
+        project.setId(8L);
+        project.setCode("api-v2");
+        project.setName("API v2");
+        when(projectService.get(8L)).thenReturn(project);
+        HttpMockRule rule = rule(11L, "GET", "/search", 200, "{\"items\":[]}");
+        rule.setMatchQuery("{\"tag\":\"vip\"}");
+        rule.setMatchHeaders("{\"X-Tenant\":\"acme\"}");
+        rule.setResponseHeaders(Map.of("X-Trace", List.of("trace-1")));
+        when(ruleService.list(8L, "test")).thenReturn(List.of(rule));
+
+        JsonNode document = objectMapper.readTree(service.export(8L, "test").content());
+        JsonNode operation = document.path("paths").path("/search").path("get");
+
+        assertThat(operation.path("parameters").toString()).contains("tag", "vip", "X-Tenant", "acme");
+        assertThat(operation.path("responses").path("200").path("headers")
+                .path("X-Trace").path("example").asText()).isEqualTo("trace-1");
+    }
+
+    private HttpMockRule rule(Long id, String method, String path, int status, String body) {
+        HttpMockRule rule = new HttpMockRule();
+        rule.setId(id);
+        rule.setName(method + " " + path);
+        rule.setMethod(method);
+        rule.setPath(path);
+        rule.setStatusCode(status);
+        rule.setContentType("application/json");
+        rule.setResponseBody(body);
+        rule.setPriority(0);
+        rule.setEnabled(true);
+        return rule;
+    }
+}

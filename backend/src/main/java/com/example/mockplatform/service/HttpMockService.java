@@ -436,7 +436,8 @@ public class HttpMockService {
         }
 
         String responseBody = templateRenderer.render(
-                rule.getResponseBody() == null ? "" : rule.getResponseBody());
+                rule.getResponseBody() == null ? "" : rule.getResponseBody(),
+                templateContext(request, method, path, body, rule));
         HttpHeaders responseHeaders = new HttpHeaders();
         // Custom headers first; Content-Type and platform headers below always win.
         ResponseHeaderPolicy.apply(responseHeaders, rule.getResponseHeaders());
@@ -474,6 +475,94 @@ public class HttpMockService {
         return ResponseEntity.status(rule.getStatusCode())
                 .headers(responseHeaders)
                 .body(responseBody.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Request values available to {@code {{request.*}}} tokens. Keys are lower-cased because
+     * header and query names are matched case-insensitively; a missing value deliberately expands
+     * to an empty string rather than leaking the token into client-facing JSON.
+     */
+    private Map<String, String> templateContext(HttpServletRequest request, String method,
+                                                String path, String body, HttpMockRule rule) {
+        Map<String, String> context = new LinkedHashMap<>();
+        context.put("request.method", method == null ? "" : method);
+        context.put("request.path", path == null ? "" : path);
+        context.put("request.body", body == null ? "" : body);
+        String queryString = request.getQueryString();
+        if (queryString != null && !queryString.isEmpty()) {
+            for (String pair : queryString.split("&")) {
+                int separator = pair.indexOf('=');
+                String name = decodeQueryPart(separator < 0 ? pair : pair.substring(0, separator));
+                String value = separator < 0 ? "" : decodeQueryPart(pair.substring(separator + 1));
+                if (!name.isEmpty()) {
+                    context.putIfAbsent("request.query." + name.toLowerCase(Locale.ROOT), value);
+                }
+            }
+        }
+        var headerNames = request.getHeaderNames();
+        if (headerNames != null) {
+            while (headerNames.hasMoreElements()) {
+                String name = headerNames.nextElement();
+                String value = request.getHeader(name);
+                if (name != null && value != null) {
+                    context.putIfAbsent("request.header." + name.toLowerCase(Locale.ROOT), value);
+                }
+            }
+        }
+        pathVariables(rule.getPath(), path).forEach((name, value) ->
+                context.putIfAbsent("request.pathvar." + name.toLowerCase(Locale.ROOT), value));
+        return context;
+    }
+
+    private static String decodeQueryPart(String value) {
+        try {
+            return java.net.URLDecoder.decode(value, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return value;
+        }
+    }
+
+    /** Captures {@code {name}} segments from a matched path; wildcard segments capture nothing. */
+    static Map<String, String> pathVariables(String pattern, String path) {        Map<String, String> variables = new LinkedHashMap<>();
+        if (pattern == null || path == null) {
+            return variables;
+        }
+        String normalized = pattern.endsWith("/") && pattern.length() > 1
+                ? pattern.substring(0, pattern.length() - 1) : pattern;
+        captureSegments(normalized.split("/", -1), 0, path.split("/", -1), 0, variables);
+        return variables;
+    }
+
+    private static boolean captureSegments(String[] pattern, int pi, String[] path, int si,
+                                           Map<String, String> variables) {
+        if (pi == pattern.length) {
+            return si == path.length;
+        }
+        String segment = pattern[pi];
+        if ("**".equals(segment)) {
+            for (int skip = si; skip <= path.length; skip++) {
+                if (captureSegments(pattern, pi + 1, path, skip, variables)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (si >= path.length) {
+            return false;
+        }
+        if (segment.startsWith("{") && segment.endsWith("}") && segment.length() > 2) {
+            String name = segment.substring(1, segment.length() - 1);
+            String previous = variables.putIfAbsent(name, path[si]);
+            if (captureSegments(pattern, pi + 1, path, si + 1, variables)) {
+                return true;
+            }
+            if (previous == null) {
+                variables.remove(name);
+            }
+            return false;
+        }
+        boolean matches = "*".equals(segment) || segment.equals(path[si]);
+        return matches && captureSegments(pattern, pi + 1, path, si + 1, variables);
     }
 
     private boolean matches(HttpMockRule rule, HttpServletRequest request, String path, BodyContext body) {
