@@ -30,6 +30,7 @@ import {
   matchOrderPreview,
   shadowPreview
 } from '../utils/rulePrecedence'
+import { envSwitchTarget } from '../utils/envRoute'
 import RuleTemplateManager from '../components/RuleTemplateManager.vue'
 import RuleVersionPanel from '../components/RuleVersionPanel.vue'
 import OpenApiImportDialog from '../components/OpenApiImportDialog.vue'
@@ -274,8 +275,12 @@ const emptyEnvironmentSuggestion = computed(() => {
 })
 function switchToSuggestedEnvironment() {
   const suggestion = emptyEnvironmentSuggestion.value
-  if (!suggestion) return
+  if (!suggestion || !project.value) return
   store.selectEnvironment(suggestion.environment.id)
+  // The store only remembers the choice; rewrite the shareable URL so a refresh does not fall
+  // back to the environment encoded in the address bar.
+  const target = envSwitchTarget(route, project.value.code, suggestion.environment.code)
+  if (target) router.replace(target)
   ElMessage.success(`已切到 ${suggestion.environment.name}（${suggestion.environment.code}）`)
 }
 const allSelected = computed(

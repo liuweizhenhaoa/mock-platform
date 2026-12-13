@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { listEnvironments, listProjects } from '../api/projects'
+import { pickScopedEnvironment } from '../utils/envRoute'
 
 export const useProjectStore = defineStore('project', {
   state: () => ({
@@ -95,9 +96,11 @@ export const useProjectStore = defineStore('project', {
         this.persist()
         await this.loadEnvironments(project.id)
       }
-      const environment = environmentCode
-        ? this.environments.find((item) => item.code === environmentCode)
-        : this.environments.find((item) => item.isDefault) || this.environments[0]
+      const environment = pickScopedEnvironment(
+        this.environments,
+        environmentCode,
+        this.currentEnvironmentId
+      )
       if (!environment) return null
       this.selectEnvironment(environment.id)
       return { project, environment }

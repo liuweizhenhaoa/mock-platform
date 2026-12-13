@@ -9,6 +9,7 @@ import { listAgents } from './api/projects'
 import { listMethodRules } from './api/methodRules'
 import { backendBaseUrl } from './utils/endpoint'
 import { findDirtyDraftGuard } from './utils/draftGuard'
+import { envSwitchTarget } from './utils/envRoute'
 import PtIcon from './components/ui/PtIcon.vue'
 
 const store = useProjectStore()
@@ -321,11 +322,12 @@ async function onEnvironmentChange(id) {
   if (id === store.currentEnvironmentId) return
   await requestScopeChange(async () => {
     store.selectEnvironment(id)
-    if (!route.meta.scoped) return
     const project = store.currentProject
     const environment = store.environments.find((item) => item.id === id)
     if (!project || !environment) return
-    router.push(`/p/${project.code}/e/${environment.code}/${currentSection.value}`)
+    // Rewrite the address bar (including legacy flat pages) so a refresh keeps this environment.
+    const target = envSwitchTarget(route, project.code, environment.code)
+    if (target) router.push(target)
   })
 }
 
