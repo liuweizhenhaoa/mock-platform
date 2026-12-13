@@ -60,15 +60,12 @@ const startedAtText = computed(() => {
           <span v-if="!roles.length">本机用户</span>
           <span v-else>{{ isAdmin ? '管理员' : '成员' }}</span>
         </el-descriptions-item>
-        <el-descriptions-item label="登录模式">
-          {{ auth.isLocal ? '本机免登录（仅 127.0.0.1 可用）' : '账号密码' }}
+        <el-descriptions-item label="运行模式">
+          {{ auth.isLocal ? '本机免登录' : '账号密码' }}
         </el-descriptions-item>
       </el-descriptions>
-      <div class="settings-actions">
-        <el-button @click="router.push('/change-password')">修改密码</el-button>
-      </div>
       <p v-if="auth.isLocal" class="muted settings-note">
-        本机模式默认免登录；为多人或对外访问开放时必须配置账号并开启认证。
+        本机免登录模式；请仅通过受信的本地转发端口访问。
       </p>
     </el-card>
 

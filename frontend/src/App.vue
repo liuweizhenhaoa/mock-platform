@@ -15,8 +15,6 @@ const store = useProjectStore()
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
-
-const isStandalone = computed(() => ['/login', '/change-password'].includes(route.path))
 const invalidRuleCount = ref(0)
 const agentState = ref('none')
 const onlineAgentCount = ref(0)
@@ -365,12 +363,6 @@ function onQuickCreate(command) {
   }
 }
 
-async function logout() {
-  adminMenuVisible.value = false
-  await auth.logout()
-  router.push('/login')
-}
-
 watch(
   () => route.fullPath,
   () => {
@@ -382,9 +374,7 @@ watch(
 
 <template>
   <el-config-provider :locale="zhCn">
-    <router-view v-if="isStandalone" />
-
-    <div v-else class="pt-shell">
+    <div class="pt-shell">
     <a class="skip-link" href="#main-content">跳到主内容</a>
 
     <aside class="pt-side" :class="{ 'is-open': mobileNavVisible }">
@@ -582,17 +572,8 @@ watch(
                 <span>接口文档</span>
                 <small>Swagger UI</small>
               </button>
-              <button
-                v-if="!auth.isLocal"
-                type="button"
-                class="admin-item admin-item-danger"
-                role="menuitem"
-                @click="logout"
-              >
-                <span>退出登录</span>
-              </button>
-              <p v-else class="admin-footnote">
-                本机模式免登录，仅供 127.0.0.1 使用。
+              <p class="admin-footnote">
+                本机免登录模式。
               </p>
             </div>
           </el-popover>

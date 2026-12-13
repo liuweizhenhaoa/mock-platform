@@ -6,8 +6,6 @@ import MqView from '../pages/MqView.vue'
 import CacheView from '../pages/CacheView.vue'
 import LogsView from '../pages/LogsView.vue'
 import DebugView from '../pages/DebugView.vue'
-import LoginView from '../pages/LoginView.vue'
-import ChangePasswordView from '../pages/ChangePasswordView.vue'
 import OverviewView from '../pages/OverviewView.vue'
 import AgentView from '../pages/AgentView.vue'
 import ActiveRulesView from '../pages/ActiveRulesView.vue'
@@ -21,8 +19,9 @@ import { useProjectStore } from '../store/project'
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/login', name: 'login', component: LoginView, meta: { public: true } },
-    { path: '/change-password', name: 'change-password', component: ChangePasswordView },
+    // Authentication is not used by this deployment: old login/bookmark URLs go home.
+    { path: '/login', redirect: '/' },
+    { path: '/change-password', redirect: '/' },
     // Global management pages.
     { path: '/projects', name: 'projects', component: ProjectsView, meta: { section: 'projects' } },
     { path: '/settings', name: 'settings', component: SettingsView, meta: { section: 'settings' } },
@@ -88,29 +87,9 @@ async function resolveRoot() {
 router.beforeEach(async (to) => {
   const auth = useAuthStore()
 
-  // The guard trusts /api/auth/me's `authenticated` field, not just a 200 status.
+  // Local mode still exposes /api/auth/me so the shell can show the fixed identity.
   if (!auth.checked) {
     await auth.fetchMe()
-  }
-
-  if (to.meta.public) {
-    if (!auth.user) {
-      return true
-    }
-    if (auth.user.mustChangePassword) {
-      return { path: '/change-password' }
-    }
-    return to.path === '/login' ? { path: '/' } : true
-  }
-
-  if (!auth.user) {
-    return { path: '/login', query: { redirect: to.fullPath } }
-  }
-  if (auth.user.mustChangePassword && to.path !== '/change-password') {
-    return { path: '/change-password' }
-  }
-  if (!auth.user.mustChangePassword && to.path === '/change-password') {
-    return { path: '/' }
   }
 
   if (to.name === 'root') {

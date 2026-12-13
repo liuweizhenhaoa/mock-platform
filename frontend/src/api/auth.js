@@ -1,7 +1,4 @@
 import api from './client'
 
-export const login = (username, password) => api.post('/auth/login', { username, password })
-export const logout = () => api.post('/auth/logout')
+// This deployment runs in local single-user mode; the shell only needs the fixed identity.
 export const me = () => api.get('/auth/me')
-export const changePassword = (oldPassword, newPassword) =>
-  api.post('/auth/change-password', { oldPassword, newPassword })
