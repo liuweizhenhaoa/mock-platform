@@ -7,7 +7,7 @@
 3. **消息 Mock**：内置 Topic 模拟，支持消息投递、消费、规则自动回复、消息记录查询（不依赖 Kafka/RabbitMQ）。
 4. **缓存 Mock**：内置 Redis 风格的 key/value 读写、TTL、删除与清空（不依赖 Redis）。
 
-并提供 Web 管理台：登录、项目/环境管理、四类规则 CRUD、调用日志、在线调试。
+并提供 Web 管理台（默认本机免登录）：项目/环境管理、四类规则 CRUD、接口文档导入导出与覆盖率分析、调用日志、在线调试。
 
 > **运行模式（默认本机免登录）**
 >
@@ -705,8 +705,14 @@ mvn -B -pl mock-agent -Dtest=WebClientInterceptTest test
 | `{{random.int:a:b}}` | `[a, b]` 闭区间随机整数（a、b 顺序不限） |
 | `{{now}}` | 当前时间的 ISO-8601 UTC 字符串 |
 | `{{seq}}` | 进程内自增序号，从 1 开始 |
+| `{{request.method}}` | 当前请求方法（大写） |
+| `{{request.path}}` | 当前请求路径，不含 query |
+| `{{request.body}}` | 当前请求体原文 |
+| `{{request.query.name}}` | 指定 query 参数；名称不区分大小写 |
+| `{{request.header.name}}` | 指定请求头；名称不区分大小写 |
+| `{{request.pathvar.name}}` | 由规则路径 `{name}` 捕获的路径变量 |
 
-未知或格式错误的变量保持原样，不会被替换为空。68–71 中的网关单号已改为动态值（如 `PGW-{{random.uuid}}`），字段名和类型不变。
+未知或格式错误的变量保持原样，不会被替换为空；请求上下文中不存在的值（如未传的 query 参数）按空字符串处理。68–71 中的网关单号已改为动态值（如 `PGW-{{random.uuid}}`），字段名和类型不变。
 
 ```bash
 # 基础规则：orderNo 命中（X-Mock-Match-Mode: exact）
@@ -736,6 +742,17 @@ curl -i -X POST http://127.0.0.1:8081/mock/trade/refund-query \
 **调用日志关联**：请求头 `X-Trace-Id` 会记录为客户端 Trace ID，`X-Trade-Batch` 记录为批次号；日志页可按两者筛选（Trace ID 同时匹配平台 `X-Mock-Trace-Id` 与客户端值），请求头在详情页以键值表格展示且敏感值保持脱敏。CSV 导出同样接受 `tradeBatch` 参数。
 
 场景规则可通过 `scripts/seed-trade-payment-exception-rules.sh` 重放（已存在同 method/path/header 的规则会跳过）；基础规则与 `/refund-query` 通过 `python3 scripts/update-trade-payment-contract-rules.py --apply` 对齐，脚本会创建缺失规则并同步 matcher。
+
+### 6.9 接口文档工具链：导入、导出、体检与覆盖率
+
+HTTP 规则页的「从文档导入」「规则分析」「导出」均以当前项目和环境为上下文，不引入新表，也不改变 `/mock/**` 的匹配与门禁：
+
+- **从文档导入**：支持 OpenAPI 3.x、Swagger 2 与 Postman Collection v2.1。上传后先预览，可只导入带示例响应的操作、把 query/header 示例转成匹配条件、去掉文档 basePath，并设置统一过期时间；执行时带 `specHash` 防止预览后文档被替换。冲突策略 `skip`（默认，同名 method+path 跳过）或 `overwrite`。生产环境仍按 §6.6 拒绝写入。
+- **Postman 兼容**：导出集合中的 `X-Mock-Env` 等平台请求头会在导入时忽略，不会变成新增的匹配条件；同一集合内重复的 method+path 只能保留第一个请求，导出时会给出警告。
+- **导出 OpenAPI 3.0.3**：`GET /api/projects/{id}/http-rules/export/openapi?environment=<code>`，只读。规则通配符转为 `{wildcardN}`，`ANY` 方法写入 `x-mock-any-method`，重复 method+path 放入 `x-mock-alternates`；规则 ID、优先级、启用状态、来源 IP、过期时间与模板体等通过 `x-mock-*` 扩展保留。存在兼容性转换时通过 `X-Mock-Export-Warnings` 响应头返回说明。
+- **导出 Postman v2.1**：`GET /api/projects/{id}/http-rules/export/postman?environment=<code>`，只读；集合变量 `baseUrl` 指向 `/mock/{projectCode}`，请求自动带 `X-Mock-Env`，保存的响应可直接在 Postman 中回放。
+- **规则体检**：`GET /api/projects/{id}/http-rules/diagnostics?environment=<code>`，只读汇总启用/停用/已过期/24 小时内到期/从未命中/30 天未使用/重复 method+path，并列出问题类型与关联规则 ID；从未命中与未使用基于 `HTTP` 调用日志，适合上线前清理。
+- **OpenAPI 覆盖率**：`POST /api/projects/{id}/http-rules/coverage/openapi`（multipart：`file`、`environmentId`），只读，要求 VIEW 权限。逐操作输出 `covered` / `missing` / `disabled`（仅禁用规则）/ `expired`（仅过期规则）/ `unsupported`，并列出文档外的环境规则与覆盖率百分比；路径匹配支持 `{var}`、`*` 与 `**`，但按文档原文比较，不自动归一化 basePath。
 
 ---
 
@@ -1083,7 +1100,6 @@ curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache?environm
 
 | 页面 | 路径 |
 | --- | --- |
-| 登录 | `/login` |
 | 项目与环境 | `/` |
 | HTTP 规则 | `/http-rules` |
 | 方法规则 | `/method-rules` |
@@ -1107,7 +1123,8 @@ curl -b "$COOKIE" -X DELETE 'http://localhost:8081/api/projects/1/cache?environm
 - “在线调试”支持从规则回填 method/path/query/body，手工填写任意请求体并查看真实响应头与响应体。
 - “调用日志”支持按类型（HTTP/METHOD/MQ/CACHE）、命中情况（命中/未命中）、环境与实例（`instanceId`，列表页输入框与 API 查询参数）过滤、分页，列表展示环境、规则 ID、未命中原因与耗时；“详情”抽屉可查看请求头、请求体、请求/响应摘要。多实例共享库时，每条日志记录实际处理请求的节点。
 - “在线调试”可直接向 `/mock/{projectCode}/...` 发请求并查看状态码、耗时、响应头、响应体。
-- 任意 API 返回 401 时会自动回登录页。
+- 前端不提供 `/login` 页面，也不做 401 跳转；本机免登录模式直接进入控制台。认证模式未登录时由接口返回 401，页面保留在原处并提示。
+- HTTP 规则页支持「从文档导入」「规则体检」「OpenAPI 覆盖率」以及 OpenAPI/Postman 导出，详见 §6.9。
 - 顶部新增「生效中的 Mock」「活动流」「回收站」；项目编辑可配置协作 Webhook。
 
 ### 10.1 日志模型与排障
