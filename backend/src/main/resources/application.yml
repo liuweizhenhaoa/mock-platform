@@ -38,9 +38,10 @@ spring:
 
 mock:
   auth:
-    # Empty (default) = automatic: login is enabled when an account exists, credentials are
-    # configured, or the server binds to a non-loopback address. true forces authentication;
-    # false cannot disable it for non-loopback binds or when accounts already exist.
+    # Empty (default) = automatic: login is enabled when credentials are configured or the server
+    # binds to a non-loopback address. true forces authentication. false explicitly runs local
+    # single-user mode even on a non-loopback bind (trusted forwarder deployments); configured
+    # credentials still take precedence over false.
     enabled: ${MOCK_AUTH_ENABLED:}
   cors:
     # Comma separated list. Do not use '*': credentials (session cookie) are required.

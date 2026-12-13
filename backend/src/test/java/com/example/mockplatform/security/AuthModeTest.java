@@ -51,6 +51,15 @@ class AuthModeTest {
     }
 
     @Test
+    void explicitFalseAllowsNonLoopbackLocalMode() {
+        AuthMode mode = auth("false", "0.0.0.0", "", "", "");
+
+        assertThat(mode.isLocalMode()).isTrue();
+        assertThat(mode.isEnabled()).isFalse();
+        assertThat(mode.isLoopbackBinding()).isFalse();
+    }
+
+    @Test
     void nonLoopbackWithExplicitConfigurationStartsAuthenticated() {
         assertThat(auth("true", "0.0.0.0", "", "", "").isEnabled()).isTrue();
     }
