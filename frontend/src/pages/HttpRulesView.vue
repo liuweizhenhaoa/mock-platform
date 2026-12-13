@@ -15,6 +15,7 @@ import {
   createHttpRule,
   deleteHttpRule,
   exportOpenApiDocument,
+  exportPostmanCollection,
   listHttpRules,
   updateHttpRule
 } from '../api/httpRules'
@@ -27,6 +28,7 @@ import { matchBodyPayload, prettyMatchBody, validateMatchBody } from '../utils/m
 import RuleTemplateManager from '../components/RuleTemplateManager.vue'
 import RuleVersionPanel from '../components/RuleVersionPanel.vue'
 import OpenApiImportDialog from '../components/OpenApiImportDialog.vue'
+import HttpRuleDiagnosticsDialog from '../components/HttpRuleDiagnosticsDialog.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import EditableTitle from '../components/ui/EditableTitle.vue'
@@ -69,7 +71,8 @@ const curlVisible = ref(false)
 const curlText = ref('')
 const curlError = ref('')
 const openApiImportVisible = ref(false)
-const exportingOpenApi = ref(false)
+const exporting = ref(false)
+const diagnosticsVisible = ref(false)
 
 const titleRef = ref(null)
 const pathInputRef = ref(null)
@@ -745,6 +748,21 @@ function applyTemplate(id) {
   ElMessage.success(`已应用模板「${template.name}」`)
 }
 
+function openDiagnostics() {
+  if (!project.value || !currentEnvironment.value) {
+    ElMessage.warning('请先选择项目与环境')
+    return
+  }
+  diagnosticsVisible.value = true
+}
+
+function openDiagnosticRule(ruleId) {
+  const rule = rules.value.find((item) => item.id === ruleId)
+  if (!rule) return
+  diagnosticsVisible.value = false
+  openEdit(rule)
+}
+
 function openOpenApiImport() {
   if (!canImportOpenApi.value) {
     ElMessage.warning(openApiImportDisabledReason.value || '当前环境不能导入规则')
@@ -767,16 +785,11 @@ function exportFileName(disposition, fallback) {
   return plain ? plain[1] : fallback
 }
 
-async function exportOpenApi() {
-  if (!project.value || !currentEnvironment.value) {
-    ElMessage.warning('请先选择项目与环境')
-    return
-  }
-  exportingOpenApi.value = true
+async function downloadExport(loader, fallbackName, label) {
+  exporting.value = true
   try {
-    const response = await exportOpenApiDocument(project.value.id, currentEnvironment.value.code)
-    const fallback = `${project.value.code}-${currentEnvironment.value.code}-openapi.json`
-    const filename = exportFileName(response.headers?.['content-disposition'], fallback)
+    const response = await loader()
+    const filename = exportFileName(response.headers?.['content-disposition'], fallbackName)
     const url = URL.createObjectURL(response.data)
     const link = document.createElement('a')
     link.href = url
@@ -792,7 +805,7 @@ async function exportOpenApi() {
     if (warningCount > 0) {
       ElNotification({
         type: 'warning',
-        title: `已导出，有 ${warningCount} 处兼容性说明`,
+        title: `${label}已导出，有 ${warningCount} 处兼容性说明`,
         message: warnings.slice(0, 3).join('；') + (warnings.length > 3 ? ' 等' : ''),
         duration: 9000
       })
@@ -800,10 +813,41 @@ async function exportOpenApi() {
       ElMessage.success(`已导出 ${filename}`)
     }
   } catch (error) {
-    ElMessage.error('导出 OpenAPI 失败，请确认当前环境可读')
+    ElMessage.error(`${label}导出失败，请确认当前环境可读`)
   } finally {
-    exportingOpenApi.value = false
+    exporting.value = false
   }
+}
+
+function exportOpenApi() {
+  if (!project.value || !currentEnvironment.value) {
+    ElMessage.warning('请先选择项目与环境')
+    return
+  }
+  const env = currentEnvironment.value.code
+  return downloadExport(
+    () => exportOpenApiDocument(project.value.id, env),
+    `${project.value.code}-${env}-openapi.json`,
+    'OpenAPI'
+  )
+}
+
+function exportPostman() {
+  if (!project.value || !currentEnvironment.value) {
+    ElMessage.warning('请先选择项目与环境')
+    return
+  }
+  const env = currentEnvironment.value.code
+  return downloadExport(
+    () => exportPostmanCollection(project.value.id, env),
+    `${project.value.code}-${env}-postman.json`,
+    'Postman 集合'
+  )
+}
+
+function onExportCommand(command) {
+  if (command === 'openapi') return exportOpenApi()
+  if (command === 'postman') return exportPostman()
 }
 
 // The import wizard has finer expiry choices than the editor; map to the closest editor option.
@@ -1775,16 +1819,26 @@ function testStatusType(code) {
           :title="openApiImportDisabledReason"
           @click="openOpenApiImport"
         >
-          从 OpenAPI 导入
+          从文档导入
         </el-button>
         <el-button
           :disabled="!project || !currentEnvironment"
-          :loading="exportingOpenApi"
-          title="把当前环境的规则导出为 OpenAPI 3 文档"
-          @click="exportOpenApi"
+          title="检查过期、未命中、重复等规则问题"
+          @click="openDiagnostics"
         >
-          导出 OpenAPI
+          规则体检
         </el-button>
+        <el-dropdown @command="onExportCommand">
+          <el-button :disabled="!project || !currentEnvironment" :loading="exporting">
+            导出
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="openapi">OpenAPI 3 文档</el-dropdown-item>
+              <el-dropdown-item command="postman">Postman 集合</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <el-button :loading="loading" @click="loadRules">刷新</el-button>
         <el-button type="primary" :disabled="!project || isProduction" @click="openCreate()">新建规则</el-button>
       </template>
@@ -2745,6 +2799,13 @@ function testStatusType(code) {
         <el-button type="warning" :loading="saving" @click="confirmForceSave">仍然创建</el-button>
       </template>
     </el-dialog>
+
+    <HttpRuleDiagnosticsDialog
+      v-model:visible="diagnosticsVisible"
+      :project-id="store.currentId"
+      :environment-code="currentEnvironment?.code || ''"
+      @open-rule="openDiagnosticRule"
+    />
   </div>
 </template>
 

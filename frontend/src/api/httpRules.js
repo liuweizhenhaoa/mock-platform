@@ -35,3 +35,10 @@ export const executeOpenApiImport = (projectId, file, options) =>
 export const exportOpenApiDocument = (projectId, environment) =>
   api.get(`/projects/${projectId}/http-rules/export/openapi`,
     { params: { environment }, responseType: 'blob', timeout: 30000 })
+
+export const exportPostmanCollection = (projectId, environment) =>
+  api.get(`/projects/${projectId}/http-rules/export/postman`,
+    { params: { environment }, responseType: 'blob', timeout: 30000 })
+
+export const getHttpRuleDiagnostics = (projectId, environment) =>
+  api.get(`/projects/${projectId}/http-rules/diagnostics`, { params: { environment } })

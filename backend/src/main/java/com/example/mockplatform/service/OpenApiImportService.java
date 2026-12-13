@@ -271,11 +271,14 @@ public class OpenApiImportService {
         String trimmed = text.stripLeading();
         boolean json = trimmed.startsWith("{");
         try {
-            return json ? JSON.readTree(bytes) : YAML.readTree(bytes);
+            JsonNode document = json ? JSON.readTree(bytes) : YAML.readTree(bytes);
+            return convertIfPostman(document);
+        } catch (ImportException e) {
+            throw e;
         } catch (Exception first) {
             if (json) {
                 try {
-                    return YAML.readTree(bytes);
+                    return convertIfPostman(YAML.readTree(bytes));
                 } catch (Exception ignored) {
                     // Report the JSON error below; it is the more actionable one.
                 }
@@ -288,6 +291,11 @@ public class OpenApiImportService {
             throw ImportException.validation("文档解析失败：" + detail,
                     List.of(new ImportError("file", null, "file", "无法按 JSON/YAML 解析：" + detail)));
         }
+    }
+
+    private JsonNode convertIfPostman(JsonNode document) {
+        return PostmanCollectionConverter.isPostmanCollection(document)
+                ? PostmanCollectionConverter.toOpenApi(document) : document;
     }
 
     private String identityOf(HttpMockRule rule) {

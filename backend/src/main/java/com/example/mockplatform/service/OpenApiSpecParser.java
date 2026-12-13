@@ -743,13 +743,24 @@ public final class OpenApiSpecParser {
             String in = text(resolved.get("in"));
             String name = text(resolved.get("name"));
             boolean required = resolved.path("required").asBoolean(false);
-            if (name.isBlank() || !required) {
+            String mockMatch = text(resolved.get("x-mock-match"));
+            // Required parameters keep the historical presence-only (*) behaviour. Export and
+            // Postman import add x-mock-match + example, which carry the concrete value and are
+            // honoured even when the parameter is optional.
+            String value = "*";
+            if ("equals".equals(mockMatch) || "contains".equals(mockMatch)) {
+                JsonNode example = resolved.get("example");
+                if (example != null && !example.isNull()) {
+                    value = text(example);
+                }
+            }
+            if (name.isBlank() || (!required && mockMatch.isBlank())) {
                 continue;
             }
             if ("query".equals(in)) {
-                query.put(name, "*");
+                query.put(name, value);
             } else if ("header".equals(in)) {
-                headers.put(name, "*");
+                headers.put(name, value);
             }
         }
 

@@ -121,7 +121,7 @@ async function runPreview() {
     return
   }
   if (!file.value) {
-    ElMessage.warning('请先选择 OpenAPI/Swagger 文件')
+    ElMessage.warning('请先选择 OpenAPI/Swagger 或 Postman 集合文件')
     return
   }
   previewLoading.value = true
@@ -235,7 +235,7 @@ function close() {
 <template>
   <el-dialog
     v-model="visible"
-    title="从 OpenAPI 导入"
+    title="从文档导入"
     width="980px"
     top="6vh"
     append-to-body
@@ -268,7 +268,7 @@ function close() {
         <span v-if="fileName" class="file-name">
           {{ fileName }} <span class="muted">· {{ sizeText(fileSize) }}</span>
         </span>
-        <span v-else class="muted">支持 OpenAPI 3.x / Swagger 2，JSON 或 YAML，最大 20MB</span>
+        <span v-else class="muted">支持 OpenAPI 3.x / Swagger 2 / Postman Collection v2.1，JSON 或 YAML，最大 20MB；Postman 中同方法同路径的重复请求只导入第一条</span>
       </div>
 
       <div class="option-list">
