@@ -29,6 +29,7 @@ import RuleTemplateManager from '../components/RuleTemplateManager.vue'
 import RuleVersionPanel from '../components/RuleVersionPanel.vue'
 import OpenApiImportDialog from '../components/OpenApiImportDialog.vue'
 import HttpRuleDiagnosticsDialog from '../components/HttpRuleDiagnosticsDialog.vue'
+import OpenApiCoverageDialog from '../components/OpenApiCoverageDialog.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import EditableTitle from '../components/ui/EditableTitle.vue'
@@ -73,6 +74,7 @@ const curlError = ref('')
 const openApiImportVisible = ref(false)
 const exporting = ref(false)
 const diagnosticsVisible = ref(false)
+const coverageVisible = ref(false)
 
 const titleRef = ref(null)
 const pathInputRef = ref(null)
@@ -754,6 +756,19 @@ function openDiagnostics() {
     return
   }
   diagnosticsVisible.value = true
+}
+
+function openCoverage() {
+  if (!project.value || !currentEnvironment.value) {
+    ElMessage.warning('请先选择项目与环境')
+    return
+  }
+  coverageVisible.value = true
+}
+
+function onAnalyzeCommand(command) {
+  if (command === 'diagnostics') openDiagnostics()
+  else if (command === 'coverage') openCoverage()
 }
 
 function openDiagnosticRule(ruleId) {
@@ -1821,13 +1836,17 @@ function testStatusType(code) {
         >
           从文档导入
         </el-button>
-        <el-button
-          :disabled="!project || !currentEnvironment"
-          title="检查过期、未命中、重复等规则问题"
-          @click="openDiagnostics"
-        >
-          规则体检
-        </el-button>
+        <el-dropdown @command="onAnalyzeCommand">
+          <el-button :disabled="!project || !currentEnvironment">
+            规则分析
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="diagnostics">规则体检</el-dropdown-item>
+              <el-dropdown-item command="coverage">OpenAPI 覆盖率</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <el-dropdown @command="onExportCommand">
           <el-button :disabled="!project || !currentEnvironment" :loading="exporting">
             导出
@@ -2805,6 +2824,12 @@ function testStatusType(code) {
       :project-id="store.currentId"
       :environment-code="currentEnvironment?.code || ''"
       @open-rule="openDiagnosticRule"
+    />
+
+    <OpenApiCoverageDialog
+      v-model:visible="coverageVisible"
+      :project-id="store.currentId"
+      :environment="currentEnvironment"
     />
   </div>
 </template>

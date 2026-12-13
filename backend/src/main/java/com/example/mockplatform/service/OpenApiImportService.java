@@ -259,7 +259,7 @@ public class OpenApiImportService {
         return rule;
     }
 
-    private JsonNode parseDocument(byte[] bytes) {
+    JsonNode parseDocument(byte[] bytes) {
         if (bytes == null || bytes.length == 0) {
             throw ImportException.validation("导入文件为空",
                     List.of(new ImportError("file", null, "file", "请选择 OpenAPI/Swagger 文档")));

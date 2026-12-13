@@ -42,3 +42,11 @@ export const exportPostmanCollection = (projectId, environment) =>
 
 export const getHttpRuleDiagnostics = (projectId, environment) =>
   api.get(`/projects/${projectId}/http-rules/diagnostics`, { params: { environment } })
+
+export const previewOpenApiCoverage = (projectId, file, environmentId) => {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('environmentId', String(environmentId))
+  return api.post(`/projects/${projectId}/http-rules/coverage/openapi`, form,
+    { timeout: 60000 })
+}
