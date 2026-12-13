@@ -101,11 +101,16 @@ for ((i = 0; i < rule_count; i++)); do
   path="$(printf '%s' "$rule_json" | jq -r '.path')"
   headers="$(printf '%s' "$rule_json" | jq -c '.matchHeaders // {}')"
 
+  # The rules API serializes matchHeaders as a JSON string while the seed keeps it as an
+  # object, so decode the stored value before comparing; otherwise existing rules are never
+  # recognized and a re-run would create duplicates.
   existing="$(printf '%s' "$rules_json" | jq -r \
     --arg method "$method" --arg path "$path" --argjson envId "$environment_id" \
     --argjson headers "$headers" \
     '[.[] | select(.environmentId == $envId and .method == $method and .path == $path
-                   and ((.matchHeaders // {}) == $headers))] | length')"
+                   and ((.matchHeaders // {}) |
+                        if type == "string" then (try fromjson catch {}) else . end
+                       ) == $headers)] | length')"
   if [[ "$existing" != "0" ]]; then
     echo "  [skip]  $method $path $headers already exists (id kept untouched): $name"
     skipped=$((skipped + 1))
