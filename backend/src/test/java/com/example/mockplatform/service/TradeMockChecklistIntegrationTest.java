@@ -122,36 +122,59 @@ class TradeMockChecklistIntegrationTest {
     }
 
     @Test
-    void missingEnvHeaderSignalsDefaultAndNoDefaultEnvironmentReturns400() {
+    void missingEnvHeaderIsA400DistinctFromNoRule() {
         Project project = project("MKENV");
         httpRuleService.create(project.getId(), request("base pay", "/pay", "POST",
                 null, null, "NONE", null, 200, "{\"success\":true}", null, 0));
 
-        ResponseEntity<byte[]> defaulted = hit(project, "POST", "/pay", Map.of(), null);
-        assertThat(defaulted.getStatusCode().value()).isEqualTo(200);
-        assertThat(defaulted.getHeaders().getFirst(HttpMockService.ENV_SOURCE_HEADER)).isEqualTo("default");
+        ResponseEntity<byte[]> missing = hitWithoutEnv(project, "POST", "/pay");
+        assertThat(missing.getStatusCode().value()).isEqualTo(400);
+        assertThat(body(missing)).contains("MISSING_ENV", "X-Mock-Env", "default");
+        assertThat(missing.getHeaders().getFirst("X-Mock-Result")).isEqualTo("MISS");
 
         ResponseEntity<byte[]> explicit = hit(project, "POST", "/pay",
                 Map.of("X-Mock-Env", "default"), null);
         assertThat(explicit.getStatusCode().value()).isEqualTo(200);
-        assertThat(explicit.getHeaders().getFirst(HttpMockService.ENV_SOURCE_HEADER)).isNull();
 
-        ResponseEntity<byte[]> noRule = hit(project, "POST", "/unknown", Map.of(), null);
+        ResponseEntity<byte[]> noRule = hit(project, "POST", "/unknown",
+                Map.of("X-Mock-Env", "default"), null);
         assertThat(noRule.getStatusCode().value()).isEqualTo(404);
-        assertThat(noRule.getHeaders().getFirst(HttpMockService.ENV_SOURCE_HEADER)).isEqualTo("default");
-        assertThat(body(noRule)).contains("X-Mock-Env");
+        assertThat(body(noRule)).contains("NO_RULE");
+        assertThat(body(noRule)).doesNotContain("MISSING_ENV");
 
-        Environment environment = projectService.listEnvironments(project.getId()).get(0);
-        environment.setDefault(false);
-        environmentRepository.save(environment);
-        try {
-            ResponseEntity<byte[]> rejected = hit(project, "POST", "/pay", Map.of(), null);
-            assertThat(rejected.getStatusCode().value()).isEqualTo(400);
-            assertThat(body(rejected)).contains("NO_DEFAULT_ENVIRONMENT");
-        } finally {
-            environment.setDefault(true);
-            environmentRepository.save(environment);
-        }
+        ResponseEntity<byte[]> unknownEnv = hit(project, "POST", "/pay",
+                Map.of("X-Mock-Env", "nope"), null);
+        assertThat(unknownEnv.getStatusCode().value()).isEqualTo(404);
+        assertThat(body(unknownEnv)).contains("ENV_NOT_FOUND");
+    }
+
+    @Test
+    void lowerPriorityRuleThatAlsoMatchesIsReportedAsShadowed() throws Exception {
+        Project project = project("MKSHADOW");
+        HttpMockRule scenario = httpRuleService.create(project.getId(), request("scenario",
+                "/pay", "POST", Map.of("X-Mock-Scenario", "pay-timeout"), null,
+                "NONE", null, 200, "{\"scenario\":true}", null, 100));
+        HttpMockRule base = httpRuleService.create(project.getId(), request("base",
+                "/pay", "POST", null, null, "NONE", null, 200,
+                "{\"scenario\":false}", null, 0));
+
+        ResponseEntity<byte[]> response = hit(project, "POST", "/pay",
+                Map.of("X-Mock-Scenario", "pay-timeout"), null);
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        assertThat(response.getHeaders().getFirst("X-Mock-Rule-Id"))
+                .isEqualTo(String.valueOf(scenario.getId()));
+
+        InvocationLog log = logService.query(project.getId(), "HTTP", null, null, null, 0, 20)
+                .getContent().stream().findFirst().orElseThrow();
+        var diagnostics = objectMapper.readTree(log.getDiagnostics());
+        var baseCandidate = java.util.stream.StreamSupport
+                .stream(diagnostics.get("candidates").spliterator(), false)
+                .filter(candidate -> candidate.get("ruleId").asLong() == base.getId())
+                .findFirst().orElseThrow();
+        assertThat(baseCandidate.get("matched").asBoolean()).isFalse();
+        assertThat(baseCandidate.get("failedConditions")).isEmpty();
+        assertThat(baseCandidate.get("shadowedBy").asLong()).isEqualTo(scenario.getId());
+        assertThat(baseCandidate.get("shadowedByName").asText()).isEqualTo("scenario");
     }
 
     @Test
@@ -211,11 +234,22 @@ class TradeMockChecklistIntegrationTest {
                                        Map<String, String> headers, String body) {
         MockHttpServletRequest request = new MockHttpServletRequest(
                 method, "/mock/" + project.getCode() + path);
+        // X-Mock-Env is mandatory; the default-env fallback was removed so a missing header
+        // cannot silently route to whichever environment happens to be default.
+        if (!headers.containsKey("X-Mock-Env")) {
+            request.addHeader("X-Mock-Env", "default");
+        }
         headers.forEach(request::addHeader);
         if (body != null) {
             request.setContentType("application/json");
             request.setContent(body.getBytes(StandardCharsets.UTF_8));
         }
+        return httpMockService.handle(project.getCode(), request);
+    }
+
+    private ResponseEntity<byte[]> hitWithoutEnv(Project project, String method, String path) {
+        MockHttpServletRequest request = new MockHttpServletRequest(
+                method, "/mock/" + project.getCode() + path);
         return httpMockService.handle(project.getCode(), request);
     }
 

@@ -90,6 +90,7 @@ class RequestIdempotencyLeaseHeartbeatTest {
         org.springframework.mock.web.MockHttpServletRequest request =
                 new org.springframework.mock.web.MockHttpServletRequest("POST",
                         "/mock/" + project.getCode() + path);
+        request.addHeader("X-Mock-Env", "default");
         request.setContentType("application/json");
         request.setContent("{\"n\":1}".getBytes(StandardCharsets.UTF_8));
         request.addHeader(RequestIdempotencyService.IDEMPOTENCY_KEY_HEADER, key);

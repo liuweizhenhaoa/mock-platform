@@ -737,7 +737,7 @@ curl -i -X POST http://127.0.0.1:8081/mock/trade/refund-query \
 
 排障时先看 `X-Mock-Rule-Id` / `X-Mock-Result` / `X-Mock-Match-Mode`，再看调用日志的候选规则失败条件。
 
-**环境回退**：省略 `X-Mock-Env` 时仍会使用项目默认环境，但响应头会带 `X-Mock-Env-Source: default`（显式传环境头时没有该头）。若项目没有任何默认环境，`/mock/**` 返回 400 与 `missReason=NO_DEFAULT_ENVIRONMENT`，不会再隐式创建默认环境；未命中规则的 404 消息也会明确提示缺少 `X-Mock-Env`。
+**环境头（必填）**：`X-Mock-Env` 是必填项，省略时 `/mock/**` 返回 400、`missReason=MISSING_ENV`，并在 `availableEnvironments` 中列出可用环境编码——不会再隐式使用项目默认环境。环境码未知返回 404 + `ENV_NOT_FOUND`；环境已知但没有规则命中返回 404 + `NO_RULE`，两者错误码不同，避免把“没带环境头”误判成“没匹配到规则”。
 
 **调用日志关联**：请求头 `X-Trace-Id` 会记录为客户端 Trace ID，`X-Trade-Batch` 记录为批次号；日志页可按两者筛选（Trace ID 同时匹配平台 `X-Mock-Trace-Id` 与客户端值），请求头在详情页以键值表格展示且敏感值保持脱敏。CSV 导出同样接受 `tradeBatch` 参数。
 

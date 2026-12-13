@@ -118,7 +118,8 @@ class CollaborationRegressionTest {
         httpRuleService.create(project.getId(), httpRequest("high", "/prio/1", 10,
                 "{\"winner\":\"high\"}", null));
 
-        mockMvc.perform(get("/mock/" + project.getCode() + "/prio/1").header("Host", "127.0.0.1"))
+        mockMvc.perform(get("/mock/" + project.getCode() + "/prio/1")
+                        .header("Host", "127.0.0.1").header("X-Mock-Env", "default"))
                 .andExpect(status().isOk())
                 .andExpect(content().string("{\"winner\":\"high\"}"));
     }
@@ -131,9 +132,11 @@ class CollaborationRegressionTest {
         httpRuleService.create(project.getId(), httpRequest("gone", "/gone", 0,
                 "{\"ok\":false}", Instant.now().minusSeconds(60)));
 
-        mockMvc.perform(get("/mock/" + project.getCode() + "/live").header("Host", "127.0.0.1"))
+        mockMvc.perform(get("/mock/" + project.getCode() + "/live")
+                        .header("Host", "127.0.0.1").header("X-Mock-Env", "default"))
                 .andExpect(status().isOk());
-        mockMvc.perform(get("/mock/" + project.getCode() + "/gone").header("Host", "127.0.0.1"))
+        mockMvc.perform(get("/mock/" + project.getCode() + "/gone")
+                        .header("Host", "127.0.0.1").header("X-Mock-Env", "default"))
                 .andExpect(status().isNotFound());
 
         Map<String, Object> active = collaborationService.activeRules(project.getId(), null);
@@ -369,6 +372,7 @@ class CollaborationRegressionTest {
         };
         request.setContent(payload);
         request.setContentType("application/json");
+        request.addHeader("X-Mock-Env", "default");
         return request;
     }
 

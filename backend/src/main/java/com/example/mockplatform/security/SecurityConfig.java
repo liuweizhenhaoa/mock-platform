@@ -73,7 +73,11 @@ public class SecurityConfig {
         config.setAllowedOrigins(origins);
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"));
         config.setAllowedHeaders(List.of("*"));
-        config.setExposedHeaders(List.of("Content-Disposition", "X-Export-Count", "X-Export-Truncated"));
+        config.setExposedHeaders(List.of("Content-Disposition", "X-Export-Count", "X-Export-Truncated",
+                // Mock execution evidence must be readable by the browser test runner, otherwise
+                // the UI cannot show which rule answered or how long the injected delay was.
+                "X-Mock-Rule-Id", "X-Mock-Delay-Ms", "X-Mock-Result", "X-Mock-Match-Mode",
+                "X-Mock-Trace-Id", "X-Mock-Rule-Version"));
         config.setAllowCredentials(true);
         config.setMaxAge(3600L);
 

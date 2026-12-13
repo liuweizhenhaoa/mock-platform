@@ -331,6 +331,14 @@ public class HttpRuleService {
         }
     }
 
+    /**
+     * A conflict is reported only when another user's rule in the same environment has exactly
+     * the same matching conditions: method, path, target service, header conditions, query
+     * conditions, body conditions and priority. Sharing only method+path is not enough — a
+     * scenario rule and the base rule legitimately live on the same path and are separated by
+     * their headers. The payload lists both rules' conditions (and any differences) so the UI
+     * can explain what would be duplicated before the caller confirms with force=true.
+     */
     private void requireNoConflict(HttpMockRule candidate, Long ignoreId) {
         String actor = AuditSupport.currentActor();
         List<Map<String, Object>> conflicts = ruleRepository
@@ -343,6 +351,7 @@ public class HttpRuleService {
                 // Server-side and outbound rules may legitimately share method+path; they apply
                 // to different requests. Only the same target service is a real conflict.
                 .filter(other -> Objects.equals(candidate.getTargetHost(), other.getTargetHost()))
+                .filter(other -> sameMatchConditions(candidate, other))
                 .filter(other -> !actor.equals(ownerOf(other)))
                 .map(other -> {
                     Map<String, Object> conflict = new LinkedHashMap<>();
@@ -352,15 +361,116 @@ public class HttpRuleService {
                     conflict.put("method", other.getMethod());
                     conflict.put("path", other.getPath());
                     conflict.put("targetHost", other.getTargetHost());
+                    conflict.put("priority", other.getPriority());
                     conflict.put("enabled", other.isEnabled());
                     conflict.put("expiresAt", other.getExpiresAt());
+                    conflict.put("conditions", conditionsOf(other));
+                    conflict.put("candidateConditions", conditionsOf(candidate));
+                    conflict.put("differences", differencesOf(candidate, other));
                     return conflict;
                 })
                 .toList();
         if (!conflicts.isEmpty()) {
             throw new ConflictException(
-                    "同一环境下已存在他人创建的相同方法+路径+目标服务规则，请确认是否仍然创建", conflicts);
+                    "同一环境下已存在条件完全相同的规则（方法+路径+目标服务+请求头/查询/请求体+优先级），"
+                            + "请确认是否仍然创建", conflicts);
         }
+    }
+
+    /** Exact equivalence of every matching condition plus priority; request bodies compared by JSON value. */
+    private boolean sameMatchConditions(HttpMockRule left, HttpMockRule right) {
+        return left.getPriority() == right.getPriority()
+                && Objects.equals(normalizedBodyType(left), normalizedBodyType(right))
+                && sameBodyValue(left, right)
+                && canonicalMap(left.getMatchHeaders(), true)
+                        .equals(canonicalMap(right.getMatchHeaders(), true))
+                && canonicalMap(left.getMatchQuery(), false)
+                        .equals(canonicalMap(right.getMatchQuery(), false))
+                && Objects.equals(canonicalJson(left.getMatchBody()), canonicalJson(right.getMatchBody()));
+    }
+
+    /** JSON bodies are compared as trees so field order and whitespace do not create a conflict. */
+    private boolean sameBodyValue(HttpMockRule left, HttpMockRule right) {
+        if ("JSON".equals(normalizedBodyType(left)) && "JSON".equals(normalizedBodyType(right))) {
+            return Objects.equals(canonicalJson(left.getBodyMatchValue()),
+                    canonicalJson(right.getBodyMatchValue()));
+        }
+        return Objects.equals(left.getBodyMatchValue(), right.getBodyMatchValue());
+    }
+
+    private List<Map<String, Object>> differencesOf(HttpMockRule candidate, HttpMockRule other) {
+        List<Map<String, Object>> differences = new java.util.ArrayList<>();
+        addDifference(differences, "priority", candidate.getPriority(), other.getPriority());
+        addDifference(differences, "matchHeaders",
+                canonicalMap(candidate.getMatchHeaders(), true),
+                canonicalMap(other.getMatchHeaders(), true));
+        addDifference(differences, "matchQuery",
+                canonicalMap(candidate.getMatchQuery(), false),
+                canonicalMap(other.getMatchQuery(), false));
+        addDifference(differences, "bodyMatchType",
+                normalizedBodyType(candidate), normalizedBodyType(other));
+        addDifference(differences, "bodyMatchValue",
+                candidate.getBodyMatchValue(), other.getBodyMatchValue());
+        addDifference(differences, "matchBody",
+                canonicalJson(candidate.getMatchBody()), canonicalJson(other.getMatchBody()));
+        return differences;
+    }
+
+    private void addDifference(List<Map<String, Object>> differences, String field,
+                               Object candidateValue, Object existingValue) {
+        if (Objects.equals(candidateValue, existingValue)) {
+            return;
+        }
+        Map<String, Object> difference = new LinkedHashMap<>();
+        difference.put("field", field);
+        difference.put("candidateValue", candidateValue);
+        difference.put("existingValue", existingValue);
+        differences.add(difference);
+    }
+
+    private Map<String, Object> conditionsOf(HttpMockRule rule) {
+        Map<String, Object> conditions = new LinkedHashMap<>();
+        conditions.put("method", rule.getMethod());
+        conditions.put("path", rule.getPath());
+        conditions.put("targetHost", rule.getTargetHost());
+        conditions.put("priority", rule.getPriority());
+        conditions.put("matchHeaders", canonicalMap(rule.getMatchHeaders(), true));
+        conditions.put("matchQuery", canonicalMap(rule.getMatchQuery(), false));
+        conditions.put("bodyMatchType", normalizedBodyType(rule));
+        conditions.put("bodyMatchValue", rule.getBodyMatchValue());
+        conditions.put("matchBody", canonicalJson(rule.getMatchBody()));
+        return conditions;
+    }
+
+    private String normalizedBodyType(HttpMockRule rule) {
+        String type = rule.getBodyMatchType();
+        return type == null || type.isBlank() ? "NONE" : type.trim().toUpperCase(Locale.ROOT);
+    }
+
+    /**
+     * Header names are case-insensitive and header/query values match case-insensitively, so the
+     * comparison key folds both. Query names stay case-sensitive because the servlet exposes them
+     * verbatim.
+     */
+    private Map<String, String> canonicalMap(String json, boolean lowerCaseKeys) {
+        Map<String, String> sorted = new java.util.TreeMap<>();
+        for (Map.Entry<String, String> entry : jsonSupport.readStringMap(json).entrySet()) {
+            String key = entry.getKey() == null ? "" : entry.getKey().trim();
+            if (lowerCaseKeys) {
+                key = key.toLowerCase(Locale.ROOT);
+            }
+            String value = entry.getValue() == null ? null : entry.getValue().trim().toLowerCase(Locale.ROOT);
+            sorted.put(key, value);
+        }
+        return sorted;
+    }
+
+    private Object canonicalJson(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        var node = jsonSupport.readTreeStrictOrNull(json);
+        return node == null ? json : node;
     }
 
     private void recordChange(HttpMockRule rule, String action, String versionSummary,

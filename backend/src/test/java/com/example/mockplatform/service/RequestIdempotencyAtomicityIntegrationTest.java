@@ -86,6 +86,7 @@ class RequestIdempotencyAtomicityIntegrationTest {
     private ResponseEntity<byte[]> hit(Project project, String key) {
         MockHttpServletRequest request = new MockHttpServletRequest("POST",
                 "/mock/" + project.getCode() + "/orders");
+        request.addHeader("X-Mock-Env", "default");
         request.setContentType("application/json");
         request.setContent("{\"n\":1}".getBytes(StandardCharsets.UTF_8));
         request.addHeader(RequestIdempotencyService.IDEMPOTENCY_KEY_HEADER, key);

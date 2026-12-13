@@ -91,6 +91,7 @@ class HttpRuleRequestLeniencyIntegrationTest {
 
         mockMvc.perform(post("/mock/{code}/pay-string", PROJECT_CODE)
                         .header("Host", "127.0.0.1")
+                        .header("X-Mock-Env", "default")
                         .header("X-Mock-Scenario", "pay-timeout"))
                 .andExpect(status().isOk())
                 .andExpect(header().string("X-Mock-Result", "HIT"));
@@ -129,6 +130,7 @@ class HttpRuleRequestLeniencyIntegrationTest {
 
         mockMvc.perform(post("/mock/{code}/pay-update", PROJECT_CODE)
                         .header("Host", "127.0.0.1")
+                        .header("X-Mock-Env", "default")
                         .header("X-Mock-Scenario", "pay-timeout"))
                 .andExpect(status().isOk())
                 .andExpect(header().string("X-Mock-Result", "HIT"));

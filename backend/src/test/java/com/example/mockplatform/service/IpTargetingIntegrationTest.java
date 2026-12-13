@@ -115,6 +115,7 @@ class IpTargetingIntegrationTest {
     private MockHttpServletRequest request(Project project, String path, String remoteAddress) {
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/mock/" + project.getCode() + path);
         request.setRemoteAddr(remoteAddress);
+        request.addHeader("X-Mock-Env", "default");
         return request;
     }
 

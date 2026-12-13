@@ -188,6 +188,7 @@ class HttpMatchBodyIntegrationTest {
                                        String body) {
         MockHttpServletRequest request = new MockHttpServletRequest(
                 method, "/mock/" + project.getCode() + path);
+        request.addHeader("X-Mock-Env", "default");
         headers.forEach(request::addHeader);
         query.forEach(request::addParameter);
         if (body != null) {

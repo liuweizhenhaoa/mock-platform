@@ -139,6 +139,7 @@ class RuleVersionHeaderIntegrationTest {
     private ResponseEntity<byte[]> hit(Project project, String path) {
         MockHttpServletRequest request = new MockHttpServletRequest(
                 "GET", "/mock/" + project.getCode() + path);
+        request.addHeader("X-Mock-Env", "default");
         return httpMockService.handle(project.getCode(), request);
     }
 

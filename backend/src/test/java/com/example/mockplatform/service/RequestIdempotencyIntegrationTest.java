@@ -353,6 +353,7 @@ class RequestIdempotencyIntegrationTest {
     private ResponseEntity<byte[]> hit(Project project, String path, String key, String body) {
         MockHttpServletRequest request = new MockHttpServletRequest("POST",
                 "/mock/" + project.getCode() + path);
+        request.addHeader("X-Mock-Env", "default");
         request.setContentType("application/json");
         request.setContent(body.getBytes(StandardCharsets.UTF_8));
         if (key != null) {

@@ -25,6 +25,11 @@ import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry }
 import { registerDraftGuard } from '../utils/draftGuard'
 import { parseCurl } from '../utils/curl'
 import { matchBodyPayload, prettyMatchBody, validateMatchBody } from '../utils/matchBody'
+import {
+  isTemplateRule,
+  matchOrderPreview,
+  shadowPreview
+} from '../utils/rulePrecedence'
 import RuleTemplateManager from '../components/RuleTemplateManager.vue'
 import RuleVersionPanel from '../components/RuleVersionPanel.vue'
 import OpenApiImportDialog from '../components/OpenApiImportDialog.vue'
@@ -122,9 +127,6 @@ const responseHeaderRows = ref([])
 const project = computed(() => store.currentProject)
 const currentEnvironment = computed(() => store.currentEnvironment)
 const isProduction = computed(() => store.isProduction)
-const defaultEnvironment = computed(() =>
-  store.environments.find((environment) => environment.isDefault) || null
-)
 // The import writes into the active environment, so it needs EDIT there, not just project access.
 const openApiImportDisabledReason = computed(() => {
   if (!project.value) return '请先选择项目'
@@ -183,7 +185,10 @@ const listDrawerOpen = ref(false)
 const selectionDismissed = ref(false)
 const recentLogs = ref([])
 const recentLoading = ref(false)
-const recentOnlyRule = ref(false)
+// Default to this rule: opening a rule should explain that rule, not the whole environment.
+const recentOnlyRule = ref(true)
+const testHeaderRows = ref([])
+const cloneFromTemplate = ref(false)
 const testMatched = computed(() => Boolean(testLog.value?.matched))
 const testDiagnostics = computed(() => {
   if (!testLog.value?.diagnostics) return null
@@ -206,29 +211,73 @@ const testMissReasons = computed(() => {
 const showSavedBanner = computed(() => Boolean(savedBanner.value) && !dirty.value)
 const filteredRules = computed(() => {
   const environmentId = store.currentEnvironmentId
-  const keyword = searchKeyword.value.trim().toLowerCase()
+  const keyword = searchKeyword.value.trim().toLowerCase().replace(/^#/, '')
   return rules.value.filter((rule) => {
     if (environmentId && rule.environmentId !== environmentId) return false
     if (methodFilter.value !== 'all' && rule.method !== methodFilter.value) return false
+    const template = isTemplateRule(rule)
+    if (statusFilter.value === 'template' && !template) return false
     if (statusFilter.value === 'expired' && !isExpired(rule)) return false
-    if (statusFilter.value === 'enabled' && (!rule.enabled || isExpired(rule))) return false
-    if (statusFilter.value === 'disabled' && (rule.enabled || isExpired(rule))) return false
+    if (statusFilter.value === 'enabled' && (template || !rule.enabled || isExpired(rule))) return false
+    if (statusFilter.value === 'disabled' && (template || rule.enabled || isExpired(rule))) return false
     if (!keyword) return true
-    return `${rule.name || ''} ${rule.path || ''} ${rule.method || ''}`.toLowerCase().includes(keyword)
+    // "#147" and "147" both find the rule by ID, in addition to name/path/method.
+    return `${rule.id} ${rule.name || ''} ${rule.path || ''} ${rule.method || ''}`
+      .toLowerCase().includes(keyword)
   })
 })
 const groupedRules = computed(() => {
   const groups = [
-    { key: 'enabled', label: '启用中', rules: [] },
-    { key: 'disabled', label: '已停用', rules: [] },
-    { key: 'expired', label: '已过期', rules: [] }
+    { key: 'enabled', label: '生效中', hint: '', rules: [] },
+    { key: 'disabled', label: '已停用', hint: '', rules: [] },
+    { key: 'templates', label: '模板', hint: '模板不参与命中；从模板生成生效规则后才会响应流量', rules: [] },
+    { key: 'expired', label: '已过期', hint: '', rules: [] }
   ]
   for (const rule of filteredRules.value) {
-    const group = isExpired(rule) ? groups[2] : rule.enabled ? groups[0] : groups[1]
+    const group = isExpired(rule)
+      ? groups[3]
+      : isTemplateRule(rule)
+        ? groups[2]
+        : rule.enabled ? groups[0] : groups[1]
     group.rules.push(rule)
   }
   return groups.filter((group) => group.rules.length)
 })
+const formCandidate = computed(() => ({
+  id: editingId.value,
+  name: form.name,
+  method: form.method,
+  path: form.path,
+  targetHost: form.targetHost,
+  priority: form.priority,
+  environmentId: form.environmentId
+}))
+const previewShadows = computed(() =>
+  form.path ? shadowPreview(formCandidate.value, rules.value) : []
+)
+const matchOrder = computed(() =>
+  form.path ? matchOrderPreview(formCandidate.value, rules.value) : []
+)
+const emptyEnvironmentSuggestion = computed(() => {
+  const currentId = store.currentEnvironmentId
+  if (!currentId) return null
+  if (rules.value.some((rule) => rule.environmentId === currentId)) return null
+  const candidates = environments.value
+    .filter((environment) => environment.id !== currentId && !environment.production)
+    .map((environment) => ({
+      environment,
+      count: rules.value.filter((rule) => rule.environmentId === environment.id).length
+    }))
+    .filter((item) => item.count > 0)
+  if (!candidates.length) return null
+  return candidates.find((item) => item.environment.code === 'dev') || candidates[0]
+})
+function switchToSuggestedEnvironment() {
+  const suggestion = emptyEnvironmentSuggestion.value
+  if (!suggestion) return
+  store.selectEnvironment(suggestion.environment.id)
+  ElMessage.success(`已切到 ${suggestion.environment.name}（${suggestion.environment.code}）`)
+}
 const allSelected = computed(
   () => filteredRules.value.length > 0
     && filteredRules.value.every((rule) => selectedRules.value.some((item) => item.id === rule.id))
@@ -624,6 +673,7 @@ async function openCreate(skipGuard = false) {
   testResult.value = null
   testRequest.value = null
   testLog.value = null
+  testHeaderRows.value = []
   templateId.value = null
   contextLog.value = null
   savedBanner.value = null
@@ -995,6 +1045,7 @@ function openEdit(rule) {
   responseHeaderRows.value = responseHeaderRowsOf(rule)
   expiryMode.value = 'keep'
   testBody.value = rule.bodyMatchType === 'JSON' ? prettyJson(rule.bodyMatchValue) : (rule.bodyMatchValue || '')
+  testHeaderRows.value = []
   testResult.value = null
   testRequest.value = null
   testLog.value = null
@@ -1004,6 +1055,7 @@ function openEdit(rule) {
   moreOpen.value = []
   matchOpen.value = hasMatchConditions.value ? ['match'] : []
   responseMoreOpen.value = responseHeaderRows.value.length ? ['response-headers'] : []
+  recentOnlyRule.value = true
   listDrawerOpen.value = false
   clearErrors()
   markClean()
@@ -1190,6 +1242,21 @@ async function save(runAfter = false, force = false, options = {}) {
     ElMessage.error(buildError.message)
     return false
   }
+  if (!force && previewShadows.value.length) {
+    const list = previewShadows.value
+      .map((rule) => `#${rule.id} ${rule.name}（优先级 ${rule.priority}）`)
+      .join('、')
+    try {
+      await ElMessageBox.confirm(
+        `保存后本规则的优先级 ${form.priority} 更高，当两者条件同时满足时会先命中本规则，遮蔽：${list}。`
+          + '低优先级规则仍会响应不满足本规则条件、但满足它自己条件的请求。',
+        '会遮蔽低优先级规则',
+        { type: 'warning', confirmButtonText: '仍然保存', cancelButtonText: '返回调整' }
+      )
+    } catch (error) {
+      return false
+    }
+  }
   saving.value = true
   try {
     const response = editingId.value
@@ -1272,6 +1339,29 @@ async function confirmForceSave() {
   conflictVisible.value = false
   await save(Boolean(pending?.runAfter), true)
   pendingSave.value = null
+}
+
+function conditionSummary(conditions) {
+  if (!conditions) return '条件未返回'
+  const parts = []
+  const headers = conditions.matchHeaders || {}
+  for (const [name, value] of Object.entries(headers)) parts.push(`Header ${name}: ${value}`)
+  const query = conditions.matchQuery || {}
+  for (const [name, value] of Object.entries(query)) parts.push(`Query ${name}=${value}`)
+  if (conditions.bodyMatchType && conditions.bodyMatchType !== 'NONE') {
+    parts.push(`Body ${conditions.bodyMatchType}: ${conditions.bodyMatchValue || ''}`)
+  }
+  if (conditions.matchBody && (!Array.isArray(conditions.matchBody) || conditions.matchBody.length)) {
+    parts.push(`Body 字段 ${Array.isArray(conditions.matchBody) ? conditions.matchBody.length + ' 条' : conditions.matchBody}`)
+  }
+  parts.push(`优先级 ${conditions.priority}`)
+  return parts.join(' · ')
+}
+
+function differenceSummary(row) {
+  const differences = row?.differences || []
+  if (!differences.length) return '条件完全相同（无差异）'
+  return differences.map((item) => `${item.field}: ${JSON.stringify(item.existingValue)} → ${JSON.stringify(item.candidateValue)}`).join('；')
 }
 
 function viewConflictRule(conflict) {
@@ -1575,6 +1665,7 @@ function onRowCommand(command, rule) {
   else if (command === 'debug') openDebug(rule)
   else if (command === 'history') openVersionTab()
   else if (command === 'clone') cloneRule(rule)
+  else if (command === 'activate-template') activateTemplate(rule)
   else if (command === 'delete') remove(rule)
 }
 
@@ -1622,8 +1713,19 @@ function applyCurlPaste() {
 
 function cloneRule(rule) {
   if (!rule?.id) return
+  cloneFromTemplate.value = false
   cloneSource.value = rule
   cloneForm.name = `${rule.name || '规则'} 副本`.slice(0, 128)
+  cloneForm.path = rule.path || '/'
+  cloneVisible.value = true
+}
+
+function activateTemplate(rule) {
+  if (!rule?.id) return
+  cloneFromTemplate.value = true
+  cloneSource.value = rule
+  const baseName = String(rule.name || '规则').replace(/模板/g, '').trim() || '规则'
+  cloneForm.name = `${baseName}（生效）`.slice(0, 128)
   cloneForm.path = rule.path || '/'
   cloneVisible.value = true
 }
@@ -1708,6 +1810,11 @@ async function runTest() {
   for (const row of headerRows.value) {
     if (row.name) headers[row.name] = row.value ?? ''
   }
+  // Temporary headers exist only for this run; they override (and may add to) the rule's match
+  // headers, so a scenario such as X-Mock-Scenario can be exercised without editing the rule.
+  for (const row of testHeaderRows.value) {
+    if (row.name) headers[row.name] = row.value ?? ''
+  }
   const environment = environments.value.find((env) => env.id === form.environmentId)
   if (environment?.code) headers['X-Mock-Env'] = environment.code
   if (testBody.value && !Object.keys(headers).some((key) => key.toLowerCase() === 'content-type')) {
@@ -1738,6 +1845,11 @@ async function runTest() {
       durationMs: Math.round(performance.now() - startedAt),
       headers: result.headers,
       body: result.data,
+      // Read from the response itself: works even if the log lookup is delayed or filtered out.
+      ruleId: result.headers['x-mock-rule-id'] || '',
+      delayMs: result.headers['x-mock-delay-ms'] || '',
+      matchMode: result.headers['x-mock-match-mode'] || '',
+      mockResult: result.headers['x-mock-result'] || '',
       traceId: result.headers['x-mock-trace-id'] || ''
     }
     if (testResult.value.traceId) {
@@ -1795,6 +1907,25 @@ const testPrettyBody = computed(() => {
     return body
   }
 })
+const testHitRuleId = computed(() =>
+  Number(testResult.value?.ruleId) || Number(testLog.value?.ruleId) || null
+)
+const testHitRuleName = computed(() =>
+  testLog.value?.ruleName
+  || rules.value.find((rule) => rule.id === testHitRuleId.value)?.name
+  || ''
+)
+const testHitIsOtherRule = computed(() =>
+  Boolean(testHitRuleId.value && editingId.value && testHitRuleId.value !== editingId.value)
+)
+
+function addTestHeader(name = '', value = '') {
+  testHeaderRows.value.push({ name, value })
+}
+
+function addScenarioTestHeader() {
+  addTestHeader('X-Mock-Scenario', 'pay-timeout')
+}
 
 function openTestLogs() {
   if (!testResult.value?.traceId) return
@@ -1871,18 +2002,37 @@ function testStatusType(code) {
       </span>
       <span class="env-status-sep" aria-hidden="true">·</span>
       <span v-if="currentEnvironment.isDefault">
-        不带 <code class="mono">X-Mock-Env</code> 也落到这里
+        仍须显式带 <code class="mono">X-Mock-Env: {{ currentEnvironment.code }}</code>，不会自动回退
       </span>
-      <span v-else-if="defaultEnvironment">
-        不带 <code class="mono">X-Mock-Env</code> 会落到
-        <b>{{ defaultEnvironment.name }}</b> <code class="mono">{{ defaultEnvironment.code }}</code>
+      <span v-else>
+        请求必须显式带 <code class="mono">X-Mock-Env: {{ currentEnvironment.code }}</code>
       </span>
-      <span v-else>不带 <code class="mono">X-Mock-Env</code> 会落到项目默认环境</span>
       <span class="env-status-sep" aria-hidden="true">·</span>
       <span>未命中返回 404，不透传真实后端</span>
     </div>
 
     <ProductionMockAlert :environment="currentEnvironment" />
+
+    <el-alert
+      v-if="emptyEnvironmentSuggestion"
+      class="empty-environment-alert"
+      type="warning"
+      show-icon
+      :closable="false"
+      title="当前环境还没有任何规则"
+    >
+      <template #default>
+        <span>
+          请求不会自动落到其他环境，必须带 <code class="mono">X-Mock-Env</code>。
+          项目的 <b>{{ emptyEnvironmentSuggestion.environment.name }}</b>
+          <code class="mono">{{ emptyEnvironmentSuggestion.environment.code }}</code>
+          有 {{ emptyEnvironmentSuggestion.count }} 条规则。
+        </span>
+        <el-button size="small" type="warning" plain class="empty-environment-switch" @click="switchToSuggestedEnvironment">
+          切到 {{ emptyEnvironmentSuggestion.environment.code }}
+        </el-button>
+      </template>
+    </el-alert>
 
     <EmptyState
       v-if="!project"
@@ -1911,7 +2061,7 @@ function testStatusType(code) {
         <el-input
           v-model="searchKeyword"
           size="small"
-          placeholder="搜索名称 / 路径 / 方法"
+          placeholder="搜索名称 / 路径 / 方法 / #ID"
           clearable
           class="list-search"
         />
@@ -1921,6 +2071,7 @@ function testStatusType(code) {
             <el-option label="全部状态" value="all" />
             <el-option label="启用中" value="enabled" />
             <el-option label="已停用" value="disabled" />
+            <el-option label="模板（不参与命中）" value="template" />
             <el-option label="已过期" value="expired" />
           </el-select>
           <el-select v-model="methodFilter" size="small" class="filter-select">
@@ -1958,6 +2109,7 @@ function testStatusType(code) {
               <div class="group-title">
                 <span>{{ group.label }}</span>
                 <span class="group-count">{{ group.rules.length }}</span>
+                <span v-if="group.hint" class="group-hint">{{ group.hint }}</span>
               </div>
               <div
                 v-for="rule in group.rules"
@@ -1981,6 +2133,7 @@ function testStatusType(code) {
                       class="dot"
                       :class="isExpired(rule) ? 'dot-expired' : (rule.enabled ? 'dot-on' : 'dot-off')"
                     />
+                    <span class="rule-id mono" title="规则 ID，可在搜索框按 #ID 查找">#{{ rule.id }}</span>
                     <span class="name-text">{{ rule.name }}</span>
                   </div>
                   <div class="rule-path">
@@ -2001,6 +2154,7 @@ function testStatusType(code) {
                   :title="`出站目标：${rule.targetHost}`"
                 >出站</span>
                 <span v-if="isExpired(rule)" class="rule-flag danger">过期</span>
+                <span v-else-if="isTemplateRule(rule)" class="rule-flag warn" title="停用模板，不参与命中">模板</span>
                 <span v-else-if="!rule.enabled" class="rule-flag">停用</span>
                 <el-dropdown
                   trigger="click"
@@ -2021,6 +2175,9 @@ function testStatusType(code) {
                     <el-dropdown-menu>
                       <el-dropdown-item command="logs">查看本规则日志</el-dropdown-item>
                       <el-dropdown-item command="debug">去调试台</el-dropdown-item>
+                      <el-dropdown-item v-if="isTemplateRule(rule)" command="activate-template">
+                        从模板生成生效规则
+                      </el-dropdown-item>
                       <el-dropdown-item command="clone" divided>复制规则</el-dropdown-item>
                       <el-dropdown-item command="delete">删除规则</el-dropdown-item>
                     </el-dropdown-menu>
@@ -2119,7 +2276,8 @@ function testStatusType(code) {
                   class="editor-name"
                 />
                 <PtBadge v-if="editorMode === 'create'" tone="warn">未保存</PtBadge>
-                <PtBadge v-else-if="isExpired(currentRule)" tone="danger">已过期</PtBadge>
+                <span v-if="currentRule" class="rule-id mono" title="规则 ID">#{{ currentRule.id }}</span>
+                <PtBadge v-if="isExpired(currentRule)" tone="danger">已过期</PtBadge>
                 <PtBadge v-else-if="currentRule && !currentRule.enabled" tone="neutral">已停用</PtBadge>
                 <PtBadge v-else-if="currentRule" tone="ok">生效中</PtBadge>
               </div>
@@ -2154,6 +2312,22 @@ function testStatusType(code) {
               </el-dropdown>
             </div>
           </header>
+
+          <el-alert
+            v-if="currentRule && isTemplateRule(currentRule)"
+            class="template-rule-alert"
+            type="info"
+            show-icon
+            :closable="false"
+            title="这是一条停用模板，不参与命中"
+          >
+            <template #default>
+              模板只用来复用配置。需要它响应流量时，请使用「从模板生成生效规则」，生成后再按需调整条件与优先级。
+              <el-button size="small" type="primary" plain class="template-rule-action" @click="activateTemplate(currentRule)">
+                从模板生成生效规则
+              </el-button>
+            </template>
+          </el-alert>
 
           <div v-if="contextLog" class="context-banner">
             <div class="context-main">
@@ -2459,10 +2633,32 @@ function testStatusType(code) {
               <el-collapse v-model="moreOpen" class="form-collapse more-settings">
                 <el-collapse-item name="more" title="更多设置：延迟 / 优先级 / 有效期 / 模板">
                   <div class="more-grid">
-                    <el-form-item label="延迟（ms）">
-                      <el-input-number v-model="form.delayMs" :min="0" :max="60000" :step="100" class="full" />
+                    <el-form-item label="延迟（单位 ms）">
+                      <div class="unit-input">
+                        <el-input-number
+                          v-model="form.delayMs"
+                          :min="0"
+                          :max="60000"
+                          :step="1"
+                          step-strictly
+                          controls-position="right"
+                          class="full"
+                        />
+                        <span class="unit-input-suffix">ms</span>
+                      </div>
                     </el-form-item>
-                    <el-form-item label="优先级">
+                    <el-form-item>
+                      <template #label>
+                        <span class="label-with-help">
+                          优先级
+                          <el-tooltip
+                            content="数值越大越先命中；数值相同时再比较条件具体程度（Body / Header / Query 更多者优先），最后按规则 ID 升序。"
+                            placement="top"
+                          >
+                            <span class="label-help" aria-label="优先级说明">?</span>
+                          </el-tooltip>
+                        </span>
+                      </template>
                       <el-input-number v-model="form.priority" :min="-9999" :max="9999" class="full" />
                     </el-form-item>
                     <el-form-item label="有效期">
@@ -2475,6 +2671,29 @@ function testStatusType(code) {
                         />
                       </el-select>
                     </el-form-item>
+                  </div>
+                  <div v-if="matchOrder.length > 1" class="order-preview">
+                    <div class="order-preview-head">
+                      <b>命中顺序预览</b>
+                      <span class="muted">同方法 / 路径 / 目标服务，按优先级从高到低</span>
+                    </div>
+                    <ol class="order-list">
+                      <li v-for="item in matchOrder" :key="item.id" :class="{ 'is-candidate': item.isCandidate }">
+                        <span class="order-no">{{ item.order }}</span>
+                        <span class="mono">#{{ item.id }}</span>
+                        <span class="order-name">{{ item.name }}</span>
+                        <span class="order-priority">优先级 {{ item.priority }}</span>
+                        <PtBadge v-if="item.isCandidate" tone="ok">当前</PtBadge>
+                      </li>
+                    </ol>
+                  </div>
+                  <div v-if="previewShadows.length" class="shadow-preview">
+                    <b>保存后会遮蔽低优先级规则</b>
+                    <span>
+                      当条件同时满足时先命中本规则（优先级 {{ form.priority }}），
+                      #{{ previewShadows.map((rule) => rule.id).join('、#') }} 将不会再收到这部分请求；
+                      不满足本规则条件的请求仍由它们响应。
+                    </span>
                   </div>
                   <div class="expiry-note muted">
                     <template v-if="expiryMode === 'keep'">保持现有有效期不变。</template>
@@ -2581,6 +2800,25 @@ function testStatusType(code) {
                     placeholder="POST / PUT 可填 JSON，GET 留空即可"
                   />
                 </el-form-item>
+                <div class="test-headers">
+                  <div class="condition-head">
+                    <b>临时请求头</b>
+                    <span class="condition-note">只用于本次试跑，不写入规则；同名时覆盖规则条件</span>
+                    <el-button link type="primary" size="small" @click="addTestHeader()">+ 添加</el-button>
+                  </div>
+                  <div v-if="!testHeaderRows.length" class="condition-empty">
+                    例如注入 <code class="mono">X-Mock-Scenario: pay-timeout</code> 试跑场景规则。
+                    <el-button link type="primary" size="small" @click="addScenarioTestHeader">加场景头</el-button>
+                  </div>
+                  <div v-for="(row, index) in testHeaderRows" :key="`th-${index}`" class="condition-row">
+                    <el-input v-model="row.name" placeholder="Header 名称，如 X-Mock-Scenario" />
+                    <span class="condition-eq">:</span>
+                    <el-input v-model="row.value" placeholder="Header 值，如 pay-timeout" />
+                    <button type="button" class="icon-btn" aria-label="删除临时请求头" @click="testHeaderRows.splice(index, 1)">
+                      ×
+                    </button>
+                  </div>
+                </div>
                 <div class="test-actions">
                   <el-button
                     type="primary"
@@ -2605,11 +2843,20 @@ function testStatusType(code) {
                   <div class="result-summary">
                     <PtBadge :type="testStatusType(testResult.status)">{{ testResult.status }}</PtBadge>
                     <span class="muted">{{ testResult.durationMs }} ms</span>
-                    <span v-if="testMatched" class="match-state is-hit">
-                      命中 #{{ testLog.ruleId }} {{ testLog.ruleName }}
+                    <span v-if="testHitRuleId" class="match-state is-hit">
+                      命中 #{{ testHitRuleId }} {{ testHitRuleName }}
                     </span>
-                    <span v-else-if="testLog" class="match-state is-miss">未命中规则</span>
-                    <span v-else class="match-state is-miss">未取到日志</span>
+                    <span v-else-if="testResult.mockResult === 'MISS'" class="match-state is-miss">未命中规则</span>
+                    <span v-else class="match-state is-miss">未命中规则</span>
+                    <span v-if="testResult.mockResult" class="muted mono">X-Mock-Result: {{ testResult.mockResult }}</span>
+                    <span v-if="testResult.delayMs !== ''" class="muted">
+                      注入延迟 {{ testResult.delayMs }} ms
+                    </span>
+                    <span v-if="testResult.matchMode" class="muted">匹配方式 {{ testResult.matchMode }}</span>
+                  </div>
+                  <div v-if="testHitIsOtherRule" class="test-other-rule">
+                    本次命中的是 #{{ testHitRuleId }}，不是当前编辑规则 #{{ editingId }}。
+                    检查优先级、条件或临时请求头，确认是否预期。
                   </div>
 
                   <div class="compare-grid">
@@ -2646,7 +2893,7 @@ function testStatusType(code) {
                 <header class="rail-head">
                   <div>
                     <span class="rail-kicker">最近调用</span>
-                    <h3>这个环境刚刚发生了什么</h3>
+                    <h3>{{ recentOnlyRule && editingId ? '本规则刚刚的调用' : '这个环境刚刚发生了什么' }}</h3>
                   </div>
                   <div class="rail-head-actions">
                     <el-checkbox
@@ -2732,13 +2979,17 @@ function testStatusType(code) {
 
     <el-dialog
       v-model="cloneVisible"
-      title="复制 HTTP 规则"
+      :title="cloneFromTemplate ? '从模板生成生效规则' : '复制 HTTP 规则'"
       width="520px"
       append-to-body
       :close-on-click-modal="!cloneLoading"
-      @closed="cloneSource = null"
+      @closed="cloneSource = null; cloneFromTemplate = false"
     >
-      <p class="clone-hint">副本默认停用，不会开始响应流量；确认名称和路径后再启用。</p>
+      <p class="clone-hint">
+        {{ cloneFromTemplate
+          ? '模板本身不参与命中。确认名称和路径后点“复制并启用”，生成一条会响应流量的生效规则。'
+          : '副本默认停用，不会开始响应流量；确认名称和路径后再启用。' }}
+      </p>
       <el-form label-position="top" @submit.prevent>
         <el-form-item label="副本名称">
           <el-input v-model="cloneForm.name" maxlength="128" show-word-limit />
@@ -2785,29 +3036,39 @@ function testStatusType(code) {
       @changed="loadTemplates"
     />
 
-    <el-dialog v-model="conflictVisible" title="与已有规则冲突" width="640px">
+    <el-dialog v-model="conflictVisible" title="与已有规则冲突" width="760px">
       <el-alert
         type="warning"
         :closable="false"
-        title="同一环境下已有他人创建的相同方法 + 路径规则。请先确认对方规则，再决定是否仍然创建。"
+        title="同一环境下已有条件完全相同的规则：方法、路径、目标服务、Header/Query/Body 条件与优先级都一致。请先确认对方规则，再决定是否仍然创建。"
         style="margin-bottom: 12px"
       />
       <el-table :data="conflicts" border size="small">
-        <el-table-column label="规则" min-width="160">
-          <template #default="{ row }">#{{ row.ruleId }} {{ row.ruleName }}</template>
+        <el-table-column label="规则" min-width="170">
+          <template #default="{ row }">
+            <span class="mono">#{{ row.ruleId }}</span> {{ row.ruleName }}
+            <small v-if="differenceSummary(row) !== '条件完全相同（无差异）'" class="conflict-diff">
+              {{ differenceSummary(row) }}
+            </small>
+          </template>
         </el-table-column>
-        <el-table-column label="Owner" width="110">
+        <el-table-column label="条件" min-width="260">
+          <template #default="{ row }">
+            <span class="conflict-conditions mono">{{ conditionSummary(row.conditions) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="Owner" width="100">
           <template #default="{ row }">{{ actorLabel(row.owner) }}</template>
         </el-table-column>
-        <el-table-column label="目标" min-width="160">
+        <el-table-column label="目标" min-width="150">
           <template #default="{ row }"><span class="mono">{{ row.method }} {{ row.path }}</span></template>
         </el-table-column>
-        <el-table-column label="状态" width="90">
+        <el-table-column label="状态" width="80">
           <template #default="{ row }">
             <PtBadge :tone="row.enabled ? 'ok' : 'neutral'">{{ row.enabled ? '启用' : '停用' }}</PtBadge>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="90">
+        <el-table-column label="操作" width="76">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="viewConflictRule(row)">查看</el-button>
           </template>
@@ -2944,6 +3205,18 @@ function testStatusType(code) {
   font-variant-numeric: tabular-nums;
 }
 
+.group-hint {
+  flex: 1;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-size: 10px;
+  color: var(--pt-faint);
+}
+
 .rule-item {
   display: flex;
   align-items: center;
@@ -2995,6 +3268,18 @@ function testStatusType(code) {
   color: var(--pt-text);
 }
 
+.rule-id {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-pill);
+  background: var(--pt-panel-2);
+  color: var(--pt-faint);
+  font-size: 10px;
+  line-height: 16px;
+  letter-spacing: 0.01em;
+}
+
 .rule-path {
   display: flex;
   align-items: center;
@@ -3039,6 +3324,10 @@ function testStatusType(code) {
 
 .rule-flag.danger {
   color: var(--pt-danger);
+}
+
+.rule-flag.warn {
+  color: var(--pt-warn-text);
 }
 
 .row-more {
@@ -3503,6 +3792,24 @@ function testStatusType(code) {
   color: inherit;
 }
 
+.empty-environment-alert {
+  margin-bottom: var(--pt-space-3);
+}
+
+.empty-environment-switch {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
+.template-rule-alert {
+  margin: 12px 20px 0;
+}
+
+.template-rule-action {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
 /* ---------- editor body ---------- */
 .editor-body {
   display: grid;
@@ -3824,12 +4131,158 @@ function testStatusType(code) {
 
 .more-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 10px;
 }
 
 .more-grid :deep(.el-form-item) {
+  display: block;
   margin-bottom: 6px;
+}
+
+.more-grid :deep(.el-form-item__label) {
+  display: block;
+  width: 100%;
+  padding: 0 0 3px;
+  line-height: 16px;
+}
+
+.unit-input {
+  position: relative;
+  display: flex;
+  width: 100%;
+}
+
+.unit-input :deep(.el-input-number) {
+  width: 100%;
+}
+
+.unit-input :deep(.el-input__inner) {
+  padding-right: 30px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+
+.unit-input-suffix {
+  position: absolute;
+  top: 50%;
+  right: 34px;
+  transform: translateY(-50%);
+  font-size: 10.5px;
+  color: var(--pt-faint);
+  pointer-events: none;
+}
+
+.label-with-help {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.label-help {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--pt-line);
+  border-radius: 50%;
+  color: var(--pt-faint);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: help;
+}
+
+.order-preview {
+  margin-top: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-sm);
+  background: var(--pt-panel-2);
+}
+
+.order-preview-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+}
+
+.order-preview-head b {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--pt-text);
+}
+
+.order-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 7px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.order-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  color: var(--pt-muted);
+}
+
+.order-list li.is-candidate {
+  background: var(--pt-accent-soft);
+  color: var(--pt-text);
+}
+
+.order-no {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--pt-line);
+  border-radius: 50%;
+  background: var(--pt-panel);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.order-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.order-priority {
+  flex: none;
+  font-size: 10px;
+  color: var(--pt-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.shadow-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--pt-warn-line);
+  border-radius: var(--pt-r-sm);
+  background: var(--pt-warn-soft);
+  color: var(--pt-warn-text);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.shadow-preview b {
+  font-size: 11.5px;
 }
 
 .expiry-note {
@@ -4170,6 +4623,40 @@ function testStatusType(code) {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.test-headers {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border: 1px dashed var(--pt-line);
+  border-radius: var(--pt-r-sm);
+}
+
+.test-other-rule {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--pt-warn-line);
+  border-radius: var(--pt-r-sm);
+  background: var(--pt-warn-soft);
+  color: var(--pt-warn-text);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.conflict-diff {
+  display: block;
+  margin-top: 2px;
+  color: var(--pt-warn-text);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.conflict-conditions {
+  display: inline-block;
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--pt-muted);
+  word-break: break-word;
 }
 
 .test-result {

@@ -57,6 +57,7 @@ class LargeHttpResponseIntegrationTest {
         MockHttpServletRequest request = new MockHttpServletRequest(
                 "GET", "/mock/" + project.getCode() + "/large");
         request.setRemoteAddr("127.0.0.1");
+        request.addHeader("X-Mock-Env", "default");
         ResponseEntity<byte[]> response = httpMockService.handle(project.getCode(), request);
 
         assertThat(response.getStatusCode().value()).isEqualTo(200);

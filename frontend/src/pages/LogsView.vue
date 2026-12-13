@@ -432,6 +432,15 @@ function editRule() {
   })
 }
 
+function editRuleFromRow(row) {
+  if (!row?.ruleId) return
+  const section = row.type === 'METHOD' ? 'method-rules' : 'http-rules'
+  router.push({
+    path: sectionPath(section),
+    query: { editRuleId: row.ruleId, returnTo: origin.value }
+  })
+}
+
 function editCandidate(candidate) {
   if (!detail.value || !candidate?.ruleId) return
   const section = detail.value.type === 'METHOD' ? 'method-rules' : 'http-rules'
@@ -638,13 +647,15 @@ async function applyDisable() {
             </template>
           </EmptyState>
           <template v-else>
-            <button
+            <div
               v-for="row in logs"
               :key="row.id"
-              type="button"
               class="md-item"
               :class="{ 'is-active': String(selection.selectedId.value) === String(row.id) }"
+              role="button"
+              tabindex="0"
               @click="openDetail(row)"
+              @keydown.enter.prevent="openDetail(row)"
             >
               <span class="log-type-dot" :class="`is-${row.type.toLowerCase()}`" aria-hidden="true" />
               <span class="md-item-main">
@@ -652,7 +663,18 @@ async function applyDisable() {
                   <span class="mono">{{ row.target || '-' }}</span>
                 </span>
                 <span class="md-item-meta">
-                  <span>{{ row.ruleName || (row.ruleId ? `#${row.ruleId}` : '未关联规则') }}</span>
+                  <button
+                    v-if="row.ruleId && ['HTTP', 'METHOD'].includes(row.type)"
+                    type="button"
+                    class="log-rule-link"
+                    :title="`查看规则 #${row.ruleId}`"
+                    @click.stop="editRuleFromRow(row)"
+                    @keydown.stop
+                  >
+                    <span class="mono">#{{ row.ruleId }}</span>
+                    <span v-if="row.ruleName">{{ row.ruleName }}</span>
+                  </button>
+                  <span v-else>{{ row.ruleName || (row.ruleId ? `#${row.ruleId}` : '未关联规则') }}</span>
                   <span>·</span>
                   <span>{{ formatTime(row.createdAt) }}</span>
                 </span>
@@ -668,7 +690,7 @@ async function applyDisable() {
               <span class="md-item-flags">
                 <StatusTag :status="row.matched ? 'success' : 'danger'" :label="row.matched ? '命中' : '未命中'" />
               </span>
-            </button>
+            </div>
           </template>
         </div>
 
@@ -825,8 +847,20 @@ async function applyDisable() {
                 <dt>规则</dt>
                 <dd>
                   <template v-if="detail.ruleId">
-                    <span class="mono">#{{ detail.ruleId }}</span>
-                    <span v-if="detail.ruleName" class="detail-rule-name">{{ detail.ruleName }}</span>
+                    <button
+                      v-if="['HTTP', 'METHOD'].includes(detail.type)"
+                      type="button"
+                      class="log-rule-link"
+                      :title="`查看规则 #${detail.ruleId}`"
+                      @click="editRule"
+                    >
+                      <span class="mono">#{{ detail.ruleId }}</span>
+                      <span v-if="detail.ruleName" class="detail-rule-name">{{ detail.ruleName }}</span>
+                    </button>
+                    <template v-else>
+                      <span class="mono">#{{ detail.ruleId }}</span>
+                      <span v-if="detail.ruleName" class="detail-rule-name">{{ detail.ruleName }}</span>
+                    </template>
                   </template>
                   <span v-else class="muted">未关联规则</span>
                 </dd>
@@ -1491,6 +1525,40 @@ async function applyDisable() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.log-rule-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--pt-accent);
+  font: inherit;
+  font-size: 11px;
+  line-height: 15px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.log-rule-link:hover,
+.log-rule-link:focus-visible {
+  background: var(--pt-accent-soft);
+  text-decoration: underline;
+}
+
+.log-rule-link > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.log-rule-link > span:first-child {
+  flex: none;
 }
 
 .log-type-dot {
