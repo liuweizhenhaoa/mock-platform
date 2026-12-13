@@ -25,6 +25,7 @@ import { parseCurl } from '../utils/curl'
 import { matchBodyPayload, prettyMatchBody, validateMatchBody } from '../utils/matchBody'
 import RuleTemplateManager from '../components/RuleTemplateManager.vue'
 import RuleVersionPanel from '../components/RuleVersionPanel.vue'
+import OpenApiImportDialog from '../components/OpenApiImportDialog.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import EditableTitle from '../components/ui/EditableTitle.vue'
@@ -66,6 +67,7 @@ const cloneForm = reactive({ name: '', path: '' })
 const curlVisible = ref(false)
 const curlText = ref('')
 const curlError = ref('')
+const openApiImportVisible = ref(false)
 
 const titleRef = ref(null)
 const pathInputRef = ref(null)
@@ -116,6 +118,16 @@ const isProduction = computed(() => store.isProduction)
 const defaultEnvironment = computed(() =>
   store.environments.find((environment) => environment.isDefault) || null
 )
+// The import writes into the active environment, so it needs EDIT there, not just project access.
+const openApiImportDisabledReason = computed(() => {
+  if (!project.value) return '请先选择项目'
+  if (!currentEnvironment.value) return '请先选择环境'
+  if (isProduction.value) return '生产环境禁止导入规则'
+  const level = currentEnvironment.value.access
+  if (level && !['MANAGE', 'EDIT'].includes(level)) return '当前环境没有编辑权限，无法导入'
+  return ''
+})
+const canImportOpenApi = computed(() => openApiImportDisabledReason.value === '')
 const statusLineTone = computed(() =>
   currentEnvironment.value && !currentEnvironment.value.isDefault ? 'is-warn' : ''
 )
@@ -729,6 +741,56 @@ function applyTemplate(id) {
   expiryMode.value = 'permanent'
   // Applying a template is an edit: keep the draft dirty until the user saves it.
   ElMessage.success(`已应用模板「${template.name}」`)
+}
+
+function openOpenApiImport() {
+  if (!canImportOpenApi.value) {
+    ElMessage.warning(openApiImportDisabledReason.value || '当前环境不能导入规则')
+    return
+  }
+  openApiImportVisible.value = true
+}
+
+// The import wizard has finer expiry choices than the editor; map to the closest editor option.
+function importedExpiryMode(rule) {
+  if (!rule || rule.permanent !== false || !rule.expiresAt) return 'permanent'
+  const expires = new Date(rule.expiresAt).getTime()
+  if (Number.isNaN(expires)) return 'permanent'
+  const hours = (expires - Date.now()) / 3600000
+  if (hours <= 1.5) return '1h'
+  if (hours <= 24) return '24h'
+  if (hours <= 48) return '1d'
+  return '7d'
+}
+
+async function openImportedRuleAsDraft(row) {
+  openApiImportVisible.value = false
+  if (!row?.rule || !(await openCreate(true))) return
+  const rule = row.rule
+  Object.assign(form, {
+    name: rule.name || `${rule.method || 'GET'} ${rule.path || '/'}`,
+    path: rule.path || '/',
+    method: rule.method || 'GET',
+    bodyMatchType: rule.bodyMatchType || 'NONE',
+    bodyMatchValue: rule.bodyMatchValue || '',
+    matchBodyText: prettyMatchBody(rule.matchBody),
+    sourceIps: rule.sourceIps || '',
+    targetHost: rule.targetHost || '',
+    statusCode: rule.statusCode ?? 200,
+    contentType: rule.contentType || 'application/json',
+    responseBody: rule.responseBody || '',
+    delayMs: rule.delayMs ?? 0,
+    priority: rule.priority ?? 0,
+    enabled: true,
+    environmentId: rule.environmentId ?? form.environmentId
+  })
+  headerRows.value = rowsFromJson(rule.matchHeaders)
+  queryRows.value = rowsFromJson(rule.matchQuery)
+  responseHeaderRows.value = rowsFromJson(rule.responseHeaders)
+  expiryMode.value = importedExpiryMode(rule)
+  clearErrors()
+  markClean()
+  ElMessage.info(`已把 ${rule.method} ${rule.path} 带入编辑器，确认后保存`)
 }
 
 async function saveAsTemplate() {
@@ -1653,6 +1715,13 @@ function testStatusType(code) {
       <template #actions>
         <el-button v-if="returnTo" @click="router.push(returnTo)">返回来源</el-button>
         <el-button @click="goLogs">从日志反推</el-button>
+        <el-button
+          :disabled="!canImportOpenApi"
+          :title="openApiImportDisabledReason"
+          @click="openOpenApiImport"
+        >
+          从 OpenAPI 导入
+        </el-button>
         <el-button :loading="loading" @click="loadRules">刷新</el-button>
         <el-button type="primary" :disabled="!project || isProduction" @click="openCreate()">新建规则</el-button>
       </template>
@@ -2554,6 +2623,14 @@ function testStatusType(code) {
         </el-button>
       </template>
     </el-dialog>
+
+    <OpenApiImportDialog
+      v-model="openApiImportVisible"
+      :project-id="store.currentId"
+      :environment="currentEnvironment"
+      @imported="loadRules"
+      @edit="openImportedRuleAsDraft"
+    />
 
     <RuleTemplateManager
       v-model="templateManagerVisible"
