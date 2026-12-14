@@ -27,6 +27,7 @@ const loadError = ref('')
 const stopping = ref(false)
 const restoring = ref(false)
 const renewing = ref(false)
+const stoppingRule = ref(false)
 const payload = ref({
   rules: [], activeCount: 0, notMineCount: 0, expiringSoonCount: 0, lastEmergencyStop: null
 })
@@ -159,23 +160,30 @@ function goLogs(rule) {
 }
 
 async function stopRule(rule) {
-  if (!(await confirmAction(
-    `停用「${rule.name}」？HTTP 规则停用后请求返回 404 NO_RULE，不会回落真实接口。`,
-    '停用规则',
-    { type: 'warning' }
-  ))) return
+  if (!rule || stoppingRule.value) return
+  stoppingRule.value = true
   try {
-    await disableRule(
-      store.currentId,
-      rule.type,
-      rule.ruleId,
-      '从生效面板停用',
-      { skipGlobalError: true }
+    const confirmed = await confirmAction(
+      `停用「${rule.name}」？HTTP 规则停用后请求返回 404 NO_RULE，不会回落真实接口。`,
+      '停用规则',
+      { type: 'warning' }
     )
-    ElMessage.success('已停用')
-    await load()
-  } catch (error) {
-    ElMessage.error(describeApiError(error, '停用规则失败'))
+    if (!confirmed) return
+    try {
+      await disableRule(
+        store.currentId,
+        rule.type,
+        rule.ruleId,
+        '从生效面板停用',
+        { skipGlobalError: true }
+      )
+      ElMessage.success('已停用')
+      await load()
+    } catch (error) {
+      ElMessage.error(describeApiError(error, '停用规则失败'))
+    }
+  } finally {
+    stoppingRule.value = false
   }
 }
 
@@ -397,7 +405,14 @@ function ownerInitial(owner) {
           <el-button size="small" @click="copyTarget">复制目标</el-button>
           <el-button size="small" @click="goLogs(selected)">查看调用日志</el-button>
           <el-button size="small" type="primary" plain @click="editRule(selected)">打开编辑器</el-button>
-          <el-button size="small" type="danger" plain @click="stopRule(selected)">停用</el-button>
+          <el-button
+            size="small"
+            type="danger"
+            plain
+            :loading="stoppingRule"
+            :disabled="stoppingRule || renewing"
+            @click="stopRule(selected)"
+          >停用</el-button>
         </div>
 
         <div class="md-detail-body">
@@ -457,13 +472,13 @@ function ownerInitial(owner) {
           <section class="md-section">
             <div class="md-section-title">续期</div>
             <div class="renew-inline">
-              <el-radio-group v-model="renewMode" :disabled="isProduction || renewing">
+              <el-radio-group v-model="renewMode" :disabled="isProduction || renewing || stoppingRule">
                 <el-radio-button value="1h">1 小时</el-radio-button>
                 <el-radio-button value="1d">1 天</el-radio-button>
                 <el-radio-button value="7d">7 天</el-radio-button>
                 <el-radio-button value="permanent">永久</el-radio-button>
               </el-radio-group>
-              <el-button type="primary" :loading="renewing" :disabled="isProduction || renewing" @click="submitRenew">确认续期</el-button>
+              <el-button type="primary" :loading="renewing" :disabled="isProduction || renewing || stoppingRule" @click="submitRenew">确认续期</el-button>
             </div>
             <p class="field-hint">{{ isProduction ? '生产环境禁止启用 Mock 规则。' : '续期只延长当前规则有效期，不修改匹配条件和返回值。' }}</p>
           </section>

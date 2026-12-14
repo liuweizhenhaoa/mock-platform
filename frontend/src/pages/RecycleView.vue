@@ -1,8 +1,9 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from '../element'
+import { ElMessage } from '../element'
 import { listRecycle, purgeRecycleItem, restoreRecycleItem } from '../api/collaboration'
 import { describeApiError } from '../api/client'
+import { confirmAction } from '../utils/confirm'
 import { useProjectStore } from '../store/project'
 import { actorLabel } from '../utils/actor'
 import PageHeader from '../components/ui/PageHeader.vue'
@@ -17,6 +18,8 @@ const store = useProjectStore()
 const loading = ref(false)
 const loadError = ref('')
 const rows = ref([])
+const restoring = ref(false)
+const purging = ref(false)
 
 const selection = useListSelection({
   items: rows,
@@ -51,43 +54,49 @@ async function load() {
 }
 
 async function restore(row) {
+  if (!row || restoring.value || purging.value) return
+  restoring.value = true
   try {
-    await ElMessageBox.confirm(
+    const confirmed = await confirmAction(
       `恢复「${row.name}」？将按删除时的配置重新创建一条规则（新 ID，历史版本不恢复）。`,
       '恢复规则',
       { type: 'info' }
     )
-  } catch (error) {
-    return
-  }
-  try {
-    const { data } = await restoreRecycleItem(store.currentId, row.id, { skipGlobalError: true })
-    if (data.restoredAsDisabled) {
-      ElMessage.warning(`已恢复「${data.name}」：${data.message}`)
-    } else {
-      ElMessage.success(`已恢复「${data.name}」`)
+    if (!confirmed) return
+    try {
+      const { data } = await restoreRecycleItem(store.currentId, row.id, { skipGlobalError: true })
+      if (data.restoredAsDisabled) {
+        ElMessage.warning(`已恢复「${data.name}」：${data.message}`)
+      } else {
+        ElMessage.success(`已恢复「${data.name}」`)
+      }
+      await load()
+    } catch (error) {
+      ElMessage.error(describeApiError(error, '恢复规则失败'))
     }
-    await load()
-  } catch (error) {
-    ElMessage.error(describeApiError(error, '恢复规则失败'))
+  } finally {
+    restoring.value = false
   }
 }
 
 async function purge(row) {
+  if (!row || restoring.value || purging.value) return
+  purging.value = true
   try {
-    await ElMessageBox.confirm(`彻底删除「${row.name}」？此操作不可撤销。`, '彻底删除', {
+    const confirmed = await confirmAction(`彻底删除「${row.name}」？此操作不可撤销。`, '彻底删除', {
       type: 'warning',
       confirmButtonText: '彻底删除'
     })
-  } catch (error) {
-    return
-  }
-  try {
-    await purgeRecycleItem(store.currentId, row.id, { skipGlobalError: true })
-    ElMessage.success('已彻底删除')
-    await load()
-  } catch (error) {
-    ElMessage.error(describeApiError(error, '彻底删除失败'))
+    if (!confirmed) return
+    try {
+      await purgeRecycleItem(store.currentId, row.id, { skipGlobalError: true })
+      ElMessage.success('已彻底删除')
+      await load()
+    } catch (error) {
+      ElMessage.error(describeApiError(error, '彻底删除失败'))
+    }
+  } finally {
+    purging.value = false
   }
 }
 
@@ -233,8 +242,21 @@ function closeDetail() {
             </div>
             <div class="md-detail-actions">
               <el-button size="small" @click="copySnapshot">复制快照</el-button>
-              <el-button size="small" type="primary" @click="restore(selected)">恢复</el-button>
-              <el-button size="small" type="danger" plain @click="purge(selected)">彻底删除</el-button>
+              <el-button
+                size="small"
+                type="primary"
+                :loading="restoring"
+                :disabled="restoring || purging"
+                @click="restore(selected)"
+              >恢复</el-button>
+              <el-button
+                size="small"
+                type="danger"
+                plain
+                :loading="purging"
+                :disabled="restoring || purging"
+                @click="purge(selected)"
+              >彻底删除</el-button>
             </div>
           </div>
           <div class="md-detail-body">
