@@ -42,6 +42,7 @@ import OpenApiCoverageDialog from '../components/OpenApiCoverageDialog.vue'
 import OpenApiContractDialog from '../components/OpenApiContractDialog.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
+import PtIcon from '../components/ui/PtIcon.vue'
 import EditableTitle from '../components/ui/EditableTitle.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
@@ -55,6 +56,10 @@ const environments = ref([])
 const loading = ref(false)
 const saving = ref(false)
 const editorMode = ref('')
+const createStep = ref(1)
+const createSuccess = ref(null)
+const viewMode = ref(false)
+const pathTouched = ref(false)
 const selectedRuleId = ref(null)
 const editingId = ref(null)
 const searchKeyword = ref('')
@@ -499,6 +504,62 @@ const editorSubtitle = computed(() => {
   return parts.join(' · ')
 })
 
+const isCreateMode = computed(() => editorMode.value === 'create')
+const isCreateSuccess = computed(() => Boolean(createSuccess.value))
+const isRuleView = computed(() =>
+  editorMode.value === 'edit' && viewMode.value && !createSuccess.value)
+const isConclusionView = computed(() =>
+  editorMode.value === 'edit' && (viewMode.value || Boolean(createSuccess.value)))
+const ruleStateBadge = computed(() => {
+  if (createSuccess.value) return { tone: 'ok', label: '已生效' }
+  const rule = currentRule.value
+  if (!rule) return { tone: 'neutral', label: '草稿' }
+  if (isExpired(rule)) return { tone: 'danger', label: '已过期' }
+  if (!rule.enabled) return { tone: 'neutral', label: '已停用' }
+  return { tone: 'ok', label: '生效中' }
+})
+const lastHitLabel = computed(() => {
+  if (recentLoading.value) return '读取中…'
+  const log = recentLogs.value[0]
+  if (!log) return '暂无调用'
+  return `${formatClock(log.createdAt)} ${log.matched ? '命中' : '未命中'}`
+})
+const viewConditionChips = computed(() => {
+  const chips = []
+  for (const row of headerRows.value) {
+    if (row.name) chips.push(`Header ${row.name}: ${row.value || '*'}`)
+  }
+  for (const row of queryRows.value) {
+    if (row.name) chips.push(`Query ${row.name}=${row.value || '*'}`)
+  }
+  if (form.bodyMatchType !== 'NONE') chips.push(`Body ${form.bodyMatchType}`)
+  if (form.matchBodyText.trim()) {
+    try {
+      const parsed = JSON.parse(form.matchBodyText)
+      chips.push(`Body 字段 ${Array.isArray(parsed) ? parsed.length : 1} 条`)
+    } catch (error) {
+      chips.push('Body 字段条件')
+    }
+  }
+  for (const row of conditionRows.value) {
+    if (row.field) chips.push(`${row.source} ${row.field} ${row.operator}`)
+  }
+  if (form.targetHost) chips.push(`出站 ${form.targetHost}`)
+  if (form.sourceIps) chips.push(`来源 ${form.sourceIps}`)
+  return chips
+})
+const pathInlineError = computed(() =>
+  errors.path || (pathTouched.value && !form.path.trim() ? '路径必填，例如 /pay' : ''))
+const submitBlockedReason = computed(() => {
+  if (!form.path.trim()) return '缺少路径：先填写 /pay 这类入口路径，才能保存并试跑。'
+  if (!form.environmentId) return '先选择规则所属环境，再保存并试跑。'
+  if (responseJsonError.value) return '响应体 JSON 有误，先回到第 2 步修正。'
+  if (responseBodyOverLimit.value) return '响应体超过 10MB，先精简后再保存。'
+  if (sequenceError.value) return '响应序列配置有误，先回到第 2 步修正。'
+  return ''
+})
+const canSubmit = computed(() => !submitBlockedReason.value)
+
 const returnTo = computed(() => {
   const value = route.query.returnTo
   return typeof value === 'string' && value.startsWith('/') ? value : ''
@@ -515,6 +576,9 @@ watch(
   async ([id, environmentId]) => {
     rules.value = []
     editorMode.value = ''
+    createStep.value = 1
+    createSuccess.value = null
+    viewMode.value = false
     editingId.value = null
     selectedRuleId.value = null
     selectedRules.value = []
@@ -539,7 +603,7 @@ watch(
     const editRuleId = Number(route.query.editRuleId)
     if (editRuleId) {
       const rule = rules.value.find((item) => item.id === editRuleId)
-      if (rule) openEdit(rule)
+      if (rule) openEdit(rule, { editing: true })
     }
     if (!editorMode.value) autoSelectRule()
   },
@@ -562,7 +626,7 @@ watch(
     if (!id) return
     if (!(await confirmDiscard())) return
     const rule = rules.value.find((item) => item.id === id)
-    if (rule) openEdit(rule)
+    if (rule) openEdit(rule, { editing: true })
   }
 )
 
@@ -736,6 +800,9 @@ async function dismissEditor() {
   if (!(await confirmDiscard())) return
   selectionDismissed.value = true
   editorMode.value = ''
+  createStep.value = 1
+  createSuccess.value = null
+  viewMode.value = false
   editingId.value = null
   selectedRuleId.value = null
   savedBanner.value = null
@@ -932,11 +999,15 @@ async function openCreate(skipGuard = false) {
   if (!skipGuard && !(await confirmDiscard())) return false
   selectionDismissed.value = false
   editorMode.value = 'create'
+  createStep.value = 1
+  createSuccess.value = null
+  viewMode.value = false
+  pathTouched.value = false
   editingId.value = null
   selectedRuleId.value = null
   Object.assign(form, {
     name: '',
-    path: '/api/example',
+    path: '',
     method: 'GET',
     bodyMatchType: 'NONE',
     bodyMatchValue: '',
@@ -965,6 +1036,7 @@ async function openCreate(skipGuard = false) {
   templateId.value = null
   contextLog.value = null
   savedBanner.value = null
+  previewCollapsed.value = false
   recentOnlyRule.value = false
   advancedOpen.value = []
   moreOpen.value = []
@@ -977,6 +1049,86 @@ async function openCreate(skipGuard = false) {
   await nextTick()
   pathInputRef.value?.focus()
   return true
+}
+
+function goCreateStep(step) {
+  if (step > 1 && !form.path.trim()) {
+    pathTouched.value = true
+    errors.path = '先填写路径，例如 /pay，再进入下一步'
+    nextTick(() => pathInputRef.value?.focus())
+    return
+  }
+  createStep.value = step
+  previewCollapsed.value = false
+  nextTick(() => {
+    document.querySelector('.editor-head')?.scrollIntoView({ block: 'start', behavior: 'auto' })
+  })
+}
+
+function onPathBlur() {
+  pathTouched.value = true
+  if (!form.path.trim()) errors.path = '路径必填，例如 /pay'
+}
+
+function applyMinimalExample() {
+  form.method = 'POST'
+  form.path = '/pay'
+  form.name = 'POST /pay'
+  form.statusCode = 200
+  form.contentType = 'application/json'
+  form.responseBody = '{\n  "ok": true,\n  "paid": true\n}'
+  form.delayMs = 0
+  form.priority = 0
+  form.enabled = true
+  errors.path = ''
+  pathTouched.value = false
+  createStep.value = 1
+  previewCollapsed.value = false
+  nextTick(() => pathInputRef.value?.focus())
+  ElMessage.success('已带入最小示例：POST /pay → 200 JSON')
+}
+
+async function startMinimalExample() {
+  if (!(await openCreate())) return
+  applyMinimalExample()
+}
+
+async function startEdit() {
+  createSuccess.value = null
+  viewMode.value = false
+  previewCollapsed.value = false
+  await nextTick()
+  pathInputRef.value?.focus()
+}
+
+function backToView() {
+  if (dirty.value) return
+  viewMode.value = true
+  previewCollapsed.value = false
+}
+
+function continueEditing() {
+  createSuccess.value = null
+  viewMode.value = false
+  previewCollapsed.value = false
+}
+
+async function toggleCurrentRuleEnabled() {
+  const rule = currentRule.value
+  if (!rule || !(await confirmDiscard())) return
+  if (isProduction.value && !rule.enabled) {
+    ElMessage.warning('生产环境禁止启用 Mock 规则')
+    return
+  }
+  try {
+    await updateHttpRule(rule.id, { ...rule, enabled: !rule.enabled })
+    await loadRules()
+    const updated = rules.value.find((item) => item.id === rule.id)
+    if (updated) form.enabled = updated.enabled
+    ElMessage.success(updated?.enabled ? '规则已启用' : '规则已停用')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '切换启用状态失败')
+  }
 }
 
 async function openFromLog(logId) {
@@ -1126,7 +1278,7 @@ function openDiagnosticRule(ruleId) {
   if (!rule) return
   diagnosticsVisible.value = false
   contractVisible.value = false
-  openEdit(rule)
+  openEdit(rule, { editing: true })
 }
 
 function openOpenApiImport() {
@@ -1323,8 +1475,13 @@ async function removeTemplate(template) {
   }
 }
 
-function openEdit(rule) {
+function openEdit(rule, options = {}) {
   editorMode.value = 'edit'
+  createSuccess.value = null
+  createStep.value = 1
+  viewMode.value = options.editing !== true
+  pathTouched.value = false
+  previewCollapsed.value = false
   editingId.value = rule.id
   selectedRuleId.value = rule.id
   rememberRule(rule)
@@ -1376,7 +1533,10 @@ function openEdit(rule) {
 }
 
 async function selectRule(rule) {
-  if (editorMode.value === 'edit' && editingId.value === rule.id) return
+  if (editorMode.value === 'edit' && editingId.value === rule.id) {
+    listDrawerOpen.value = false
+    return
+  }
   if (!(await confirmDiscard())) return
   openEdit(rule)
 }
@@ -1550,6 +1710,7 @@ function autoRuleName() {
 
 async function save(runAfter = false, force = false, options = {}) {
   const fromGuard = options.fromGuard === true
+  const wasCreate = editorMode.value === 'create'
   if (isProduction.value) {
     if (editorMode.value === 'create') {
       ElMessage.warning('生产环境禁止创建 Mock 规则')
@@ -1634,6 +1795,14 @@ async function save(runAfter = false, force = false, options = {}) {
       expiresAt: savedRule?.expiresAt || response.data?.expiresAt || null,
       enabled: Boolean(form.enabled)
     }
+    if (wasCreate) {
+      createSuccess.value = savedBanner.value
+      viewMode.value = false
+    } else {
+      createSuccess.value = null
+      viewMode.value = true
+    }
+    previewCollapsed.value = false
     ElMessage.success(form.enabled ? '已保存并生效' : '已保存，规则处于停用状态')
     if (runAfter) {
       await runTest()
@@ -1704,7 +1873,7 @@ function viewConflictRule(conflict) {
   const rule = rules.value.find((item) => item.id === conflict.ruleId)
   if (rule) {
     conflictVisible.value = false
-    openEdit(rule)
+    openEdit(rule, { editing: true })
   } else {
     ElMessage.info(`冲突规则 #${conflict.ruleId} 不在当前环境列表中`)
   }
@@ -1725,7 +1894,7 @@ async function onRolledBack() {
 function resetEditor() {
   if (editingId.value) {
     const rule = rules.value.find((item) => item.id === editingId.value)
-    if (rule) openEdit(rule)
+    if (rule) openEdit(rule, { editing: true })
   } else {
     openCreate()
   }
@@ -1737,6 +1906,8 @@ async function remove(rule) {
   await loadRules()
   if (editingId.value === rule.id) {
     editorMode.value = ''
+    createSuccess.value = null
+    viewMode.value = false
     editingId.value = null
     selectedRuleId.value = null
     savedBanner.value = null
@@ -2128,7 +2299,9 @@ async function batchClone() {
 
 function onEditorCommand(command) {
   if (!currentRule.value) return
-  onRowCommand(command, currentRule.value)
+  if (command === 'version') openVersionTab()
+  else if (command === 'toggle-enabled') toggleCurrentRuleEnabled()
+  else onRowCommand(command, currentRule.value)
 }
 
 async function runTest() {
@@ -2201,7 +2374,7 @@ async function runTest() {
     testResult.value = { status: 0, durationMs: Math.round(performance.now() - startedAt), body: error.message, headers: {} }
   } finally {
     testing.value = false
-    if (testResult.value) previewCollapsed.value = true
+    if (testResult.value && !viewMode.value && !createSuccess.value) previewCollapsed.value = true
     loadRecentLogs()
   }
 }
@@ -2327,7 +2500,7 @@ function testStatusType(code) {
           </template>
         </el-dropdown>
         <el-button :loading="loading" @click="loadRules">刷新</el-button>
-        <el-button type="primary" :disabled="!project || isProduction" @click="openCreate()">新建规则</el-button>
+        <el-button :type="editorMode ? 'default' : 'primary'" :disabled="!project || isProduction" @click="openCreate()">新建规则</el-button>
       </template>
     </PageHeader>
 
@@ -2391,7 +2564,7 @@ function testStatusType(code) {
           </div>
           <div class="list-head-actions">
             <el-button size="small" text class="list-close" @click="listDrawerOpen = false">关闭</el-button>
-            <el-button size="small" type="primary" plain :disabled="isProduction" @click="openCreate()">新建</el-button>
+            <el-button size="small" :disabled="isProduction" @click="openCreate()">新建</el-button>
           </div>
         </div>
 
@@ -2600,8 +2773,30 @@ function testStatusType(code) {
         </div>
 
         <template v-else>
-          <header class="editor-head">
-            <div class="editor-title">
+          <header class="editor-head" :class="{ 'is-conclusion': isConclusionView }">
+            <div v-if="isConclusionView" class="rule-conclusion">
+              <div class="conclusion-line">
+                <span class="method-chip" :class="`method-${(form.method || 'GET').toLowerCase()}`">{{ form.method }}</span>
+                <code class="conclusion-path">{{ form.path || '/' }}</code>
+                <PtBadge :tone="ruleStateBadge.tone">{{ ruleStateBadge.label }}</PtBadge>
+              </div>
+              <p class="conclusion-meta">
+                <span>{{ envName(form.environmentId) }} <code class="mono">{{ envCode(form.environmentId) }}</code></span>
+                <span class="conclusion-sep" aria-hidden="true">·</span>
+                <span v-if="isRuleView">最近命中 {{ lastHitLabel }}</span>
+                <span v-else>刚刚保存 · {{ createSuccess?.environmentName || createSuccess?.environment }}</span>
+                <span class="conclusion-sep" aria-hidden="true">·</span>
+                <span class="mono">#{{ createSuccess?.id || editingId }}</span>
+              </p>
+            </div>
+            <div v-else-if="isCreateMode" class="editor-title">
+              <div class="editor-title-line">
+                <h2>{{ form.path ? `${form.method} ${form.path}` : '新建 HTTP 规则' }}</h2>
+                <PtBadge tone="warn">草稿</PtBadge>
+              </div>
+              <p>{{ editorSubtitle }} · 名称会在保存时自动生成</p>
+            </div>
+            <div v-else class="editor-title">
               <div class="editor-title-line">
                 <EditableTitle
                   ref="titleRef"
@@ -2612,11 +2807,8 @@ function testStatusType(code) {
                   input-width="420px"
                   class="editor-name"
                 />
-                <PtBadge v-if="editorMode === 'create'" tone="warn">未保存</PtBadge>
                 <span v-if="currentRule" class="rule-id mono" title="规则 ID">#{{ currentRule.id }}</span>
-                <PtBadge v-if="isExpired(currentRule)" tone="danger">已过期</PtBadge>
-                <PtBadge v-else-if="currentRule && !currentRule.enabled" tone="neutral">已停用</PtBadge>
-                <PtBadge v-else-if="currentRule" tone="ok">生效中</PtBadge>
+                <PtBadge :tone="ruleStateBadge.tone">{{ ruleStateBadge.label }}</PtBadge>
               </div>
               <p>{{ editorSubtitle }}</p>
             </div>
@@ -2624,24 +2816,44 @@ function testStatusType(code) {
               <el-button size="small" class="list-toggle" @click="listDrawerOpen = true">
                 规则列表 · {{ filteredRules.length }}
               </el-button>
-              <el-button v-if="editorMode === 'create'" size="small" @click="openCurlPaste">
-                粘贴 curl
-              </el-button>
-              <div class="editor-enable">
-                <el-switch v-model="form.enabled" size="small" :disabled="isProduction && !form.enabled" />
-                <span>{{ form.enabled ? '启用' : '停用' }}</span>
-              </div>
-              <el-button v-if="currentRule" size="small" @click="openVersionTab">版本</el-button>
-              <el-button size="small" @click="dismissEditor">收起</el-button>
+              <template v-if="isRuleView">
+                <el-button
+                  type="primary"
+                  size="small"
+                  :loading="testing"
+                  data-testid="rule-run"
+                  @click="saveAndRunTest"
+                >试跑</el-button>
+                <el-button size="small" @click="startEdit">编辑规则</el-button>
+              </template>
+              <template v-else-if="isCreateSuccess">
+                <el-button size="small" @click="continueEditing">继续编辑</el-button>
+              </template>
+              <template v-else>
+                <el-button v-if="isCreateMode" size="small" @click="openCurlPaste">
+                  粘贴 curl
+                </el-button>
+                <el-button
+                  v-else
+                  size="small"
+                  :disabled="dirty"
+                  :title="dirty ? '先保存或重置修改，再查看结论' : ''"
+                  @click="backToView"
+                >查看结论</el-button>
+                <el-button size="small" @click="dismissEditor">收起</el-button>
+              </template>
               <el-dropdown v-if="currentRule" trigger="click" @command="onEditorCommand">
                 <el-button size="small">更多</el-button>
                 <template #dropdown>
                   <el-dropdown-menu>
-                    <el-dropdown-item command="copy-url">复制地址</el-dropdown-item>
+                    <el-dropdown-item v-if="isRuleView" command="toggle-enabled">
+                      {{ currentRule.enabled ? '停用规则' : '启用规则' }}
+                    </el-dropdown-item>
+                    <el-dropdown-item command="version">版本历史</el-dropdown-item>
+                    <el-dropdown-item command="copy-url" divided>复制地址</el-dropdown-item>
                     <el-dropdown-item command="copy-curl">复制 curl</el-dropdown-item>
                     <el-dropdown-item command="copy-fetch">复制 fetch</el-dropdown-item>
                     <el-dropdown-item command="debug">去调试台</el-dropdown-item>
-                    <el-dropdown-item command="history">版本历史</el-dropdown-item>
                     <el-dropdown-item command="clone" divided>复制规则</el-dropdown-item>
                     <el-dropdown-item command="delete">删除规则</el-dropdown-item>
                   </el-dropdown-menu>
@@ -2649,6 +2861,36 @@ function testStatusType(code) {
               </el-dropdown>
             </div>
           </header>
+
+          <nav v-if="isCreateMode && !isCreateSuccess" class="create-steps" aria-label="新建规则步骤">
+            <button
+              v-for="step in [
+                { no: 1, title: '填路径', desc: '方法与路径' },
+                { no: 2, title: '配返回', desc: '状态码与响应体' },
+                { no: 3, title: '保存试跑', desc: '生效并验证' }
+              ]"
+              :key="step.no"
+              type="button"
+              class="create-step"
+              :class="{
+                'is-active': createStep === step.no,
+                'is-done': createStep > step.no,
+                'is-blocked': step.no > 1 && !form.path.trim()
+              }"
+              :aria-current="createStep === step.no ? 'step' : undefined"
+              :disabled="step.no > 1 && !form.path.trim()"
+              @click="goCreateStep(step.no)"
+            >
+              <span class="create-step-no">
+                <PtIcon v-if="createStep > step.no" name="check" :size="13" />
+                <template v-else>{{ step.no }}</template>
+              </span>
+              <span class="create-step-copy">
+                <b>{{ step.title }}</b>
+                <small>{{ step.desc }}</small>
+              </span>
+            </button>
+          </nav>
 
           <el-alert
             v-if="currentRule && isTemplateRule(currentRule)"
@@ -2685,7 +2927,7 @@ function testStatusType(code) {
             </div>
           </div>
 
-          <div v-if="showSavedBanner" class="saved-banner" :class="{ 'is-off': !savedBanner.enabled }">
+          <div v-if="showSavedBanner && !isCreateSuccess" class="saved-banner" :class="{ 'is-off': !savedBanner.enabled }">
             <div class="saved-main">
               <span class="saved-dot" aria-hidden="true" />
               <div class="saved-copy">
@@ -2709,9 +2951,83 @@ function testStatusType(code) {
             </div>
           </div>
 
-          <div class="editor-body">
-            <div class="editor-form">
-              <section class="form-card">
+          <div class="editor-body" :class="{ 'is-conclusion': isRuleView || isCreateSuccess }">
+            <div v-if="isCreateSuccess" class="editor-form">
+              <section class="create-success" data-testid="create-success">
+                <header class="success-head">
+                  <span class="success-mark" aria-hidden="true"><PtIcon name="check" :size="16" /></span>
+                  <div class="success-copy">
+                    <h3>规则已生效</h3>
+                    <p>接下来发一次请求验证，或查看日志确认命中。</p>
+                  </div>
+                  <PtBadge tone="ok">{{ createSuccess.environmentName || createSuccess.environment }}</PtBadge>
+                </header>
+                <div class="success-route">
+                  <span class="method-chip" :class="`method-${(form.method || 'GET').toLowerCase()}`">{{ form.method }}</span>
+                  <code class="mono success-url">{{ createSuccess.url }}</code>
+                  <el-button size="small" data-testid="success-copy-url" @click="copySavedSnippet('url')">复制 URL</el-button>
+                  <el-button size="small" data-testid="success-copy-curl" @click="copySavedSnippet('curl')">复制 curl</el-button>
+                </div>
+                <div class="success-suggestions">
+                  <button type="button" class="success-suggestion is-primary" :disabled="testing" @click="runTest">
+                    <span class="suggestion-kicker">下一步</span>
+                    <b>发一次请求</b>
+                    <span>{{ testing ? '正在发送…' : '走平台入口验证命中与响应' }}</span>
+                  </button>
+                  <button type="button" class="success-suggestion" @click="openSavedLogs">
+                    <span class="suggestion-kicker">核对</span>
+                    <b>查看日志</b>
+                    <span>定位 Trace、耗时与命中规则</span>
+                  </button>
+                </div>
+                <div v-if="testResult" class="success-result">
+                  <PtBadge :type="testStatusType(testResult.status)">{{ testResult.status }}</PtBadge>
+                  <span class="muted">{{ testResult.durationMs }} ms</span>
+                  <span v-if="testHitRuleId" class="match-state is-hit">命中 #{{ testHitRuleId }}</span>
+                  <span v-else class="match-state is-miss">未命中规则</span>
+                </div>
+                <footer class="success-foot">
+                  <el-button text @click="continueEditing">继续编辑这条规则</el-button>
+                  <el-button text @click="openCreate()">再建一条</el-button>
+                </footer>
+              </section>
+            </div>
+
+            <div v-else-if="isRuleView" class="editor-form">
+              <section class="view-summary">
+                <header class="view-summary-head">
+                  <div>
+                    <span class="view-kicker">只读结论</span>
+                    <h3>这条规则会怎样响应</h3>
+                  </div>
+                  <el-button size="small" @click="startEdit">编辑规则</el-button>
+                </header>
+                <div class="view-block">
+                  <span class="view-label">匹配条件</span>
+                  <div v-if="viewConditionChips.length" class="view-chips">
+                    <span v-for="chip in viewConditionChips" :key="chip" class="view-chip mono">{{ chip }}</span>
+                  </div>
+                  <p v-else class="muted view-empty">没有额外条件，方法与路径一致即命中。</p>
+                </div>
+                <div class="view-grid">
+                  <div class="view-block">
+                    <span class="view-label">返回</span>
+                    <p class="view-strong">{{ form.statusCode }} · {{ form.contentType || '未设置 Content-Type' }}</p>
+                    <p class="muted">{{ previewBytes }} B<template v-if="form.delayMs > 0"> · 延迟 {{ form.delayMs }} ms</template></p>
+                  </div>
+                  <div class="view-block">
+                    <span class="view-label">优先级 / 有效期</span>
+                    <p class="view-strong">优先级 {{ form.priority }}</p>
+                    <p class="muted">{{ currentRule?.expiresAt ? `${formatExpiry(currentRule.expiresAt)} 到期` : '永久有效' }}</p>
+                  </div>
+                </div>
+                <pre class="view-body mono">{{ previewBody }}</pre>
+                <p class="view-hint">需要改路径、条件或返回？点「编辑规则」进入编辑；试跑只验证当前已保存的配置。</p>
+              </section>
+            </div>
+
+            <div v-else class="editor-form">
+              <section v-if="!isCreateMode || createStep === 1" class="form-card">
                 <header class="form-card-head">
                   <span class="step-no">01</span>
                   <div class="form-card-title">
@@ -2733,13 +3049,14 @@ function testStatusType(code) {
                         />
                       </el-select>
                     </el-form-item>
-                    <el-form-item label="路径" required :error="errors.path">
+                    <el-form-item label="路径" required :error="pathInlineError">
                       <el-input
                         ref="pathInputRef"
                         v-model="form.path"
                         class="mono path-input"
-                        placeholder="/api/users/1 或 /api/users/**"
+                        placeholder="例如 /pay，或 /api/users/**"
                         @input="errors.path = ''"
+                        @blur="onPathBlur"
                       />
                     </el-form-item>
                     <el-form-item label="环境" required :error="errors.environmentId">
@@ -2762,6 +3079,17 @@ function testStatusType(code) {
                     <span class="url-method">{{ previewMethod }}</span>
                     <span class="url-text">{{ previewUrl || '填写路径后显示完整入口' }}</span>
                     <span class="url-hint">支持 * 单段、** 多段、{id} 占位</span>
+                  </div>
+
+                  <div v-if="isCreateMode && createStep === 1 && !form.path.trim()" class="example-card">
+                    <div class="example-copy">
+                      <span class="example-kicker">最小路径示例</span>
+                      <code class="mono">POST /pay → 200 JSON</code>
+                      <small>先填路径就能保存；返回体稍后在第 2 步调整。</small>
+                    </div>
+                    <el-button size="small" data-testid="use-minimal-example" @click="applyMinimalExample()">
+                      带入示例
+                    </el-button>
                   </div>
 
                   <el-collapse v-model="matchOpen" class="form-collapse">
@@ -2978,7 +3306,7 @@ function testStatusType(code) {
                 </el-form>
               </section>
 
-              <section class="form-card">
+              <section v-if="!isCreateMode || createStep === 2" class="form-card">
                 <header class="form-card-head">
                   <span class="step-no">02</span>
                   <div class="form-card-title">
@@ -3194,7 +3522,7 @@ function testStatusType(code) {
                 </el-form>
               </section>
 
-              <el-collapse v-model="moreOpen" class="form-collapse more-settings">
+              <el-collapse v-if="!isCreateMode || createStep === 2" v-model="moreOpen" class="form-collapse more-settings">
                 <el-collapse-item name="more" title="更多设置：延迟 / 优先级 / 有效期 / 模板">
                   <div class="more-grid">
                     <el-form-item label="延迟（单位 ms）">
@@ -3293,6 +3621,55 @@ function testStatusType(code) {
                   </div>
                 </el-collapse-item>
               </el-collapse>
+
+              <section v-if="isCreateMode && createStep === 3" class="form-card review-card">
+                <header class="form-card-head">
+                  <span class="step-no">03</span>
+                  <div class="form-card-title">
+                    <h3>保存并试跑</h3>
+                    <p>确认请求与返回，保存后立即生效并发送一次验证请求</p>
+                  </div>
+                  <PtBadge :type="testStatusType(form.statusCode)">{{ form.statusCode }}</PtBadge>
+                </header>
+                <div class="review-grid">
+                  <div class="review-item">
+                    <span class="review-label">请求</span>
+                    <b class="mono">{{ form.method }} {{ form.path }}</b>
+                    <small>{{ envName(form.environmentId) }} · {{ envCode(form.environmentId) }}</small>
+                  </div>
+                  <div class="review-item">
+                    <span class="review-label">返回</span>
+                    <b>{{ form.statusCode }} · {{ form.contentType || '未设置 Content-Type' }}</b>
+                    <small>{{ previewBytes }} B · {{ matchConditionCount }} 个匹配条件</small>
+                  </div>
+                </div>
+                <div class="review-conditions">
+                  <span class="review-label">匹配条件</span>
+                  <div v-if="viewConditionChips.length" class="view-chips">
+                    <span v-for="chip in viewConditionChips" :key="chip" class="view-chip mono">{{ chip }}</span>
+                  </div>
+                  <span v-else class="muted">无额外条件，方法与路径一致即命中。</span>
+                </div>
+                <pre class="review-body mono">{{ previewBody }}</pre>
+                <p class="review-hint">保存后进入「已生效」状态，可复制入口地址或 curl 直接调用。</p>
+              </section>
+
+              <nav v-if="isCreateMode" class="create-step-nav" aria-label="步骤导航">
+                <span v-if="createStep < 3" class="step-hint muted">
+                  {{ createStep === 1 ? '路径与方法确认后，再配置返回。' : '返回确认后，最后一步保存并试跑。' }}
+                </span>
+                <span v-else class="step-hint muted">主按钮只有一个：保存并试跑。</span>
+                <div class="step-nav-actions">
+                  <el-button v-if="createStep > 1" @click="goCreateStep(createStep - 1)">上一步</el-button>
+                  <el-button
+                    v-if="createStep < 3"
+                    :disabled="createStep === 1 && !form.path.trim()"
+                    @click="goCreateStep(createStep + 1)"
+                  >
+                    {{ createStep === 1 ? '下一步：配返回' : '下一步：保存试跑' }}
+                  </el-button>
+                </div>
+              </nav>
             </div>
 
             <aside class="preview-rail">
@@ -3330,9 +3707,6 @@ function testStatusType(code) {
                       <button type="button" class="copy-command" @click="copyPreviewCurl">复制 curl</button>
                     </div>
                     <pre class="curl-code mono">{{ previewCurl }}</pre>
-                  </div>
-                  <div class="preview-actions">
-                    <el-button size="small" text type="primary" @click="saveAndRunTest">试跑这条规则</el-button>
                   </div>
                 </div>
                 <div v-if="previewCollapsed" class="preview-collapsed-line">
@@ -3395,17 +3769,8 @@ function testStatusType(code) {
                     </button>
                   </div>
                 </div>
-                <div class="test-actions">
+                <div v-if="contextLog?.requestBody" class="test-actions">
                   <el-button
-                    type="primary"
-                    :loading="testing"
-                    :disabled="Boolean(testBodyError)"
-                    @click="saveAndRunTest"
-                  >
-                    {{ editorMode === 'create' || dirty ? '保存并试跑' : '发送测试请求' }}
-                  </el-button>
-                  <el-button
-                    v-if="contextLog?.requestBody"
                     size="small"
                     text
                     type="primary"
@@ -3501,14 +3866,22 @@ function testStatusType(code) {
             </aside>
           </div>
 
-          <div class="editor-savebar">
-            <span v-if="dirty" class="dirty-note">有未保存修改</span>
-            <span v-else class="muted">{{ editorMode === 'create' ? '填写完成后保存并生效' : '已保存' }}</span>
+          <div v-if="!isRuleView && !isCreateSuccess" class="editor-savebar">
+            <span v-if="submitBlockedReason" class="step-hint" data-testid="savebar-hint">{{ submitBlockedReason }}</span>
+            <span v-else-if="dirty" class="dirty-note">有未保存修改</span>
+            <span v-else class="muted">
+              {{ isCreateMode ? '第 3 步：保存后立即生效并试跑' : '已保存' }}
+            </span>
             <div class="savebar-actions">
               <el-button @click="resetEditor">重置</el-button>
-              <el-button :loading="saving" @click="saveAndRunTest">保存并试跑</el-button>
-              <el-button type="primary" :loading="saving" @click="save(false)">
-                {{ editorMode === 'create' ? '保存并生效' : '保存' }}
+              <el-button
+                type="primary"
+                :loading="saving"
+                :disabled="!canSubmit"
+                data-testid="save-and-run"
+                @click="saveAndRunTest"
+              >
+                保存并试跑
               </el-button>
             </div>
           </div>
@@ -4181,6 +4554,7 @@ function testStatusType(code) {
 
 /* ---------- header / banners ---------- */
 .editor-head {
+  scroll-margin-top: 64px;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -4209,7 +4583,7 @@ function testStatusType(code) {
 
 .editor-title p {
   margin: 3px 0 0;
-  font-size: var(--pt-font-xs);
+  font-size: 12px;
   line-height: var(--pt-lh-xs);
   color: var(--pt-faint);
   word-break: break-all;
@@ -4439,7 +4813,7 @@ function testStatusType(code) {
 
 .form-card-title p {
   margin: 1px 0 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--pt-faint);
 }
 
@@ -5476,6 +5850,501 @@ function testStatusType(code) {
   font-size: 9.5px;
   color: var(--pt-faint);
   max-width: 150px;
+}
+
+/* ---------- focus: conclusion, create steps, success ---------- */
+.page :deep(.ui-page-title) {
+  font-size: 17px;
+}
+
+.rule-conclusion {
+  min-width: 0;
+}
+
+.conclusion-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.conclusion-path {
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--pt-text);
+  word-break: break-all;
+}
+
+.conclusion-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 5px 0 0;
+  font-size: 12px;
+  color: var(--pt-muted);
+}
+
+.conclusion-meta code {
+  font-size: 11px;
+  color: var(--pt-faint);
+}
+
+.conclusion-sep {
+  color: var(--pt-line-active);
+}
+
+.example-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--pt-accent-line);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-accent-soft);
+}
+
+.example-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.example-kicker {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--pt-accent-text);
+}
+
+.example-copy code {
+  font-size: 12.5px;
+  color: var(--pt-text);
+}
+
+.example-copy small {
+  font-size: 12px;
+  color: var(--pt-muted);
+}
+
+.create-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 12px 20px 0;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel-2);
+  overflow: hidden;
+}
+
+.create-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 0;
+  border-right: 1px solid var(--pt-line-soft);
+  background: transparent;
+  color: var(--pt-muted);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--pt-dur-fast) var(--pt-ease-out);
+}
+
+.create-step:last-child {
+  border-right: 0;
+}
+
+.create-step:hover:not(:disabled) {
+  background: var(--pt-row-hover);
+}
+
+.create-step:focus-visible {
+  outline: 2px solid var(--pt-focus);
+  outline-offset: -2px;
+}
+
+.create-step.is-active {
+  background: var(--pt-panel);
+  box-shadow: inset 0 -2px 0 var(--pt-accent);
+}
+
+.create-step.is-blocked {
+  color: var(--pt-text-disabled);
+  cursor: not-allowed;
+}
+
+.create-step-no {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--pt-line);
+  border-radius: 50%;
+  background: var(--pt-panel);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--pt-muted);
+}
+
+.create-step.is-active .create-step-no {
+  border-color: var(--pt-accent);
+  background: var(--pt-accent);
+  color: var(--pt-white);
+}
+
+.create-step.is-done .create-step-no {
+  border-color: var(--pt-ok-line);
+  background: var(--pt-ok-soft);
+  color: var(--pt-ok-text);
+}
+
+.create-step-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.create-step-copy b {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--pt-text);
+}
+
+.create-step.is-active .create-step-copy b {
+  color: var(--pt-accent-text);
+}
+
+.create-step.is-blocked .create-step-copy b {
+  color: var(--pt-text-disabled);
+}
+
+.create-step-copy small {
+  font-size: 11px;
+  color: var(--pt-faint);
+}
+
+.create-step-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 2px 0 0;
+}
+
+.step-hint {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--pt-danger);
+}
+
+.step-hint.muted {
+  color: var(--pt-muted);
+}
+
+.step-nav-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.create-success {
+  padding: 18px;
+  border: 1px solid var(--pt-ok-line);
+  border-radius: var(--pt-r-panel);
+  background: var(--pt-ok-soft);
+}
+
+.success-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.success-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--pt-ok);
+  color: var(--pt-white);
+}
+
+.success-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.success-copy h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--pt-text);
+}
+
+.success-copy p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--pt-muted);
+}
+
+.success-route {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel);
+}
+
+.success-url {
+  flex: 1 1 240px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--pt-text);
+  word-break: break-all;
+}
+
+.success-suggestions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.success-suggestion {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 11px 13px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel);
+  color: var(--pt-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.success-suggestion:hover {
+  border-color: var(--pt-line);
+  background: var(--pt-row-hover);
+}
+
+.success-suggestion:focus-visible {
+  outline: 2px solid var(--pt-focus);
+  outline-offset: 2px;
+}
+
+.success-suggestion.is-primary {
+  border-color: var(--pt-accent-line);
+  background: var(--pt-accent-soft);
+}
+
+.success-suggestion b {
+  font-size: 13px;
+}
+
+.success-suggestion span:last-child {
+  font-size: 11.5px;
+  color: var(--pt-muted);
+}
+
+.suggestion-kicker {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--pt-accent-text);
+}
+
+.success-result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  font-size: 12px;
+}
+
+.success-foot {
+  display: flex;
+  gap: 4px;
+  margin-top: 10px;
+}
+
+.view-summary {
+  padding: 16px 18px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-panel);
+  background: var(--pt-panel);
+}
+
+.view-summary-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--pt-line-soft);
+}
+
+.view-kicker {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--pt-faint);
+}
+
+.view-summary-head h3 {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--pt-text);
+}
+
+.view-block {
+  margin-top: 12px;
+}
+
+.view-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.view-label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--pt-faint);
+}
+
+.view-strong {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--pt-text);
+}
+
+.view-block p.muted,
+.view-empty {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--pt-muted);
+}
+
+.view-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.view-chip {
+  padding: 2px 8px;
+  border: 1px solid var(--pt-line);
+  border-radius: var(--pt-r-pill);
+  background: var(--pt-panel-2);
+  font-size: 11px;
+  color: var(--pt-muted);
+}
+
+.view-body,
+.review-body {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--pt-code-line);
+  border-radius: var(--pt-r-sm);
+  background: var(--pt-code-bg);
+  color: var(--pt-code-text);
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.view-hint {
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: var(--pt-muted);
+}
+
+.review-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.review-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 13px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel-2);
+}
+
+.review-item b {
+  font-size: 13px;
+  color: var(--pt-text);
+}
+
+.review-item small {
+  font-size: 11.5px;
+  color: var(--pt-muted);
+}
+
+.review-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--pt-faint);
+}
+
+.review-conditions {
+  margin-top: 12px;
+}
+
+.review-hint {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--pt-muted);
+}
+
+@media (max-width: 760px) {
+  .create-steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .create-step {
+    border-right: 0;
+    border-bottom: 1px solid var(--pt-line-soft);
+  }
+
+  .create-step:last-child {
+    border-bottom: 0;
+  }
+
+  .success-suggestions,
+  .view-grid,
+  .review-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* ---------- footer ---------- */
