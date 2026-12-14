@@ -26,7 +26,6 @@ import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
 import DrawerForm from '../components/ui/DrawerForm.vue'
-import EditableTitle from '../components/ui/EditableTitle.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
 import { useListSelection } from '../composables/useListSelection'
@@ -108,29 +107,6 @@ const returnTo = computed(() => {
 const editorTitle = computed(() => {
   if (!editingId.value) return '新建方法规则'
   return isAnnotation(editingRule.value) ? '确认 / 编辑方法规则' : '编辑方法规则'
-})
-// The drawer title doubles as the identity editor: 方法规则没有独立名称，
-// 人眼识别靠 类名#方法名，所以直接让标题承担这个输入。
-const signature = computed({
-  get: () => (form.className || form.methodName ? `${form.className}#${form.methodName}` : ''),
-  set: (value) => {
-    const text = String(value || '').trim()
-    if (!text) {
-      form.className = ''
-      form.methodName = ''
-      signatureError.value = ''
-      return
-    }
-    const index = text.indexOf('#')
-    if (index <= 0 || index === text.length - 1) {
-      signatureError.value = '请用 类名#方法名 的格式，例如 com.example.demo.UserService#getUser'
-      ElMessage.warning(signatureError.value)
-      return
-    }
-    signatureError.value = ''
-    form.className = text.slice(0, index).trim()
-    form.methodName = text.slice(index + 1).trim()
-  }
 })
 const editorSubtitle = computed(() => {
   const parts = []
@@ -1347,15 +1323,30 @@ async function batchDelete() {
           size="900px"
         >
       <template #title>
-        <EditableTitle
-          v-model="signature"
-          :fallback="editorTitle"
-          :disabled="editingRule?.source === 'ANNOTATION'"
-          :invalid="Boolean(errors.className || errors.methodName)"
-          placeholder="com.example.demo.UserService#getUser"
-          input-width="560px"
-          class="method-title"
-        />
+        <div class="method-signature-fields">
+          <label class="method-signature-field">
+            <span>类名</span>
+            <el-input
+              v-model="form.className"
+              class="mono"
+              placeholder="com.example.demo.UserService"
+              :disabled="editingRule?.source === 'ANNOTATION'"
+              :class="{ 'is-invalid': Boolean(errors.className) }"
+              @input="errors.className = ''; signatureError = ''"
+            />
+          </label>
+          <label class="method-signature-field is-method">
+            <span>方法名</span>
+            <el-input
+              v-model="form.methodName"
+              class="mono"
+              placeholder="getUser"
+              :disabled="editingRule?.source === 'ANNOTATION'"
+              :class="{ 'is-invalid': Boolean(errors.methodName) }"
+              @input="errors.methodName = ''; signatureError = ''"
+            />
+          </label>
+        </div>
         <p v-if="signatureError || errors.className || errors.methodName" class="title-field-error">
           {{ signatureError || errors.className || errors.methodName }}
         </p>
@@ -1448,7 +1439,7 @@ async function batchDelete() {
             <div class="signature-preview">
               <PtIcon name="target" :size="14" />
               <span class="mono">{{ form.className || 'com.example.Class' }}#{{ form.methodName || 'method' }}()</span>
-              <span class="muted">点顶部标题可改类名/方法名；同一方法的所有重载都会被拦截</span>
+              <span class="muted">同一方法的所有重载都会被拦截</span>
             </div>
             <div v-if="editingRule?.source === 'ANNOTATION'" class="field-hint muted">
               类名/方法名/重载参数由注解与扫描结果决定，不能在平台修改。
@@ -1963,10 +1954,28 @@ async function batchDelete() {
   gap: 0 12px;
 }
 
-.method-title {
-  font-size: 17px;
-  font-weight: 700;
-  color: var(--pt-text);
+.method-signature-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 260px);
+  gap: 8px;
+  width: min(720px, 100%);
+}
+
+.method-signature-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.method-signature-field > span {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--pt-muted);
+}
+
+.method-signature-field .is-invalid :deep(.el-input__wrapper) {
+  box-shadow: 0 0 0 1px var(--pt-danger) inset;
 }
 
 .drawer-enable {
