@@ -1,6 +1,6 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from '../element'
 import { useAuthStore } from '../store/auth'
 import { useProjectStore } from '../store/project'
@@ -40,6 +40,7 @@ import { actorLabel } from '../utils/actor'
 
 const store = useProjectStore()
 const auth = useAuthStore()
+const route = useRoute()
 const router = useRouter()
 const isAdmin = computed(() => (auth.user?.roles || []).includes('ROLE_ADMIN'))
 const projectKeyword = ref('')
@@ -49,6 +50,14 @@ const projectMeta = reactive({})
 const projectDialog = ref(false)
 const editingProject = ref(null)
 const projectForm = reactive({ code: '', name: '', description: '', webhookUrl: '' })
+const projectSaving = ref(false)
+const projectFormErrors = reactive({ code: '', name: '', description: '', webhookUrl: '' })
+const codeInputRef = ref(null)
+const nameInputRef = ref(null)
+const webhookInputRef = ref(null)
+// Set when the project row was created but the Webhook write failed. The project
+// already exists, so the banner reopens edit mode instead of a second create.
+const webhookNotice = ref(null)
 
 const envDialog = ref(false)
 const envProject = ref(null)
@@ -295,13 +304,85 @@ async function cloneEnvironmentRow(environment) {
 }
 
 
+const PROJECT_CODE_PATTERN = /^[A-Za-z0-9_-]+$/
+
+function clearProjectFormErrors() {
+  projectFormErrors.code = ''
+  projectFormErrors.name = ''
+  projectFormErrors.description = ''
+  projectFormErrors.webhookUrl = ''
+}
+
+function focusProjectField(field) {
+  nextTick(() => {
+    const refs = { code: codeInputRef, name: nameInputRef, webhookUrl: webhookInputRef }
+    refs[field]?.value?.focus?.()
+  })
+}
+
+/**
+ * Validates everything the backend validates (plus the HTTPS/HTTP Webhook rule)
+ * before the first write, so a bad field can never leave a half-created project.
+ */
+function validateProjectForm() {
+  clearProjectFormErrors()
+  const code = projectForm.code.trim()
+  const name = projectForm.name.trim()
+  const description = projectForm.description.trim()
+  const webhook = projectForm.webhookUrl.trim()
+  let firstInvalid = ''
+
+  if (!code) projectFormErrors.code = '项目编码必填，例如 PAY'
+  else if (code.length > 64) projectFormErrors.code = '项目编码最多 64 个字符'
+  else if (!PROJECT_CODE_PATTERN.test(code)) {
+    projectFormErrors.code = '项目编码只能包含字母、数字、下划线或短横线'
+  }
+  if (!name) projectFormErrors.name = '项目名称必填，例如 支付联调'
+  else if (name.length > 128) projectFormErrors.name = '项目名称最多 128 个字符'
+
+  if (description.length > 512) projectFormErrors.description = '描述最多 512 个字符'
+
+  if (webhook) {
+    if (!/^https?:\/\//i.test(webhook)) {
+      projectFormErrors.webhookUrl = 'Webhook 必须以 http:// 或 https:// 开头；留空表示不通知'
+    } else if (webhook.length > 1024) {
+      projectFormErrors.webhookUrl = 'Webhook 最多 1024 个字符'
+    }
+  }
+
+  firstInvalid = projectFormErrors.code
+    ? 'code'
+    : projectFormErrors.name
+      ? 'name'
+      : projectFormErrors.description
+        ? ''
+        : projectFormErrors.webhookUrl
+          ? 'webhookUrl'
+          : ''
+  if (firstInvalid) focusProjectField(firstInvalid)
+  return !projectFormErrors.code
+    && !projectFormErrors.name
+    && !projectFormErrors.description
+    && !projectFormErrors.webhookUrl
+}
+
+function serverFieldOf(error) {
+  const message = describeApiError(error, '')
+  if (/code.*(exists|已存在)|编码.*已存在/i.test(message)) return 'code'
+  if (/webhook/i.test(message)) return 'webhookUrl'
+  if (/name|名称/i.test(message)) return 'name'
+  return ''
+}
+
 function openCreate() {
   editingProject.value = null
   projectForm.code = ''
   projectForm.name = ''
   projectForm.description = ''
   projectForm.webhookUrl = ''
+  clearProjectFormErrors()
   projectDialog.value = true
+  focusProjectField('code')
 }
 
 function openEdit(project) {
@@ -310,34 +391,125 @@ function openEdit(project) {
   projectForm.name = project.name
   projectForm.description = project.description || ''
   projectForm.webhookUrl = project.webhookUrl || ''
+  clearProjectFormErrors()
   projectDialog.value = true
 }
 
+function fixWebhookNotice() {
+  const notice = webhookNotice.value
+  if (!notice?.project) return
+  editingProject.value = notice.project
+  projectForm.code = notice.project.code || ''
+  projectForm.name = notice.project.name || ''
+  projectForm.description = notice.project.description || ''
+  projectForm.webhookUrl = notice.webhookUrl || ''
+  clearProjectFormErrors()
+  projectFormErrors.webhookUrl = notice.message
+  projectDialog.value = true
+  focusProjectField('webhookUrl')
+}
+
 async function saveProject() {
-  if (!projectForm.code || !projectForm.name) {
-    ElMessage.warning('请填写项目编码和名称')
+  if (projectSaving.value) return
+  if (!validateProjectForm()) {
+    ElMessage.warning('请先补全标红的字段')
     return
   }
-  let created = null
-  const { webhookUrl, ...projectPayload } = projectForm
-  if (editingProject.value) {
-    await updateProject(editingProject.value.id, projectPayload)
-    await updateWebhook(editingProject.value.id, webhookUrl || '')
-  } else {
-    const { data } = await createProject(projectPayload)
-    created = data
-    if (created?.id && webhookUrl) {
-      await updateWebhook(created.id, webhookUrl)
+  const payload = {
+    code: projectForm.code.trim(),
+    name: projectForm.name.trim(),
+    description: projectForm.description.trim()
+  }
+  const webhook = projectForm.webhookUrl.trim()
+  projectSaving.value = true
+  try {
+    if (editingProject.value) {
+      try {
+        await updateProject(editingProject.value.id, payload, { skipGlobalError: true })
+      } catch (error) {
+        const field = serverFieldOf(error) || 'name'
+        projectFormErrors[field] = describeApiError(error, '项目保存失败')
+        ElMessage.error(projectFormErrors[field])
+        focusProjectField(field)
+        return
+      }
+      try {
+        await updateWebhook(editingProject.value.id, webhook, { skipGlobalError: true })
+      } catch (error) {
+        projectFormErrors.webhookUrl = describeApiError(error, 'Webhook 保存失败')
+        ElMessage.error('项目信息已保存，Webhook 保存失败；按提示修正后再保存')
+        focusProjectField('webhookUrl')
+        await refreshProjects()
+        return
+      }
+      projectDialog.value = false
+      await refreshProjects()
+      ElMessage.success('项目已更新')
+      return
     }
-  }
-  projectDialog.value = false
-  await store.loadProjects()
-  if (created?.id) {
-    store.selectProject(created.id)
+
+    let created = null
+    try {
+      const { data } = await createProject(payload, { skipGlobalError: true })
+      created = data
+    } catch (error) {
+      const field = serverFieldOf(error)
+      const message = describeApiError(error, '创建项目失败')
+      if (field) {
+        projectFormErrors[field] = message
+        focusProjectField(field)
+      }
+      ElMessage.error(message)
+      return
+    }
+
+    // The project now exists. Switch to edit mode before touching Webhook so a
+    // retry can only update this row and can never create a duplicate.
+    editingProject.value = created
+    let webhookError = ''
+    if (webhook) {
+      try {
+        await updateWebhook(created.id, webhook, { skipGlobalError: true })
+      } catch (error) {
+        webhookError = describeApiError(error, 'Webhook 保存失败')
+      }
+    }
+
+    projectDialog.value = false
+    webhookNotice.value = null
+    await refreshProjects()
+    if (created?.id) {
+      try {
+        await store.selectProject(created.id)
+      } catch (error) {
+        // The list is already refreshed; entering the project can be retried from the card.
+      }
+    }
+
+    if (webhookError) {
+      webhookNotice.value = { project: created, webhookUrl: webhook, message: webhookError }
+      ElMessage.error(`项目「${created.name}」已创建，Webhook 保存失败：${webhookError}`)
+      return
+    }
+
+    ElMessage.success(`项目「${created.name}」已创建`)
     await router.replace('/')
+  } finally {
+    projectSaving.value = false
   }
-  ElMessage.success('保存成功')
 }
+
+// The onboarding "新建项目" step lands on /projects?new=1. Open the dialog in
+// place and drop the marker so a refresh does not reopen it.
+watch(
+  () => route.query.new,
+  (value) => {
+    if (value !== '1') return
+    openCreate()
+    router.replace({ path: '/projects' })
+  },
+  { immediate: true }
+)
 
 function resetImport() {
   importStep.value = 0
@@ -528,7 +700,8 @@ async function saveEnvironment() {
 
 async function makeDefault(environment) {
   await ElMessageBox.confirm(
-    `将环境 ${environment.name} (${environment.code}) 设为默认？未携带 X-Mock-Env 的请求会使用它。`,
+    `将环境 ${environment.name} (${environment.code}) 设为默认？新建规则未指定环境时会归到这里；` +
+      'Mock 请求仍必须显式带 X-Mock-Env，不会自动回退。',
     '设为默认环境',
     { type: 'warning' }
   )
@@ -705,6 +878,21 @@ async function removeGrant(member) {
 
     <ErrorState v-if="projectError" title="项目列表加载失败" :message="projectError" @retry="refreshProjects" />
 
+    <el-alert
+      v-if="webhookNotice"
+      class="webhook-notice"
+      type="warning"
+      show-icon
+      :closable="true"
+      @close="webhookNotice = null"
+    >
+      <template #title>项目「{{ webhookNotice.project.name }}」已创建，Webhook 保存失败</template>
+      <div class="webhook-notice-body">
+        <span>{{ webhookNotice.message }}。项目已经存在，补填只会更新它，不会重复创建。</span>
+        <el-button size="small" type="warning" plain @click="fixWebhookNotice">补填 Webhook</el-button>
+      </div>
+    </el-alert>
+
     <div v-if="projects.length" class="projects-toolbar">
       <el-input
         v-model="projectKeyword"
@@ -829,30 +1017,63 @@ async function removeGrant(member) {
       <button type="button" class="project-card project-card-add" @click="openCreate">
         <span class="add-mark"><PtIcon name="plus" :size="18" /></span>
         <span class="add-title">新建项目</span>
-        <span class="add-desc">建立项目与开发 / 测试 / 生产环境，随后在环境中添加 Mock 规则。</span>
+        <span class="add-desc">建项目后自动得到默认环境；需要测试 / 生产隔离时，再到「环境」里按需添加。</span>
       </button>
     </div>
 
-    <el-dialog v-model="projectDialog" :title="editingProject ? '编辑项目' : '新建项目'" width="520px">
-      <el-form label-width="90px">
-        <el-form-item label="项目编码" required>
-          <el-input v-model="projectForm.code" placeholder="DEMO" :disabled="!!editingProject" />
+    <el-dialog
+      v-model="projectDialog"
+      :title="editingProject ? '编辑项目' : '新建项目'"
+      width="520px"
+      :close-on-click-modal="!projectSaving"
+      :close-on-press-escape="!projectSaving"
+      :show-close="!projectSaving"
+    >
+      <el-form label-width="90px" @submit.prevent="saveProject">
+        <el-form-item label="项目编码" required :error="projectFormErrors.code">
+          <el-input
+            ref="codeInputRef"
+            v-model="projectForm.code"
+            placeholder="PAY"
+            :disabled="!!editingProject || projectSaving"
+            @input="projectFormErrors.code = ''"
+          />
           <div class="muted">用于 Mock 地址 /mock/{项目编码}/**，仅字母数字下划线短横线</div>
         </el-form-item>
-        <el-form-item label="项目名称" required>
-          <el-input v-model="projectForm.name" placeholder="演示项目" />
+        <el-form-item label="项目名称" required :error="projectFormErrors.name">
+          <el-input
+            ref="nameInputRef"
+            v-model="projectForm.name"
+            placeholder="支付联调"
+            :disabled="projectSaving"
+            @input="projectFormErrors.name = ''"
+          />
         </el-form-item>
-        <el-form-item label="描述">
-          <el-input v-model="projectForm.description" type="textarea" :rows="2" />
+        <el-form-item label="描述" :error="projectFormErrors.description">
+          <el-input
+            v-model="projectForm.description"
+            type="textarea"
+            :rows="2"
+            :disabled="projectSaving"
+            @input="projectFormErrors.description = ''"
+          />
         </el-form-item>
-        <el-form-item label="Webhook">
-          <el-input v-model="projectForm.webhookUrl" placeholder="https://example.com/hooks/mock" />
+        <el-form-item label="Webhook" :error="projectFormErrors.webhookUrl">
+          <el-input
+            ref="webhookInputRef"
+            v-model="projectForm.webhookUrl"
+            placeholder="https://example.com/hooks/mock"
+            :disabled="projectSaving"
+            @input="projectFormErrors.webhookUrl = ''"
+          />
           <div class="muted">规则新增/修改/停用/删除时 POST 事件；留空表示不通知。仅 http/https。</div>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="projectDialog = false">取消</el-button>
-        <el-button type="primary" @click="saveProject">保存</el-button>
+        <el-button :disabled="projectSaving" @click="projectDialog = false">取消</el-button>
+        <el-button type="primary" :loading="projectSaving" @click="saveProject">
+          {{ editingProject ? '保存' : '创建项目' }}
+        </el-button>
       </template>
     </el-dialog>
 
@@ -864,7 +1085,7 @@ async function removeGrant(member) {
       <el-alert
         type="info"
         :closable="false"
-        title="环境编码创建后不可修改，X-Mock-Env 只识别编码。共享环境由项目成员按角色访问；个人环境只有你与项目 owner 可见。默认环境不可删除。接入方在配置文件中声明 environment 即可定向到对应环境。"
+        title="环境编码创建后不可修改，X-Mock-Env 只识别编码。共享环境由项目成员按角色访问；个人环境只有你与项目 owner 可见。默认环境不可删除。HTTP /mock 调用必须显式带 X-Mock-Env（默认环境也不能省略）；探针在配置文件中声明 environment 即可定向。"
         style="margin-bottom: 12px"
       />
       <el-form v-if="canManageProject(envProject)" :inline="true">
@@ -1264,6 +1485,20 @@ async function removeGrant(member) {
 </template>
 
 <style scoped>
+.webhook-notice {
+  margin-bottom: var(--pt-space-4);
+}
+
+.webhook-notice-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pt-space-3);
+  flex-wrap: wrap;
+  margin-top: 4px;
+  line-height: var(--pt-lh-sm);
+}
+
 .projects-toolbar {
   display: flex;
   align-items: center;

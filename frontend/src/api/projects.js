@@ -1,8 +1,8 @@
 import api from './client'
 
 export const listProjects = () => api.get('/projects')
-export const createProject = (payload) => api.post('/projects', payload)
-export const updateProject = (id, payload) => api.put(`/projects/${id}`, payload)
+export const createProject = (payload, config = {}) => api.post('/projects', payload, config)
+export const updateProject = (id, payload, config = {}) => api.put(`/projects/${id}`, payload, config)
 export const deleteProject = (id) => api.delete(`/projects/${id}`)
 export const cloneProject = (id, payload = {}) => api.post(`/projects/${id}/clone`, payload)
 export const getStats = (id, params) => api.get(`/projects/${id}/stats`, { params })

@@ -49,5 +49,5 @@ export const getVersionDiff = (projectId, resourceType, ruleId, versionId, again
 export const rollbackVersion = (projectId, resourceType, ruleId, versionId) =>
   api.post(`/projects/${projectId}/rules/${resourceType}/${ruleId}/versions/${versionId}/rollback`)
 
-export const updateWebhook = (projectId, url) =>
-  api.put(`/projects/${projectId}/webhook`, { url })
+export const updateWebhook = (projectId, url, config = {}) =>
+  api.put(`/projects/${projectId}/webhook`, { url }, config)
