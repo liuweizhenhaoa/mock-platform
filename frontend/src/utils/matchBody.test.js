@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  matchBodyConditionFromRow,
+  matchBodyConditionsFromRows,
   matchBodyPayload,
+  matchBodyRowError,
+  matchBodyRowsFromValue,
+  matchBodyTextFromRows,
   parseMatchBody,
   prettyMatchBody,
   validateMatchBody
@@ -36,4 +41,37 @@ test('validates paths, operators, numeric and regex values', () => {
   assert.match(validateMatchBody('[{"path":"batchNo","operator":"regex","value":"["}]'), /正则非法/)
   assert.match(validateMatchBody('[{"path":"amount","operator":"equals","value":null}]'), /需要 value/)
   assert.match(validateMatchBody('[{"path":"amount","operator":"in","value":1}]'), /operator 必须是/)
+})
+
+test('round-trips existing conditions through editable rows without changing scalar types', () => {
+  const stored = [
+    { path: 'order.amount', operator: 'gte', value: 1000 },
+    { path: 'buyer.vip', operator: 'equals', value: true },
+    { path: 'channel', operator: 'equals', value: '1000' },
+    { path: 'coupon', operator: 'exists' }
+  ]
+  const rows = matchBodyRowsFromValue(stored)
+  assert.equal(rows.length, 4)
+  assert.equal(rows[0].valueType, 'number')
+  assert.equal(rows[1].valueType, 'boolean')
+  assert.equal(rows[2].valueType, 'string')
+  assert.deepEqual(matchBodyConditionsFromRows(rows), stored)
+  assert.deepEqual(rows.map((row) => matchBodyRowError(row)), ['', '', '', ''])
+  assert.deepEqual(matchBodyPayload(matchBodyTextFromRows(rows)), stored)
+})
+
+test('new rows infer numbers and booleans, and exists maps to true/false', () => {
+  assert.deepEqual(
+    matchBodyConditionFromRow({ path: 'amount', operator: 'gt', valueText: '12.5' }),
+    { path: 'amount', operator: 'gt', value: 12.5 }
+  )
+  assert.deepEqual(
+    matchBodyConditionFromRow({ path: 'vip', operator: 'equals', valueText: 'true' }),
+    { path: 'vip', operator: 'equals', value: true }
+  )
+  assert.deepEqual(
+    matchBodyConditionFromRow({ path: 'coupon', operator: 'exists', valueText: 'false' }),
+    { path: 'coupon', operator: 'exists', value: false }
+  )
+  assert.match(matchBodyRowError({ path: '', operator: 'equals', valueText: '1' }), /缺少 path/)
 })

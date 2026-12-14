@@ -19,6 +19,14 @@ export const MATCH_BODY_OPERATORS = [
 
 const OPERATORS = new Set(MATCH_BODY_OPERATORS.map((item) => item.value))
 const NUMERIC = new Set(['gt', 'gte', 'lt', 'lte'])
+const SCALAR_TYPES = new Set(['string', 'number', 'boolean'])
+
+let rowSequence = 0
+
+function nextRowKey() {
+  rowSequence += 1
+  return `mb-${rowSequence}`
+}
 
 /**
  * Accepts a JSON array, a JSON string containing one, or an empty value.
@@ -117,4 +125,93 @@ export function prettyMatchBody(value) {
   } catch (error) {
     return typeof value === 'string' ? value : ''
   }
+}
+
+function scalarType(value) {
+  if (typeof value === 'number') return 'number'
+  if (typeof value === 'boolean') return 'boolean'
+  return 'string'
+}
+
+/**
+ * Conditions → editable rows for the three-column form. `valueType` remembers the original
+ * JSON scalar type so saving an untouched existing row never turns "1000" into 1000.
+ */
+export function matchBodyRowsFromValue(value) {
+  let conditions
+  try {
+    conditions = parseMatchBody(value)
+  } catch (error) {
+    return []
+  }
+  return conditions.map((condition) => {
+    const operator = OPERATORS.has(condition.operator) ? condition.operator : 'equals'
+    const hasValue = condition.value !== undefined && condition.value !== null
+    let valueText = hasValue ? String(condition.value) : ''
+    let valueType = hasValue ? scalarType(condition.value) : 'auto'
+    if (operator === 'exists') {
+      valueType = 'boolean'
+      valueText = hasValue ? String(condition.value === true) : 'true'
+    }
+    return {
+      key: nextRowKey(),
+      path: condition.path || '',
+      operator,
+      valueText,
+      valueType,
+      // Keep "exists" without an explicit value exactly as stored; backend defaults it to true.
+      omitValue: operator === 'exists' && !hasValue
+    }
+  })
+}
+
+function coerceScalar(text, valueType) {
+  if (valueType === 'number') {
+    return text.trim() !== '' && Number.isFinite(Number(text)) ? Number(text) : text
+  }
+  if (valueType === 'boolean') {
+    if (text === 'true') return true
+    if (text === 'false') return false
+    return text
+  }
+  if (valueType === 'string') return text
+  // New rows default to automatic typing: numbers and booleans stay JSON scalars.
+  if (text.trim() !== '' && Number.isFinite(Number(text))) return Number(text)
+  if (text === 'true') return true
+  if (text === 'false') return false
+  return text
+}
+
+/** One table row → the backend's { path, operator, value } object. */
+export function matchBodyConditionFromRow(row = {}) {
+  const operator = OPERATORS.has(row.operator) ? row.operator : 'equals'
+  const path = String(row.path || '').trim()
+  const text = String(row.valueText ?? '')
+  if (operator === 'exists') {
+    if (row.omitValue === true) return { path, operator }
+    return { path, operator, value: text.trim() !== 'false' }
+  }
+  if (NUMERIC.has(operator)) {
+    const numeric = text.trim() !== '' && Number.isFinite(Number(text))
+    return { path, operator, value: numeric ? Number(text) : text }
+  }
+  if (operator === 'regex') {
+    return { path, operator, value: text }
+  }
+  return { path, operator, value: coerceScalar(text, row.valueType || 'auto') }
+}
+
+export function matchBodyConditionsFromRows(rows = []) {
+  return rows.map((row) => matchBodyConditionFromRow(row))
+}
+
+/** Editable rows → the JSON text stored in form.matchBodyText (empty rows become []). */
+export function matchBodyTextFromRows(rows = []) {
+  if (!rows.length) return ''
+  return JSON.stringify(matchBodyConditionsFromRows(rows), null, 2)
+}
+
+/** Empty string when this row is valid; otherwise the same wording as the field error. */
+export function matchBodyRowError(row) {
+  return validateMatchBody(JSON.stringify([matchBodyConditionFromRow(row)]))
 }

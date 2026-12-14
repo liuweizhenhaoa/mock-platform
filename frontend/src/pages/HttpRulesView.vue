@@ -26,7 +26,15 @@ import { createRuleTemplate, deleteRuleTemplate, listRuleTemplates } from '../ap
 import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry } from '../utils/expiry'
 import { registerDraftGuard } from '../utils/draftGuard'
 import { parseCurl } from '../utils/curl'
-import { matchBodyPayload, prettyMatchBody, validateMatchBody } from '../utils/matchBody'
+import {
+  MATCH_BODY_OPERATORS,
+  matchBodyPayload,
+  matchBodyRowError,
+  matchBodyRowsFromValue,
+  matchBodyTextFromRows,
+  prettyMatchBody,
+  validateMatchBody
+} from '../utils/matchBody'
 import {
   isTemplateRule,
   matchOrderPreview,
@@ -97,6 +105,7 @@ const pathInputRef = ref(null)
 const versionVisible = ref(false)
 const contextLog = ref(null)
 const savedBanner = ref(null)
+const saveFailure = ref('')
 const testRequest = ref(null)
 const testLog = ref(null)
 const advancedOpen = ref([])
@@ -140,6 +149,7 @@ const headerRows = ref([])
 const queryRows = ref([])
 const responseHeaderRows = ref([])
 const conditionRows = ref([])
+const matchBodyRows = ref([])
 
 const conditionSources = [
   { value: 'HEADER', label: 'Header' },
@@ -161,11 +171,6 @@ const responseBodyJson = jsonFormat.bind(
   () => form.responseBody,
   (text) => { form.responseBody = text },
   '响应体'
-)
-const matchBodyJson = jsonFormat.bind(
-  () => form.matchBodyText,
-  (text) => { form.matchBodyText = text },
-  'matchBody'
 )
 const bodyMatchValueJson = jsonFormat.bind(
   () => form.bodyMatchValue,
@@ -832,6 +837,50 @@ function rowsFromJson(json) {
   }
 }
 
+/** Load stored matchBody JSON into the editable field/operator/value rows. */
+function setMatchBody(value) {
+  form.matchBodyText = prettyMatchBody(value)
+  matchBodyRows.value = matchBodyRowsFromValue(form.matchBodyText)
+}
+
+function syncMatchBodyText() {
+  form.matchBodyText = matchBodyTextFromRows(matchBodyRows.value)
+  errors.matchBody = ''
+}
+
+function addMatchBodyRow() {
+  matchBodyRows.value.push({
+    key: `mb-new-${Date.now()}-${matchBodyRows.value.length}`,
+    path: '',
+    operator: 'equals',
+    valueText: '',
+    valueType: 'auto'
+  })
+  syncMatchBodyText()
+}
+
+function removeMatchBodyRow(index) {
+  matchBodyRows.value.splice(index, 1)
+  syncMatchBodyText()
+}
+
+function changeMatchBodyOperator(row) {
+  if (row.operator === 'exists') {
+    row.valueType = 'boolean'
+    row.omitValue = false
+    if (row.valueText !== 'true' && row.valueText !== 'false') row.valueText = 'true'
+  } else if (row.valueType === 'boolean') {
+    row.valueType = 'auto'
+    row.omitValue = false
+    if (row.valueText === 'true' || row.valueText === 'false') row.valueText = ''
+  }
+  syncMatchBodyText()
+}
+
+function matchBodyRowProblem(row) {
+  return matchBodyRowError(row)
+}
+
 function jsonFromRows(rows, label) {
   const result = {}
   for (const row of rows) {
@@ -1006,6 +1055,7 @@ async function openCreate(skipGuard = false) {
   }
   if (!skipGuard && !(await confirmDiscard())) return false
   selectionDismissed.value = false
+  saveFailure.value = ''
   editorMode.value = 'create'
   createStep.value = 1
   createSuccess.value = null
@@ -1035,6 +1085,7 @@ async function openCreate(skipGuard = false) {
   queryRows.value = []
   responseHeaderRows.value = []
   conditionRows.value = []
+  matchBodyRows.value = []
   expiryMode.value = 'permanent'
   testBody.value = ''
   testResult.value = null
@@ -1243,7 +1294,6 @@ function applyTemplate(id) {
     method: payload.method || 'GET',
     bodyMatchType: payload.bodyMatchType || 'NONE',
     bodyMatchValue: payload.bodyMatchValue || '',
-    matchBodyText: prettyMatchBody(payload.matchBody),
     sourceIps: payload.sourceIps || '',
     targetHost: payload.targetHost || '',
     statusCode: payload.statusCode ?? 200,
@@ -1259,6 +1309,7 @@ function applyTemplate(id) {
   queryRows.value = rowsFromJson(payload.matchQuery)
   responseHeaderRows.value = rowsFromJson(payload.responseHeaders)
   conditionRows.value = conditionRowsFromJson(payload.matchConditions)
+  setMatchBody(payload.matchBody)
   expiryMode.value = 'permanent'
   // Applying a template is an edit: keep the draft dirty until the user saves it.
   ElMessage.success(`已应用模板「${template.name}」`)
@@ -1411,7 +1462,6 @@ async function openImportedRuleAsDraft(row) {
     method: rule.method || 'GET',
     bodyMatchType: rule.bodyMatchType || 'NONE',
     bodyMatchValue: rule.bodyMatchValue || '',
-    matchBodyText: prettyMatchBody(rule.matchBody),
     sourceIps: rule.sourceIps || '',
     targetHost: rule.targetHost || '',
     statusCode: rule.statusCode ?? 200,
@@ -1427,6 +1477,7 @@ async function openImportedRuleAsDraft(row) {
   queryRows.value = rowsFromJson(rule.matchQuery)
   responseHeaderRows.value = rowsFromJson(rule.responseHeaders)
   conditionRows.value = conditionRowsFromJson(rule.matchConditions)
+  setMatchBody(rule.matchBody)
   expiryMode.value = importedExpiryMode(rule)
   clearErrors()
   markClean()
@@ -1498,6 +1549,7 @@ async function removeTemplate(template) {
 
 function openEdit(rule, options = {}) {
   editorMode.value = 'edit'
+  saveFailure.value = ''
   createSuccess.value = null
   createStep.value = 1
   viewMode.value = options.editing !== true
@@ -1512,7 +1564,6 @@ function openEdit(rule, options = {}) {
     method: rule.method,
     bodyMatchType: rule.bodyMatchType || 'NONE',
     bodyMatchValue: rule.bodyMatchValue || '',
-    matchBodyText: prettyMatchBody(rule.matchBody),
     sourceIps: rule.sourceIps || '',
     targetHost: rule.targetHost || '',
     statusCode: rule.statusCode,
@@ -1528,6 +1579,7 @@ function openEdit(rule, options = {}) {
   queryRows.value = rowsFromJson(rule.matchQuery)
   responseHeaderRows.value = responseHeaderRowsOf(rule)
   conditionRows.value = conditionRowsFromJson(rule.matchConditions)
+  setMatchBody(rule.matchBody)
   expiryMode.value = 'keep'
   testBody.value = rule.bodyMatchType === 'JSON' ? prettyJson(rule.bodyMatchValue) : (rule.bodyMatchValue || '')
   testHeaderRows.value = []
@@ -1806,6 +1858,7 @@ async function save(runAfter = false, force = false, options = {}) {
     }
   }
   saving.value = true
+  saveFailure.value = ''
   try {
     const response = editingId.value
       ? await updateHttpRule(editingId.value, payload, force)
@@ -1863,6 +1916,7 @@ async function save(runAfter = false, force = false, options = {}) {
       viewMode.value = true
     }
     previewCollapsed.value = false
+    saveFailure.value = ''
     ElMessage.success(form.enabled ? '已保存并生效' : '已保存，规则处于停用状态')
     if (runAfter) {
       await runTest()
@@ -1876,11 +1930,13 @@ async function save(runAfter = false, force = false, options = {}) {
       return false
     }
     if (saveError.response?.status === 413) {
-      ElMessage.error(saveError.response.data?.message
-        || '响应体超过 10MB 上限，服务端已拒绝保存')
+      saveFailure.value = saveError.response.data?.message
+        || '响应体超过 10MB 上限，服务端已拒绝保存'
+      ElMessage.error(saveFailure.value)
       return false
     }
-    ElMessage.error(saveError.response?.data?.message || '保存失败')
+    saveFailure.value = saveError.response?.data?.message || '保存失败'
+    ElMessage.error(saveFailure.value)
     return false
   } finally {
     saving.value = false
@@ -2531,7 +2587,7 @@ function testStatusType(code) {
     >
       <template #actions>
         <el-button v-if="returnTo" @click="router.push(returnTo)">返回来源</el-button>
-        <el-button @click="goLogs">从日志反推</el-button>
+        <el-button title="打开调用日志，并选中一条记录带入规则编辑器" @click="goLogs">从调用日志生成规则</el-button>
         <el-button
           :disabled="!canImportOpenApi"
           :title="openApiImportDisabledReason"
@@ -2992,6 +3048,17 @@ function testStatusType(code) {
             </div>
           </div>
 
+          <el-alert
+            v-if="saveFailure"
+            class="save-failure-alert"
+            type="error"
+            show-icon
+            :closable="true"
+            title="规则没有保存"
+            :description="saveFailure"
+            @close="saveFailure = ''"
+          />
+
           <div v-if="showSavedBanner && !isCreateSuccess" class="saved-banner" :class="{ 'is-off': !savedBanner.enabled }">
             <div class="saved-main">
               <span class="saved-dot" aria-hidden="true" />
@@ -3255,33 +3322,85 @@ function testStatusType(code) {
                       <div class="condition-block">
                         <div class="condition-head">
                           <b>JSON 字段条件（matchBody）</b>
-                          <span class="condition-note">按金额/批次等字段区分，全部满足才命中</span>
+                          <span class="condition-note">按字段、比较方式、值逐行填写，全部满足才命中</span>
+                          <el-button link type="primary" size="small" @click="addMatchBodyRow">
+                            + 添加字段
+                          </el-button>
                         </div>
-                        <div class="json-format-tools">
-                          <el-button
-                            size="small"
-                            link
-                            type="primary"
-                            title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
-                            @mousedown.prevent
-                            @click="matchBodyJson.format"
-                          >格式化</el-button>
+                        <div v-if="!matchBodyRows.length" class="condition-empty">
+                          未设置。示例：order.amount 大于等于 1000；buyer.vip 等于 true；
+                          优惠券字段存在。字段路径支持 order.amount 与 items[0].sku。
                         </div>
-                        <el-input
-                          v-model="form.matchBodyText"
-                          type="textarea"
-                          :rows="4"
-                          class="mono"
-                          placeholder='[{"path":"amount","operator":"gte","value":1000}]'
-                          @input="errors.matchBody = ''"
-                          @blur="matchBodyJson.onBlur"
-                          @paste="matchBodyJson.onPaste"
-                        />
+                        <div v-else class="match-body-table">
+                          <div class="match-body-head" aria-hidden="true">
+                            <span>字段名</span>
+                            <span>比较方式</span>
+                            <span>值</span>
+                            <span />
+                          </div>
+                          <div
+                            v-for="(row, index) in matchBodyRows"
+                            :key="row.key"
+                            class="match-body-row"
+                            :class="{ 'has-error': Boolean(matchBodyRowProblem(row)) }"
+                          >
+                            <el-input
+                              v-model="row.path"
+                              size="small"
+                              class="mono"
+                              placeholder="如 amount 或 order.amount"
+                              @input="syncMatchBodyText"
+                            />
+                            <el-select
+                              v-model="row.operator"
+                              size="small"
+                              @change="changeMatchBodyOperator(row)"
+                            >
+                              <el-option
+                                v-for="operator in MATCH_BODY_OPERATORS"
+                                :key="operator.value"
+                                :label="operator.label"
+                                :value="operator.value"
+                              />
+                            </el-select>
+                            <el-select
+                              v-if="row.operator === 'exists'"
+                              v-model="row.valueText"
+                              size="small"
+                              @change="row.omitValue = false; syncMatchBodyText()"
+                            >
+                              <el-option label="存在" value="true" />
+                              <el-option label="不存在" value="false" />
+                            </el-select>
+                            <el-input
+                              v-else
+                              v-model="row.valueText"
+                              size="small"
+                              class="mono"
+                              :placeholder="row.operator === 'regex' ? '正则表达式' : '比较值'"
+                              @input="syncMatchBodyText"
+                            />
+                            <button
+                              type="button"
+                              class="icon-btn"
+                              aria-label="删除字段条件"
+                              @click="removeMatchBodyRow(index)"
+                            >
+                              ×
+                            </button>
+                            <p v-if="matchBodyRowProblem(row)" class="field-error match-body-row-error">
+                              {{ matchBodyRowProblem(row) }}
+                            </p>
+                          </div>
+                        </div>
                         <div class="field-hint">
-                          JSON 数组；path 支持嵌套 order.amount 与数组 items[0].sku；
-                          operator 支持 equals / notEquals / gt / gte / lt / lte / regex / exists。
-                          与 Header、Query、bodyMatchType 等条件同时满足才命中。
+                          保存时自动转换为后端 matchBody JSON。路径支持嵌套 order.amount 与数组
+                          items[0].sku；与 Header、Query、bodyMatchType 等条件同时满足才命中。
                         </div>
+                        <details v-if="matchBodyRows.length" class="match-body-json">
+                          <summary>查看生成的 JSON</summary>
+                          <pre class="mono">{{ form.matchBodyText }}</pre>
+                        </details>
                         <div v-if="errors.matchBody || validateMatchBody(form.matchBodyText)" class="field-error">
                           {{ errors.matchBody || validateMatchBody(form.matchBodyText) }}
                         </div>
@@ -3806,7 +3925,12 @@ function testStatusType(code) {
                 </div>
               </div>
 
-              <div class="test-card">
+              <div v-if="isCreateMode && !isCreateSuccess" class="rail-locked">
+                <b>保存后解锁试跑与最近调用</b>
+                <p>先确认路径与返回内容，点击“保存并试跑”后，这里会显示真实请求对照和这个环境的最近调用。</p>
+              </div>
+
+              <div v-if="!isCreateMode || isCreateSuccess" class="test-card">
                 <header class="rail-head">
                   <div>
                     <span class="rail-kicker">试跑对照</span>
@@ -3919,7 +4043,7 @@ function testStatusType(code) {
                 </div>
               </div>
 
-              <div class="recent-card">
+              <div v-if="!isCreateMode || isCreateSuccess" class="recent-card">
                 <header class="rail-head">
                   <div>
                     <span class="rail-kicker">最近调用</span>
@@ -4705,6 +4829,10 @@ function testStatusType(code) {
   background: var(--pt-info-soft);
 }
 
+.save-failure-alert {
+  margin: 12px 20px 0;
+}
+
 .context-main {
   display: flex;
   align-items: center;
@@ -5103,6 +5231,60 @@ function testStatusType(code) {
   grid-template-columns: minmax(96px, 0.8fr) minmax(130px, 1.3fr) minmax(96px, 0.8fr) minmax(120px, 1.2fr) 24px;
 }
 
+.match-body-table {
+  margin-top: 6px;
+}
+
+.match-body-head,
+.match-body-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.3fr) minmax(132px, 1fr) minmax(140px, 1.2fr) 24px;
+  gap: 6px;
+  align-items: center;
+}
+
+.match-body-head {
+  padding: 0 0 4px;
+  font-size: 10.5px;
+  color: var(--pt-faint);
+}
+
+.match-body-row {
+  margin-top: 6px;
+}
+
+.match-body-row.has-error :deep(.el-input__wrapper),
+.match-body-row.has-error :deep(.el-select__wrapper) {
+  box-shadow: 0 0 0 1px var(--pt-danger) inset;
+}
+
+.match-body-row-error {
+  grid-column: 1 / -1;
+  margin: 0 0 2px;
+}
+
+.match-body-json {
+  margin-top: 7px;
+  font-size: 11px;
+  color: var(--pt-faint);
+}
+
+.match-body-json summary {
+  cursor: pointer;
+}
+
+.match-body-json pre {
+  margin: 6px 0 0;
+  padding: 8px;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-sm);
+  background: var(--pt-panel);
+  color: var(--pt-text);
+  font-size: 11px;
+}
+
 .condition-row .el-input {
   min-width: 0;
 }
@@ -5480,6 +5662,26 @@ function testStatusType(code) {
   border-radius: var(--pt-r-md);
   background: var(--pt-panel);
   box-shadow: var(--pt-shadow-card);
+}
+
+.rail-locked {
+  padding: 12px 14px;
+  border: 1px dashed var(--pt-line);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel-2);
+  color: var(--pt-muted);
+}
+
+.rail-locked b {
+  display: block;
+  font-size: 12px;
+  color: var(--pt-text);
+}
+
+.rail-locked p {
+  margin: 5px 0 0;
+  font-size: 11px;
+  line-height: 1.6;
 }
 
 .recent-card {
@@ -6613,6 +6815,24 @@ function testStatusType(code) {
   }
 
   .condition-row-ops .icon-btn {
+    justify-self: end;
+  }
+
+  .match-body-head {
+    display: none;
+  }
+
+  .match-body-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 24px;
+  }
+
+  .match-body-row > :nth-child(3) {
+    grid-column: 1 / 3;
+  }
+
+  .match-body-row > .icon-btn {
+    grid-column: 3;
+    grid-row: 1;
     justify-self: end;
   }
 
