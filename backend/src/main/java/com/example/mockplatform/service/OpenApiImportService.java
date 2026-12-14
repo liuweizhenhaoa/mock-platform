@@ -254,7 +254,7 @@ public class OpenApiImportService {
                     rule.statusCode(), rule.contentType(), rule.responseBody(),
                     rule.responseHeaders(), rule.delayMs(), rule.priority(), rule.enabled(),
                     environmentId, expiresAt, expiresAt == null,
-                    rule.sourceIps(), rule.targetHost(), rule.matchBody());
+                    rule.sourceIps(), rule.targetHost(), rule.matchBody(), rule.responseSequence());
         }
         return rule;
     }
@@ -368,7 +368,8 @@ public class OpenApiImportService {
                 ? Map.of() : existing.getResponseHeaders();
         Map<String, List<String>> draftHeaders = draft.responseHeaders() == null
                 ? Map.of() : draft.responseHeaders();
-        return existingHeaders.equals(draftHeaders);
+        return existingHeaders.equals(draftHeaders)
+                && Objects.equals(existing.getResponseSequence(), draft.responseSequence());
     }
 
     private static String trimToNull(String value) {

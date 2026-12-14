@@ -171,6 +171,51 @@ class OpenApiSpecParserTest {
             }
             """.formatted("x".repeat(300_000));
 
+    @Test
+    void importsTheResponseSequenceExtensionAndIgnoresInvalidValues() throws Exception {
+        String doc = """
+                {
+                  "openapi": "3.0.3",
+                  "paths": {
+                    "/orders": {
+                      "post": {
+                        "x-mock-sequence": {
+                          "mode": "loop",
+                          "steps": [
+                            {"statusCode": 202, "responseBody": "{\\"state\\":\\"processing\\"}"},
+                            {"statusCode": 200, "responseBody": "{\\"state\\":\\"done\\"}", "delayMs": 50}
+                          ]
+                        },
+                        "responses": {"202": {"description": "accepted", "content": {
+                          "application/json": {"example": {"state": "processing"}}}}}
+                      }
+                    },
+                    "/invalid-sequence": {
+                      "get": {
+                        "x-mock-sequence": {"mode": "nope", "steps": [{"statusCode": 200}]},
+                        "responses": {"200": {"description": "ok", "content": {
+                          "application/json": {"example": {"ok": true}}}}}
+                      }
+                    }
+                  }
+                }
+                """;
+
+        Map<String, OpenApiSpecParser.ParsedOperation> ops = byKey(parse(doc,
+                new OpenApiSpecParser.Options(false, false, false)));
+
+        HttpRuleRequest orders = ops.get("POST /orders").rule();
+        assertThat(orders.responseSequence()).isNotNull();
+        assertThat(orders.responseSequence().mode()).isEqualTo("loop");
+        assertThat(orders.responseSequence().steps()).hasSize(2);
+        assertThat(orders.responseSequence().steps().get(1).delayMs()).isEqualTo(50);
+        assertThat(ops.get("POST /orders").notes()).contains("x-mock-sequence");
+
+        HttpRuleRequest invalid = ops.get("GET /invalid-sequence").rule();
+        assertThat(invalid.responseSequence()).isNull();
+        assertThat(ops.get("GET /invalid-sequence").notes()).contains("无法解析");
+    }
+
     private OpenApiSpecParser.ParsedSpec parse(String json, OpenApiSpecParser.Options options) throws Exception {
         JsonNode root = JSON.readTree(json);
         return OpenApiSpecParser.parse(root, options);

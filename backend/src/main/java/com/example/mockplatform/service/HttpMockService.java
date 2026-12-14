@@ -1,6 +1,7 @@
 package com.example.mockplatform.service;
 
 import com.example.mockplatform.dto.BodyCondition;
+import com.example.mockplatform.dto.ResponseStep;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.entity.Project;
@@ -66,6 +67,7 @@ public class HttpMockService {
     private final ProjectService projectService;
     private final RequestIdempotencyService requestIdempotencyService;
     private final ResponseTemplateRenderer templateRenderer;
+    private final ResponseSequenceService responseSequenceService;
     private final TransactionTemplate ownedTransaction;
 
     public HttpMockService(ProjectRepository projectRepository,
@@ -76,6 +78,7 @@ public class HttpMockService {
                            ProjectService projectService,
                            RequestIdempotencyService requestIdempotencyService,
                            ResponseTemplateRenderer templateRenderer,
+                           ResponseSequenceService responseSequenceService,
                            PlatformTransactionManager transactionManager) {
         this.projectRepository = projectRepository;
         this.ruleRepository = ruleRepository;
@@ -85,6 +88,7 @@ public class HttpMockService {
         this.projectService = projectService;
         this.requestIdempotencyService = requestIdempotencyService;
         this.templateRenderer = templateRenderer;
+        this.responseSequenceService = responseSequenceService;
         this.ownedTransaction = new TransactionTemplate(transactionManager);
     }
 
@@ -415,9 +419,20 @@ public class HttpMockService {
                                            String headers, String body, long startedAt,
                                            String diagnostics, String matchMode,
                                            String clientTraceId, String tradeBatch) {
+        // Reserved before any delay: each matched call consumes exactly one step. Idempotency
+        // replays never reach respond(), so replaying a stored response does not advance it.
+        ResponseSequenceService.Selection sequence = responseSequenceService.select(rule);
+        ResponseStep step = sequence == null ? null : sequence.step();
+        int delayMs = step != null && step.delayMs() != null ? step.delayMs() : rule.getDelayMs();
+        int statusCode = step != null && step.statusCode() != null
+                ? step.statusCode() : rule.getStatusCode();
+        String contentType = step != null && step.contentType() != null
+                && !step.contentType().isBlank() ? step.contentType() : rule.getContentType();
+        String bodySource = step != null && step.responseBody() != null
+                ? step.responseBody() : rule.getResponseBody();
         try {
-            if (rule.getDelayMs() > 0) {
-                Thread.sleep(rule.getDelayMs());
+            if (delayMs > 0) {
+                Thread.sleep(delayMs);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -432,22 +447,43 @@ public class HttpMockService {
         }
 
         String responseBody = templateRenderer.render(
-                rule.getResponseBody() == null ? "" : rule.getResponseBody(),
+                bodySource == null ? "" : bodySource,
                 templateContext(request, method, path, body, rule));
         HttpHeaders responseHeaders = new HttpHeaders();
         // Custom headers first; Content-Type and platform headers below always win.
         ResponseHeaderPolicy.apply(responseHeaders, rule.getResponseHeaders());
+        if (step != null && step.responseHeaders() != null) {
+            // A step may override a static header with the same name (for example Set-Cookie).
+            step.responseHeaders().forEach((name, values) -> {
+                if (name == null || name.isBlank()) {
+                    return;
+                }
+                responseHeaders.remove(name);
+                for (String value : values) {
+                    responseHeaders.add(name, value == null ? "" : value);
+                }
+            });
+        }
         try {
-            responseHeaders.setContentType(MediaType.parseMediaType(rule.getContentType()));
+            responseHeaders.setContentType(MediaType.parseMediaType(contentType));
         } catch (IllegalArgumentException e) {
             responseHeaders.setContentType(MediaType.APPLICATION_JSON);
         }
         responseHeaders.set("X-Mock-Rule-Id", String.valueOf(rule.getId()));
-        responseHeaders.set("X-Mock-Delay-Ms", String.valueOf(rule.getDelayMs()));
+        responseHeaders.set("X-Mock-Delay-Ms", String.valueOf(delayMs));
         // Explicit hit marker for agents: a rule is allowed to return any status (including 404),
         // so the agent cannot infer "rewritten" from the status code alone.
         responseHeaders.set("X-Mock-Result", "HIT");
         responseHeaders.set(MATCH_MODE_HEADER, matchMode);
+        if (sequence != null) {
+            responseHeaders.set(ResponseSequenceService.STEP_HEADER,
+                    String.valueOf(sequence.stepNumber()));
+            responseHeaders.set(ResponseSequenceService.TOTAL_HEADER,
+                    String.valueOf(sequence.totalSteps()));
+            responseHeaders.set(ResponseSequenceService.CALLS_HEADER,
+                    String.valueOf(sequence.callNumber()));
+            responseHeaders.set(ResponseSequenceService.MODE_HEADER, sequence.mode());
+        }
         // The header is the caller-facing half of the version evidence; the log row keeps the
         // immutable version id as well so a trace can be joined to the exact snapshot.
         RuleVersion ruleVersion = ruleVersionRepository
@@ -461,14 +497,14 @@ public class HttpMockService {
         String traceId = logService.recordDetailed(project.getId(), environmentCode, "HTTP",
                 method + " " + path, true, rule.getId(), rule.getName(), null,
                 requestSummary(method, path, queryString), headers, body,
-                rule.getStatusCode() + " " + snippet(responseBody), elapsedMsCeil(startedAt),
+                statusCode + " " + snippet(responseBody), elapsedMsCeil(startedAt),
                 method, path, sanitizeQuery(queryString), diagnostics,
                 ruleVersion == null ? null : ruleVersion.getId(),
                 ruleVersion == null ? null : ruleVersion.getVersionNumber(),
                 request.getRemoteAddr(), clientTraceId, tradeBatch);
         responseHeaders.set("X-Mock-Trace-Id", traceId);
 
-        return ResponseEntity.status(rule.getStatusCode())
+        return ResponseEntity.status(statusCode)
                 .headers(responseHeaders)
                 .body(responseBody.getBytes(StandardCharsets.UTF_8));
     }

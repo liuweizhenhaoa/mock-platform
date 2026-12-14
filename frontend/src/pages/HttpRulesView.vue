@@ -16,7 +16,9 @@ import {
   deleteHttpRule,
   exportOpenApiDocument,
   exportPostmanCollection,
+  getHttpRuleSequenceState,
   listHttpRules,
+  resetHttpRuleSequence,
   updateHttpRule
 } from '../api/httpRules'
 import { restoreRecycleItem } from '../api/collaboration'
@@ -104,8 +106,11 @@ const errors = reactive({
   matchBody: '',
   sourceIps: '',
   targetHost: '',
-  responseBody: ''
+  responseBody: '',
+  sequence: ''
 })
+const sequenceState = ref(null)
+const sequenceStateLoading = ref(false)
 
 const form = reactive({
   name: '',
@@ -119,6 +124,7 @@ const form = reactive({
   statusCode: 200,
   contentType: 'application/json',
   responseBody: '{\n  "ok": true\n}',
+  responseSequence: null,
   delayMs: 0,
   priority: 0,
   enabled: true,
@@ -149,6 +155,143 @@ const testBodyJson = jsonFormat.bind(
   () => testBody.value,
   (text) => { testBody.value = text },
   '测试请求体'
+)
+
+const sequenceSteps = computed(() => form.responseSequence?.steps || [])
+const sequenceEnabled = computed(() => sequenceSteps.value.length > 0)
+const sequenceModeLabel = computed(() =>
+  form.responseSequence?.mode === 'loop' ? '循环' : '固定最后一步')
+const sequenceError = computed(() => {
+  if (!form.responseSequence) return ''
+  const steps = form.responseSequence.steps || []
+  if (!steps.length) return '响应序列至少需要 1 步'
+  if (steps.length > 20) return '响应序列最多 20 步'
+  for (let index = 0; index < steps.length; index++) {
+    const step = steps[index] || {}
+    if (step.statusCode != null && (step.statusCode < 100 || step.statusCode > 599)) {
+      return `第 ${index + 1} 步状态码需在 100-599 之间`
+    }
+    if (step.delayMs != null && (step.delayMs < 0 || step.delayMs > 60000)) {
+      return `第 ${index + 1} 步延迟需在 0-60000 ms 之间`
+    }
+    const text = (step.responseBody || '').trim()
+    const contentType = step.contentType || form.contentType || ''
+    if (text && contentType.includes('json') && !text.includes('{{')) {
+      try {
+        JSON.parse(text)
+      } catch (error) {
+        return `第 ${index + 1} 步响应体 JSON 非法：${error.message}`
+      }
+    }
+  }
+  return ''
+})
+const sequenceRuntimeLabel = computed(() => {
+  const state = sequenceState.value
+  if (!state?.configured) return '尚未产生调用计数'
+  return `已调用 ${state.calls} 次 · 下一步第 ${state.nextStep} / ${state.steps} 步`
+})
+
+function currentResponseAsStep() {
+  let headers = null
+  try {
+    headers = buildResponseHeaders()
+  } catch (error) {
+    headers = null
+  }
+  return {
+    statusCode: form.statusCode,
+    contentType: form.contentType || 'application/json',
+    responseBody: form.responseBody || '',
+    responseHeaders: headers,
+    delayMs: form.delayMs || 0
+  }
+}
+
+function enableSequence() {
+  if (isProduction.value) {
+    ElMessage.warning('生产环境禁止配置响应序列')
+    return
+  }
+  form.responseSequence = {
+    mode: 'last',
+    steps: [currentResponseAsStep()]
+  }
+  sequenceState.value = null
+  if (!responseMoreOpen.value.includes('sequence')) {
+    responseMoreOpen.value = [...responseMoreOpen.value, 'sequence']
+  }
+}
+
+function disableSequence() {
+  form.responseSequence = null
+  sequenceState.value = null
+}
+
+function addSequenceStep() {
+  const source = sequenceSteps.value.at(-1) || currentResponseAsStep()
+  form.responseSequence.steps.push({
+    statusCode: source.statusCode ?? form.statusCode,
+    contentType: source.contentType || form.contentType,
+    responseBody: source.responseBody ?? form.responseBody,
+    responseHeaders: source.responseHeaders ? { ...source.responseHeaders } : null,
+    delayMs: source.delayMs ?? form.delayMs
+  })
+}
+
+function removeSequenceStep(index) {
+  const steps = form.responseSequence?.steps || []
+  if (steps.length <= 1) {
+    disableSequence()
+    ElMessage.info('已移除最后的步骤，响应序列已关闭')
+    return
+  }
+  steps.splice(index, 1)
+}
+
+function moveSequenceStep(index, delta) {
+  const steps = form.responseSequence?.steps || []
+  const target = index + delta
+  if (target < 0 || target >= steps.length) return
+  const [step] = steps.splice(index, 1)
+  steps.splice(target, 0, step)
+}
+
+async function loadSequenceState(ruleId = editingId.value) {
+  if (!ruleId || !form.responseSequence) {
+    sequenceState.value = null
+    return
+  }
+  sequenceStateLoading.value = true
+  try {
+    const { data } = await getHttpRuleSequenceState(ruleId)
+    sequenceState.value = data
+  } catch (error) {
+    sequenceState.value = null
+  } finally {
+    sequenceStateLoading.value = false
+  }
+}
+
+async function resetSequenceCounter() {
+  if (!editingId.value || !form.responseSequence) return
+  if (isProduction.value) {
+    ElMessage.warning('生产环境禁止操作响应序列')
+    return
+  }
+  try {
+    const { data } = await resetHttpRuleSequence(editingId.value)
+    sequenceState.value = data
+    ElMessage.success('调用计数已清零，下一次请求从第 1 步开始')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '重置调用计数失败')
+  }
+}
+
+watch(
+  () => form.responseSequence,
+  () => { errors.sequence = '' },
+  { deep: true }
 )
 
 const project = computed(() => store.currentProject)
@@ -691,6 +834,7 @@ async function openCreate(skipGuard = false) {
     statusCode: 200,
     contentType: 'application/json',
     responseBody: '{\n  "ok": true\n}',
+    responseSequence: null,
     delayMs: 0,
     priority: 0,
     enabled: true,
@@ -713,6 +857,7 @@ async function openCreate(skipGuard = false) {
   moreOpen.value = []
   matchOpen.value = []
   responseMoreOpen.value = []
+  sequenceState.value = null
   listDrawerOpen.value = false
   clearErrors()
   markClean()
@@ -818,6 +963,7 @@ function applyTemplate(id) {
     statusCode: payload.statusCode ?? 200,
     contentType: payload.contentType || 'application/json',
     responseBody: payload.responseBody || '{\n  "ok": true\n}',
+    responseSequence: payload.responseSequence || null,
     delayMs: payload.delayMs ?? 0,
     priority: payload.priority ?? 0,
     enabled: true,
@@ -984,6 +1130,7 @@ async function openImportedRuleAsDraft(row) {
     statusCode: rule.statusCode ?? 200,
     contentType: rule.contentType || 'application/json',
     responseBody: rule.responseBody || '',
+    responseSequence: rule.responseSequence || null,
     delayMs: rule.delayMs ?? 0,
     priority: rule.priority ?? 0,
     enabled: true,
@@ -1026,6 +1173,7 @@ async function saveAsTemplate() {
       statusCode: payload.statusCode,
       contentType: payload.contentType,
       responseBody: payload.responseBody,
+      responseSequence: payload.responseSequence,
       delayMs: payload.delayMs,
       priority: payload.priority,
       matchHeaders: payload.matchHeaders,
@@ -1076,6 +1224,7 @@ function openEdit(rule) {
     statusCode: rule.statusCode,
     contentType: rule.contentType,
     responseBody: rule.responseBody || '',
+    responseSequence: rule.responseSequence || null,
     delayMs: rule.delayMs,
     priority: rule.priority,
     enabled: rule.enabled,
@@ -1096,6 +1245,13 @@ function openEdit(rule) {
   moreOpen.value = []
   matchOpen.value = hasMatchConditions.value ? ['match'] : []
   responseMoreOpen.value = responseHeaderRows.value.length ? ['response-headers'] : []
+  if (rule.responseSequence?.steps?.length) {
+    responseMoreOpen.value = [...responseMoreOpen.value, 'sequence']
+    sequenceState.value = null
+    loadSequenceState(rule.id)
+  } else {
+    sequenceState.value = null
+  }
   recentOnlyRule.value = true
   listDrawerOpen.value = false
   clearErrors()
@@ -1153,6 +1309,7 @@ function clearErrors() {
   errors.sourceIps = ''
   errors.targetHost = ''
   errors.responseBody = ''
+  errors.sequence = ''
 }
 
 /**
@@ -1239,6 +1396,7 @@ async function validate() {
   const conditionError = validateMatchBody(form.matchBodyText)
   if (conditionError) errors.matchBody = conditionError
   if (responseJsonError.value) errors.responseBody = responseJsonError.value
+  if (sequenceError.value) errors.sequence = sequenceError.value
   const sourceIpError = ipSpecError(form.sourceIps)
   if (sourceIpError) errors.sourceIps = sourceIpError
   const targetHostIssue = targetHostError(form.targetHost)
@@ -1246,7 +1404,7 @@ async function validate() {
 
   const basicError = errors.path || errors.environmentId
   const contentError = errors.bodyMatchValue || errors.matchBody
-    || errors.sourceIps || errors.targetHost || errors.responseBody
+    || errors.sourceIps || errors.targetHost || errors.responseBody || errors.sequence
   if (!basicError && !contentError) return true
 
   if (basicError) {
@@ -1311,6 +1469,7 @@ async function save(runAfter = false, force = false, options = {}) {
     await loadRules()
     await loadRecentLogs()
     markClean()
+    if (form.responseSequence) await loadSequenceState(savedId)
     if (!fromGuard && form.environmentId && form.environmentId !== store.currentEnvironmentId) {
       const targetEnvironment = environmentFor(form.environmentId)
       store.selectEnvironment(form.environmentId)
@@ -2699,6 +2858,132 @@ function testStatusType(code) {
                             ×
                           </button>
                         </div>
+                      </div>
+                    </el-collapse-item>
+                    <el-collapse-item name="sequence">
+                      <template #title>
+                        <span class="collapse-title">
+                          有状态响应序列
+                          <em>按调用次序返回不同响应；状态码 / 延迟 / 响应体均可覆盖</em>
+                        </span>
+                        <span class="collapse-meta">
+                          {{ sequenceEnabled ? `${sequenceSteps.length} 步 · ${sequenceModeLabel}` : '未启用' }}
+                        </span>
+                      </template>
+                      <div class="sequence-block">
+                        <p v-if="errors.sequence" class="field-error">{{ errors.sequence }}</p>
+                        <div v-if="!sequenceEnabled" class="condition-empty sequence-empty">
+                          <span>未启用时每条规则始终返回上方的固定响应。</span>
+                          <el-button size="small" type="primary" :disabled="isProduction" @click="enableSequence">
+                            启用响应序列
+                          </el-button>
+                        </div>
+                        <template v-else>
+                          <div class="sequence-toolbar">
+                            <div class="sequence-toolbar-row">
+                              <span class="sequence-label">命中方式</span>
+                              <el-radio-group v-model="form.responseSequence.mode" size="small" :disabled="isProduction">
+                                <el-radio-button value="last">固定最后一步</el-radio-button>
+                                <el-radio-button value="loop">循环</el-radio-button>
+                              </el-radio-group>
+                            </div>
+                            <div class="sequence-toolbar-row">
+                              <span class="muted">{{ sequenceRuntimeLabel }}</span>
+                              <el-button
+                                size="small"
+                                :loading="sequenceStateLoading"
+                                :disabled="!editingId"
+                                @click="loadSequenceState()"
+                              >刷新计数</el-button>
+                              <el-button
+                                size="small"
+                                :disabled="!editingId || isProduction"
+                                @click="resetSequenceCounter"
+                              >重置计数</el-button>
+                            </div>
+                          </div>
+                          <div class="sequence-steps">
+                            <div v-for="(step, index) in sequenceSteps" :key="`seq-${index}`" class="sequence-step">
+                              <div class="sequence-step-head">
+                                <span class="sequence-step-no">第 {{ index + 1 }} 步</span>
+                                <span v-if="index === 0" class="sequence-step-tag">首次命中</span>
+                                <span v-if="index === sequenceSteps.length - 1" class="sequence-step-tag">
+                                  {{ form.responseSequence.mode === 'loop' ? '循环节点' : '最终响应' }}
+                                </span>
+                                <div class="sequence-step-actions">
+                                  <button
+                                    type="button"
+                                    class="icon-btn"
+                                    aria-label="上移步骤"
+                                    :disabled="index === 0 || isProduction"
+                                    @click="moveSequenceStep(index, -1)"
+                                  >↑</button>
+                                  <button
+                                    type="button"
+                                    class="icon-btn"
+                                    aria-label="下移步骤"
+                                    :disabled="index === sequenceSteps.length - 1 || isProduction"
+                                    @click="moveSequenceStep(index, 1)"
+                                  >↓</button>
+                                  <button
+                                    type="button"
+                                    class="icon-btn"
+                                    aria-label="删除步骤"
+                                    :disabled="isProduction"
+                                    @click="removeSequenceStep(index)"
+                                  >×</button>
+                                </div>
+                              </div>
+                              <div class="sequence-step-grid">
+                                <el-form-item label="状态码">
+                                  <el-input-number
+                                    v-model="step.statusCode"
+                                    :min="100"
+                                    :max="599"
+                                    class="full"
+                                    :disabled="isProduction"
+                                  />
+                                </el-form-item>
+                                <el-form-item label="延迟">
+                                  <el-input-number
+                                    v-model="step.delayMs"
+                                    :min="0"
+                                    :max="60000"
+                                    class="full"
+                                    :disabled="isProduction"
+                                  />
+                                </el-form-item>
+                                <el-form-item label="Content-Type">
+                                  <el-input v-model="step.contentType" class="mono" :disabled="isProduction" />
+                                </el-form-item>
+                              </div>
+                              <el-form-item label="响应体">
+                                <el-input
+                                  v-model="step.responseBody"
+                                  type="textarea"
+                                  :rows="5"
+                                  class="mono"
+                                  placeholder="留空则返回空响应体；支持请求上下文动态占位"
+                                  :disabled="isProduction"
+                                />
+                              </el-form-item>
+                            </div>
+                          </div>
+                          <div class="sequence-footer">
+                            <el-button size="small" :disabled="isProduction" @click="addSequenceStep">
+                              + 添加步骤
+                            </el-button>
+                            <el-button link type="danger" @click="disableSequence">
+                              关闭序列
+                            </el-button>
+                          </div>
+                          <p class="field-hint">
+                            状态码 / 延迟留空时沿用上方基础配置；响应体按步骤原样返回，留空即空响应体。
+                            单步响应体最多 256KB、总计 1MB，最多 20 步。计数按「规则 + 环境」隔离，
+                            空闲 24 小时后自动过期；重启服务或多实例部署时计数不共享。
+                            生产环境只能查看或清除序列，不能保存启用中的序列。
+                          </p>
+                        </template>
                       </div>
                     </el-collapse-item>
                   </el-collapse>
@@ -4199,6 +4484,114 @@ function testStatusType(code) {
   display: grid;
   grid-template-columns: 132px minmax(0, 1fr);
   gap: 10px;
+}
+
+.sequence-block {
+  display: grid;
+  gap: 10px;
+}
+
+.sequence-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px dashed var(--pt-line-soft);
+  border-radius: var(--pt-r-sm);
+  background: var(--pt-panel-2);
+}
+
+.sequence-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sequence-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sequence-label {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--pt-muted);
+}
+
+.sequence-steps {
+  display: grid;
+  gap: 10px;
+}
+
+.sequence-step {
+  padding: 10px 12px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-sm);
+  background: var(--pt-panel-2);
+}
+
+.sequence-step-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.sequence-step-no {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--pt-text);
+}
+
+.sequence-step-tag {
+  padding: 1px 7px;
+  border: 1px solid var(--pt-line);
+  border-radius: var(--pt-r-pill);
+  background: var(--pt-panel);
+  font-size: 10px;
+  color: var(--pt-muted);
+}
+
+.sequence-step-actions {
+  display: flex;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.sequence-step-actions .icon-btn {
+  font-size: 13px;
+}
+
+.icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.sequence-step-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 10px;
+}
+
+.sequence-step :deep(.el-form-item) {
+  margin-bottom: 8px;
+}
+
+.sequence-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sequence-block .field-hint {
+  margin-top: 0;
 }
 
 .form-collapse {

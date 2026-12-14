@@ -122,6 +122,11 @@ public class OpenApiExportService {
         operation.put("x-mock-enabled", rule.isEnabled());
         operation.put("x-mock-path", rule.getPath());
         operation.put("x-mock-environment", environmentCode);
+        if (rule.getResponseSequence() != null && !rule.getResponseSequence().isEmpty()) {
+            operation.put("x-mock-sequence", rule.getResponseSequence());
+            warnings.add("规则 #" + rule.getId() + " 的有状态响应序列已写入 x-mock-sequence 扩展；"
+                    + "第三方 OpenAPI 工具会忽略该扩展，重新导入本平台时可还原");
+        }
         if (rule.getMethod() != null && "ANY".equalsIgnoreCase(rule.getMethod())) {
             operation.put("x-mock-any-method", true);
             warnings.add("规则 #" + rule.getId() + " 匹配任意方法，已导出到 x-mock-any-method 扩展");

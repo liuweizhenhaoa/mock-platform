@@ -8,6 +8,8 @@ import com.example.mockplatform.dto.MethodRuleRequest;
 import com.example.mockplatform.dto.MqRuleRequest;
 import com.example.mockplatform.dto.MqTopicRequest;
 import com.example.mockplatform.dto.ProjectRequest;
+import com.example.mockplatform.dto.ResponseSequence;
+import com.example.mockplatform.dto.ResponseStep;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.entity.MqTopic;
@@ -90,6 +92,28 @@ class ProductionMockGuardIntegrationTest {
                 new CacheSetRequest("prod-key", "value", 60), production.getCode()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("生产环境禁止");
+    }
+
+    @Test
+    void productionRejectsAStatefulSequenceButStillAllowsClearingIt() {
+        Project project = project("PRODSEQ");
+        Environment dev = projectService.createEnvironment(project.getId(),
+                new EnvironmentRequest("dev", "Development", null, false));
+        HttpMockRule rule = httpRuleService.create(project.getId(),
+                httpRuleWithSequence("seq", "/seq", dev.getId(), true, sequence()));
+        projectService.updateEnvironment(dev.getId(),
+                new EnvironmentUpdateRequest("Development", null, true));
+
+        assertThatThrownBy(() -> httpRuleService.update(rule.getId(),
+                httpRuleWithSequence("seq", "/seq", dev.getId(), false, sequence())))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("配置响应序列");
+
+        // Disabling the rule and clearing the sequence is the supported cleanup path.
+        HttpMockRule cleaned = httpRuleService.update(rule.getId(),
+                httpRuleWithSequence("seq", "/seq", dev.getId(), false, null));
+        assertThat(cleaned.isEnabled()).isFalse();
+        assertThat(cleaned.getResponseSequence()).isNull();
     }
 
     @Test
@@ -222,6 +246,19 @@ class ProductionMockGuardIntegrationTest {
         return new HttpRuleRequest(name, path, "GET", null, null, "NONE", null, 200,
                 "application/json", "{}", null, 0, 0, true, environmentId, null, true,
                 null, targetHost);
+    }
+
+    private HttpRuleRequest httpRuleWithSequence(String name, String path, Long environmentId,
+                                                 boolean enabled, ResponseSequence sequence) {
+        return new HttpRuleRequest(name, path, "GET", null, null, "NONE", null, 200,
+                "application/json", "{}", null, 0, 0, enabled, environmentId, null, true,
+                null, null, null, sequence);
+    }
+
+    private ResponseSequence sequence() {
+        return new ResponseSequence(ResponseSequence.MODE_LAST, List.of(
+                new ResponseStep(202, "application/json", "{\"state\":\"processing\"}", null, 0),
+                new ResponseStep(200, "application/json", "{\"state\":\"done\"}", null, null)));
     }
 
     private MethodRuleRequest methodRule(Long environmentId) {

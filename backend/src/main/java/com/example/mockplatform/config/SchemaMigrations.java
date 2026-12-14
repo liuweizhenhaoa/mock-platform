@@ -77,6 +77,12 @@ public class SchemaMigrations implements ApplicationRunner {
 
         // P0-4 adds these columns through ddl-auto=update. Normalize pre-existing rules.
         try {
+            addColumnIfMissing("mock_http_rules", "response_sequence",
+                    mysql ? "LONGTEXT" : "TEXT");
+        } catch (RuntimeException e) {
+            log.warn("mock_http_rules response_sequence migration skipped: {}", e.getMessage());
+        }
+        try {
             int updated = jdbcTemplate.update(
                     "UPDATE mock_http_rules SET body_match_type = 'NONE' WHERE body_match_type IS NULL OR body_match_type = ''");
             if (updated > 0) {

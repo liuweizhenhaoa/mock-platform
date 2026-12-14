@@ -6,6 +6,7 @@ import com.example.mockplatform.dto.AgentHttpRule;
 import com.example.mockplatform.dto.BodyCondition;
 import com.example.mockplatform.dto.HttpRuleCloneRequest;
 import com.example.mockplatform.dto.HttpRuleRequest;
+import com.example.mockplatform.dto.ResponseSequence;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.entity.Project;
@@ -151,7 +152,7 @@ public class HttpRuleService {
                 base.bodyMatchType(), base.bodyMatchValue(), base.statusCode(), base.contentType(),
                 base.responseBody(), base.responseHeaders(), base.delayMs(), base.priority(),
                 enabled, environmentId, expiresAt, expiresAt == null, base.sourceIps(), base.targetHost(),
-                base.matchBody());
+                base.matchBody(), base.responseSequence());
         return createInternal(projectId, copy, true,
                 "复制 HTTP 规则「" + source.getName() + "」", ActivityService.ACTION_CREATED);
     }
@@ -296,6 +297,7 @@ public class HttpRuleService {
         rule.setDelayMs(request.delayMs() == null ? 0 : request.delayMs());
         rule.setPriority(request.priority() == null ? 0 : request.priority());
         rule.setEnabled(request.enabled() == null || request.enabled());
+        ResponseSequence responseSequence = ResponseSequenceSupport.normalize(request.responseSequence());
         applyExpiry(rule, request);
         // Rules are always bound to exactly one environment. Omitting environmentId selects the
         // project default; an explicit value must belong to the same project.
@@ -314,7 +316,15 @@ public class HttpRuleService {
             ProductionGuard.requireMockAllowed(
                     projectService.requireProjectEnvironment(projectId, environmentId));
         }
+        if (responseSequence != null) {
+            // Production is read-only for mock behaviour, including stateful responses. Clearing
+            // a sequence (null) stays possible so a production rule can be cleaned up.
+            ProductionGuard.requireMockAllowed(
+                    projectService.requireProjectEnvironment(projectId, environmentId),
+                    "配置响应序列");
+        }
         rule.setEnvironmentId(environmentId);
+        rule.setResponseSequence(responseSequence);
     }
 
     /**
@@ -518,7 +528,7 @@ public class HttpRuleService {
                 rule.getResponseHeaders(), rule.getDelayMs(), rule.getPriority(),
                 rule.isEnabled(), rule.getEnvironmentId(), rule.getExpiresAt(),
                 rule.getExpiresAt() == null, rule.getSourceIps(), rule.getTargetHost(),
-                bodyConditions(rule.getMatchBody()));
+                bodyConditions(rule.getMatchBody()), rule.getResponseSequence());
     }
 
     private void applyMatchBody(HttpMockRule rule, HttpRuleRequest request) {

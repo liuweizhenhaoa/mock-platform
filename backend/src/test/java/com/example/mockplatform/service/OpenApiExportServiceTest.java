@@ -82,6 +82,32 @@ class OpenApiExportServiceTest {
                 .path("X-Trace").path("example").asText()).isEqualTo("trace-1");
     }
 
+    @Test
+    void exportsStatefulResponsesAsAnExtensionWithAWarning() throws Exception {
+        Project project = new Project();
+        project.setId(9L);
+        project.setCode("seq");
+        project.setName("Sequences");
+        when(projectService.get(9L)).thenReturn(project);
+        HttpMockRule rule = rule(21L, "POST", "/orders", 202, "{\"state\":\"processing\"}");
+        rule.setResponseSequence(new com.example.mockplatform.dto.ResponseSequence("loop", List.of(
+                new com.example.mockplatform.dto.ResponseStep(202, null, "{\"state\":\"processing\"}",
+                        null, 100),
+                new com.example.mockplatform.dto.ResponseStep(200, null, "{\"state\":\"done\"}",
+                        null, null))));
+        when(ruleService.list(9L, "dev")).thenReturn(List.of(rule));
+
+        OpenApiExportService.Result result = service.export(9L, "dev");
+        JsonNode operation = objectMapper.readTree(result.content())
+                .path("paths").path("/orders").path("post");
+
+        assertThat(operation.path("x-mock-sequence").path("mode").asText()).isEqualTo("loop");
+        assertThat(operation.path("x-mock-sequence").path("steps")).hasSize(2);
+        assertThat(operation.path("x-mock-sequence").path("steps").get(0)
+                .path("delayMs").asInt()).isEqualTo(100);
+        assertThat(result.warnings()).anyMatch(warning -> warning.contains("x-mock-sequence"));
+    }
+
     private HttpMockRule rule(Long id, String method, String path, int status, String body) {
         HttpMockRule rule = new HttpMockRule();
         rule.setId(id);

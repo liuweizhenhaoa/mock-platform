@@ -46,10 +46,27 @@ public record HttpRuleRequest(
          * Optional JSON body field conditions, all ANDed with each other and with the other
          * matchers. Null/empty keeps the legacy bodyMatchType behaviour unchanged.
          */
-        List<BodyCondition> matchBody
+        List<BodyCondition> matchBody,
+        /** Optional stateful responses; null keeps the single response above. */
+        ResponseSequence responseSequence
 ) {
 
-    /** Backwards-compatible constructor for callers that do not use matchBody. */
+    /** Backwards-compatible constructor for callers that do not use response sequences. */
+    public HttpRuleRequest(String name, String path, String method,
+                           Map<String, String> matchHeaders, Map<String, String> matchQuery,
+                           String bodyMatchType, String bodyMatchValue,
+                           Integer statusCode, String contentType, String responseBody,
+                           Map<String, List<String>> responseHeaders, Integer delayMs,
+                           Integer priority, Boolean enabled, Long environmentId, Instant expiresAt,
+                           Boolean permanent, String sourceIps, String targetHost,
+                           List<BodyCondition> matchBody) {
+        this(name, path, method, matchHeaders, matchQuery, bodyMatchType, bodyMatchValue,
+                statusCode, contentType, responseBody, responseHeaders, delayMs, priority,
+                enabled, environmentId, expiresAt, permanent, sourceIps, targetHost, matchBody,
+                null);
+    }
+
+    /** Backwards-compatible constructor for callers that use neither matchBody nor a sequence. */
     public HttpRuleRequest(String name, String path, String method,
                            Map<String, String> matchHeaders, Map<String, String> matchQuery,
                            String bodyMatchType, String bodyMatchValue,
@@ -59,6 +76,6 @@ public record HttpRuleRequest(
                            Boolean permanent, String sourceIps, String targetHost) {
         this(name, path, method, matchHeaders, matchQuery, bodyMatchType, bodyMatchValue,
                 statusCode, contentType, responseBody, responseHeaders, delayMs, priority,
-                enabled, environmentId, expiresAt, permanent, sourceIps, targetHost, null);
+                enabled, environmentId, expiresAt, permanent, sourceIps, targetHost, null, null);
     }
 }

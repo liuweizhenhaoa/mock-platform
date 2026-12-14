@@ -1,5 +1,6 @@
 package com.example.mockplatform.entity;
 
+import com.example.mockplatform.dto.ResponseSequence;
 import jakarta.persistence.*;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
@@ -95,6 +96,15 @@ public class HttpMockRule extends Auditable {
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(name = "response_body", length = Integer.MAX_VALUE, columnDefinition = "text")
     private String responseBody;
+
+    /**
+     * Optional ordered responses. Null keeps the legacy single-response behaviour; the runtime
+     * counter is deliberately not stored here (memory only, reset on restart).
+     */
+    @Convert(converter = ResponseSequenceConverter.class)
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
+    @Column(name = "response_sequence", length = Integer.MAX_VALUE, columnDefinition = "text")
+    private ResponseSequence responseSequence;
 
     @Column(nullable = false)
     private int delayMs = 0;

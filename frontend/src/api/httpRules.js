@@ -9,6 +9,11 @@ export const deleteHttpRule = (ruleId) => api.delete(`/http-rules/${ruleId}`)
 export const cloneHttpRule = (ruleId, payload = {}) =>
   api.post(`/http-rules/${ruleId}/clone`, payload)
 
+export const getHttpRuleSequenceState = (ruleId) =>
+  api.get(`/http-rules/${ruleId}/sequence`)
+export const resetHttpRuleSequence = (ruleId) =>
+  api.post(`/http-rules/${ruleId}/sequence/reset`)
+
 const openApiForm = (file, options = {}) => {
   const form = new FormData()
   form.append('file', file)

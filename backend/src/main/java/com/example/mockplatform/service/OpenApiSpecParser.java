@@ -4,6 +4,7 @@ import com.example.mockplatform.common.ImportException;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.dto.ImportError;
 import com.example.mockplatform.dto.OpenApiImportPreview;
+import com.example.mockplatform.dto.ResponseSequence;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -228,13 +229,15 @@ public final class OpenApiSpecParser {
             if (sample.truncated()) {
                 appendNote(allNotes, "样例超出解析限制，已退化并标记截断");
             }
+            ResponseSequence sequence = sequenceExtension(operation, allNotes);
             HttpRuleRequest rule = new HttpRuleRequest(
                     name, path, method,
                     matchHeaders, matchQuery,
                     bodyMatchType, bodyMatchValue,
                     sample.statusCode(), sample.contentType(), sample.body(),
                     sample.headers().isEmpty() ? null : sample.headers(),
-                    0, 0, true, null, null, true, null, null, null);
+                    0, 0, true, null, null, true, null, null, null,
+                    sequence);
             return new ParsedOperation(method + " " + path, method, path, name,
                     "new", "", allNotes.toString(), sample.source(), sample.truncated(), rule);
         } catch (Unsupported e) {
@@ -246,6 +249,29 @@ public final class OpenApiSpecParser {
         String name = uniqueName(null, null, method, path);
         return new ParsedOperation(method + " " + path, method, path, name,
                 "unsupported", reason, notes, null, false, null);
+    }
+
+    /**
+     * Reads the platform extension used by export. Invalid values are reported in the operation
+     * notes and ignored: a third-party document may use the same x- prefix for something else.
+     */
+    private ResponseSequence sequenceExtension(JsonNode operation, StringBuilder notes) {
+        JsonNode node = operation.get("x-mock-sequence");
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        try {
+            ResponseSequence sequence = ResponseSequenceSupport.normalize(
+                    textMapper.treeToValue(node, ResponseSequence.class));
+            if (sequence != null) {
+                appendNote(notes, "已从 x-mock-sequence 导入有状态响应序列（"
+                        + sequence.steps().size() + " 步，" + sequence.mode() + "）");
+            }
+            return sequence;
+        } catch (Exception e) {
+            appendNote(notes, "x-mock-sequence 扩展无法解析，已忽略该序列");
+            return null;
+        }
     }
 
     // ------------------------------------------------------------------ paths

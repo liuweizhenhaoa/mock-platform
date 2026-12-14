@@ -82,6 +82,10 @@ public class PostmanExportService {
         if (!rule.isEnabled()) {
             item.put("description", "规则已禁用");
         }
+        if (rule.getResponseSequence() != null && !rule.getResponseSequence().isEmpty()) {
+            warnings.add("规则 #" + rule.getId() + " 的有状态响应序列无法用 Postman 集合表达，已忽略；"
+                    + "请改用 OpenAPI 导出（x-mock-sequence）");
+        }
         ObjectNode request = item.putObject("request");
         request.put("method", rule.getMethod() == null ? "GET" : rule.getMethod().toUpperCase(Locale.ROOT));
         request.putObject("auth").put("type", "noauth");
