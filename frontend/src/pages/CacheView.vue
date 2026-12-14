@@ -71,6 +71,15 @@ const filteredEntries = computed(() => filterCacheEntries(entries.value, keyword
 const entryExpireAt = ref(null)
 
 const creating = ref(false)
+const saving = ref(false)
+const deletingKey = ref(false)
+const flushing = ref(false)
+const writeBusy = computed(() => saving.value || deletingKey.value || flushing.value)
+const operationLoading = computed(() => {
+  if (operation.value === 'SET') return saving.value
+  if (operation.value === 'DEL') return deletingKey.value
+  return false
+})
 const selection = useListSelection({
   items: filteredEntries,
   getId: (row) => row.cacheKey,
@@ -151,6 +160,7 @@ async function loadEntries() {
 }
 
 async function save() {
+  if (writeBusy.value) return
   if (isProduction.value) {
     ElMessage.warning('生产环境禁止写入 Mock 缓存')
     return
@@ -168,35 +178,37 @@ async function save() {
     return
   }
   const ttlSeconds = Number(form.ttlSeconds) > 0 ? Number(form.ttlSeconds) : 0
-  if (entryExpireAt.value && ttlSeconds === 0) {
-    try {
-      await ElMessageBox.confirm(
+  saving.value = true
+  try {
+    if (entryExpireAt.value && ttlSeconds === 0) {
+      const confirmed = await confirmAction(
         `该 Key 当前有过期时间（${formatDateTime(entryExpireAt.value)}），TTL=0 会改为永不过期。`,
         '改为永不过期',
         { type: 'warning', confirmButtonText: '改为永不过期', cancelButtonText: '继续编辑' }
       )
-    } catch (error) {
-      return
+      if (!confirmed) return
     }
-  }
-  try {
-    const { data } = await setCache(
-      store.currentId,
-      { key: form.key, value: form.value, ttlSeconds },
-      environmentCode.value
-    )
-    resultOp.value = 'SET'
-    result.value = { found: true, key: data.cacheKey, value: data.value, expireAt: data.expireAt }
-    creating.value = false
-    await loadEntries()
-    const row = entries.value.find((item) => item.cacheKey === data.cacheKey)
-    if (row) selection.select(row)
-    entryExpireAt.value = row?.expireAt || data.expireAt || null
-    markCacheClean()
-    ElMessage.success('已写入缓存')
-  } catch (error) {
-    opError.value = errorText(error, '写入缓存失败')
-    ElMessage.error(opError.value)
+    try {
+      const { data } = await setCache(
+        store.currentId,
+        { key: form.key, value: form.value, ttlSeconds },
+        environmentCode.value
+      )
+      resultOp.value = 'SET'
+      result.value = { found: true, key: data.cacheKey, value: data.value, expireAt: data.expireAt }
+      creating.value = false
+      await loadEntries()
+      const row = entries.value.find((item) => item.cacheKey === data.cacheKey)
+      if (row) selection.select(row)
+      entryExpireAt.value = row?.expireAt || data.expireAt || null
+      markCacheClean()
+      ElMessage.success('已写入缓存')
+    } catch (error) {
+      opError.value = errorText(error, '写入缓存失败')
+      ElMessage.error(opError.value)
+    }
+  } finally {
+    saving.value = false
   }
 }
 
@@ -219,27 +231,31 @@ async function load() {
 }
 
 async function removeKey(key) {
+  if (!key || writeBusy.value) return
+  deletingKey.value = true
   try {
-    await ElMessageBox.confirm(`确定删除缓存 Key「${key}」吗？`, '删除缓存', { type: 'warning' })
-  } catch (error) {
-    return
-  }
-  try {
-    await deleteCache(store.currentId, key, environmentCode.value)
-    resultOp.value = 'DEL'
-    result.value = { found: false, key, deleted: true }
-    if (selectedEntry.value?.cacheKey === key) {
-      resetEditor()
-      selection.clear()
+    const confirmed = await confirmAction(`确定删除缓存 Key「${key}」吗？`, '删除缓存', { type: 'warning' })
+    if (!confirmed) return
+    try {
+      await deleteCache(store.currentId, key, environmentCode.value)
+      resultOp.value = 'DEL'
+      result.value = { found: false, key, deleted: true }
+      if (selectedEntry.value?.cacheKey === key) {
+        resetEditor()
+        selection.clear()
+      }
+      await loadEntries()
+      ElMessage.success('已删除')
+    } catch (error) {
+      ElMessage.error(errorText(error, '删除缓存失败'))
     }
-    await loadEntries()
-    ElMessage.success('已删除')
-  } catch (error) {
-    ElMessage.error(errorText(error, '删除缓存失败'))
+  } finally {
+    deletingKey.value = false
   }
 }
 
 function runOperation() {
+  if (writeBusy.value) return
   if (operation.value === 'GET') {
     load()
     return
@@ -370,24 +386,31 @@ async function copyCommand() {
 }
 
 async function flushAll() {
+  if (writeBusy.value) return
   if (isProduction.value) {
     ElMessage.warning('生产环境禁止操作 Mock 缓存')
     return
   }
-  if (!(await confirmAction(
-    `将清空环境「${envLabel.value}」的全部缓存，当前列表共 ${entries.value.length} 个 Key；其他环境不受影响，此操作不可恢复。`,
-    '清空缓存',
-    { type: 'warning', confirmButtonText: '清空当前环境缓存', cancelButtonText: '取消' }
-  ))) return
+  flushing.value = true
   try {
-    const { data } = await flushCache(store.currentId, environmentCode.value)
-    resetEditor()
-    selection.clear()
-    creating.value = false
-    await loadEntries()
-    ElMessage.success(`已清空 ${data.deleted} 个 Key（${envLabel.value}）`)
-  } catch (error) {
-    ElMessage.error(errorText(error, '清空缓存失败'))
+    const confirmed = await confirmAction(
+      `将清空环境「${envLabel.value}」的全部缓存，当前列表共 ${entries.value.length} 个 Key；其他环境不受影响，此操作不可恢复。`,
+      '清空缓存',
+      { type: 'warning', confirmButtonText: '清空当前环境缓存', cancelButtonText: '取消' }
+    )
+    if (!confirmed) return
+    try {
+      const { data } = await flushCache(store.currentId, environmentCode.value)
+      resetEditor()
+      selection.clear()
+      creating.value = false
+      await loadEntries()
+      ElMessage.success(`已清空 ${data.deleted} 个 Key（${envLabel.value}）`)
+    } catch (error) {
+      ElMessage.error(errorText(error, '清空缓存失败'))
+    }
+  } finally {
+    flushing.value = false
   }
 }
 
@@ -461,7 +484,7 @@ function handleKeydown(event) {
             @update:model-value="handleKeywordChange"
           />
           <div class="cache-list-actions">
-            <el-button size="small" :disabled="isProduction" @click="startCreate">新建 Key</el-button>
+            <el-button size="small" :disabled="isProduction || writeBusy" @click="startCreate">新建 Key</el-button>
             <el-button size="small" @click="loadEntries">刷新</el-button>
           </div>
         </div>
@@ -510,7 +533,8 @@ function handleKeydown(event) {
             size="small"
             text
             type="danger"
-            :disabled="isProduction || !entries.length"
+            :loading="flushing"
+            :disabled="isProduction || !entries.length || writeBusy"
             @click="flushAll"
           >清空当前环境</el-button>
         </div>
@@ -543,12 +567,14 @@ function handleKeydown(event) {
               size="small"
               type="danger"
               plain
+              :loading="deletingKey"
+              :disabled="writeBusy"
               @click="removeKey(form.key)"
             >删除 Key</el-button>
           </div>
 
           <div class="cache-editor-body">
-            <el-radio-group v-model="operation" size="small" class="op-switch">
+            <el-radio-group v-model="operation" size="small" class="op-switch" :disabled="writeBusy">
               <el-radio-button label="SET">SET</el-radio-button>
               <el-radio-button label="GET">GET</el-radio-button>
               <el-radio-button label="DEL">DEL</el-radio-button>
@@ -642,7 +668,8 @@ function handleKeydown(event) {
               <el-button @click="creating ? resetEditor() : loadEntry(selectedEntry)">重置</el-button>
               <el-button
                 type="primary"
-                :disabled="operation === 'SET' && isProduction"
+                :loading="operationLoading"
+                :disabled="writeBusy || (operation === 'SET' && isProduction)"
                 @click="runOperation"
               >
                 {{ operation === 'SET' ? '执行 SET' : operation === 'GET' ? '执行 GET' : '执行 DEL' }}
