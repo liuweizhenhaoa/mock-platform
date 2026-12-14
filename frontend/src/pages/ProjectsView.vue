@@ -50,6 +50,7 @@ const projectMeta = reactive({})
 const projectDialog = ref(false)
 const editingProject = ref(null)
 const projectForm = reactive({ code: '', name: '', description: '', webhookUrl: '' })
+const createStarterEnvironments = ref(false)
 const projectSaving = ref(false)
 const projectFormErrors = reactive({ code: '', name: '', description: '', webhookUrl: '' })
 const codeInputRef = ref(null)
@@ -380,6 +381,7 @@ function openCreate() {
   projectForm.name = ''
   projectForm.description = ''
   projectForm.webhookUrl = ''
+  createStarterEnvironments.value = false
   clearProjectFormErrors()
   projectDialog.value = true
   focusProjectField('code')
@@ -391,6 +393,7 @@ function openEdit(project) {
   projectForm.name = project.name
   projectForm.description = project.description || ''
   projectForm.webhookUrl = project.webhookUrl || ''
+  createStarterEnvironments.value = false
   clearProjectFormErrors()
   projectDialog.value = true
 }
@@ -475,6 +478,30 @@ async function saveProject() {
       }
     }
 
+    // Optional starter environments go through the same public endpoint as manual
+    // creation, so codes, permissions and validation stay identical.
+    const starterEnvironments = createStarterEnvironments.value
+      ? [
+          { code: 'dev', name: '开发环境' },
+          { code: 'test', name: '测试环境' }
+        ]
+      : []
+    const createdEnvironmentCodes = []
+    const failedEnvironments = []
+    for (const item of starterEnvironments) {
+      try {
+        await createEnvironment(created.id, {
+          ...item,
+          description: '创建项目时自动生成',
+          production: false
+        })
+        createdEnvironmentCodes.push(item.code)
+      } catch (error) {
+        failedEnvironments.push(`${item.code}：${describeApiError(error, '环境创建失败')}`)
+      }
+    }
+    createStarterEnvironments.value = false
+
     projectDialog.value = false
     webhookNotice.value = null
     await refreshProjects()
@@ -492,7 +519,18 @@ async function saveProject() {
       return
     }
 
-    ElMessage.success(`项目「${created.name}」已创建`)
+    if (failedEnvironments.length) {
+      ElMessage.warning(
+        `项目「${created.name}」已创建，但环境创建失败：${failedEnvironments.join('；')}。可在「环境」里手动补建。`
+      )
+      await router.replace('/')
+      return
+    }
+
+    const environmentNote = createdEnvironmentCodes.length
+      ? `，已创建 ${createdEnvironmentCodes.join(' / ')} 环境`
+      : ''
+    ElMessage.success(`项目「${created.name}」已创建${environmentNote}`)
     await router.replace('/')
   } finally {
     projectSaving.value = false
@@ -1067,6 +1105,12 @@ async function removeGrant(member) {
             @input="projectFormErrors.webhookUrl = ''"
           />
           <div class="muted">规则新增/修改/停用/删除时 POST 事件；留空表示不通知。仅 http/https。</div>
+        </el-form-item>
+        <el-form-item v-if="!editingProject" label="初始环境">
+          <el-checkbox v-model="createStarterEnvironments" :disabled="projectSaving">
+            同时创建 dev / test 环境
+          </el-checkbox>
+          <div class="muted">默认只建 default 环境；勾选后额外创建共享的 dev（开发）和 test（测试）环境。</div>
         </el-form-item>
       </el-form>
       <template #footer>
