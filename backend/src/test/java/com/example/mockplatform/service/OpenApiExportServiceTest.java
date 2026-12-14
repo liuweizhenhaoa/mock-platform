@@ -108,6 +108,31 @@ class OpenApiExportServiceTest {
         assertThat(result.warnings()).anyMatch(warning -> warning.contains("x-mock-sequence"));
     }
 
+    @Test
+    void exportsMatchConditionsAsAnExtensionWithAWarning() throws Exception {
+        Project project = new Project();
+        project.setId(10L);
+        project.setCode("cond");
+        project.setName("Conditions");
+        when(projectService.get(10L)).thenReturn(project);
+        HttpMockRule rule = rule(31L, "POST", "/pay", 200, "{\"ok\":true}");
+        rule.setMatchConditions("""
+                [{"source":"HEADER","field":"X-Channel","operator":"equals","value":"blue"}]
+                """);
+        when(ruleService.list(10L, "dev")).thenReturn(List.of(rule));
+
+        OpenApiExportService.Result result = service.export(10L, "dev");
+        JsonNode operation = objectMapper.readTree(result.content())
+                .path("paths").path("/pay").path("post");
+
+        assertThat(operation.path("x-mock-match-conditions")).hasSize(1);
+        assertThat(operation.path("x-mock-match-conditions").get(0).path("source").asText())
+                .isEqualTo("HEADER");
+        assertThat(operation.path("x-mock-match-conditions").get(0).path("operator").asText())
+                .isEqualTo("equals");
+        assertThat(result.warnings()).anyMatch(warning -> warning.contains("x-mock-match-conditions"));
+    }
+
     private HttpMockRule rule(Long id, String method, String path, int status, String body) {
         HttpMockRule rule = new HttpMockRule();
         rule.setId(id);

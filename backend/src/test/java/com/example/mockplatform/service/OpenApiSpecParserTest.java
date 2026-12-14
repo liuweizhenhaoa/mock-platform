@@ -216,6 +216,56 @@ class OpenApiSpecParserTest {
         assertThat(ops.get("GET /invalid-sequence").notes()).contains("无法解析");
     }
 
+    @Test
+    void importsTheMatchConditionsExtensionWithoutTouchingForeignParameters() throws Exception {
+        String doc = """
+                {
+                  "openapi": "3.0.3",
+                  "paths": {
+                    "/pay": {
+                      "post": {
+                        "x-mock-match-conditions": [
+                          {"source": "HEADER", "field": "X-Channel", "operator": "equals", "value": "blue"},
+                          {"source": "BODY", "field": "order.amount", "operator": "equals", "value": 1000}
+                        ],
+                        "parameters": [
+                          {"name": "X-Channel", "in": "header", "schema": {"type": "string"}}
+                        ],
+                        "responses": {"200": {"description": "ok", "content": {
+                          "application/json": {"example": {"ok": true}}}}}
+                      }
+                    },
+                    "/bad-conditions": {
+                      "get": {
+                        "x-mock-match-conditions": [
+                          {"source": "BODY", "field": "order..amount", "operator": "equals", "value": 1}
+                        ],
+                        "responses": {"200": {"description": "ok", "content": {
+                          "application/json": {"example": {"ok": true}}}}}
+                      }
+                    }
+                  }
+                }
+                """;
+
+        Map<String, OpenApiSpecParser.ParsedOperation> ops = byKey(parse(doc,
+                new OpenApiSpecParser.Options(false, false, false)));
+
+        HttpRuleRequest pay = ops.get("POST /pay").rule();
+        assertThat(pay.matchConditions()).hasSize(2);
+        assertThat(pay.matchConditions().get(0).source()).isEqualTo("HEADER");
+        assertThat(pay.matchConditions().get(0).operator()).isEqualTo("equals");
+        assertThat(pay.matchConditions().get(1).field()).isEqualTo("$.order.amount");
+        // The foreign parameter is left alone when strict condition inference is disabled.
+        assertThat(pay.matchHeaders()).isNull();
+        assertThat(ops.get("POST /pay").notes()).contains("x-mock-match-conditions");
+
+        HttpRuleRequest bad = ops.get("GET /bad-conditions").rule();
+        assertThat(bad.matchConditions()).isEmpty();
+        assertThat(ops.get("GET /bad-conditions").notes())
+                .contains("x-mock-match-conditions").contains("不合法");
+    }
+
     private OpenApiSpecParser.ParsedSpec parse(String json, OpenApiSpecParser.Options options) throws Exception {
         JsonNode root = JSON.readTree(json);
         return OpenApiSpecParser.parse(root, options);
