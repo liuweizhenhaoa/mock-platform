@@ -57,6 +57,27 @@ const ruleIdParam = computed(() => {
 const ruleFilterInvalid = computed(() =>
   Boolean(String(ruleFilter.value || '').trim()) && !ruleIdParam.value
 )
+
+function parseRuleId(value) {
+  const text = String(value || '').trim()
+  return /^\d+$/.test(text) ? Number(text) : undefined
+}
+
+function appliedLogFilters() {
+  const applied = effectiveRouteFilters(route.query)
+  return {
+    type: applied.type,
+    matched: applied.matched,
+    environment: store.currentEnvironmentCode,
+    traceId: applied.traceId,
+    tradeBatch: applied.tradeBatch,
+    headerName: applied.headerName,
+    headerValue: applied.headerValue,
+    instanceId: applied.instanceId,
+    ruleId: parseRuleId(applied.ruleId),
+    path: applied.path
+  }
+}
 const loading = ref(false)
 const exporting = ref(false)
 const loadError = ref('')
@@ -153,6 +174,12 @@ function clearFilterTimer() {
   }
 }
 
+// Pagination, refresh and export read the filters already active in the URL, never pending input.
+function handleSizeChange() {
+  page.value = 1
+  load()
+}
+
 lastRouteFilterKey = routeFilterSignature()
 
 // Address bar is the source of truth: refresh, shared links and back/forward all land here.
@@ -193,16 +220,7 @@ async function load() {
   loadError.value = ''
   try {
     const { data } = await listLogs(store.currentId, listLogParams({
-      type: type.value,
-      matched: matched.value,
-      environment: store.currentEnvironmentCode,
-      traceId: traceFilter.value,
-      tradeBatch: tradeBatchFilter.value,
-      headerName: headerNameFilter.value.trim(),
-      headerValue: headerValueFilter.value.trim(),
-      instanceId: instanceFilter.value,
-      ruleId: ruleIdParam.value,
-      path: pathFilter.value.trim(),
+      ...appliedLogFilters(),
       page: page.value - 1,
       size: size.value
     }))
@@ -286,18 +304,7 @@ async function exportCsv() {
   if (!store.currentId) return
   exporting.value = true
   try {
-    const response = await exportLogs(store.currentId, exportLogParams({
-      type: type.value,
-      matched: matched.value,
-      environment: store.currentEnvironmentCode,
-      traceId: traceFilter.value,
-      tradeBatch: tradeBatchFilter.value,
-      headerName: headerNameFilter.value.trim(),
-      headerValue: headerValueFilter.value.trim(),
-      instanceId: instanceFilter.value,
-      ruleId: ruleIdParam.value,
-      path: pathFilter.value.trim()
-    }))
+    const response = await exportLogs(store.currentId, exportLogParams(appliedLogFilters()))
     const blob = response.data instanceof Blob
       ? response.data
       : new Blob([response.data], { type: 'text/csv;charset=utf-8' })
@@ -856,9 +863,9 @@ async function applyDisable() {
             :total="total"
             :page-sizes="[10, 20, 50, 100]"
             small
-            layout="prev, pager, next"
+            layout="sizes, prev, pager, next"
             @current-change="load"
-            @size-change="applyFiltersNow"
+            @size-change="handleSizeChange"
           />
         </div>
       </aside>

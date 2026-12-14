@@ -400,7 +400,7 @@ function openResource() {
             v-model:page-size="pageSize"
             :total="total"
             :page-sizes="[20, 50, 100]"
-            layout="prev, pager, next"
+            layout="sizes, prev, pager, next"
             small
             @current-change="load"
             @size-change="handleSizeChange"
