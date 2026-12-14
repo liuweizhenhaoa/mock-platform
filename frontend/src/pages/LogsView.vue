@@ -1840,7 +1840,27 @@ async function applyDisable() {
 }
 
 .md-list-foot :deep(.el-pagination) {
+  display: flex;
+  flex-wrap: wrap;
   justify-content: center;
+  align-items: center;
+  row-gap: 6px;
+  white-space: normal;
+}
+
+/* The fixed 300px sidebar cannot fit the size selector and pager on one line:
+   give the selector its own centered row and keep the pager on the second. */
+@media (min-width: 1101px) {
+  .md-list-foot :deep(.el-pagination__sizes) {
+    flex: 0 0 100%;
+    margin-left: 0;
+    display: flex;
+    justify-content: center;
+  }
+
+  .md-list-foot :deep(.el-pagination .btn-prev) {
+    margin-left: 0;
+  }
 }
 
 @media (max-width: 760px) {
