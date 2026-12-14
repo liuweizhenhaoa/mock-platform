@@ -150,6 +150,8 @@ const queryRows = ref([])
 const responseHeaderRows = ref([])
 const conditionRows = ref([])
 const matchBodyRows = ref([])
+const matchBodyAdvancedOpen = ref([])
+const showConditionErrors = ref(false)
 
 const conditionSources = [
   { value: 'HEADER', label: 'Header' },
@@ -841,11 +843,20 @@ function rowsFromJson(json) {
 function setMatchBody(value) {
   form.matchBodyText = prettyMatchBody(value)
   matchBodyRows.value = matchBodyRowsFromValue(form.matchBodyText)
+  // Legacy rules already use this field: show it instead of hiding configured conditions.
+  if (matchBodyRows.value.length) matchBodyAdvancedOpen.value = ['matchBody']
 }
 
 function syncMatchBodyText() {
   form.matchBodyText = matchBodyTextFromRows(matchBodyRows.value)
   errors.matchBody = ''
+}
+
+/** Advanced JSON text and the field table stay in sync; invalid text stays editable for fixing. */
+function onMatchBodyTextInput() {
+  errors.matchBody = ''
+  if (validateMatchBody(form.matchBodyText)) return
+  matchBodyRows.value = matchBodyRowsFromValue(form.matchBodyText)
 }
 
 function addMatchBodyRow() {
@@ -1086,6 +1097,8 @@ async function openCreate(skipGuard = false) {
   responseHeaderRows.value = []
   conditionRows.value = []
   matchBodyRows.value = []
+  matchBodyAdvancedOpen.value = []
+  showConditionErrors.value = false
   expiryMode.value = 'permanent'
   testBody.value = ''
   testResult.value = null
@@ -1550,6 +1563,7 @@ async function removeTemplate(template) {
 function openEdit(rule, options = {}) {
   editorMode.value = 'edit'
   saveFailure.value = ''
+  showConditionErrors.value = false
   createSuccess.value = null
   createStep.value = 1
   viewMode.value = options.editing !== true
@@ -1579,6 +1593,7 @@ function openEdit(rule, options = {}) {
   queryRows.value = rowsFromJson(rule.matchQuery)
   responseHeaderRows.value = responseHeaderRowsOf(rule)
   conditionRows.value = conditionRowsFromJson(rule.matchConditions)
+  matchBodyAdvancedOpen.value = []
   setMatchBody(rule.matchBody)
   expiryMode.value = 'keep'
   testBody.value = rule.bodyMatchType === 'JSON' ? prettyJson(rule.bodyMatchValue) : (rule.bodyMatchValue || '')
@@ -1739,6 +1754,50 @@ function isExpired(rule) {
   return Boolean(rule?.expiresAt) && new Date(rule.expiresAt).getTime() < Date.now()
 }
 
+/** Bring the user to the field that blocked saving instead of leaving them on step 3. */
+async function revealValidationError() {
+  const requestError = errors.path || errors.environmentId || errors.bodyMatchValue
+    || errors.matchBody || errors.matchConditions || errors.sourceIps || errors.targetHost
+  const responseError = errors.responseBody || errors.sequence
+
+  if (isCreateMode) createStep.value = requestError ? 1 : 2
+  if (errors.matchBody || errors.matchConditions || errors.bodyMatchValue) {
+    matchOpen.value = ['match']
+  }
+  if (errors.matchBody) matchBodyAdvancedOpen.value = ['matchBody']
+  if (errors.sourceIps || errors.targetHost) advancedOpen.value = ['advanced']
+
+  await nextTick()
+
+  let target = null
+  if (errors.path) {
+    pathInputRef.value?.focus()
+    pathInputRef.value?.$el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    return
+  }
+  if (errors.matchConditions) {
+    target = document.querySelector('.condition-row.has-error')
+  } else if (errors.matchBody) {
+    target = document.querySelector('.match-body-raw, .match-body-row.has-error')
+  } else if (errors.bodyMatchValue) {
+    target = document.querySelector('[data-field="body-match-value"]')
+  } else if (errors.sourceIps) {
+    target = document.querySelector('[data-field="source-ips"]')
+  } else if (errors.targetHost) {
+    target = document.querySelector('[data-field="target-host"]')
+  } else if (responseError) {
+    target = document.querySelector('[data-field="response-body"]')
+  }
+
+  if (target) {
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    const input = target.matches('input, textarea')
+      ? target
+      : target.querySelector('input, textarea, .el-input__inner')
+    input?.focus({ preventScroll: true })
+  }
+}
+
 async function validate() {
   clearErrors()
   if (!form.path.trim()) errors.path = '请填写规则路径'
@@ -1753,6 +1812,7 @@ async function validate() {
   if (conditionError) errors.matchBody = conditionError
   const operatorConditionError = matchConditionsError()
   if (operatorConditionError) errors.matchConditions = operatorConditionError
+  showConditionErrors.value = Boolean(operatorConditionError)
   if (responseJsonError.value) errors.responseBody = responseJsonError.value
   else if (responseBodyOverLimit.value) {
     errors.responseBody = `响应体 ${(previewBytes.value / 1048576).toFixed(1)}MB 超过 10MB 上限，请精简后再保存`
@@ -1768,10 +1828,7 @@ async function validate() {
     || errors.sourceIps || errors.targetHost || errors.responseBody || errors.sequence
   if (!basicError && !contentError) return true
 
-  if (basicError) {
-    await nextTick()
-    if (errors.path) pathInputRef.value?.focus()
-  }
+  await revealValidationError()
   ElMessage.warning(basicError || contentError)
   return false
 }
@@ -2947,9 +3004,6 @@ function testStatusType(code) {
                 >试跑</el-button>
                 <el-button size="small" @click="startEdit">编辑规则</el-button>
               </template>
-              <template v-else-if="isCreateSuccess">
-                <el-button size="small" @click="continueEditing">继续编辑</el-button>
-              </template>
               <template v-else>
                 <el-button v-if="isCreateMode" size="small" @click="openCurlPaste">
                   粘贴 curl
@@ -3309,6 +3363,7 @@ function testStatusType(code) {
                       type="textarea"
                       :rows="4"
                       class="mono"
+                      data-field="body-match-value"
                       placeholder='EXACT / CONTAINS 填文本；JSON 填子集对象，如 {"user":{"name":"alice"}}'
                       @input="errors.bodyMatchValue = ''"
                       @blur="bodyMatchValueJson.onBlur"
@@ -3319,96 +3374,120 @@ function testStatusType(code) {
                     </div>
                   </div>
 
-                      <div class="condition-block">
-                        <div class="condition-head">
-                          <b>JSON 字段条件（matchBody）</b>
-                          <span class="condition-note">按字段、比较方式、值逐行填写，全部满足才命中</span>
-                          <el-button link type="primary" size="small" @click="addMatchBodyRow">
-                            + 添加字段
-                          </el-button>
-                        </div>
-                        <div v-if="!matchBodyRows.length" class="condition-empty">
-                          未设置。示例：order.amount 大于等于 1000；buyer.vip 等于 true；
-                          优惠券字段存在。字段路径支持 order.amount 与 items[0].sku。
-                        </div>
-                        <div v-else class="match-body-table">
-                          <div class="match-body-head" aria-hidden="true">
-                            <span>字段名</span>
-                            <span>比较方式</span>
-                            <span>值</span>
-                            <span />
-                          </div>
-                          <div
-                            v-for="(row, index) in matchBodyRows"
-                            :key="row.key"
-                            class="match-body-row"
-                            :class="{ 'has-error': Boolean(matchBodyRowProblem(row)) }"
-                          >
-                            <el-input
-                              v-model="row.path"
-                              size="small"
-                              class="mono"
-                              placeholder="如 amount 或 order.amount"
-                              @input="syncMatchBodyText"
-                            />
-                            <el-select
-                              v-model="row.operator"
-                              size="small"
-                              @change="changeMatchBodyOperator(row)"
-                            >
-                              <el-option
-                                v-for="operator in MATCH_BODY_OPERATORS"
-                                :key="operator.value"
-                                :label="operator.label"
-                                :value="operator.value"
+                      <el-collapse v-model="matchBodyAdvancedOpen" class="form-collapse match-body-advanced">
+                        <el-collapse-item name="matchBody">
+                          <template #title>
+                            <span class="collapse-title">
+                              高级：JSON 字段条件（matchBody）
+                              <em>旧版入口，按字段、比较方式、值逐项填写</em>
+                            </span>
+                            <span class="collapse-meta">
+                              {{ matchBodyRows.length ? `${matchBodyRows.length} 条` : '未设置' }}
+                            </span>
+                          </template>
+                          <div class="condition-block">
+                            <div class="condition-head">
+                              <b>字段条件</b>
+                              <span class="condition-note">全部满足才命中</span>
+                              <el-button link type="primary" size="small" @click="addMatchBodyRow">
+                                + 添加字段
+                              </el-button>
+                            </div>
+                            <div v-if="!matchBodyRows.length" class="condition-empty">
+                              未设置。示例：order.amount 大于等于 1000；buyer.vip 等于 true；
+                              优惠券字段存在。字段路径支持 order.amount 与 items[0].sku。
+                            </div>
+                            <div v-else class="match-body-table">
+                              <div class="match-body-head" aria-hidden="true">
+                                <span>字段名</span>
+                                <span>比较方式</span>
+                                <span>值</span>
+                                <span />
+                              </div>
+                              <div
+                                v-for="(row, index) in matchBodyRows"
+                                :key="row.key"
+                                class="match-body-row"
+                                :class="{ 'has-error': Boolean(matchBodyRowProblem(row)) }"
+                              >
+                                <el-input
+                                  v-model="row.path"
+                                  size="small"
+                                  class="mono"
+                                  placeholder="如 amount 或 order.amount"
+                                  @input="syncMatchBodyText"
+                                />
+                                <el-select
+                                  v-model="row.operator"
+                                  size="small"
+                                  @change="changeMatchBodyOperator(row)"
+                                >
+                                  <el-option
+                                    v-for="operator in MATCH_BODY_OPERATORS"
+                                    :key="operator.value"
+                                    :label="operator.label"
+                                    :value="operator.value"
+                                  />
+                                </el-select>
+                                <el-select
+                                  v-if="row.operator === 'exists'"
+                                  v-model="row.valueText"
+                                  size="small"
+                                  @change="row.omitValue = false; syncMatchBodyText()"
+                                >
+                                  <el-option label="存在" value="true" />
+                                  <el-option label="不存在" value="false" />
+                                </el-select>
+                                <el-input
+                                  v-else
+                                  v-model="row.valueText"
+                                  size="small"
+                                  class="mono"
+                                  :placeholder="row.operator === 'regex' ? '正则表达式' : '比较值'"
+                                  @input="syncMatchBodyText"
+                                />
+                                <button
+                                  type="button"
+                                  class="icon-btn"
+                                  aria-label="删除字段条件"
+                                  @click="removeMatchBodyRow(index)"
+                                >
+                                  ×
+                                </button>
+                                <p v-if="matchBodyRowProblem(row)" class="field-error match-body-row-error">
+                                  {{ matchBodyRowProblem(row) }}
+                                </p>
+                              </div>
+                            </div>
+                            <div class="field-hint">
+                              表格与下方 JSON 双向同步；保存时写入后端 matchBody。路径支持嵌套
+                              order.amount 与数组 items[0].sku，与 Header、Query、bodyMatchType
+                              等条件同时满足才命中。
+                            </div>
+                            <div class="match-body-raw" data-field="match-body-json">
+                              <label class="match-body-raw-label" for="match-body-json-input">
+                                JSON 文本（可与上表互相修改）
+                              </label>
+                              <el-input
+                                id="match-body-json-input"
+                                v-model="form.matchBodyText"
+                                type="textarea"
+                                :rows="5"
+                                class="mono"
+                                placeholder='[{"path":"amount","operator":"gte","value":1000}]'
+                                @input="onMatchBodyTextInput"
                               />
-                            </el-select>
-                            <el-select
-                              v-if="row.operator === 'exists'"
-                              v-model="row.valueText"
-                              size="small"
-                              @change="row.omitValue = false; syncMatchBodyText()"
-                            >
-                              <el-option label="存在" value="true" />
-                              <el-option label="不存在" value="false" />
-                            </el-select>
-                            <el-input
-                              v-else
-                              v-model="row.valueText"
-                              size="small"
-                              class="mono"
-                              :placeholder="row.operator === 'regex' ? '正则表达式' : '比较值'"
-                              @input="syncMatchBodyText"
-                            />
-                            <button
-                              type="button"
-                              class="icon-btn"
-                              aria-label="删除字段条件"
-                              @click="removeMatchBodyRow(index)"
-                            >
-                              ×
-                            </button>
-                            <p v-if="matchBodyRowProblem(row)" class="field-error match-body-row-error">
-                              {{ matchBodyRowProblem(row) }}
-                            </p>
+                            </div>
+                            <div v-if="errors.matchBody || validateMatchBody(form.matchBodyText)" class="field-error">
+                              {{ errors.matchBody || validateMatchBody(form.matchBodyText) }}
+                            </div>
                           </div>
-                        </div>
-                        <div class="field-hint">
-                          保存时自动转换为后端 matchBody JSON。路径支持嵌套 order.amount 与数组
-                          items[0].sku；与 Header、Query、bodyMatchType 等条件同时满足才命中。
-                        </div>
-                        <details v-if="matchBodyRows.length" class="match-body-json">
-                          <summary>查看生成的 JSON</summary>
-                          <pre class="mono">{{ form.matchBodyText }}</pre>
-                        </details>
-                        <div v-if="errors.matchBody || validateMatchBody(form.matchBodyText)" class="field-error">
-                          {{ errors.matchBody || validateMatchBody(form.matchBodyText) }}
-                        </div>
-                      </div>
+                        </el-collapse-item>
+                      </el-collapse>
 
                       <div class="condition-block">
                         <div class="condition-head">
-                          <b>条件匹配（运算符）</b>
+                          <b>条件匹配（逐项填）</b>
                           <span class="condition-note">来源 + 字段 + 算子 + 值，全部满足才命中</span>
                           <el-button link type="primary" size="small" @click="addConditionRow">
                             + 添加
@@ -3422,6 +3501,8 @@ function testStatusType(code) {
                           v-for="(row, index) in conditionRows"
                           :key="`c-${index}`"
                           class="condition-row condition-row-ops"
+                          :class="{ 'has-error': showConditionErrors && Boolean(conditionRowError(row)) }"
+                          :data-condition-index="index"
                         >
                           <el-select v-model="row.source" size="small" @change="errors.matchConditions = ''">
                             <el-option
@@ -3458,6 +3539,12 @@ function testStatusType(code) {
                           >
                             ×
                           </button>
+                          <p
+                            v-if="showConditionErrors && conditionRowError(row)"
+                            class="field-error condition-row-error"
+                          >
+                            {{ conditionRowError(row) }}
+                          </p>
                         </div>
                         <div class="field-hint">
                           Header / Query 字段名不区分大小写；Body 使用 JSONPath 子集：
@@ -3477,6 +3564,7 @@ function testStatusType(code) {
                         <el-input
                           v-model="form.targetHost"
                           class="mono"
+                          data-field="target-host"
                           placeholder="api.example.com、api.example.com:8443、*.example.com、[::1]:8080"
                           @input="errors.targetHost = ''"
                         />
@@ -3488,6 +3576,7 @@ function testStatusType(code) {
                         <el-input
                           v-model="form.sourceIps"
                           class="mono"
+                          data-field="source-ips"
                           placeholder="127.0.0.1、10.0.0.0/8、192.168.1.10,192.168.1.11"
                           @input="errors.sourceIps = ''"
                         />
@@ -3537,6 +3626,7 @@ function testStatusType(code) {
                       type="textarea"
                       :rows="12"
                       class="mono"
+                      data-field="response-body"
                       placeholder='{"ok": true}'
                       @input="errors.responseBody = ''"
                       @blur="responseBodyJson.onBlur"
@@ -5254,13 +5344,35 @@ function testStatusType(code) {
 }
 
 .match-body-row.has-error :deep(.el-input__wrapper),
-.match-body-row.has-error :deep(.el-select__wrapper) {
+.match-body-row.has-error :deep(.el-select__wrapper),
+.condition-row.has-error :deep(.el-input__wrapper),
+.condition-row.has-error :deep(.el-select__wrapper) {
   box-shadow: 0 0 0 1px var(--pt-danger) inset;
 }
 
-.match-body-row-error {
+.match-body-row-error,
+.condition-row-error {
   grid-column: 1 / -1;
   margin: 0 0 2px;
+}
+
+.match-body-advanced {
+  margin-top: 8px;
+}
+
+.match-body-advanced :deep(.collapse-title) {
+  flex: 1;
+}
+
+.match-body-raw {
+  margin-top: 10px;
+}
+
+.match-body-raw-label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--pt-muted);
 }
 
 .match-body-json {
