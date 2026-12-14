@@ -239,7 +239,7 @@ function close() {
 }
 
 .summary-card.is-ok .summary-value {
-  color: var(--pt-success, #2f855a);
+  color: var(--pt-ok-text);
 }
 
 .summary-card.is-danger .summary-value {
@@ -247,7 +247,7 @@ function close() {
 }
 
 .summary-card.is-warning .summary-value {
-  color: var(--pt-warning, #b7791f);
+  color: var(--pt-warn-text);
 }
 
 .coverage-warnings {

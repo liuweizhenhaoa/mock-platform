@@ -4162,13 +4162,13 @@ function testStatusType(code) {
 }
 
 .example-label {
-  color: #7f8da6;
+  color: var(--pt-code-muted);
 }
 
 .example-env {
   padding-left: 10px;
   border-left: 1px solid var(--pt-code-line);
-  color: #8fa0ba;
+  color: var(--pt-code-muted-2);
 }
 
 .placeholder-tip {

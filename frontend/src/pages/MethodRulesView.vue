@@ -2235,7 +2235,7 @@ async function batchDelete() {
   margin: 0 0 8px;
   font-size: 12px;
   line-height: 18px;
-  color: var(--pt-text-muted, #6b7280);
+  color: var(--pt-faint);
 }
 
 .clone-source {

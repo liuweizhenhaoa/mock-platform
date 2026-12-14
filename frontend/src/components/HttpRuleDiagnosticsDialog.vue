@@ -178,7 +178,7 @@ function close() {
 }
 
 .summary-card.is-warning .summary-value {
-  color: var(--pt-warning, #b7791f);
+  color: var(--pt-warn-text);
 }
 
 .rule-link {
@@ -194,7 +194,7 @@ function close() {
 }
 
 .rule-link:hover .rule-target {
-  color: var(--pt-primary, #2563eb);
+  color: var(--pt-accent-text);
   text-decoration: underline;
 }
 

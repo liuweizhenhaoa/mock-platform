@@ -313,7 +313,7 @@ function closeDetail() {
   justify-content: center;
   border-radius: 50%;
   background: var(--pt-accent-soft);
-  color: var(--pt-accent);
+  color: var(--pt-accent-text);
   font-size: 10px;
   font-weight: 700;
   font-style: normal;

@@ -690,6 +690,7 @@ async function applyDisable() {
               <span class="md-item-flags">
                 <StatusTag :status="row.matched ? 'success' : 'danger'" :label="row.matched ? '命中' : '未命中'" />
               </span>
+              <span class="log-open" aria-hidden="true"><PtIcon name="chev" :size="12" /></span>
             </div>
           </template>
         </div>
@@ -1527,6 +1528,33 @@ async function applyDisable() {
   white-space: nowrap;
 }
 
+.log-open {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  flex: none;
+  color: var(--pt-faint);
+  opacity: 0;
+  transform: translateX(-2px);
+  transition:
+    opacity var(--pt-dur-fast) var(--pt-ease-out),
+    transform var(--pt-dur-fast) var(--pt-ease-out);
+}
+
+.md-item:hover .log-open,
+.md-item:focus-visible .log-open,
+.md-item.is-active .log-open {
+  opacity: 1;
+  transform: none;
+}
+
+@media (hover: none) {
+  .log-open {
+    opacity: 0.7;
+    transform: none;
+  }
+}
+
 .log-rule-link {
   display: inline-flex;
   align-items: center;
@@ -1537,7 +1565,7 @@ async function applyDisable() {
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: var(--pt-accent);
+  color: var(--pt-accent-text);
   font: inherit;
   font-size: 11px;
   line-height: 15px;

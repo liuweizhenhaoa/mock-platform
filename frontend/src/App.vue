@@ -873,7 +873,7 @@ watch(
 
 .side-oncall.is-online .oncall-dot {
   background: var(--pt-ok);
-  box-shadow: 0 0 0 3px rgba(24, 154, 96, 0.12);
+  box-shadow: 0 0 0 3px var(--pt-ok-ring);
 }
 
 .side-oncall.is-offline .oncall-dot {
@@ -1246,7 +1246,7 @@ watch(
     height: 100vh;
     transform: translateX(-100%);
     transition: transform var(--pt-dur-slow) var(--pt-ease-out);
-    box-shadow: 12px 0 32px rgba(23, 26, 33, 0.16);
+    box-shadow: 12px 0 32px var(--pt-drawer-shadow);
   }
   .pt-side.is-open {
     transform: translateX(0);

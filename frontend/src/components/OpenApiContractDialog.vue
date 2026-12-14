@@ -262,7 +262,7 @@ function openRule(ruleId) {
 }
 
 .summary-card.is-ok .summary-value {
-  color: var(--pt-success, #2f855a);
+  color: var(--pt-ok-text);
 }
 
 .summary-card.is-danger .summary-value {
@@ -270,7 +270,7 @@ function openRule(ruleId) {
 }
 
 .summary-card.is-warning .summary-value {
-  color: var(--pt-warning, #b7791f);
+  color: var(--pt-warn-text);
 }
 
 .contract-warnings {
@@ -286,7 +286,7 @@ function openRule(ruleId) {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--pt-primary, #3b6cf6);
+  color: var(--pt-accent-text);
   font: inherit;
   text-align: left;
   cursor: pointer;

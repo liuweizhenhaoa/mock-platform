@@ -1789,8 +1789,8 @@ function pretty(value) {
 }
 
 .match-chip.is-reply {
-  border-color: var(--pt-ok, #2f855a);
-  color: var(--pt-ok, #2f855a);
+  border-color: var(--pt-ok-line);
+  color: var(--pt-ok-text);
   font-weight: 600;
 }
 
@@ -2226,7 +2226,7 @@ function pretty(value) {
   margin: 0 0 12px;
   font-size: 12px;
   line-height: 18px;
-  color: var(--pt-text-muted, #6b7280);
+  color: var(--pt-faint);
 }
 
 .clone-source {
