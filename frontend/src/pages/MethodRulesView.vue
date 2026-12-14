@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, ElNotification } from '../element'
 import { useProjectStore } from '../store/project'
 import {
@@ -41,7 +41,8 @@ const environments = ref([])
 const loading = ref(false)
 const dialogVisible = ref(false)
 const editingId = ref(null)
-const searchKeyword = ref('')
+const initialSearchKeyword = Array.isArray(route.query.q) ? route.query.q[0] : route.query.q
+const searchKeyword = ref(typeof initialSearchKeyword === 'string' ? initialSearchKeyword : '')
 const selectedRules = ref([])
 const expiryMode = ref('24h')
 const conflicts = ref([])
@@ -73,6 +74,7 @@ const errors = reactive({
 const editorSnapshot = ref('')
 const editorFormRef = ref(null)
 let liveTimer = null
+let searchTimer = null
 let handledFromLogId = null
 let handlingNewQuery = false
 
@@ -146,13 +148,41 @@ const selection = useListSelection({
 })
 const inlineEditor = computed(() => Boolean(editingId.value) && dialogVisible.value)
 const editorDirty = computed(() => {
-  if (!inlineEditor.value || !editorSnapshot.value) return false
+  if (!dialogVisible.value || !editorSnapshot.value) return false
   return JSON.stringify({
     ...form,
     expiryMode: expiryMode.value,
     templateId: templateId.value
   }) !== editorSnapshot.value
 })
+
+async function confirmDiscard(
+  message = '当前方法规则有未保存的修改，离开后将丢失这些内容。'
+) {
+  if (!editorDirty.value) return true
+  try {
+    await ElMessageBox.confirm(message, '未保存的修改', {
+      type: 'warning',
+      confirmButtonText: '放弃修改',
+      cancelButtonText: '继续编辑'
+    })
+    return true
+  } catch (error) {
+    return false
+  }
+}
+
+function handleBeforeUnload(event) {
+  if (!editorDirty.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', handleBeforeUnload)
+}
+
+onBeforeRouteLeave(async () => confirmDiscard())
 const allVisibleSelected = computed(() =>
   filteredRules.value.length > 0
   && filteredRules.value.every((rule) => isRuleSelected(rule))
@@ -331,7 +361,16 @@ function clearLiveTimer() {
   }
 }
 
-onUnmounted(clearLiveTimer)
+onUnmounted(() => {
+  clearLiveTimer()
+  if (searchTimer) {
+    clearTimeout(searchTimer)
+    searchTimer = null
+  }
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('beforeunload', handleBeforeUnload)
+  }
+})
 
 watch(
   () => store.currentId,
@@ -373,6 +412,45 @@ watch(
   () => openDeepLink()
 )
 
+function routeSearchKeyword() {
+  const raw = Array.isArray(route.query.q) ? route.query.q[0] : route.query.q
+  return typeof raw === 'string' ? raw : ''
+}
+
+function commitSearchToUrl() {
+  if (searchTimer) {
+    clearTimeout(searchTimer)
+    searchTimer = null
+  }
+  const keyword = searchKeyword.value.trim()
+  if (keyword === routeSearchKeyword()) return
+  const query = { ...route.query }
+  if (keyword) query.q = keyword
+  else delete query.q
+  router.replace({ query, hash: route.hash }).catch(() => {})
+}
+
+function scheduleSearchCommit() {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    searchTimer = null
+    commitSearchToUrl()
+  }, 300)
+}
+
+watch(searchKeyword, (value) => {
+  if (value.trim() === routeSearchKeyword()) return
+  scheduleSearchCommit()
+})
+
+watch(
+  () => route.query.q,
+  () => {
+    const next = routeSearchKeyword()
+    if (next !== searchKeyword.value.trim()) searchKeyword.value = next
+  }
+)
+
 watch(dialogVisible, (visible) => {
   if (!visible && editingId.value) {
     editingId.value = null
@@ -389,25 +467,27 @@ watch(
   }
 )
 
-function openDeepLink() {
+async function openDeepLink() {
   if (route.query.new === '1') {
     if (handlingNewQuery) return
     handlingNewQuery = true
-    const opened = openCreate()
-    const templateIdFromQuery = Number(route.query.templateId)
-    if (opened && templateIdFromQuery) {
-      if (methodTemplates.value.some((item) => item.id === templateIdFromQuery)) {
-        applyTemplate(templateIdFromQuery)
-      } else {
-        ElMessage.warning('模板不存在或已删除，已打开空白新建表单')
+    try {
+      const opened = await openCreate()
+      const templateIdFromQuery = Number(route.query.templateId)
+      if (opened && templateIdFromQuery) {
+        if (methodTemplates.value.some((item) => item.id === templateIdFromQuery)) {
+          applyTemplate(templateIdFromQuery)
+        } else {
+          ElMessage.warning('模板不存在或已删除，已打开空白新建表单')
+        }
       }
-    }
-    const query = { ...route.query }
-    delete query.new
-    delete query.templateId
-    router.replace({ query }).finally(() => {
+      const query = { ...route.query }
+      delete query.new
+      delete query.templateId
+      await router.replace({ query }).catch(() => {})
+    } finally {
       handlingNewQuery = false
-    })
+    }
     return
   }
   const fromLogId = Number(route.query.fromLogId)
@@ -456,7 +536,7 @@ async function openFromLog(logId) {
     clearQuery()
     return
   }
-  if (!openCreate()) {
+  if (!(await openCreate())) {
     clearQuery()
     return
   }
@@ -638,17 +718,7 @@ function revealRule(rule, { history = 'push', force = false } = {}) {
 
 async function chooseRule(rule) {
   if (!rule || rule.id === editingId.value) return
-  if (editorDirty.value) {
-    try {
-      await ElMessageBox.confirm('当前修改尚未保存，切换规则会放弃修改。', '放弃修改', {
-        type: 'warning',
-        confirmButtonText: '放弃并切换',
-        cancelButtonText: '继续编辑'
-      })
-    } catch (error) {
-      return
-    }
-  }
+  if (!(await confirmDiscard('当前修改尚未保存，切换规则会放弃修改。'))) return
   selection.select(rule)
 }
 
@@ -658,6 +728,10 @@ function closeDetail() {
     return
   }
   selection.clear()
+}
+
+function cancelEditor() {
+  editorFormRef.value?.requestClose?.()
 }
 
 function handleKeydown(event) {
@@ -673,9 +747,12 @@ function handleKeydown(event) {
   selection.onKeydown(event)
 }
 
-function openCreate() {
+async function openCreate() {
   if (isProduction.value) {
     ElMessage.warning('生产环境禁止创建 Mock 规则')
+    return false
+  }
+  if (!(await confirmDiscard('当前方法规则有未保存的修改，新建规则将放弃这些内容。'))) {
     return false
   }
   selection.clear()
@@ -901,6 +978,8 @@ const unregisterDraftGuard = registerDraftGuard({
   save: () => save(false, false, { fromGuard: true }),
   discard: () => {
     selection.clear({ notify: false })
+    editingId.value = null
+    dialogVisible.value = false
     takeEditorSnapshot()
   }
 })
@@ -1219,6 +1298,8 @@ async function batchDelete() {
             class="md-list-search"
             placeholder="搜索类 / 方法 / 匹配值"
             clearable
+            @keyup.enter="commitSearchToUrl"
+            @clear="commitSearchToUrl"
           />
           <div class="method-list-actions">
             <el-button size="small" text @click="Promise.all([loadRules(), loadAgents()])">刷新</el-button>
@@ -1602,7 +1683,7 @@ async function batchDelete() {
           </template>
           <template v-else>保存为停用规则，不参与命中</template>
         </div>
-        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button @click="cancelEditor">取消</el-button>
         <template v-if="isDraftAnnotation">
           <el-button @click="save(false)">保存草稿</el-button>
           <el-button type="primary" :disabled="isProduction" @click="save(true)">确认并启用</el-button>

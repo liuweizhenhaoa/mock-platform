@@ -1,6 +1,6 @@
 <script setup>
-import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox, ElNotification } from '../element'
 import { useProjectStore } from '../store/project'
 import {
@@ -19,6 +19,7 @@ import {
 import { restoreRecycleItem } from '../api/collaboration'
 import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry } from '../utils/expiry'
 import { actorLabel } from '../utils/actor'
+import { registerDraftGuard } from '../utils/draftGuard'
 import RuleHistoryDrawer from '../components/RuleHistoryDrawer.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
@@ -114,6 +115,40 @@ const cloneName = ref('')
 const ruleDirty = computed(
   () => ruleDrawer.value && JSON.stringify({ ...ruleForm, expiry: expiryMode.value }) !== ruleSnapshot.value
 )
+
+async function confirmDiscard(
+  message = '当前自动回复规则有未保存的修改，离开后将丢失这些内容。'
+) {
+  if (!ruleDirty.value) return true
+  try {
+    await ElMessageBox.confirm(message, '未保存的修改', {
+      type: 'warning',
+      confirmButtonText: '放弃修改',
+      cancelButtonText: '继续编辑'
+    })
+    return true
+  } catch (error) {
+    return false
+  }
+}
+
+function handleBeforeUnload(event) {
+  if (!ruleDirty.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', handleBeforeUnload)
+}
+
+onBeforeRouteLeave(async () => confirmDiscard())
+
+function discardRuleDraft() {
+  ruleSelection.clear({ notify: false })
+  editingRuleId.value = null
+  ruleDrawer.value = false
+}
 const ruleDrawerTitle = computed(() => `${editingRuleId.value ? '编辑' : '新建'}自动回复规则`)
 const ruleDrawerSubtitle = computed(() => {
   const topic = topics.value.find((item) => item.id === selectedTopicId.value)
@@ -243,17 +278,7 @@ function revealRule(rule) {
 
 async function chooseRule(rule) {
   if (!rule || rule.id === editingRuleId.value) return
-  if (ruleDirty.value) {
-    try {
-      await ElMessageBox.confirm('当前修改尚未保存，切换规则会放弃修改。', '放弃修改', {
-        type: 'warning',
-        confirmButtonText: '放弃并切换',
-        cancelButtonText: '继续编辑'
-      })
-    } catch (error) {
-      return
-    }
-  }
+  if (!(await confirmDiscard('当前修改尚未保存，切换规则会放弃修改。'))) return
   ruleSelection.select(rule)
 }
 
@@ -263,6 +288,24 @@ function closeRuleDetail() {
     return
   }
   ruleSelection.clear()
+}
+
+function cancelRuleEditor() {
+  ruleFormRef.value?.requestClose?.()
+}
+
+async function chooseTopic(id) {
+  if (id === selectedTopicId.value) return
+  if (!(await confirmDiscard('当前规则有未保存的修改，切换 Topic 将放弃这些内容。'))) return
+  discardRuleDraft()
+  selectedTopicId.value = id
+}
+
+async function handleTabBeforeLeave(activeName, oldActiveName) {
+  if (oldActiveName !== 'rules') return true
+  if (!(await confirmDiscard('当前规则有未保存的修改，切换标签后将放弃这些内容。'))) return false
+  discardRuleDraft()
+  return true
 }
 
 function handleRuleKeydown(event) {
@@ -502,11 +545,12 @@ async function consume() {
   }
 }
 
-function openCreateRule() {
+async function openCreateRule() {
   if (isProduction.value) {
     ElMessage.warning('生产环境禁止创建 Mock 规则')
     return
   }
+  if (!(await confirmDiscard('当前规则有未保存的修改，新增规则将放弃这些内容。'))) return
   ruleSelection.clear()
   editingRuleId.value = null
   Object.assign(ruleForm, {
@@ -792,6 +836,8 @@ function copyMessage(message) {
 async function openMessageRule(message) {
   const rule = rules.value.find((item) => item.id === message?.matchedRuleId)
   if (!rule) return
+  if (!(await confirmDiscard('当前规则有未保存的修改，查看其他规则将放弃这些内容。'))) return
+  discardRuleDraft()
   activeTab.value = 'rules'
   await nextTick()
   // Let the tab watcher drop ?msg first, otherwise this push would snapshot
@@ -803,6 +849,19 @@ async function openMessageRule(message) {
 function formatTime(value) {
   return value ? formatDateTime(value) : '-'
 }
+
+const unregisterDraftGuard = registerDraftGuard({
+  isDirty: () => ruleDirty.value,
+  save: () => saveRule(false),
+  discard: () => discardRuleDraft()
+})
+
+onBeforeUnmount(() => {
+  unregisterDraftGuard()
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('beforeunload', handleBeforeUnload)
+  }
+})
 
 function pretty(value) {
   if (value === null || value === undefined) return ''
@@ -864,7 +923,12 @@ function pretty(value) {
       <section class="topic-bar">
         <div class="topic-bar-main">
           <span class="topic-label">Topic</span>
-          <el-select v-model="selectedTopicId" placeholder="选择 Topic" class="topic-select">
+          <el-select
+            :model-value="selectedTopicId"
+            placeholder="选择 Topic"
+            class="topic-select"
+            @update:model-value="chooseTopic"
+          >
             <el-option v-for="topic in topics" :key="topic.id" :label="topic.name" :value="topic.id" />
           </el-select>
           <el-button :disabled="!selectedTopicId" plain @click="removeTopic">删除当前 Topic</el-button>
@@ -889,7 +953,12 @@ function pretty(value) {
         </template>
       </EmptyState>
 
-      <el-tabs v-else-if="selectedTopicId" v-model="activeTab" class="mq-tabs">
+      <el-tabs
+        v-else-if="selectedTopicId"
+        v-model="activeTab"
+        :before-leave="handleTabBeforeLeave"
+        class="mq-tabs"
+      >
         <el-tab-pane label="发送 / 消费" name="publish">
           <div class="panel-grid">
             <section class="panel compose-panel">
@@ -1257,7 +1326,7 @@ function pretty(value) {
           {{ ruleForm.enabled ? '保存后立即参与命中，可用示例消息验证' : '保存为停用规则，不参与命中' }}
         </div>
         <el-button v-if="editingRuleId" @click="cloneEditingRule">复制</el-button>
-        <el-button @click="ruleDrawer = false">取消</el-button>
+        <el-button @click="cancelRuleEditor">取消</el-button>
         <el-button
           :disabled="isProduction || !ruleForm.enabled"
           @click="saveRule(true)"

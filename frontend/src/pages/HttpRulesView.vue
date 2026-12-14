@@ -42,7 +42,10 @@ import {
 } from '../utils/rulePrecedence'
 import { envSwitchTarget } from '../utils/envRoute'
 import {
+  httpRuleFilterQuery,
+  mergeHttpRuleFilterQuery,
   parseRuleId,
+  readHttpRuleFilters,
   ruleBelongsToEnvironment,
   sameRuleQuery,
   withRuleIdQuery
@@ -78,9 +81,10 @@ const viewMode = ref(false)
 const pathTouched = ref(false)
 const selectedRuleId = ref(null)
 const editingId = ref(null)
-const searchKeyword = ref('')
-const statusFilter = ref('all')
-const methodFilter = ref('all')
+const initialRuleFilters = readHttpRuleFilters(route.query)
+const searchKeyword = ref(initialRuleFilters.searchKeyword)
+const statusFilter = ref(initialRuleFilters.statusFilter)
+const methodFilter = ref(initialRuleFilters.methodFilter)
 const selectedRules = ref([])
 const baseline = ref('')
 const testing = ref(false)
@@ -461,6 +465,103 @@ const groupedRules = computed(() => {
   }
   return groups.filter((group) => group.rules.length)
 })
+
+const HTTP_RULE_FILTER_DEBOUNCE_MS = 300
+let ruleFilterTimer = null
+let lastRouteFilterKey = ''
+
+function collectRuleFilters() {
+  return {
+    searchKeyword: searchKeyword.value,
+    statusFilter: statusFilter.value,
+    methodFilter: methodFilter.value
+  }
+}
+
+function ruleFiltersSignature(filters) {
+  return JSON.stringify(httpRuleFilterQuery(filters))
+}
+
+function routeRuleFilterSignature() {
+  return ruleFiltersSignature(readHttpRuleFilters(route.query))
+}
+
+function querySignature(query) {
+  const keys = Object.keys(query || {}).sort()
+  return JSON.stringify(keys.map((key) => [key, query[key]]))
+}
+
+function clearRuleFilterTimer() {
+  if (ruleFilterTimer) {
+    clearTimeout(ruleFilterTimer)
+    ruleFilterTimer = null
+  }
+}
+
+lastRouteFilterKey = routeRuleFilterSignature()
+
+// Address bar is the source of truth: refresh, shared links and back/forward restore the filters.
+watch(
+  routeRuleFilterSignature,
+  (nextKey) => {
+    if (nextKey === lastRouteFilterKey) return
+    lastRouteFilterKey = nextKey
+    const parsed = readHttpRuleFilters(route.query)
+    searchKeyword.value = parsed.searchKeyword
+    statusFilter.value = parsed.statusFilter
+    methodFilter.value = parsed.methodFilter
+  }
+)
+
+watch(
+  () => ruleFiltersSignature(collectRuleFilters()),
+  (key) => {
+    if (key === lastRouteFilterKey) return
+    clearRuleFilterTimer()
+    ruleFilterTimer = setTimeout(() => {
+      ruleFilterTimer = null
+      if (ruleFiltersSignature(collectRuleFilters()) === lastRouteFilterKey) return
+      applyFiltersNow()
+    }, HTTP_RULE_FILTER_DEBOUNCE_MS)
+  }
+)
+
+onBeforeUnmount(clearRuleFilterTimer)
+
+async function applyFiltersNow() {
+  clearRuleFilterTimer()
+  const filters = collectRuleFilters()
+  const nextQuery = mergeHttpRuleFilterQuery(route.query, filters)
+  const nextKey = ruleFiltersSignature(filters)
+  if (querySignature(route.query) === querySignature(nextQuery)) {
+    lastRouteFilterKey = nextKey
+    return
+  }
+  await router.push({ path: route.path, query: nextQuery, hash: route.hash })
+}
+
+async function clearRuleFilters() {
+  searchKeyword.value = ''
+  statusFilter.value = 'all'
+  methodFilter.value = 'all'
+  await applyFiltersNow()
+}
+
+async function copyRuleFilterLink() {
+  const query = mergeHttpRuleFilterQuery(route.query, collectRuleFilters())
+  const href = router.resolve({ path: route.path, query, hash: route.hash }).href
+  const url = `${window.location.origin}${href}`
+  try {
+    await navigator.clipboard.writeText(url)
+    ElMessage.success('筛选链接已复制，刷新或分享可恢复当前条件')
+  } catch (error) {
+    ElMessage.info(url)
+  }
+}
+
+const hasActiveRuleFilters = computed(
+  () => Object.keys(httpRuleFilterQuery(collectRuleFilters())).length > 0
+)
 const formCandidate = computed(() => ({
   id: editingId.value,
   name: form.name,
@@ -2857,17 +2958,19 @@ function testStatusType(code) {
           placeholder="搜索名称 / 路径 / 方法 / #ID"
           clearable
           class="list-search"
+          @keyup.enter="applyFiltersNow"
+          @clear="applyFiltersNow"
         />
 
         <div class="filter-row">
-          <el-select v-model="statusFilter" size="small" class="filter-select">
+          <el-select v-model="statusFilter" size="small" class="filter-select" @change="applyFiltersNow">
             <el-option label="全部状态" value="all" />
             <el-option label="启用中" value="enabled" />
             <el-option label="已停用" value="disabled" />
             <el-option label="模板（不参与命中）" value="template" />
             <el-option label="已过期" value="expired" />
           </el-select>
-          <el-select v-model="methodFilter" size="small" class="filter-select">
+          <el-select v-model="methodFilter" size="small" class="filter-select" @change="applyFiltersNow">
             <el-option label="全部方法" value="all" />
             <el-option
               v-for="m in ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS', 'ANY']"
@@ -2876,6 +2979,11 @@ function testStatusType(code) {
               :value="m"
             />
           </el-select>
+        </div>
+
+        <div class="list-filter-foot">
+          <span class="muted">{{ hasActiveRuleFilters ? '筛选已同步到地址栏' : '筛选条件会同步到地址栏' }}</span>
+          <el-button link size="small" @click="copyRuleFilterLink">复制筛选链接</el-button>
         </div>
 
         <div class="list-batch">
@@ -2990,7 +3098,7 @@ function testStatusType(code) {
               <el-button v-if="!rules.length" type="primary" :disabled="isProduction" @click="openCreate()">新建规则</el-button>
               <el-button v-if="!rules.length" :disabled="isProduction" @click="openOpenApiImport">导入文档</el-button>
               <el-button v-if="!rules.length" :disabled="isProduction" @click="startFromCurl">粘贴 curl</el-button>
-              <el-button v-if="rules.length" @click="searchKeyword = ''; statusFilter = 'all'; methodFilter = 'all'">清空筛选</el-button>
+              <el-button v-if="rules.length" @click="clearRuleFilters">清空筛选</el-button>
             </template>
           </EmptyState>
         </div>
@@ -4530,6 +4638,22 @@ function testStatusType(code) {
   display: flex;
   gap: var(--pt-space-2);
   margin-bottom: var(--pt-space-2);
+}
+
+.list-filter-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pt-space-2);
+  margin: calc(var(--pt-space-1) * -1) 0 var(--pt-space-2);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.list-filter-foot .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .filter-select {

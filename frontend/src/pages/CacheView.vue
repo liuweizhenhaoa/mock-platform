@@ -1,5 +1,6 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 import { ElMessage, ElMessageBox } from '../element'
 import { useProjectStore } from '../store/project'
 import { deleteCache, flushCache, getCache, listCache, setCache } from '../api/cache'
@@ -91,6 +92,27 @@ function markCacheClean() {
 const cacheDirty = computed(() =>
   detailOpen.value && cacheBaseline.value !== '' && cacheSnapshot() !== cacheBaseline.value
 )
+
+function handleBeforeUnload(event) {
+  if (!cacheDirty.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', handleBeforeUnload)
+}
+
+onBeforeRouteLeave(async () => {
+  if (!cacheDirty.value) return true
+  return confirmDiscard('当前缓存 Key 的修改尚未保存，离开后会丢弃。')
+})
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('beforeunload', handleBeforeUnload)
+  }
+})
 
 watch(
   () => [store.currentId, store.currentEnvironmentId],

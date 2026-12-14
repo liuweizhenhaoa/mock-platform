@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  httpRuleFilterQuery,
+  mergeHttpRuleFilterQuery,
   parseRuleId,
+  readHttpRuleFilters,
   ruleBelongsToEnvironment,
+  sameHttpRuleFilterQuery,
   sameRuleQuery,
   withRuleIdQuery
 } from './ruleQuery.js'
@@ -71,4 +75,103 @@ test('ruleBelongsToEnvironment accepts rules scoped to the current environment',
   assert.equal(ruleBelongsToEnvironment({ id: 1, environmentId: 4 }, 3), false)
   assert.equal(ruleBelongsToEnvironment({ id: 1, environmentId: null }, 3), true)
   assert.equal(ruleBelongsToEnvironment(null, 3), false)
+})
+
+test('httpRuleFilterQuery keeps canonical non-empty filters', () => {
+  assert.deepEqual(httpRuleFilterQuery({
+    searchKeyword: ' pay-balance ',
+    statusFilter: 'enabled',
+    methodFilter: 'post'
+  }), {
+    q: 'pay-balance',
+    status: 'enabled',
+    httpMethod: 'POST'
+  })
+  assert.deepEqual(httpRuleFilterQuery({
+    searchKeyword: '',
+    statusFilter: 'all',
+    methodFilter: 'ALL'
+  }), {})
+  assert.deepEqual(httpRuleFilterQuery({
+    searchKeyword: '   ',
+    statusFilter: 'bogus',
+    methodFilter: 'TRACE'
+  }), {})
+})
+
+test('readHttpRuleFilters restores every field with safe defaults', () => {
+  assert.deepEqual(readHttpRuleFilters({
+    q: ' pay-balance ',
+    status: 'template',
+    httpMethod: 'post'
+  }), {
+    searchKeyword: 'pay-balance',
+    statusFilter: 'template',
+    methodFilter: 'POST'
+  })
+  assert.deepEqual(readHttpRuleFilters({
+    q: ['pay', 'other'],
+    status: 'unknown',
+    httpMethod: 'unknown'
+  }), {
+    searchKeyword: 'pay',
+    statusFilter: 'all',
+    methodFilter: 'all'
+  })
+  assert.deepEqual(readHttpRuleFilters({}), {
+    searchKeyword: '',
+    statusFilter: 'all',
+    methodFilter: 'all'
+  })
+})
+
+test('mergeHttpRuleFilterQuery replaces filters and preserves id and other query state', () => {
+  assert.deepEqual(mergeHttpRuleFilterQuery({
+    id: '150',
+    editRuleId: '68',
+    returnTo: '/logs',
+    q: 'old',
+    status: 'disabled',
+    httpMethod: 'PUT',
+    path: '/prefill'
+  }, {
+    searchKeyword: 'pay-balance',
+    statusFilter: 'enabled',
+    methodFilter: 'GET'
+  }), {
+    id: '150',
+    editRuleId: '68',
+    returnTo: '/logs',
+    path: '/prefill',
+    q: 'pay-balance',
+    status: 'enabled',
+    httpMethod: 'GET'
+  })
+  assert.deepEqual(mergeHttpRuleFilterQuery({
+    id: '150',
+    q: 'pay',
+    status: 'enabled',
+    httpMethod: 'POST'
+  }, {
+    searchKeyword: '',
+    statusFilter: 'all',
+    methodFilter: 'all'
+  }), {
+    id: '150'
+  })
+})
+
+test('sameHttpRuleFilterQuery normalizes empty state and field casing', () => {
+  assert.equal(sameHttpRuleFilterQuery(
+    { searchKeyword: ' pay ', statusFilter: 'enabled', methodFilter: 'post' },
+    { searchKeyword: 'pay', statusFilter: 'enabled', methodFilter: 'POST' }
+  ), true)
+  assert.equal(sameHttpRuleFilterQuery(
+    { searchKeyword: '', statusFilter: 'all', methodFilter: 'all' },
+    {}
+  ), true)
+  assert.equal(sameHttpRuleFilterQuery(
+    { searchKeyword: 'pay' },
+    { searchKeyword: 'refund' }
+  ), false)
 })
