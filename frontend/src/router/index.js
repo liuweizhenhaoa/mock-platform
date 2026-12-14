@@ -28,6 +28,8 @@ const router = createRouter({
     { path: '/settings', name: 'settings', component: SettingsView, meta: { section: 'settings' } },
     // '/' is resolved to the current project/environment overview by the guard.
     { path: '/', name: 'root', component: OverviewView },
+    // A bare /overview should behave like '/', not render a blank shell.
+    { path: '/overview', name: 'overview-root', component: OverviewView, meta: { section: 'overview' } },
     // Legacy flat routes stay available for old bookmarks and existing automation.
     { path: '/http-rules', name: 'http-rules', component: HttpRulesView },
     { path: '/method-rules', name: 'method-rules', component: MethodRulesView },
@@ -95,14 +97,24 @@ router.beforeEach(async (to) => {
     await auth.fetchMe()
   }
 
-  if (to.name === 'root') {
+  if (to.name === 'root' || to.name === 'overview-root') {
     return resolveRoot()
   }
 
   if (to.meta.scoped) {
     const store = useProjectStore()
     const scope = await store.applyRoute(to.params.projectCode, to.params.envCode)
-    if (!scope) {
+    if (scope.status === 'ENV_FALLBACK') {
+      return {
+        path: `/p/${scope.project.code}/e/${scope.environment.code}/${to.meta.section}`,
+        query: {
+          ...to.query,
+          envFallback: scope.requested,
+          envFallbackTo: scope.environment.code
+        }
+      }
+    }
+    if (scope.status !== 'OK') {
       return { path: '/projects', query: { scopeError: to.fullPath } }
     }
   }

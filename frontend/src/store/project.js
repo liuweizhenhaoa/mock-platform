@@ -80,15 +80,15 @@ export const useProjectStore = defineStore('project', {
     },
     /**
      * Resolves a shareable URL scope (/p/:projectCode/e/:envCode) into store state.
-     * Returns null when the link points at a project/environment that no longer exists,
-     * so the router can fall back instead of silently showing another scope's data.
+     * An unknown environment falls back to the default one and reports it, so the router can
+     * keep the same page under a valid scope and explain the substitution.
      */
     async applyRoute(projectCode, environmentCode) {
       if (!this.projects.length) {
         await this.loadProjects()
       }
       const project = this.projects.find((item) => item.code === projectCode)
-      if (!project) return null
+      if (!project) return { status: 'PROJECT_NOT_FOUND' }
       if (this.currentId !== project.id || !this.environments.length) {
         this.currentId = project.id
         this.environments = []
@@ -96,14 +96,30 @@ export const useProjectStore = defineStore('project', {
         this.persist()
         await this.loadEnvironments(project.id)
       }
+      const requested = String(environmentCode || '').trim()
+      if (requested) {
+        const exact = this.environments.find((environment) => environment.code === requested)
+        if (exact) {
+          this.selectEnvironment(exact.id)
+          return { status: 'OK', project, environment: exact }
+        }
+        const fallback =
+          this.environments.find((environment) => environment.isDefault)
+          || this.environments.find((environment) => environment.id === this.currentEnvironmentId)
+          || this.environments[0]
+          || null
+        if (!fallback) return { status: 'NO_ENVIRONMENT', project }
+        this.selectEnvironment(fallback.id)
+        return { status: 'ENV_FALLBACK', project, environment: fallback, requested }
+      }
       const environment = pickScopedEnvironment(
         this.environments,
-        environmentCode,
+        '',
         this.currentEnvironmentId
       )
-      if (!environment) return null
+      if (!environment) return { status: 'NO_ENVIRONMENT', project }
       this.selectEnvironment(environment.id)
-      return { project, environment }
+      return { status: 'OK', project, environment }
     },
     selectEnvironment(id) {
       this.currentEnvironmentId = id

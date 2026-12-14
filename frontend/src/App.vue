@@ -117,27 +117,27 @@ function sectionPath(section) {
 
 const menuGroups = computed(() => [
   {
-    title: '运行态',
+    title: '常用',
     items: [
       { key: 'overview', label: '概览', icon: 'grid' },
-      { key: 'active-rules', label: '生效中的 Mock', icon: 'activity' },
-      { key: 'logs', label: '调用日志', icon: 'file' }
+      { key: 'http-rules', label: 'HTTP Mock', icon: 'link' },
+      { key: 'method-rules', label: '方法 Mock', icon: 'zap', badge: invalidRuleCount.value },
+      { key: 'logs', label: '调用日志', icon: 'file' },
+      { key: 'debug', label: '调试台', icon: 'terminal' }
     ]
   },
   {
-    title: '规则配置',
+    title: '运行与配置',
     items: [
-      { key: 'http-rules', label: 'HTTP Mock', icon: 'link' },
-      { key: 'method-rules', label: '方法 Mock', icon: 'zap', badge: invalidRuleCount.value },
-      { key: 'templates', label: '规则模板', icon: 'layers' },
+      { key: 'active-rules', label: '生效中的 Mock', icon: 'activity' },
       { key: 'mq', label: '消息 Mock', icon: 'send' },
       { key: 'cache', label: '缓存 Mock', icon: 'database' }
     ]
   },
   {
-    title: '接入调试',
+    title: '更多工具',
     items: [
-      { key: 'debug', label: '调试台', icon: 'terminal' },
+      { key: 'templates', label: '规则模板', icon: 'layers' },
       { key: 'agent', label: '探针接入', icon: 'target', badgeText: agentOffline.value ? '离线' : '' },
       { key: 'recordings', label: '流量录制', icon: 'play' }
     ]
@@ -158,6 +158,17 @@ const activeSection = computed(() => {
 })
 const currentProjectName = computed(() => store.currentProject?.name || '未选择项目')
 const currentEnvName = computed(() => store.currentEnvironment?.name || '未选择环境')
+const scopeFallbackDismissed = ref(false)
+const scopeFallback = computed(() => {
+  const from = route.query.envFallback
+  const to = route.query.envFallbackTo
+  if (typeof from !== 'string' || typeof to !== 'string' || !from || !to) return null
+  return { from, to }
+})
+watch(
+  () => route.fullPath,
+  () => { scopeFallbackDismissed.value = false }
+)
 
 function projectLabel(project) {
   if (!project) return ''
@@ -596,6 +607,16 @@ watch(
       </header>
 
       <main id="main-content" class="pt-content">
+        <el-alert
+          v-if="scopeFallback && !scopeFallbackDismissed"
+          class="scope-fallback"
+          type="warning"
+          show-icon
+          :closable="true"
+          :title="`环境 ${scopeFallback.from} 不存在，已切到 ${scopeFallback.to}`"
+          description="链接里的环境编码不存在或当前账号无权访问；已打开同一页面的可用环境，地址栏也已更新。"
+          @close="scopeFallbackDismissed = true"
+        />
         <router-view />
       </main>
     </div>
@@ -1084,6 +1105,10 @@ watch(
 .pt-content {
   flex: 1;
   min-width: 0;
+}
+
+.scope-fallback {
+  margin: var(--pt-space-3) var(--pt-space-4) 0;
 }
 
 /* ---------- Account / management panel ---------- */
