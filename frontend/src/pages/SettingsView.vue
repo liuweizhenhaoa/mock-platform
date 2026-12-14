@@ -3,13 +3,30 @@ import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import PageHeader from '../components/ui/PageHeader.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
+import PtIcon from '../components/ui/PtIcon.vue'
 import { useAuthStore } from '../store/auth'
 import { useProjectStore } from '../store/project'
+import { useTheme } from '../composables/useTheme'
 import { backendBaseUrl } from '../utils/endpoint'
 
 const auth = useAuthStore()
 const store = useProjectStore()
 const router = useRouter()
+const { mode: themeMode, resolved: resolvedTheme, systemDark, setTheme } = useTheme()
+
+const themeOptions = [
+  { value: 'system', label: '跟随系统', icon: 'monitor', desc: '随操作系统外观自动切换' },
+  { value: 'light', label: '浅色', icon: 'sun', desc: '始终使用浅色界面' },
+  { value: 'dark', label: '深色', icon: 'moon', desc: '始终使用深色界面' }
+]
+
+const effectiveThemeText = computed(() => {
+  const current = resolvedTheme.value === 'dark' ? '深色' : '浅色'
+  if (themeMode.value === 'system') {
+    return `当前：${current}（跟随系统，系统为${systemDark.value ? '深色' : '浅色'}）`
+  }
+  return `当前：${current}`
+})
 
 function openSwagger() {
   // Same-origin works in production; the Vite dev UI must point at the backend origin.
@@ -66,6 +83,37 @@ const startedAtText = computed(() => {
       </el-descriptions>
       <p v-if="auth.isLocal" class="muted settings-note">
         本机免登录模式；请仅通过受信的本地转发端口访问。
+      </p>
+    </el-card>
+
+    <el-card shadow="never" class="appearance-card">
+      <template #header>
+        <div class="settings-head">
+          <b>外观</b>
+          <span class="theme-effective">{{ effectiveThemeText }}</span>
+        </div>
+      </template>
+      <div class="theme-options" role="group" aria-label="界面主题">
+        <button
+          v-for="option in themeOptions"
+          :key="option.value"
+          type="button"
+          class="theme-option"
+          :class="{ 'is-active': themeMode === option.value }"
+          :aria-pressed="themeMode === option.value"
+          :data-theme-option="option.value"
+          @click="setTheme(option.value)"
+        >
+          <span class="theme-icon"><PtIcon :name="option.icon" :size="16" /></span>
+          <span class="theme-copy">
+            <span class="theme-label">{{ option.label }}</span>
+            <span class="theme-desc">{{ option.desc }}</span>
+          </span>
+          <span v-if="themeMode === option.value" class="theme-check" aria-hidden="true"><PtIcon name="check" :size="13" /></span>
+        </button>
+      </div>
+      <p class="muted settings-note theme-note">
+        选择会记住在本机浏览器；页面首次渲染前就应用，不会出现浅色闪屏。
       </p>
     </el-card>
 
@@ -127,6 +175,103 @@ const startedAtText = computed(() => {
   margin-top: var(--pt-space-4);
 }
 
+.appearance-card {
+  margin-top: var(--pt-space-4);
+}
+
+.theme-effective {
+  color: var(--pt-muted);
+  font-size: var(--pt-font-sm);
+  font-weight: var(--pt-weight-regular);
+}
+
+.theme-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--pt-space-3);
+}
+
+.theme-option {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--pt-space-3);
+  width: 100%;
+  padding: var(--pt-space-3);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel);
+  color: var(--pt-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--pt-dur-fast) var(--pt-ease-out),
+    background-color var(--pt-dur-fast) var(--pt-ease-out);
+}
+
+.theme-option:hover {
+  border-color: var(--pt-line-hover);
+  background: var(--pt-row-hover);
+}
+
+.theme-option:focus-visible {
+  outline: 2px solid var(--pt-focus);
+  outline-offset: 2px;
+}
+
+.theme-option.is-active {
+  border-color: var(--pt-accent);
+  background: var(--pt-accent-soft);
+  box-shadow: inset 0 0 0 1px var(--pt-accent-line);
+}
+
+.theme-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--pt-r-sm);
+  background: var(--pt-panel-2);
+  color: var(--pt-muted);
+}
+
+.theme-option.is-active .theme-icon {
+  background: var(--pt-accent);
+  color: var(--pt-white);
+}
+
+.theme-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.theme-label {
+  font-size: var(--pt-font-base);
+  font-weight: var(--pt-weight-medium);
+  line-height: var(--pt-lh-sm);
+}
+
+.theme-desc {
+  color: var(--pt-muted);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+}
+
+.theme-check {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: inline-flex;
+  color: var(--pt-accent-text);
+}
+
+.theme-note {
+  margin-top: var(--pt-space-3);
+}
+
 .settings-grid > .el-card {
   height: 100%;
   display: flex;
@@ -176,6 +321,10 @@ const startedAtText = computed(() => {
 
 @media (max-width: 900px) {
   .settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .theme-options {
     grid-template-columns: minmax(0, 1fr);
   }
 }

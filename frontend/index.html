@@ -3,8 +3,30 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f5f6f8" />
     <link rel="icon" href="data:," />
     <title>Mock Platform</title>
+    <script>
+      // Apply the remembered theme before first paint. Keep this in sync with
+      // src/composables/useTheme.js (storage key + allowed values).
+      (function () {
+        var mode = 'system'
+        try {
+          var saved = localStorage.getItem('mock-theme')
+          if (saved === 'light' || saved === 'dark' || saved === 'system') mode = saved
+        } catch (error) {}
+        var dark = mode === 'dark'
+          || (mode === 'system' && window.matchMedia
+            && window.matchMedia('(prefers-color-scheme: dark)').matches)
+        var resolved = dark ? 'dark' : 'light'
+        var root = document.documentElement
+        root.dataset.theme = resolved
+        root.classList.toggle('dark', dark)
+        root.style.colorScheme = resolved
+        var meta = document.querySelector('meta[name="theme-color"]')
+        if (meta) meta.setAttribute('content', dark ? '#11141a' : '#f5f6f8')
+      })()
+    </script>
   </head>
   <body>
     <div id="app"></div>

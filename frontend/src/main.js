@@ -46,8 +46,11 @@ import {
 import 'element-plus/dist/index.css'
 import App from './App.vue'
 import router from './router'
+import { initTheme } from './composables/useTheme'
 import './styles/tokens.css'
 import './styles.css'
+
+initTheme()
 
 const app = createApp(App)
 app.use(createPinia())

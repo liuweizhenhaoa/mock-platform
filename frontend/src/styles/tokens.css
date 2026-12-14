@@ -66,6 +66,8 @@
   --pt-code-bg: #14161c;
   --pt-code-line: #232735;
   --pt-code-text: #a6b0c3;
+  --pt-code-muted: #7f8da6;
+  --pt-code-muted-2: #8fa0ba;
   --pt-glow: radial-gradient(120px 60px at 85% -10%, rgba(79, 91, 213, 0.1), transparent);
   --pt-r-xs: 6px;
   --pt-r-sm: 8px;
@@ -102,6 +104,37 @@
   --pt-table-fade: rgba(23, 26, 33, 0.26);
   --pt-drawer-shadow: rgba(23, 26, 33, 0.16);
   --pt-loading-mask: rgba(255, 255, 255, 0.7);
+  --pt-ok-ring: rgba(24, 154, 96, 0.12);
+
+  /* ---------- Charts ----------
+     Bars are stacked hit + miss. Selected bars gain intensity; the readout
+     chip stays light-on-dark in both themes so the number never disappears. */
+  --pt-chart-grid: rgba(23, 26, 33, 0.08);
+  --pt-chart-axis: rgba(23, 26, 33, 0.16);
+  --pt-chart-hit: #2f9b6c;
+  --pt-chart-hit-selected: #187a50;
+  --pt-chart-miss: rgba(214, 69, 80, 0.5);
+  --pt-chart-miss-selected: rgba(194, 51, 61, 0.9);
+  --pt-chart-col-hover: rgba(79, 91, 213, 0.07);
+  --pt-chart-readout-bg: #f7f8fb;
+  --pt-chart-readout-text: #171a21;
+  --pt-chart-readout-muted: #575e6d;
+  --pt-chart-readout-line: #c9ced9;
+  --pt-chart-readout-hit: #187a50;
+  --pt-chart-readout-miss: #b3323c;
+  --pt-chart-readout-shadow: 0 6px 16px rgba(23, 26, 33, 0.16), 0 1px 3px rgba(23, 26, 33, 0.1);
+  --pt-track: #e4e7ee;
+
+  /* ---------- Gradient anchor ----------
+     Every stop keeps white text above 4.5:1. The gradient is confined to the
+     panel header and one emphasis border, never behind data tables or charts. */
+  --pt-anchor-grad: linear-gradient(125deg, #3f4ac0 0%, #4c4bc9 52%, #6a4fc7 100%);
+  --pt-anchor-text: #ffffff;
+  --pt-anchor-muted: rgba(255, 255, 255, 0.8);
+  --pt-anchor-chip-bg: rgba(255, 255, 255, 0.16);
+  --pt-anchor-chip-line: rgba(255, 255, 255, 0.32);
+  --pt-anchor-glow: rgba(90, 80, 220, 0.2);
+  --pt-anchor-sheen: rgba(255, 255, 255, 0.18);
 
   /* ---------- Motion ----------
      Short, purposeful durations. Only state changes / expand / drawer. */
@@ -250,4 +283,182 @@
   --el-box-shadow-light: var(--pt-shadow-card);
   --el-box-shadow-lighter: var(--pt-shadow-card);
   --el-box-shadow-dark: var(--pt-shadow);
+}
+
+/* ==========================================================================
+   Dark theme
+   Applied through <html data-theme="dark"> (plus .dark for Element Plus
+   convention). Every business style reads semantic --pt-* tokens, so this
+   block is the only place a dark color literal may live.
+   ========================================================================== */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* ---------- Primitives ---------- */
+  --pt-bg: #11141a;
+  --pt-panel: #181c24;
+  --pt-panel-2: #1f242e;
+  --pt-panel-3: #272d39;
+  --pt-line: #333a47;
+  --pt-line-soft: #292f3a;
+  --pt-text: #e8ebf1;
+  --pt-muted: #a7aebc;
+  --pt-faint: #9aa2b2;
+  --pt-placeholder: #7c8494;
+  --pt-accent: #5b66e8;
+  --pt-accent-hover: #6f79f0;
+  --pt-accent-soft: rgba(124, 134, 245, 0.14);
+  --pt-accent-line: rgba(124, 134, 245, 0.5);
+  --pt-accent-text: #aeb5ff;
+  --pt-p0: #ff6b75;
+  --pt-p1: #e08a45;
+  --pt-p2: #c4a53a;
+  --pt-p3: #9aa2b2;
+  --pt-ok: #4fce94;
+  --pt-warn: #e0ad4a;
+  --pt-danger: #ff7a83;
+  --pt-info: #6db6ff;
+  --pt-purple: #a98bfa;
+  --pt-p0-text: #ff9aa1;
+  --pt-p1-text: #f0a968;
+  --pt-p2-text: #ddc05c;
+  --pt-p3-text: #b4bbc9;
+  --pt-ok-text: #7fe3b4;
+  --pt-warn-text: #f0c979;
+  --pt-info-text: #9fd0ff;
+  --pt-purple-text: #c4b0ff;
+  --pt-p0-soft: rgba(255, 107, 117, 0.12);
+  --pt-p1-soft: rgba(224, 138, 69, 0.13);
+  --pt-p2-soft: rgba(196, 165, 58, 0.13);
+  --pt-p3-soft: rgba(154, 162, 178, 0.13);
+  --pt-ok-soft: rgba(79, 206, 148, 0.13);
+  --pt-warn-soft: rgba(224, 173, 74, 0.13);
+  --pt-info-soft: rgba(109, 182, 255, 0.13);
+  --pt-purple-soft: rgba(169, 139, 250, 0.14);
+  --pt-p0-line: rgba(255, 107, 117, 0.45);
+  --pt-p1-line: rgba(224, 138, 69, 0.42);
+  --pt-p2-line: rgba(196, 165, 58, 0.4);
+  --pt-p3-line: rgba(154, 162, 178, 0.38);
+  --pt-ok-line: rgba(79, 206, 148, 0.45);
+  --pt-warn-line: rgba(224, 173, 74, 0.45);
+  --pt-info-line: rgba(109, 182, 255, 0.45);
+  --pt-purple-line: rgba(169, 139, 250, 0.42);
+  --pt-side-bg: #141820;
+  --pt-topbar: rgba(17, 20, 26, 0.86);
+  --pt-row-hover: #1e232d;
+  --pt-thead: #1b2029;
+  --pt-scroll-thumb: #3a4150;
+  --pt-code-bg: #0d1015;
+  --pt-code-line: #232735;
+  --pt-code-text: #a6b0c3;
+  --pt-code-muted: #7f8da6;
+  --pt-code-muted-2: #8fa0ba;
+  --pt-glow: radial-gradient(120px 60px at 85% -10%, rgba(91, 102, 232, 0.18), transparent);
+  --pt-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --pt-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --pt-shadow: 0 16px 40px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4);
+
+  /* ---------- Semantic ---------- */
+  --pt-text-disabled: #6b7280;
+  --pt-text-inverse: #ffffff;
+  --pt-white: #ffffff;
+  --pt-accent-active: #8590f7;
+  --pt-accent-glow: rgba(124, 134, 245, 0.45);
+  --pt-selection: rgba(124, 134, 245, 0.28);
+  --pt-danger-glow: rgba(255, 122, 131, 0.18);
+  --pt-danger-pill-bg: rgba(255, 122, 131, 0.12);
+  --pt-danger-pill-line: rgba(255, 122, 131, 0.45);
+  --pt-danger-outline: rgba(255, 122, 131, 0.4);
+  --pt-alert-danger-line: rgba(255, 122, 131, 0.42);
+  --pt-alert-warn-line: rgba(224, 173, 74, 0.42);
+  --pt-line-hover: #3f4757;
+  --pt-line-active: #4a5364;
+  --pt-scroll-thumb-hover: #4a5364;
+  --pt-avatar-bg: #2b3240;
+  --pt-avatar-text: #c3c9d6;
+  --pt-table-fade: rgba(17, 20, 26, 0.55);
+  --pt-drawer-shadow: rgba(0, 0, 0, 0.5);
+  --pt-loading-mask: rgba(18, 21, 27, 0.72);
+  --pt-ok-ring: rgba(79, 206, 148, 0.2);
+
+  /* ---------- Focus / glass / brand ---------- */
+  --pt-focus: #7c86f5;
+  --pt-focus-halo: rgba(124, 134, 245, 0.3);
+  --pt-glass-bg: rgba(20, 24, 31, 0.8);
+  --pt-scrim: rgba(5, 7, 11, 0.62);
+  --pt-scrim-soft: rgba(5, 7, 11, 0.5);
+  --pt-brand-gradient: linear-gradient(135deg, #5b66e8, #9a6bf5);
+  --pt-brand-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  --pt-brand-glow: rgba(124, 134, 245, 0.2);
+
+  /* ---------- Charts ---------- */
+  --pt-chart-grid: rgba(255, 255, 255, 0.08);
+  --pt-chart-axis: rgba(255, 255, 255, 0.18);
+  --pt-chart-hit: #3fbd86;
+  --pt-chart-hit-selected: #64e2a8;
+  --pt-chart-miss: rgba(255, 122, 131, 0.55);
+  --pt-chart-miss-selected: rgba(255, 107, 117, 0.9);
+  --pt-chart-col-hover: rgba(124, 134, 245, 0.1);
+  /* The readout is deliberately a light "paper" chip in both themes. */
+  --pt-chart-readout-bg: #f3f5f9;
+  --pt-chart-readout-text: #14161c;
+  --pt-chart-readout-muted: #4b5261;
+  --pt-chart-readout-line: #c9ced9;
+  --pt-chart-readout-hit: #187a50;
+  --pt-chart-readout-miss: #b3323c;
+  --pt-chart-readout-shadow: 0 8px 18px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.4);
+  --pt-track: #2b3240;
+
+  /* ---------- Gradient anchor ---------- */
+  --pt-anchor-grad: linear-gradient(125deg, #343ca8 0%, #423fb8 52%, #5a3fb4 100%);
+  --pt-anchor-text: #ffffff;
+  --pt-anchor-muted: rgba(255, 255, 255, 0.82);
+  --pt-anchor-chip-bg: rgba(255, 255, 255, 0.16);
+  --pt-anchor-chip-line: rgba(255, 255, 255, 0.34);
+  --pt-anchor-glow: rgba(90, 80, 220, 0.32);
+  --pt-anchor-sheen: rgba(255, 255, 255, 0.16);
+
+  /* ---------- Element Plus literal overrides ----------
+     The base --el-* mapping above uses var(--pt-*), so surfaces and text
+     follow automatically. Only Element Plus' hard-coded tints need values
+     that are darker than the primary (its own dark-theme convention). */
+  --el-color-primary-light-3: #4953c9;
+  --el-color-primary-light-5: #3d45a8;
+  --el-color-primary-light-7: #313878;
+  --el-color-primary-light-8: #2a3060;
+  --el-color-primary-light-9: #1f2340;
+
+  --el-color-success-light-3: #3fa878;
+  --el-color-success-light-5: #358c64;
+  --el-color-success-light-7: #2a6b4d;
+  --el-color-success-light-8: #245c43;
+  --el-color-success-light-9: #173326;
+
+  --el-color-warning-light-3: #b98d3a;
+  --el-color-warning-light-5: #9a7530;
+  --el-color-warning-light-7: #755a27;
+  --el-color-warning-light-8: #634c22;
+  --el-color-warning-light-9: #2e2718;
+
+  --el-color-danger-light-3: #cc626a;
+  --el-color-danger-light-5: #a85056;
+  --el-color-danger-light-7: #7e3e42;
+  --el-color-danger-light-8: #693438;
+  --el-color-danger-light-9: #331d1f;
+
+  --el-color-error-light-3: #cc626a;
+  --el-color-error-light-5: #a85056;
+  --el-color-error-light-7: #7e3e42;
+  --el-color-error-light-8: #693438;
+  --el-color-error-light-9: #331d1f;
+
+  --el-color-info-light-3: #5894d0;
+  --el-color-info-light-5: #487aa9;
+  --el-color-info-light-7: #386080;
+  --el-color-info-light-8: #2f526b;
+  --el-color-info-light-9: #1c2c38;
+
+  --el-text-color-disabled: #6b7280;
+  --el-border-color-dark: #3a4150;
+  --el-mask-color: rgba(0, 0, 0, 0.6);
 }
