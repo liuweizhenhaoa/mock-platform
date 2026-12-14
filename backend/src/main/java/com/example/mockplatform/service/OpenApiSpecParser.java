@@ -3,6 +3,7 @@ package com.example.mockplatform.service;
 import com.example.mockplatform.common.ImportException;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.dto.ImportError;
+import com.example.mockplatform.dto.MatchCondition;
 import com.example.mockplatform.dto.OpenApiImportPreview;
 import com.example.mockplatform.dto.ResponseSequence;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -230,6 +231,7 @@ public final class OpenApiSpecParser {
                 appendNote(allNotes, "样例超出解析限制，已退化并标记截断");
             }
             ResponseSequence sequence = sequenceExtension(operation, allNotes);
+            List<MatchCondition> matchConditions = matchConditionsExtension(operation, allNotes);
             HttpRuleRequest rule = new HttpRuleRequest(
                     name, path, method,
                     matchHeaders, matchQuery,
@@ -237,7 +239,7 @@ public final class OpenApiSpecParser {
                     sample.statusCode(), sample.contentType(), sample.body(),
                     sample.headers().isEmpty() ? null : sample.headers(),
                     0, 0, true, null, null, true, null, null, null,
-                    sequence);
+                    sequence, matchConditions);
             return new ParsedOperation(method + " " + path, method, path, name,
                     "new", "", allNotes.toString(), sample.source(), sample.truncated(), rule);
         } catch (Unsupported e) {
@@ -275,6 +277,32 @@ public final class OpenApiSpecParser {
     }
 
     // ------------------------------------------------------------------ paths
+
+    /**
+     * Reads the platform extension used by export. Invalid rows are reported in the operation
+     * notes and dropped: a third-party document may use the same x- prefix for something else,
+     * and their own parameters/body fields remain untouched.
+     */
+    private List<MatchCondition> matchConditionsExtension(JsonNode operation, StringBuilder notes) {
+        JsonNode node = operation.get("x-mock-match-conditions");
+        if (node == null || node.isNull()) {
+            return List.of();
+        }
+        try {
+            List<MatchCondition> raw = textMapper.convertValue(node,
+                    new com.fasterxml.jackson.core.type.TypeReference<List<MatchCondition>>() {
+                    });
+            List<MatchCondition> conditions = MatchConditionMatcher.normalize(raw);
+            if (!conditions.isEmpty()) {
+                appendNote(notes, "已从 x-mock-match-conditions 导入 " + conditions.size()
+                        + " 条条件匹配");
+            }
+            return conditions;
+        } catch (Exception e) {
+            appendNote(notes, "x-mock-match-conditions 扩展不合法，已忽略：" + e.getMessage());
+            return List.of();
+        }
+    }
 
     private String resolveBasePath() {
         if (v3) {

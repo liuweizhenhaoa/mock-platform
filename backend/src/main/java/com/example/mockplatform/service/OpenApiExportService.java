@@ -137,6 +137,12 @@ public class OpenApiExportService {
         if (rule.getSourceIps() != null && !rule.getSourceIps().isBlank()) {
             operation.put("x-mock-source-ips", rule.getSourceIps());
         }
+        JsonNode matchConditions = jsonSupport.readTreeStrictOrNull(rule.getMatchConditions());
+        if (matchConditions != null) {
+            operation.put("x-mock-match-conditions", matchConditions);
+            warnings.add("规则 #" + rule.getId() + " 的条件匹配已写入 x-mock-match-conditions 扩展；"
+                    + "第三方 OpenAPI 工具会忽略该扩展，重新导入本平台时可还原");
+        }
         if (rule.getExpiresAt() != null) {
             operation.put("x-mock-expires-at", rule.getExpiresAt().toString());
         }
