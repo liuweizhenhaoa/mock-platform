@@ -16,6 +16,7 @@ import {
   updateRuleTemplate
 } from '../api/templates'
 import { useListSelection } from '../composables/useListSelection'
+import { useJsonFormat } from '../composables/useJsonFormat'
 import { formatDateTime } from '../utils/time'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
@@ -64,6 +65,18 @@ const versionPreview = ref(null)
 const editorVisible = ref(false)
 const createForm = reactive({ name: '', resourceType: 'HTTP', payload: '' })
 const createErrors = reactive({ name: '', payload: '' })
+
+const jsonFormat = useJsonFormat()
+const editPayloadJson = jsonFormat.bind(
+  () => editForm.payload,
+  (text) => { editForm.payload = text },
+  '模板内容'
+)
+const createPayloadJson = jsonFormat.bind(
+  () => createForm.payload,
+  (text) => { createForm.payload = text },
+  '模板内容'
+)
 
 const importInput = ref(null)
 const importVisible = ref(false)
@@ -612,7 +625,10 @@ function closeImport() {
             <section class="md-section">
               <div class="payload-toolbar">
                 <span class="muted">保存路径 / 方法 / 匹配条件 / 返回值等字段；不要包含环境和有效期。</span>
-                <el-button size="small" link type="primary" @click="loadEditExample">载入示例</el-button>
+                <div class="payload-toolbar-actions">
+                  <el-button size="small" link type="primary" @click="editPayloadJson.format">格式化</el-button>
+                  <el-button size="small" link type="primary" @click="loadEditExample">载入示例</el-button>
+                </div>
               </div>
               <el-form label-position="top" @submit.prevent>
                 <el-form-item label="模板内容（JSON）" required :error="editErrors.payload">
@@ -623,6 +639,8 @@ function closeImport() {
                     spellcheck="false"
                     class="mono"
                     @input="editErrors.payload = ''"
+                    @blur="editPayloadJson.onBlur"
+                    @paste="editPayloadJson.onPaste"
                   />
                 </el-form-item>
               </el-form>
@@ -709,7 +727,10 @@ function closeImport() {
         <el-form-item label="模板内容（JSON）" required :error="createErrors.payload">
           <div class="payload-toolbar">
             <span class="muted">保存路径 / 方法 / 匹配条件 / 返回值等字段；不要包含环境和有效期。</span>
-            <el-button size="small" link type="primary" @click="loadExample">载入示例</el-button>
+            <div class="payload-toolbar-actions">
+              <el-button size="small" link type="primary" @click="createPayloadJson.format">格式化</el-button>
+              <el-button size="small" link type="primary" @click="loadExample">载入示例</el-button>
+            </div>
           </div>
           <el-input
             v-model="createForm.payload"
@@ -718,6 +739,8 @@ function closeImport() {
             spellcheck="false"
             class="mono"
             @input="createErrors.payload = ''"
+            @blur="createPayloadJson.onBlur"
+            @paste="createPayloadJson.onPaste"
           />
         </el-form-item>
       </el-form>
@@ -879,6 +902,13 @@ function closeImport() {
   gap: var(--pt-space-2);
   width: 100%;
   margin-bottom: var(--pt-space-2);
+}
+
+.payload-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-2);
+  flex: none;
 }
 
 .version-list {

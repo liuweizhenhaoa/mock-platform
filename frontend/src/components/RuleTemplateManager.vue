@@ -9,6 +9,7 @@ import {
   updateRuleTemplate
 } from '../api/templates'
 import { formatDateTime } from '../utils/time'
+import { useJsonFormat } from '../composables/useJsonFormat'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -30,6 +31,13 @@ const editTarget = ref(null)
 const editName = ref('')
 const editPayload = ref('')
 const editSaving = ref(false)
+
+const jsonFormat = useJsonFormat()
+const editPayloadJson = jsonFormat.bind(
+  () => editPayload.value,
+  (text) => { editPayload.value = text },
+  '模板内容'
+)
 
 const versionVisible = ref(false)
 const versionTarget = ref(null)
@@ -233,7 +241,24 @@ function closeImport() {
           <el-input v-model="editName" maxlength="128" show-word-limit />
         </el-form-item>
         <el-form-item label="模板内容（JSON）" required>
-          <el-input v-model="editPayload" type="textarea" :rows="14" spellcheck="false" class="mono" />
+          <div class="json-format-tools">
+            <el-button
+              size="small"
+              link
+              type="primary"
+              title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+              @click="editPayloadJson.format"
+            >格式化</el-button>
+          </div>
+          <el-input
+            v-model="editPayload"
+            type="textarea"
+            :rows="14"
+            spellcheck="false"
+            class="mono"
+            @blur="editPayloadJson.onBlur"
+            @paste="editPayloadJson.onPaste"
+          />
         </el-form-item>
       </el-form>
       <el-alert

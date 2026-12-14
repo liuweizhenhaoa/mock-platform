@@ -9,6 +9,7 @@ import { disableRule, enableRule } from '../api/collaboration'
 import { backendBaseUrl } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
 import { MISS_REASON_TEXT } from '../utils/missReason'
+import { useJsonFormat } from '../composables/useJsonFormat'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
@@ -28,6 +29,13 @@ const form = reactive({
 })
 const headerRows = ref([])
 const queryRows = ref([])
+
+const jsonFormat = useJsonFormat()
+const bodyJson = jsonFormat.bind(
+  () => form.body,
+  (text) => { form.body = text },
+  'Body'
+)
 const rules = ref([])
 const rulesError = ref('')
 const loading = ref(false)
@@ -436,7 +444,24 @@ function statusLabel(code, text) {
           </el-form-item>
 
           <el-form-item label="Body" :error="bodyError">
-            <el-input v-model="form.body" type="textarea" :rows="7" class="mono" placeholder='{"id":1}' />
+            <div class="json-format-tools">
+              <el-button
+                size="small"
+                link
+                type="primary"
+                title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+                @click="bodyJson.format"
+              >格式化</el-button>
+            </div>
+            <el-input
+              v-model="form.body"
+              type="textarea"
+              :rows="7"
+              class="mono"
+              placeholder='{"id":1}'
+              @blur="bodyJson.onBlur"
+              @paste="bodyJson.onPaste"
+            />
           </el-form-item>
           <div class="panel-actions">
             <el-button type="primary" :loading="loading" :disabled="Boolean(bodyError)" @click="send">发送请求</el-button>

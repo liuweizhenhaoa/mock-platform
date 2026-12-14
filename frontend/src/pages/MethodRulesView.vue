@@ -30,6 +30,7 @@ import EditableTitle from '../components/ui/EditableTitle.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
 import { useListSelection } from '../composables/useListSelection'
+import { useJsonFormat } from '../composables/useJsonFormat'
 import { formatDateTime } from '../utils/time'
 
 const store = useProjectStore()
@@ -86,6 +87,13 @@ const form = reactive({
   enabled: true,
   environmentId: null
 })
+
+const jsonFormat = useJsonFormat()
+const returnJsonJson = jsonFormat.bind(
+  () => form.returnJson,
+  (text) => { form.returnJson = text },
+  '返回 JSON'
+)
 
 const project = computed(() => store.currentProject)
 const currentEnvironment = computed(() => store.currentEnvironment)
@@ -1462,12 +1470,23 @@ async function batchDelete() {
             </div>
 
             <el-form-item label="返回 JSON" required :error="errors.returnJson" class="return-item">
+              <div class="json-format-tools">
+                <el-button
+                  size="small"
+                  link
+                  type="primary"
+                  title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+                  @click="returnJsonJson.format"
+                >格式化</el-button>
+              </div>
               <el-input
                 v-model="form.returnJson"
                 type="textarea"
                 :rows="10"
                 class="mono"
                 @input="errors.returnJson = ''"
+                @blur="returnJsonJson.onBlur"
+                @paste="returnJsonJson.onPaste"
               />
               <div class="field-hint muted">探针用 Jackson 转为方法返回类型；返回字符串时必须带双引号，例如 "Hello"。</div>
             </el-form-item>

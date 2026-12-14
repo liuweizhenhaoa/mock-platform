@@ -31,6 +31,7 @@ import EditableTitle from '../components/ui/EditableTitle.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
 import { useListSelection } from '../composables/useListSelection'
+import { useJsonFormat } from '../composables/useJsonFormat'
 import { formatDateTime } from '../utils/time'
 
 const store = useProjectStore()
@@ -80,6 +81,23 @@ const ruleForm = reactive({
 })
 
 const publishForm = reactive({ content: '{"orderId":"1001"}', headersText: '{}' })
+
+const jsonFormat = useJsonFormat()
+const publishContentJson = jsonFormat.bind(
+  () => publishForm.content,
+  (text) => { publishForm.content = text },
+  '消息内容'
+)
+const publishHeadersJson = jsonFormat.bind(
+  () => publishForm.headersText,
+  (text) => { publishForm.headersText = text },
+  'Headers'
+)
+const replyBodyJson = jsonFormat.bind(
+  () => ruleForm.replyBody,
+  (text) => { ruleForm.replyBody = text },
+  '回复内容'
+)
 const publishResult = ref(null)
 const consumeResult = ref(null)
 const advancedOpen = ref([])
@@ -880,7 +898,23 @@ function pretty(value) {
               </header>
               <el-form label-position="top" @submit.prevent>
                 <el-form-item label="消息内容">
-                  <el-input v-model="publishForm.content" type="textarea" :rows="6" class="mono" />
+                  <div class="json-format-tools">
+                    <el-button
+                      size="small"
+                      link
+                      type="primary"
+                      title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+                      @click="publishContentJson.format"
+                    >格式化</el-button>
+                  </div>
+                  <el-input
+                    v-model="publishForm.content"
+                    type="textarea"
+                    :rows="6"
+                    class="mono"
+                    @blur="publishContentJson.onBlur"
+                    @paste="publishContentJson.onPaste"
+                  />
                   <div class="publish-match-line">
                     <PtIcon name="zap" :size="14" />
                     <span>预计命中</span>
@@ -899,12 +933,23 @@ function pretty(value) {
                   </div>
                 </el-form-item>
                 <el-form-item label="Headers（可选）">
+                  <div class="json-format-tools">
+                    <el-button
+                      size="small"
+                      link
+                      type="primary"
+                      title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+                      @click="publishHeadersJson.format"
+                    >格式化</el-button>
+                  </div>
                   <el-input
                     v-model="publishForm.headersText"
                     type="textarea"
                     :rows="2"
                     class="mono"
                     placeholder='{"traceId":"abc"}'
+                    @blur="publishHeadersJson.onBlur"
+                    @paste="publishHeadersJson.onPaste"
                   />
                 </el-form-item>
                 <div class="panel-actions">
@@ -1129,6 +1174,15 @@ function pretty(value) {
           </header>
           <el-form label-position="top" @submit.prevent>
             <el-form-item label="回复内容" required :error="ruleErrors.replyBody">
+              <div class="json-format-tools">
+                <el-button
+                  size="small"
+                  link
+                  type="primary"
+                  title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+                  @click="replyBodyJson.format"
+                >格式化</el-button>
+              </div>
               <el-input
                 ref="replyInputRef"
                 v-model="ruleForm.replyBody"
@@ -1136,6 +1190,8 @@ function pretty(value) {
                 :rows="7"
                 class="mono"
                 @input="ruleErrors.replyBody = ''"
+                @blur="replyBodyJson.onBlur"
+                @paste="replyBodyJson.onPaste"
               />
             </el-form-item>
             <div class="mq-reply-preview" :class="{ 'is-error': ruleReplyPreview.invalid }">

@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from '../element'
 import { useProjectStore } from '../store/project'
 import { deleteCache, flushCache, getCache, listCache, setCache } from '../api/cache'
 import { useListSelection } from '../composables/useListSelection'
+import { useJsonFormat } from '../composables/useJsonFormat'
 import PageHeader from '../components/ui/PageHeader.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
@@ -33,6 +34,12 @@ const operation = ref('SET')
 const resultOp = ref('SET')
 const form = reactive({ key: '', value: '', ttlSeconds: 0 })
 
+const jsonFormat = useJsonFormat()
+const valueJson = jsonFormat.bind(
+  () => form.value,
+  (text) => { form.value = text },
+  'Value'
+)
 const commandPreview = computed(() => {
   const key = (form.key || '').trim() || '<key>'
   if (operation.value === 'GET') return `GET ${key}`
@@ -485,7 +492,23 @@ function handleKeydown(event) {
               </el-form-item>
               <template v-if="operation === 'SET'">
                 <el-form-item label="Value">
-                  <el-input v-model="form.value" type="textarea" :rows="5" class="mono" />
+                  <div class="json-format-tools">
+                    <el-button
+                      size="small"
+                      link
+                      type="primary"
+                      title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+                      @click="valueJson.format"
+                    >格式化</el-button>
+                  </div>
+                  <el-input
+                    v-model="form.value"
+                    type="textarea"
+                    :rows="5"
+                    class="mono"
+                    @blur="valueJson.onBlur"
+                    @paste="valueJson.onPaste"
+                  />
                 </el-form-item>
                 <el-form-item label="TTL(秒)">
                   <el-input-number v-model="form.ttlSeconds" :min="0" :max="8640000" class="full-width" />
