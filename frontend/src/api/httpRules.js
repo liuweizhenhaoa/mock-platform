@@ -50,3 +50,11 @@ export const previewOpenApiCoverage = (projectId, file, environmentId) => {
   return api.post(`/projects/${projectId}/http-rules/coverage/openapi`, form,
     { timeout: 60000 })
 }
+
+export const validateOpenApiContract = (projectId, file, environmentId) => {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('environmentId', String(environmentId))
+  return api.post(`/projects/${projectId}/http-rules/contract/openapi`, form,
+    { timeout: 60000 })
+}

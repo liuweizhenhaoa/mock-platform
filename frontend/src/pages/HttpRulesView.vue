@@ -37,6 +37,7 @@ import RuleVersionPanel from '../components/RuleVersionPanel.vue'
 import OpenApiImportDialog from '../components/OpenApiImportDialog.vue'
 import HttpRuleDiagnosticsDialog from '../components/HttpRuleDiagnosticsDialog.vue'
 import OpenApiCoverageDialog from '../components/OpenApiCoverageDialog.vue'
+import OpenApiContractDialog from '../components/OpenApiContractDialog.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import EditableTitle from '../components/ui/EditableTitle.vue'
@@ -82,6 +83,7 @@ const openApiImportVisible = ref(false)
 const exporting = ref(false)
 const diagnosticsVisible = ref(false)
 const coverageVisible = ref(false)
+const contractVisible = ref(false)
 
 const titleRef = ref(null)
 const pathInputRef = ref(null)
@@ -845,15 +847,25 @@ function openCoverage() {
   coverageVisible.value = true
 }
 
+function openContract() {
+  if (!project.value || !currentEnvironment.value) {
+    ElMessage.warning('请先选择项目与环境')
+    return
+  }
+  contractVisible.value = true
+}
+
 function onAnalyzeCommand(command) {
   if (command === 'diagnostics') openDiagnostics()
   else if (command === 'coverage') openCoverage()
+  else if (command === 'contract') openContract()
 }
 
 function openDiagnosticRule(ruleId) {
   const rule = rules.value.find((item) => item.id === ruleId)
   if (!rule) return
   diagnosticsVisible.value = false
+  contractVisible.value = false
   openEdit(rule)
 }
 
@@ -2004,6 +2016,7 @@ function testStatusType(code) {
             <el-dropdown-menu>
               <el-dropdown-item command="diagnostics">规则体检</el-dropdown-item>
               <el-dropdown-item command="coverage">OpenAPI 覆盖率</el-dropdown-item>
+              <el-dropdown-item command="contract">响应契约校验</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -3164,6 +3177,13 @@ function testStatusType(code) {
       v-model:visible="coverageVisible"
       :project-id="store.currentId"
       :environment="currentEnvironment"
+    />
+
+    <OpenApiContractDialog
+      v-model:visible="contractVisible"
+      :project-id="store.currentId"
+      :environment="currentEnvironment"
+      @open-rule="openDiagnosticRule"
     />
   </div>
 </template>
