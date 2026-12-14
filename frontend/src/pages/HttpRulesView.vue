@@ -104,6 +104,7 @@ const errors = reactive({
   environmentId: '',
   bodyMatchValue: '',
   matchBody: '',
+  matchConditions: '',
   sourceIps: '',
   targetHost: '',
   responseBody: '',
@@ -133,6 +134,22 @@ const form = reactive({
 const headerRows = ref([])
 const queryRows = ref([])
 const responseHeaderRows = ref([])
+const conditionRows = ref([])
+
+const conditionSources = [
+  { value: 'HEADER', label: 'Header' },
+  { value: 'QUERY', label: 'Query' },
+  { value: 'BODY', label: 'Body' }
+]
+const conditionOperators = [
+  { value: 'equals', label: '等值' },
+  { value: 'notEquals', label: '不等值' },
+  { value: 'contains', label: '包含' },
+  { value: 'regex', label: '正则' },
+  { value: 'exists', label: '存在' },
+  { value: 'notExists', label: '不存在' }
+]
+const conditionValueRequired = (operator) => !['exists', 'notExists'].includes(operator)
 
 const jsonFormat = useJsonFormat()
 const responseBodyJson = jsonFormat.bind(
@@ -318,6 +335,7 @@ const matchConditionCount = computed(() =>
   + queryRows.value.filter((row) => row.name).length
   + (form.bodyMatchType !== 'NONE' ? 1 : 0)
   + (form.matchBodyText.trim() ? 1 : 0)
+  + conditionRows.value.filter((row) => row.field).length
   + (form.targetHost ? 1 : 0)
   + (form.sourceIps ? 1 : 0)
 )
@@ -470,6 +488,7 @@ const hasMatchConditions = computed(
     || queryRows.value.some((row) => row.name)
     || form.bodyMatchType !== 'NONE'
     || Boolean(form.matchBodyText.trim())
+    || conditionRows.value.some((row) => row.field)
 )
 const editorSubtitle = computed(() => {
   if (!editorMode.value) return ''
@@ -769,6 +788,96 @@ function removeRow(rows, index) {
   rows.splice(index, 1)
 }
 
+function addConditionRow() {
+  conditionRows.value.push({ source: 'HEADER', field: '', operator: 'equals', value: '' })
+}
+
+function removeConditionRow(index) {
+  conditionRows.value.splice(index, 1)
+}
+
+/** Editor rows <- stored conditions. Values stay text; the backend compares scalars by text. */
+function conditionRowsFromJson(json) {
+  const list = Array.isArray(json) ? json : []
+  return list
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => {
+      const operator = conditionOperators.some((option) => option.value === item.operator)
+        ? item.operator : 'equals'
+      const raw = item.value
+      const text = raw == null ? ''
+        : (typeof raw === 'object' ? JSON.stringify(raw) : String(raw))
+      return {
+        source: conditionSources.some((option) => option.value === item.source)
+          ? item.source : 'HEADER',
+        field: item.field || '',
+        operator,
+        value: text
+      }
+    })
+}
+
+function conditionRowsPayload() {
+  if (!conditionRows.value.length) return null
+  return conditionRows.value.map((row) => ({
+    source: row.source || 'HEADER',
+    field: (row.field || '').trim(),
+    operator: row.operator || 'equals',
+    value: conditionValueRequired(row.operator || 'equals') ? (row.value ?? '') : null
+  }))
+}
+
+const CONDITION_PATH_ATOM = String.raw`(?:[A-Za-z0-9_$-]+|\[\d+\]|\['[^']+'\]|\["[^"]+"\])`
+
+/** Client mirror of the backend JSONPath subset so users see problems before saving. */
+function conditionPathError(raw) {
+  const text = (raw || '').trim()
+  if (!text) return '请填写字段名'
+  if (/\s/.test(text)) return '字段路径不能包含空白字符'
+  if (text.includes('..')) return "字段路径不支持递归取值（'..'）"
+  if (text.includes('*')) return '字段路径不支持通配符'
+  const pattern = new RegExp(
+    `^\\$?\\.?${CONDITION_PATH_ATOM}(?:\\.${CONDITION_PATH_ATOM}|\\[\\d+\\]|\\['[^']+'\\]|\\["[^"]+"\\])*$`
+  )
+  if (!pattern.test(text)) {
+    return "字段路径不合法，示例：$.order.amount、items[0].sku、$['a.b']"
+  }
+  return ''
+}
+
+function conditionRowError(row) {
+  if (!row) return '条件不能为空'
+  const field = (row.field || '').trim()
+  if (!field) return '请填写字段名'
+  if (row.source === 'BODY') {
+    const pathError = conditionPathError(field)
+    if (pathError) return pathError
+  } else if (/\s/.test(field)) {
+    return '字段名不能包含空白字符'
+  }
+  const operator = row.operator || 'equals'
+  if (operator === 'regex') {
+    const value = row.value ?? ''
+    if (!String(value).trim()) return '正则条件需要填写表达式'
+    if (String(value).length > 512) return '正则表达式最多 512 个字符'
+    try {
+      new RegExp(String(value))
+    } catch (error) {
+      return `正则表达式不合法：${error.message}`
+    }
+  }
+  return ''
+}
+
+/** First invalid condition, prefixed with its row number for the inline error. */
+function matchConditionsError() {
+  for (let index = 0; index < conditionRows.value.length; index++) {
+    const message = conditionRowError(conditionRows.value[index])
+    if (message) return `条件 ${index + 1}：${message}`
+  }
+  return ''
+}
+
 function buildResponseHeaders() {
   const headers = {}
   for (const row of responseHeaderRows.value) {
@@ -846,6 +955,7 @@ async function openCreate(skipGuard = false) {
   headerRows.value = []
   queryRows.value = []
   responseHeaderRows.value = []
+  conditionRows.value = []
   expiryMode.value = 'permanent'
   testBody.value = ''
   testResult.value = null
@@ -975,6 +1085,7 @@ function applyTemplate(id) {
   headerRows.value = rowsFromJson(payload.matchHeaders)
   queryRows.value = rowsFromJson(payload.matchQuery)
   responseHeaderRows.value = rowsFromJson(payload.responseHeaders)
+  conditionRows.value = conditionRowsFromJson(payload.matchConditions)
   expiryMode.value = 'permanent'
   // Applying a template is an edit: keep the draft dirty until the user saves it.
   ElMessage.success(`已应用模板「${template.name}」`)
@@ -1142,6 +1253,7 @@ async function openImportedRuleAsDraft(row) {
   headerRows.value = rowsFromJson(rule.matchHeaders)
   queryRows.value = rowsFromJson(rule.matchQuery)
   responseHeaderRows.value = rowsFromJson(rule.responseHeaders)
+  conditionRows.value = conditionRowsFromJson(rule.matchConditions)
   expiryMode.value = importedExpiryMode(rule)
   clearErrors()
   markClean()
@@ -1171,6 +1283,7 @@ async function saveAsTemplate() {
       bodyMatchType: payload.bodyMatchType,
       bodyMatchValue: payload.bodyMatchValue,
       matchBody: payload.matchBody,
+      matchConditions: payload.matchConditions,
       sourceIps: payload.sourceIps,
       targetHost: payload.targetHost,
       statusCode: payload.statusCode,
@@ -1236,6 +1349,7 @@ function openEdit(rule) {
   headerRows.value = rowsFromJson(rule.matchHeaders)
   queryRows.value = rowsFromJson(rule.matchQuery)
   responseHeaderRows.value = responseHeaderRowsOf(rule)
+  conditionRows.value = conditionRowsFromJson(rule.matchConditions)
   expiryMode.value = 'keep'
   testBody.value = rule.bodyMatchType === 'JSON' ? prettyJson(rule.bodyMatchValue) : (rule.bodyMatchValue || '')
   testHeaderRows.value = []
@@ -1299,6 +1413,7 @@ function buildPayload() {
     ...expiryPayload(expiryMode.value),
     bodyMatchValue: form.bodyMatchType === 'NONE' ? null : form.bodyMatchValue,
     matchBody: matchBodyPayload(matchBodyText),
+    matchConditions: conditionRowsPayload(),
     sourceIps: (form.sourceIps || '').trim() || null,
     targetHost: (form.targetHost || '').trim() || null,
     matchHeaders,
@@ -1313,6 +1428,7 @@ function clearErrors() {
   errors.environmentId = ''
   errors.bodyMatchValue = ''
   errors.matchBody = ''
+  errors.matchConditions = ''
   errors.sourceIps = ''
   errors.targetHost = ''
   errors.responseBody = ''
@@ -1402,6 +1518,8 @@ async function validate() {
   }
   const conditionError = validateMatchBody(form.matchBodyText)
   if (conditionError) errors.matchBody = conditionError
+  const operatorConditionError = matchConditionsError()
+  if (operatorConditionError) errors.matchConditions = operatorConditionError
   if (responseJsonError.value) errors.responseBody = responseJsonError.value
   else if (responseBodyOverLimit.value) {
     errors.responseBody = `响应体 ${(previewBytes.value / 1048576).toFixed(1)}MB 超过 10MB 上限，请精简后再保存`
@@ -1413,7 +1531,7 @@ async function validate() {
   if (targetHostIssue) errors.targetHost = targetHostIssue
 
   const basicError = errors.path || errors.environmentId
-  const contentError = errors.bodyMatchValue || errors.matchBody
+  const contentError = errors.bodyMatchValue || errors.matchBody || errors.matchConditions
     || errors.sourceIps || errors.targetHost || errors.responseBody || errors.sequence
   if (!basicError && !contentError) return true
 
@@ -1568,6 +1686,9 @@ function conditionSummary(conditions) {
   }
   if (conditions.matchBody && (!Array.isArray(conditions.matchBody) || conditions.matchBody.length)) {
     parts.push(`Body 字段 ${Array.isArray(conditions.matchBody) ? conditions.matchBody.length + ' 条' : conditions.matchBody}`)
+  }
+  if (Array.isArray(conditions.matchConditions) && conditions.matchConditions.length) {
+    parts.push(`条件匹配 ${conditions.matchConditions.length} 条`)
   }
   parts.push(`优先级 ${conditions.priority}`)
   return parts.join(' · ')
@@ -2758,6 +2879,69 @@ function testStatusType(code) {
                         </div>
                         <div v-if="errors.matchBody || validateMatchBody(form.matchBodyText)" class="field-error">
                           {{ errors.matchBody || validateMatchBody(form.matchBodyText) }}
+                        </div>
+                      </div>
+
+                      <div class="condition-block">
+                        <div class="condition-head">
+                          <b>条件匹配（运算符）</b>
+                          <span class="condition-note">来源 + 字段 + 算子 + 值，全部满足才命中</span>
+                          <el-button link type="primary" size="small" @click="addConditionRow">
+                            + 添加
+                          </el-button>
+                        </div>
+                        <div v-if="!conditionRows.length" class="condition-empty">
+                          未设置。示例：Header X-Channel 等值 blue；Query scene 正则 ^pay_；
+                          Body $.order.amount 等值 1000
+                        </div>
+                        <div
+                          v-for="(row, index) in conditionRows"
+                          :key="`c-${index}`"
+                          class="condition-row condition-row-ops"
+                        >
+                          <el-select v-model="row.source" size="small" @change="errors.matchConditions = ''">
+                            <el-option
+                              v-for="source in conditionSources"
+                              :key="source.value"
+                              :label="source.label"
+                              :value="source.value"
+                            />
+                          </el-select>
+                          <el-input
+                            v-model="row.field"
+                            placeholder="字段名 / JSONPath"
+                            @input="errors.matchConditions = ''"
+                          />
+                          <el-select v-model="row.operator" size="small" @change="errors.matchConditions = ''">
+                            <el-option
+                              v-for="operator in conditionOperators"
+                              :key="operator.value"
+                              :label="operator.label"
+                              :value="operator.value"
+                            />
+                          </el-select>
+                          <el-input
+                            v-model="row.value"
+                            :disabled="!conditionValueRequired(row.operator)"
+                            :placeholder="conditionValueRequired(row.operator) ? '比较值 / 正则' : '无需填写'"
+                            @input="errors.matchConditions = ''"
+                          />
+                          <button
+                            type="button"
+                            class="icon-btn"
+                            aria-label="删除条件"
+                            @click="removeConditionRow(index)"
+                          >
+                            ×
+                          </button>
+                        </div>
+                        <div class="field-hint">
+                          Header / Query 字段名不区分大小写；Body 使用 JSONPath 子集：
+                          $.order.amount、items[0].sku、$['a.b']。条件之间按 AND 组合，
+                          不满足时直接返回 404，不会回落到其他规则。
+                        </div>
+                        <div v-if="errors.matchConditions || matchConditionsError()" class="field-error">
+                          {{ errors.matchConditions || matchConditionsError() }}
                         </div>
                       </div>
                     </el-collapse-item>
@@ -4448,6 +4632,10 @@ function testStatusType(code) {
   color: var(--pt-faint);
 }
 
+.condition-row-ops {
+  grid-template-columns: minmax(96px, 0.8fr) minmax(130px, 1.3fr) minmax(96px, 0.8fr) minmax(120px, 1.2fr) 24px;
+}
+
 .condition-row .el-input {
   min-width: 0;
 }
@@ -5444,6 +5632,14 @@ function testStatusType(code) {
 
   .condition-row {
     grid-template-columns: minmax(0, 1fr) 18px minmax(0, 1fr) 24px;
+  }
+
+  .condition-row-ops {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .condition-row-ops .icon-btn {
+    justify-self: end;
   }
 
   .editor-placeholder {
