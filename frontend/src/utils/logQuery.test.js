@@ -98,3 +98,24 @@ test('tradeBatch is additive for list and export and omitted when empty', () => 
   })
   assert.equal('tradeBatch' in exportLogParams({ tradeBatch: '' }), false)
 })
+
+test('generic request-header filters are additive and omitted when empty', () => {
+  assert.deepEqual(listLogParams({
+    type: 'HTTP',
+    headerName: 'X-Trade-Batch',
+    headerValue: 'BATCH-9',
+    page: 0,
+    size: 20
+  }), {
+    type: 'HTTP',
+    headerName: 'X-Trade-Batch',
+    headerValue: 'BATCH-9',
+    page: 0,
+    size: 20
+  })
+  assert.deepEqual(exportLogParams({ headerName: 'X-Trace-Id' }), {
+    headerName: 'X-Trace-Id'
+  })
+  assert.equal('headerName' in exportLogParams({ headerName: '' }), false)
+  assert.equal('headerValue' in exportLogParams({ headerValue: '' }), false)
+})

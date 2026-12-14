@@ -34,6 +34,12 @@ function filterParams(filters) {
   if (filters.tradeBatch) {
     params.tradeBatch = filters.tradeBatch
   }
+  if (filters.headerName) {
+    params.headerName = filters.headerName
+  }
+  if (filters.headerValue) {
+    params.headerValue = filters.headerValue
+  }
   if (filters.instanceId) {
     params.instanceId = filters.instanceId
   }

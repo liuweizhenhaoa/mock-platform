@@ -31,7 +31,8 @@ const logTypes = ['HTTP', 'METHOD', 'MQ', 'CACHE']
 const type = ref(logTypes.includes(route.query.type) ? route.query.type : '')
 const matched = ref('')
 const traceFilter = ref(route.query.traceId || '')
-const tradeBatchFilter = ref(typeof route.query.tradeBatch === 'string' ? route.query.tradeBatch : '')
+const headerNameFilter = ref(typeof route.query.headerName === 'string' ? route.query.headerName : '')
+const headerValueFilter = ref(typeof route.query.headerValue === 'string' ? route.query.headerValue : '')
 const instanceFilter = ref('')
 const pathFilter = ref(typeof route.query.path === 'string' ? route.query.path : '')
 const ruleFilter = ref(route.query.ruleId ? String(route.query.ruleId) : '')
@@ -86,11 +87,13 @@ watch(
 )
 
 watch(
-  () => route.query.tradeBatch,
-  (value) => {
-    const next = typeof value === 'string' ? value : ''
-    if (next === tradeBatchFilter.value) return
-    tradeBatchFilter.value = next
+  () => [route.query.headerName, route.query.headerValue],
+  ([name, value]) => {
+    const nextName = typeof name === 'string' ? name : ''
+    const nextValue = typeof value === 'string' ? value : ''
+    if (nextName === headerNameFilter.value && nextValue === headerValueFilter.value) return
+    headerNameFilter.value = nextName
+    headerValueFilter.value = nextValue
     onFilterChange()
   }
 )
@@ -133,7 +136,8 @@ async function load() {
       matched: matched.value,
       environment: store.currentEnvironmentCode,
       traceId: traceFilter.value,
-      tradeBatch: tradeBatchFilter.value.trim(),
+      headerName: headerNameFilter.value.trim(),
+      headerValue: headerValueFilter.value.trim(),
       instanceId: instanceFilter.value,
       ruleId: ruleIdParam.value,
       path: pathFilter.value.trim(),
@@ -181,7 +185,8 @@ async function exportCsv() {
       matched: matched.value,
       environment: store.currentEnvironmentCode,
       traceId: traceFilter.value,
-      tradeBatch: tradeBatchFilter.value.trim(),
+      headerName: headerNameFilter.value.trim(),
+      headerValue: headerValueFilter.value.trim(),
       instanceId: instanceFilter.value,
       ruleId: ruleIdParam.value,
       path: pathFilter.value.trim()
@@ -239,8 +244,9 @@ function filterByTrace(traceId) {
   onFilterChange()
 }
 
-function filterByTradeBatch(batch) {
-  tradeBatchFilter.value = batch
+function filterByHeader(name, value) {
+  headerNameFilter.value = name || ''
+  headerValueFilter.value = value || ''
   onFilterChange()
 }
 
@@ -600,15 +606,26 @@ async function applyDisable() {
             @keyup.enter="onFilterChange"
             @clear="onFilterChange"
           />
-          <el-input
-            v-model="tradeBatchFilter"
-            placeholder="按 X-Trade-Batch 筛选"
-            clearable
-            size="small"
-            class="md-list-search log-batch-filter"
-            @keyup.enter="onFilterChange"
-            @clear="onFilterChange"
-          />
+          <div class="log-filter-row log-header-filter">
+            <el-input
+              v-model="headerNameFilter"
+              placeholder="请求头名（可选）"
+              clearable
+              size="small"
+              class="log-filter-select"
+              @keyup.enter="onFilterChange"
+              @clear="onFilterChange"
+            />
+            <el-input
+              v-model="headerValueFilter"
+              placeholder="请求头值"
+              clearable
+              size="small"
+              class="log-filter-select"
+              @keyup.enter="onFilterChange"
+              @clear="onFilterChange"
+            />
+          </div>
           <div class="log-filter-row">
             <el-input
               v-model="pathFilter"
@@ -779,21 +796,6 @@ async function applyDisable() {
                     @click="filterByTrace(detail.clientTraceId)"
                   >
                     {{ detail.clientTraceId }}
-                  </el-button>
-                  <span v-else class="muted">-</span>
-                </dd>
-              </div>
-              <div class="detail-field">
-                <dt>Trade Batch（X-Trade-Batch）</dt>
-                <dd>
-                  <el-button
-                    v-if="detail.tradeBatch"
-                    link
-                    type="primary"
-                    class="mono"
-                    @click="filterByTradeBatch(detail.tradeBatch)"
-                  >
-                    {{ detail.tradeBatch }}
                   </el-button>
                   <span v-else class="muted">-</span>
                 </dd>
@@ -981,8 +983,22 @@ async function applyDisable() {
             </div>
             <div v-if="requestHeaderEntries.length" class="header-table">
               <div v-for="entry in requestHeaderEntries" :key="entry.key" class="header-row">
-                <span class="header-name mono">{{ entry.name || '（无名称）' }}</span>
-                <span class="header-value mono">{{ entry.value || '-' }}</span>
+                <button
+                  v-if="entry.name"
+                  type="button"
+                  class="header-name mono header-filter-trigger"
+                  title="按这个请求头名筛选"
+                  @click="filterByHeader(entry.name, '')"
+                >{{ entry.name }}</button>
+                <span v-else class="header-name mono">（无名称）</span>
+                <button
+                  v-if="entry.value"
+                  type="button"
+                  class="header-value mono header-filter-trigger"
+                  title="按这个请求头值筛选"
+                  @click="filterByHeader(entry.name, entry.value)"
+                >{{ entry.value }}</button>
+                <span v-else class="header-value mono">-</span>
               </div>
             </div>
             <p v-else class="muted">无请求头</p>
@@ -1490,14 +1506,33 @@ async function applyDisable() {
   word-break: break-all;
 }
 
+.header-filter-trigger.header-name {
+  color: var(--pt-faint);
+}
+
 .header-value {
   color: var(--pt-text);
   word-break: break-all;
 }
 
 .log-instance-filter,
-.log-batch-filter {
+.log-header-filter {
   margin-top: var(--pt-space-2);
+}
+
+.header-filter-trigger {
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.header-filter-trigger:hover,
+.header-filter-trigger:focus-visible {
+  color: var(--pt-accent-text);
+  text-decoration: underline;
 }
 
 .log-filter-row {
