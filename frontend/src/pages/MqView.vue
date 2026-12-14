@@ -70,6 +70,7 @@ const editingRuleId = ref(null)
 const matchInputRef = ref(null)
 const replyInputRef = ref(null)
 const ruleErrors = reactive({ name: '', matchValue: '', replyBody: '' })
+const ruleSaveError = ref('')
 const ruleSnapshot = ref('')
 const ruleForm = reactive({
   name: '',
@@ -544,6 +545,7 @@ function clearRuleErrors() {
   ruleErrors.name = ''
   ruleErrors.matchValue = ''
   ruleErrors.replyBody = ''
+  ruleSaveError.value = ''
 }
 
 function validateRule() {
@@ -595,9 +597,11 @@ async function saveRule(runTest = false) {
       savedId = data?.id ?? null
     }
   } catch (error) {
-    ElMessage.error(errorText(error, '规则保存失败'))
+    ruleSaveError.value = errorText(error, '规则保存失败')
+    ElMessage.error(ruleSaveError.value)
     return
   }
+  ruleSaveError.value = ''
   ruleDrawer.value = false
   editingRuleId.value = null
   ruleSelection.clear({ notify: false })
@@ -1132,6 +1136,16 @@ function pretty(value) {
         </div>
       </template>
       <div class="mq-form">
+        <el-alert
+          v-if="ruleSaveError"
+          class="form-save-error"
+          type="error"
+          show-icon
+          :closable="true"
+          title="规则没有保存"
+          :description="ruleSaveError"
+          @close="ruleSaveError = ''"
+        />
         <section class="form-card">
           <header class="form-card-head">
             <span class="step-no">01</span>

@@ -30,6 +30,8 @@ const loadError = ref('')
 const result = ref(null)
 const keyword = ref('')
 const formError = ref('')
+const valueError = ref('')
+const opError = ref('')
 const operation = ref('SET')
 const resultOp = ref('SET')
 const form = reactive({ key: '', value: '', ttlSeconds: 0 })
@@ -128,11 +130,14 @@ async function save() {
     return
   }
   formError.value = ''
+  valueError.value = ''
+  opError.value = ''
   if (!form.key) {
     formError.value = '请填写 Key'
     return
   }
   if (form.value === '') {
+    valueError.value = '请填写 Value'
     ElMessage.warning('请填写 Value')
     return
   }
@@ -151,7 +156,8 @@ async function save() {
     markCacheClean()
     ElMessage.success('已写入缓存')
   } catch (error) {
-    ElMessage.error(errorText(error, '写入缓存失败'))
+    opError.value = errorText(error, '写入缓存失败')
+    ElMessage.error(opError.value)
   }
 }
 
@@ -491,7 +497,7 @@ function handleKeydown(event) {
                 />
               </el-form-item>
               <template v-if="operation === 'SET'">
-                <el-form-item label="Value">
+                <el-form-item label="Value" required :error="valueError">
                   <div class="json-format-tools">
                     <el-button
                       size="small"
@@ -507,6 +513,7 @@ function handleKeydown(event) {
                     type="textarea"
                     :rows="5"
                     class="mono"
+                    @input="valueError = ''"
                     @blur="valueJson.onBlur"
                     @paste="valueJson.onPaste"
                   />
@@ -522,6 +529,17 @@ function handleKeydown(event) {
                 <span v-else>删除当前环境的这个 Key，其他环境的同名 Key 不受影响。</span>
               </div>
             </el-form>
+
+            <el-alert
+              v-if="opError"
+              class="cache-op-error"
+              type="error"
+              show-icon
+              :closable="true"
+              title="操作没有完成"
+              :description="opError"
+              @close="opError = ''"
+            />
 
             <div class="command-preview">
               <div class="command-head">
@@ -732,6 +750,10 @@ function handleKeydown(event) {
   font-size: 11px;
   line-height: 16px;
   color: var(--pt-muted);
+}
+
+.cache-op-error {
+  margin-bottom: var(--pt-space-3);
 }
 
 .command-preview {

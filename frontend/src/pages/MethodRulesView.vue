@@ -60,6 +60,8 @@ const templateManagerVisible = ref(false)
 const advancedOpen = ref([])
 const savedBanner = ref(null)
 const loadError = ref('')
+const signatureError = ref('')
+const saveFailure = ref('')
 const errors = reactive({
   className: '',
   methodName: '',
@@ -116,13 +118,16 @@ const signature = computed({
     if (!text) {
       form.className = ''
       form.methodName = ''
+      signatureError.value = ''
       return
     }
     const index = text.indexOf('#')
     if (index <= 0 || index === text.length - 1) {
-      ElMessage.warning('请用 类名#方法名 的格式，例如 com.example.demo.UserService#getUser')
+      signatureError.value = '请用 类名#方法名 的格式，例如 com.example.demo.UserService#getUser'
+      ElMessage.warning(signatureError.value)
       return
     }
+    signatureError.value = ''
     form.className = text.slice(0, index).trim()
     form.methodName = text.slice(index + 1).trim()
   }
@@ -758,6 +763,8 @@ function payloadFromRule(rule, overrides = {}) {
 }
 
 function clearErrors() {
+  signatureError.value = ''
+  saveFailure.value = ''
   errors.className = ''
   errors.methodName = ''
   errors.environmentId = ''
@@ -828,6 +835,7 @@ async function save(confirmAnnotation = false, force = false, options = {}) {
     ElMessage.warning('生产环境禁止启用 Mock 规则，请先关闭“启用”再保存')
     return false
   }
+  saveFailure.value = ''
   if (!(await validate())) return false
   const enabled = confirmAnnotation ? true : form.enabled
   const payload = {
@@ -856,9 +864,11 @@ async function save(confirmAnnotation = false, force = false, options = {}) {
       conflictVisible.value = true
       return false
     }
-    ElMessage.error(error.response?.data?.message || '保存失败')
+    saveFailure.value = error.response?.data?.message || '保存失败'
+    ElMessage.error(saveFailure.value)
     return false
   }
+  saveFailure.value = ''
   dialogVisible.value = false
   editingId.value = null
   selection.clear({ notify: false })
@@ -1179,7 +1189,7 @@ async function batchDelete() {
     >
       <template #actions>
         <el-button v-if="returnTo" @click="router.push(returnTo)">返回来源</el-button>
-        <el-button @click="goLogs">从日志反推</el-button>
+        <el-button title="打开调用日志，并选中一条记录带入规则编辑器" @click="goLogs">从调用日志生成规则</el-button>
         <el-button type="primary" :disabled="!project || isProduction" @click="openCreate">新建规则</el-button>
       </template>
     </PageHeader>
@@ -1346,6 +1356,9 @@ async function batchDelete() {
           input-width="560px"
           class="method-title"
         />
+        <p v-if="signatureError || errors.className || errors.methodName" class="title-field-error">
+          {{ signatureError || errors.className || errors.methodName }}
+        </p>
       </template>
       <template #actions>
         <div class="drawer-enable">
@@ -1358,6 +1371,16 @@ async function batchDelete() {
         </div>
       </template>
       <div class="method-form">
+        <el-alert
+          v-if="saveFailure"
+          class="form-save-error"
+          type="error"
+          show-icon
+          :closable="true"
+          title="规则没有保存"
+          :description="saveFailure"
+          @close="saveFailure = ''"
+        />
         <div v-if="editingValidation" class="editor-status" :class="`is-${editingValidation.type}`">
           <div class="status-copy">
             <div class="status-title">
@@ -1816,6 +1839,13 @@ async function batchDelete() {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.title-field-error {
+  margin: 6px 0 0;
+  color: var(--pt-danger);
+  font-size: var(--pt-font-xs);
+  line-height: 1.5;
 }
 
 .editor-status {
