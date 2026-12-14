@@ -596,6 +596,14 @@ watch(
       await openFromLog(fromLogId)
       return
     }
+    if (route.query.import === '1') {
+      openOpenApiImport()
+      return
+    }
+    if (route.query.curl === '1') {
+      await startFromCurl()
+      return
+    }
     if (route.query.new === '1') {
       await openCreateFromQuery()
       return
@@ -697,7 +705,7 @@ async function openCreateFromQuery() {
     const path = typeof route.query.path === 'string' ? route.query.path : ''
     if (method) form.method = method
     if (path) form.path = path
-    if (method || path) form.name = `${form.method} ${form.path}`.slice(0, 120)
+    if (method || path) form.name = ''
   }
   markClean()
   clearQueryKeys(['new', 'method', 'path', 'fromLogId', 'templateId'])
@@ -1051,6 +1059,19 @@ async function openCreate(skipGuard = false) {
   return true
 }
 
+/**
+ * The response rail is a shortcut, not the "next" button: allow opening step 2
+ * even before the path is filled so the preview always feels editable. Saving
+ * still blocks on a missing path.
+ */
+function openResponseStep() {
+  createStep.value = 2
+  previewCollapsed.value = false
+  nextTick(() => {
+    document.querySelector('.editor-head')?.scrollIntoView({ block: 'start', behavior: 'auto' })
+  })
+}
+
 function goCreateStep(step) {
   if (step > 1 && !form.path.trim()) {
     pathTouched.value = true
@@ -1073,7 +1094,7 @@ function onPathBlur() {
 function applyMinimalExample() {
   form.method = 'POST'
   form.path = '/pay'
-  form.name = 'POST /pay'
+  form.name = '支付回调'
   form.statusCode = 200
   form.contentType = 'application/json'
   form.responseBody = '{\n  "ok": true,\n  "paid": true\n}'
@@ -1162,7 +1183,7 @@ async function openFromLog(logId) {
   const method = (log.httpMethod || 'GET').toUpperCase()
   form.method = method
   form.path = log.requestPath || '/'
-  form.name = `${method} ${form.path}`.slice(0, 120)
+  form.name = ''
   form.environmentId = environments.value.find((env) => env.code === log.environment)?.id
     ?? form.environmentId
   const params = new URLSearchParams(log.requestQuery || '')
@@ -1385,7 +1406,7 @@ async function openImportedRuleAsDraft(row) {
   if (!row?.rule || !(await openCreate(true))) return
   const rule = row.rule
   Object.assign(form, {
-    name: rule.name || `${rule.method || 'GET'} ${rule.path || '/'}`,
+    name: genericRuleName(rule.name, rule) ? '' : rule.name,
     path: rule.path || '/',
     method: rule.method || 'GET',
     bodyMatchType: rule.bodyMatchType || 'NONE',
@@ -1703,9 +1724,48 @@ async function validate() {
   return false
 }
 
+/**
+ * Readable fallback name for rules saved without one. Never repeats the method:
+ * the list already renders method + path on the second line, so "GET /pay"
+ * would show up twice. Use the last meaningful path segment instead.
+ */
+function readableNameFromPath(path) {
+  const segments = String(path || '/')
+    .split('/')
+    .filter((segment) => segment && segment !== '*' && segment !== '**')
+  // Skip trailing placeholders such as {id}; the previous literal segment reads better.
+  const literals = segments.filter((segment) => !/^\{.*\}$/.test(segment))
+  const last = literals.length ? literals[literals.length - 1] : ''
+  const cleaned = last.replace(/[{}:]/g, '').replace(/[-_]+/g, ' ').trim()
+  const base = cleaned || '根路径'
+  return `${base} 接口`.slice(0, 128)
+}
+
 function autoRuleName() {
-  const method = form.method === 'ANY' ? 'ANY' : (form.method || 'GET')
-  return `${method} ${form.path.trim() || '/'}`.slice(0, 128)
+  return readableNameFromPath(form.path.trim() || '/')
+}
+
+/**
+ * Legacy or imported rules were sometimes named "GET /pay" which the list shows as
+ * "#12 GET GET /pay" next to the method chip. Treat method/path echoes as unnamed.
+ */
+function genericRuleName(name, rule) {
+  const trimmed = String(name || '').trim()
+  if (!trimmed) return true
+  const method = String(rule?.method || 'GET').toUpperCase()
+  const path = String(rule?.path || '/')
+  const lower = trimmed.toLowerCase()
+  return [
+    `${method} ${path}`,
+    `${method}${path}`,
+    path,
+    path.replace(/^\//, '')
+  ].some((candidate) => candidate && lower === candidate.toLowerCase())
+}
+
+function readableRuleName(rule) {
+  if (!genericRuleName(rule?.name, rule)) return rule.name
+  return readableNameFromPath(rule?.path)
 }
 
 async function save(runAfter = false, force = false, options = {}) {
@@ -2053,9 +2113,7 @@ function buildCurlForForm() {
 function envHeaderHint(envId) {
   const environment = environmentFor(envId)
   if (!environment) return ''
-  return environment.isDefault
-    ? '默认环境，可省略 X-Mock-Env'
-    : `请求需带 X-Mock-Env: ${environment.code}`
+  return `请求必须带 X-Mock-Env: ${environment.code}（默认环境也不能省略）`
 }
 
 async function writeSnippet(text, successText) {
@@ -2182,6 +2240,11 @@ function openCurlPaste() {
   curlVisible.value = true
 }
 
+async function startFromCurl() {
+  if (!(await openCreate(true))) return
+  openCurlPaste()
+}
+
 function applyCurlPaste() {
   let parsed
   try {
@@ -2207,8 +2270,8 @@ function applyCurlPaste() {
     form.bodyMatchType = 'NONE'
     form.bodyMatchValue = ''
   }
-  if (!form.name.trim()) {
-    form.name = `${parsed.method} ${parsed.path}`.slice(0, 128)
+  if (genericRuleName(form.name, { method: parsed.method, path: parsed.path })) {
+    form.name = ''
   }
   curlError.value = ''
   curlVisible.value = false
@@ -2644,7 +2707,7 @@ function testStatusType(code) {
                       :class="isExpired(rule) ? 'dot-expired' : (rule.enabled ? 'dot-on' : 'dot-off')"
                     />
                     <span class="rule-id mono" title="规则 ID，可在搜索框按 #ID 查找">#{{ rule.id }}</span>
-                    <span class="name-text">{{ rule.name }}</span>
+                    <span class="name-text">{{ readableRuleName(rule) }}</span>
                   </div>
                   <div class="rule-path">
                     <span class="method-chip" :class="`method-${(rule.method || 'GET').toLowerCase()}`">
@@ -2705,7 +2768,9 @@ function testStatusType(code) {
           >
             <template #actions>
               <el-button v-if="!rules.length" type="primary" :disabled="isProduction" @click="openCreate()">新建规则</el-button>
-              <el-button v-else @click="searchKeyword = ''; statusFilter = 'all'; methodFilter = 'all'">清空筛选</el-button>
+              <el-button v-if="!rules.length" :disabled="isProduction" @click="openOpenApiImport">导入文档</el-button>
+              <el-button v-if="!rules.length" :disabled="isProduction" @click="startFromCurl">粘贴 curl</el-button>
+              <el-button v-if="rules.length" @click="searchKeyword = ''; statusFilter = 'all'; methodFilter = 'all'">清空筛选</el-button>
             </template>
           </EmptyState>
         </div>
@@ -2794,7 +2859,7 @@ function testStatusType(code) {
                 <h2>{{ form.path ? `${form.method} ${form.path}` : '新建 HTTP 规则' }}</h2>
                 <PtBadge tone="warn">草稿</PtBadge>
               </div>
-              <p>{{ editorSubtitle }} · 名称会在保存时自动生成</p>
+              <p>{{ editorSubtitle }} · 名称可选，留空按路径自动生成</p>
             </div>
             <div v-else class="editor-title">
               <div class="editor-title-line">
@@ -3080,6 +3145,16 @@ function testStatusType(code) {
                     <span class="url-text">{{ previewUrl || '填写路径后显示完整入口' }}</span>
                     <span class="url-hint">支持 * 单段、** 多段、{id} 占位</span>
                   </div>
+
+                  <el-form-item v-if="isCreateMode" label="规则名称（可选）" class="rule-name-item">
+                    <el-input
+                      v-model="form.name"
+                      placeholder="例如：订单查询；留空按路径自动命名"
+                      maxlength="120"
+                      data-testid="rule-name-input"
+                    />
+                    <div class="field-hint">只影响列表显示；留空会按路径自动生成「pay 接口」这样的名称。</div>
+                  </el-form-item>
 
                   <div v-if="isCreateMode && createStep === 1 && !form.path.trim()" class="example-card">
                     <div class="example-copy">
@@ -3681,6 +3756,14 @@ function testStatusType(code) {
                   </div>
                   <div class="rail-head-side">
                     <PtBadge :type="testStatusType(form.statusCode)">{{ form.statusCode }}</PtBadge>
+                    <el-button
+                      v-if="isCreateMode && !isCreateSuccess && createStep === 1"
+                      size="small"
+                      text
+                      type="primary"
+                      data-testid="preview-edit-response"
+                      @click="openResponseStep"
+                    >去配返回</el-button>
                     <el-button size="small" text class="rail-toggle" @click="previewCollapsed = !previewCollapsed">
                       {{ previewCollapsed ? '展开' : '收起' }}
                     </el-button>
@@ -3692,7 +3775,13 @@ function testStatusType(code) {
                     <span class="preview-url">{{ previewUrl || '填写路径后显示完整入口' }}</span>
                   </div>
                   <div v-if="responseJsonError" class="preview-error">{{ responseJsonError }}</div>
-                  <pre class="preview-body" :class="{ 'has-error': responseJsonError }">{{ previewBody }}</pre>
+                  <pre
+                    class="preview-body"
+                    :class="{ 'has-error': responseJsonError, 'is-editable': isCreateMode && !isCreateSuccess && createStep === 1 }"
+                    :title="isCreateMode && !isCreateSuccess && createStep === 1 ? '点这里进入第 2 步编辑返回' : ''"
+                    data-testid="preview-body"
+                    @click="isCreateMode && !isCreateSuccess && createStep === 1 && openResponseStep()"
+                  >{{ previewBody }}</pre>
                   <div class="preview-meta">
                     <span>{{ form.contentType || '未设置 Content-Type' }}</span>
                     <span>{{ previewBytes }} B</span>
@@ -5532,6 +5621,16 @@ function testStatusType(code) {
   line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+.preview-body.is-editable {
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.preview-body.is-editable:hover {
+  border-color: var(--pt-accent);
+  box-shadow: 0 0 0 2px var(--pt-accent-soft, transparent);
 }
 
 .preview-body.has-error {
