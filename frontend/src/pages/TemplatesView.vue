@@ -1,6 +1,6 @@
 <script setup>
-import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from '../element'
 import { useAuthStore } from '../store/auth'
 import { useProjectStore } from '../store/project'
@@ -18,6 +18,7 @@ import {
 import { useListSelection } from '../composables/useListSelection'
 import { useJsonFormat } from '../composables/useJsonFormat'
 import { formatDateTime } from '../utils/time'
+import { filterChangeHidesEditing, templateMatchesFilter } from '../utils/templateFilter'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
@@ -39,14 +40,9 @@ const loadError = ref('')
 const activeType = ref('HTTP')
 const keyword = ref('')
 
-const filtered = computed(() => {
-  const key = keyword.value.trim().toLowerCase()
-  return templates.value.filter((item) => {
-    if (item.resourceType !== activeType.value) return false
-    if (!key) return true
-    return `${item.name} ${item.payload}`.toLowerCase().includes(key)
-  })
-})
+const filtered = computed(() =>
+  templates.value.filter((item) => templateMatchesFilter(item, activeType.value, keyword.value))
+)
 const typeCounts = computed(() => ({
   HTTP: templates.value.filter((item) => item.resourceType === 'HTTP').length,
   METHOD: templates.value.filter((item) => item.resourceType === 'METHOD').length
@@ -128,11 +124,15 @@ const selection = useListSelection({
 })
 const { selectedId } = selection
 
-// A filter or type switch can leave the editor pointing at a hidden template.
+// A filter or type switch can leave the selection pointing at a hidden template.
+// Clear both the editor and the URL-backed selection so returning to the list
+// never leaves a highlighted row whose editor can no longer be opened.
 watch(
   () => selection.selected.value,
   (row) => {
-    if (!row && editing.value) resetEditor()
+    if (row) return
+    if (!editing.value && selectedId.value === null) return
+    selection.clear({ history: 'replace' })
   }
 )
 
@@ -219,34 +219,81 @@ function resetEditor() {
   versionLoading.value = false
 }
 
-async function selectTemplate(row) {
-  if (!row || selectedId.value === row.id) return
-  if (dirty.value) {
-    try {
-      await ElMessageBox.confirm(
-        '当前模板有未保存的修改，切换后将丢弃。',
-        '放弃修改',
-        { type: 'warning', confirmButtonText: '放弃并切换', cancelButtonText: '继续编辑' }
-      )
-    } catch (error) {
-      return
-    }
+async function confirmDiscard(message, confirmButtonText = '放弃修改') {
+  if (!dirty.value) return true
+  try {
+    await ElMessageBox.confirm(message, '未保存的修改', {
+      type: 'warning',
+      confirmButtonText,
+      cancelButtonText: '继续编辑'
+    })
+    return true
+  } catch (error) {
+    return false
   }
-  selection.select(row)
+}
+
+function handleBeforeUnload(event) {
+  if (!dirty.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', handleBeforeUnload)
+}
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('beforeunload', handleBeforeUnload)
+  }
+})
+
+onBeforeRouteLeave(async () =>
+  confirmDiscard('当前模板有未保存的修改，离开后将丢弃这些内容。')
+)
+
+async function handleKeywordChange(nextValue) {
+  const next = nextValue ?? ''
+  if (next === keyword.value) return
+  if (filterChangeHidesEditing({
+    editing: editing.value,
+    dirty: dirty.value,
+    nextType: activeType.value,
+    nextKeyword: next
+  })) {
+    if (!(await confirmDiscard('当前模板有未保存的修改，修改搜索条件后将丢弃。', '放弃并搜索'))) return
+  }
+  keyword.value = next
+}
+
+async function handleTypeChange(nextType) {
+  if (!nextType || nextType === activeType.value) return
+  if (filterChangeHidesEditing({
+    editing: editing.value,
+    dirty: dirty.value,
+    nextType,
+    nextKeyword: keyword.value
+  })) {
+    if (!(await confirmDiscard('当前模板有未保存的修改，切换类型后将丢弃。', '放弃并切换'))) return
+  }
+  activeType.value = nextType
+}
+
+async function selectTemplate(row) {
+  if (!row) return
+  const sameSelection = String(selectedId.value) === String(row.id)
+  if (sameSelection && editing.value?.id === row.id) return
+  if (!(await confirmDiscard('当前模板有未保存的修改，切换后将丢弃。', '放弃并切换'))) return
+  if (sameSelection) {
+    openEditor(row)
+  } else {
+    selection.select(row)
+  }
 }
 
 async function closeDetail() {
-  if (dirty.value) {
-    try {
-      await ElMessageBox.confirm(
-        '当前模板有未保存的修改，关闭后将丢弃。',
-        '放弃修改',
-        { type: 'warning', confirmButtonText: '放弃修改', cancelButtonText: '继续编辑' }
-      )
-    } catch (error) {
-      return
-    }
-  }
+  if (!(await confirmDiscard('当前模板有未保存的修改，关闭后将丢弃。'))) return
   selection.clear()
 }
 
@@ -525,7 +572,12 @@ function closeImport() {
             <span>模板</span>
             <small>{{ filtered.length }} / {{ typeCounts[activeType] }}</small>
           </div>
-          <el-radio-group v-model="activeType" size="small" class="type-switch">
+          <el-radio-group
+            :model-value="activeType"
+            size="small"
+            class="type-switch"
+            @update:model-value="handleTypeChange"
+          >
             <el-radio-button value="HTTP">
               HTTP <span class="type-count">{{ typeCounts.HTTP }}</span>
             </el-radio-button>
@@ -534,11 +586,12 @@ function closeImport() {
             </el-radio-button>
           </el-radio-group>
           <el-input
-            v-model="keyword"
+            :model-value="keyword"
             clearable
             size="small"
             placeholder="搜索模板名称或内容"
             class="md-list-search"
+            @update:model-value="handleKeywordChange"
           />
         </div>
 
@@ -554,7 +607,7 @@ function closeImport() {
               : '在规则编辑器里点「存为模板」，或在这里直接新建一个 JSON 模板。'"
           >
             <template #actions>
-              <el-button v-if="keyword" size="small" @click="keyword = ''">清空搜索</el-button>
+              <el-button v-if="keyword" size="small" @click="handleKeywordChange('')">清空搜索</el-button>
               <el-button v-else size="small" type="primary" @click="openCreate">新建模板</el-button>
             </template>
           </EmptyState>
