@@ -1,8 +1,9 @@
 <script setup>
 import { ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from '../element'
+import { ElMessage } from '../element'
 import { getVersionDiff, listVersions, rollbackVersion } from '../api/collaboration'
 import { formatDateTime } from '../utils/time'
+import { confirmAction } from '../utils/confirm'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -49,11 +50,11 @@ async function showDiff(version) {
 }
 
 async function rollback(version) {
-  await ElMessageBox.confirm(
+  if (!(await confirmAction(
     `回滚到版本 v${version.versionNumber}？回滚会生成一个新版本，当前配置会被覆盖。`,
     '回滚规则',
     { type: 'warning' }
-  )
+  ))) return
   rollingBack.value = true
   try {
     await rollbackVersion(props.projectId, props.resourceType, props.ruleId, version.id)

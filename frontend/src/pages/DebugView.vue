@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
-import { ElMessage, ElMessageBox } from '../element'
+import { ElMessage } from '../element'
 import { useProjectStore } from '../store/project'
 import { listHttpRules } from '../api/httpRules'
 import { disableRule, enableRule } from '../api/collaboration'
@@ -11,6 +11,7 @@ import { actorLabel } from '../utils/actor'
 import { MISS_REASON_TEXT } from '../utils/missReason'
 import { extractBatchNo } from '../utils/deepLink'
 import { useJsonFormat } from '../composables/useJsonFormat'
+import { confirmAction } from '../utils/confirm'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
@@ -348,11 +349,11 @@ function openRelatedLogs() {
 async function stopMatchedRule() {
   if (!matchedRule.value) return
   const rule = matchedRule.value
-  await ElMessageBox.confirm(
+  if (!(await confirmAction(
     `停用「${rule.name}」？停用后该请求返回 404 NO_RULE，不会回落真实接口。`,
     '停用规则',
     { type: 'warning' }
-  )
+  ))) return
   await disableRule(store.currentId, 'HTTP', rule.id, '从调试面板停用')
   ElMessage.success('已停用规则')
   await loadRules()

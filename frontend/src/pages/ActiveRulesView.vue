@@ -1,13 +1,14 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from '../element'
+import { ElMessage } from '../element'
 import { useProjectStore } from '../store/project'
 import { disableRule, emergencyRestore, emergencyStop, enableRule, getActiveRules } from '../api/collaboration'
 import { describeApiError } from '../api/client'
 import { remainingText } from '../utils/expiry'
 import { actorLabel } from '../utils/actor'
 import { formatDateTime } from '../utils/time'
+import { confirmAction } from '../utils/confirm'
 import { useListSelection } from '../composables/useListSelection'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
@@ -143,11 +144,11 @@ function goLogs(rule) {
 }
 
 async function stopRule(rule) {
-  await ElMessageBox.confirm(
+  if (!(await confirmAction(
     `停用「${rule.name}」？HTTP 规则停用后请求返回 404 NO_RULE，不会回落真实接口。`,
     '停用规则',
     { type: 'warning' }
-  )
+  ))) return
   await disableRule(store.currentId, rule.type, rule.ruleId, '从生效面板停用')
   ElMessage.success('已停用')
   await load()
@@ -156,11 +157,11 @@ async function stopRule(rule) {
 async function stopAll() {
   const count = payload.value.activeCount
   if (!count) return
-  await ElMessageBox.confirm(
+  if (!(await confirmAction(
     `将停用当前环境下 ${count} 条生效中的 Mock（含他人创建）。停用不会删除规则，可在列表中重新启用。`,
     '环境应急全停',
     { type: 'warning', confirmButtonText: '确认全停' }
-  )
+  ))) return
   stopping.value = true
   try {
     const { data } = await emergencyStop(store.currentId, store.currentEnvironmentCode || undefined)
@@ -178,11 +179,11 @@ async function restoreAll() {
   }
   const count = payload.value.lastEmergencyStop?.restoreableCount
   if (!count) return
-  await ElMessageBox.confirm(
+  if (!(await confirmAction(
     `将恢复本次应急全停停用的 ${count} 条 Mock。已过期、已删除或已手动启用的规则不会恢复，未停用的规则保持不动。`,
     '解除应急全停',
     { type: 'warning', confirmButtonText: '确认恢复' }
-  )
+  ))) return
   restoring.value = true
   try {
     const { data } = await emergencyRestore(store.currentId, store.currentEnvironmentCode || undefined)

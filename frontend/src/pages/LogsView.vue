@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from '../element'
+import { ElMessage } from '../element'
 import { useProjectStore } from '../store/project'
 import { useDeepLinkStore } from '../store/deepLink'
 import { getLog, listLogs, exportLogs } from '../api/logs'
@@ -18,6 +18,7 @@ import {
 } from '../utils/logQuery'
 import { extractBatchNo, resolveLogPrefill } from '../utils/deepLink'
 import { missReasonText } from '../utils/missReason'
+import { confirmAction, promptAction } from '../utils/confirm'
 import { useListSelection } from '../composables/useListSelection'
 import PageHeader from '../components/ui/PageHeader.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
@@ -619,7 +620,7 @@ function onRowCommand(command, row) {
 async function disableRule() {
   if (!detail.value?.ruleId) return
   const log = detail.value
-  await ElMessageBox.confirm(
+  if (!(await confirmAction(
     log.type === 'HTTP'
       ? `停用「${log.ruleName || '#' + log.ruleId}」？HTTP 规则停用后该请求返回 404 NO_RULE，不会回落真实接口。`
       : log.type === 'METHOD'
@@ -627,7 +628,7 @@ async function disableRule() {
         : `停用「${log.ruleName || '#' + log.ruleId}」？停用后消息消费不再应用该规则。`,
     '停用规则',
     { type: 'warning' }
-  )
+  ))) return
   actionLoading.value = true
   try {
     await apiDisableRule(store.currentId, log.type, log.ruleId, '从调用日志停用')
@@ -661,11 +662,12 @@ async function enableOneHour() {
 async function applyDisable() {
   if (!detail.value?.ruleId) return
   const log = detail.value
-  const { value } = await ElMessageBox.prompt(
+  const value = await promptAction(
     `向规则 owner「${actorLabel(log.ruleOwner)}」申请停用「${log.ruleName || '#' + log.ruleId}」，请填写原因：`,
     '申请停用',
     { inputPattern: /\S+/, inputErrorMessage: '请填写申请原因', confirmButtonText: '提交申请' }
   )
+  if (value === null) return
   await requestDisable(store.currentId, log.type, log.ruleId, value)
   ElMessage.success('停用申请已记录到活动流')
 }

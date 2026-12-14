@@ -18,6 +18,7 @@ import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry }
 import { registerDraftGuard } from '../utils/draftGuard'
 import { agentCommand } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
+import { confirmAction, promptAction } from '../utils/confirm'
 import RuleHistoryDrawer from '../components/RuleHistoryDrawer.vue'
 import RuleTemplateManager from '../components/RuleTemplateManager.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
@@ -642,7 +643,7 @@ async function saveAsTemplate() {
     ElMessage.error('返回 JSON 不合法；返回字符串时需写成 "Hello"（带双引号）')
     return
   }
-  const { value } = await ElMessageBox.prompt(
+  const value = await promptAction(
     '保存当前方法规则为项目模板，环境与有效期不会写入模板。',
     '存为模板',
     {
@@ -652,6 +653,7 @@ async function saveAsTemplate() {
       confirmButtonText: '保存模板'
     }
   )
+  if (value === null) return
   templateSaving.value = true
   try {
     const { data } = await createRuleTemplate(store.currentId, {
@@ -679,7 +681,7 @@ async function saveAsTemplate() {
 }
 
 async function removeTemplate(template) {
-  await ElMessageBox.confirm(`删除模板「${template.name}」？规则不会受影响。`, '删除模板', { type: 'warning' })
+  if (!(await confirmAction(`删除模板「${template.name}」？规则不会受影响。`, '删除模板', { type: 'warning' }))) return
   try {
     await deleteRuleTemplate(store.currentId, template.id)
     await loadTemplates()
@@ -1093,11 +1095,11 @@ async function undoDisable(rule) {
 }
 
 async function remove(rule) {
-  await ElMessageBox.confirm(
+  if (!(await confirmAction(
     `确定删除方法规则 ${rule.className}#${rule.methodName} 吗？删除后进入回收站保留 30 天。`,
     '删除规则',
     { type: 'warning' }
-  )
+  ))) return
   const wasEditing = editingId.value === rule.id
   if (wasEditing) {
     editingId.value = null
@@ -1186,11 +1188,11 @@ function toggleSelectAll(checked) {
 
 async function batchSetEnabled(enabled) {
   if (!selectedRules.value.length) return
-  await ElMessageBox.confirm(
+  if (!(await confirmAction(
     `确定${enabled ? '启用' : '停用'}选中的 ${selectedRules.value.length} 条规则吗？未确认草稿会被跳过。`,
     '批量操作',
     { type: 'warning' }
-  )
+  ))) return
   let skipped = 0
   for (const rule of selectedRules.value) {
     if (isDraft(rule) || rule.annotationState === 'ORPHANED') {
@@ -1213,11 +1215,11 @@ async function batchSetEnabled(enabled) {
 
 async function batchDelete() {
   if (!selectedRules.value.length) return
-  await ElMessageBox.confirm(
+  if (!(await confirmAction(
     `确定删除选中的 ${selectedRules.value.length} 条方法规则吗？删除后需探针重新扫描注解才能恢复。`,
     '批量删除',
     { type: 'warning' }
-  )
+  ))) return
   const editingDeleted = selectedRules.value.some((rule) => rule.id === editingId.value)
   for (const rule of selectedRules.value) {
     await deleteMethodRule(rule.id)

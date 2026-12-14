@@ -19,6 +19,7 @@ import {
 import { restoreRecycleItem } from '../api/collaboration'
 import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry } from '../utils/expiry'
 import { actorLabel } from '../utils/actor'
+import { confirmAction } from '../utils/confirm'
 import { registerDraftGuard } from '../utils/draftGuard'
 import RuleHistoryDrawer from '../components/RuleHistoryDrawer.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
@@ -484,7 +485,7 @@ async function saveTopic() {
 async function removeTopic() {
   const topic = topics.value.find((item) => item.id === selectedTopicId.value)
   if (!topic) return
-  await ElMessageBox.confirm(`确定删除 Topic ${topic.name} 及其规则和消息吗？`, '删除 Topic', { type: 'warning' })
+  if (!(await confirmAction(`确定删除 Topic ${topic.name} 及其规则和消息吗？`, '删除 Topic', { type: 'warning' }))) return
   await deleteTopic(topic.id)
   await loadTopics()
   ElMessage.success('已删除')
@@ -695,7 +696,7 @@ async function sendSample(rule) {
 }
 
 async function removeRule(rule) {
-  await ElMessageBox.confirm(`确定删除规则「${rule.name}」吗？删除后进入回收站保留 30 天。`, '删除规则', { type: 'warning' })
+  if (!(await confirmAction(`确定删除规则「${rule.name}」吗？删除后进入回收站保留 30 天。`, '删除规则', { type: 'warning' }))) return
   const wasEditing = editingRuleId.value === rule.id
   if (wasEditing) {
     editingRuleId.value = null

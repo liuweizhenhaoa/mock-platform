@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from '../element'
+import { ElMessage } from '../element'
 import { useAuthStore } from '../store/auth'
 import { useProjectStore } from '../store/project'
 import { dryRunImport, executeImport, exportProject as exportProjectConfig } from '../api/portability'
@@ -37,6 +37,7 @@ import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
 import { actorLabel } from '../utils/actor'
+import { confirmAction, promptAction } from '../utils/confirm'
 
 const store = useProjectStore()
 const auth = useAuthStore()
@@ -68,6 +69,91 @@ const envProductionTouched = ref(false)
 const envEditDialog = ref(false)
 const envEditing = ref(null)
 const envEditForm = reactive({ name: '', description: '', production: false })
+
+const projectBaseline = ref('')
+const envEditBaseline = ref('')
+
+function projectFormSnapshot() {
+  return JSON.stringify({
+    code: projectForm.code,
+    name: projectForm.name,
+    description: projectForm.description,
+    webhookUrl: projectForm.webhookUrl,
+    starter: createStarterEnvironments.value,
+    editingId: editingProject.value?.id ?? null
+  })
+}
+
+const projectDirty = computed(() =>
+  projectDialog.value && projectBaseline.value !== '' && projectFormSnapshot() !== projectBaseline.value
+)
+
+function envEditSnapshot() {
+  return JSON.stringify({
+    name: envEditForm.name,
+    description: envEditForm.description,
+    production: envEditForm.production
+  })
+}
+
+const envEditDirty = computed(() =>
+  envEditDialog.value && envEditBaseline.value !== '' && envEditSnapshot() !== envEditBaseline.value
+)
+
+let confirmingProjectDiscard = false
+let confirmingEnvEditDiscard = false
+
+async function confirmProjectDiscard() {
+  if (!projectDirty.value) return true
+  if (confirmingProjectDiscard) return false
+  confirmingProjectDiscard = true
+  try {
+    return await confirmAction('当前项目有未保存的修改，关闭后将丢弃。', '未保存的修改', {
+      type: 'warning',
+      confirmButtonText: '放弃修改',
+      cancelButtonText: '继续编辑'
+    })
+  } finally {
+    confirmingProjectDiscard = false
+  }
+}
+
+async function cancelProjectDialog() {
+  if (projectSaving.value) return
+  if (!(await confirmProjectDiscard())) return
+  projectDialog.value = false
+}
+
+async function handleProjectClose(done) {
+  if (projectSaving.value) return
+  if (!(await confirmProjectDiscard())) return
+  done()
+}
+
+async function confirmEnvEditDiscard() {
+  if (!envEditDirty.value) return true
+  if (confirmingEnvEditDiscard) return false
+  confirmingEnvEditDiscard = true
+  try {
+    return await confirmAction('当前环境有未保存的修改，关闭后将丢弃。', '未保存的修改', {
+      type: 'warning',
+      confirmButtonText: '放弃修改',
+      cancelButtonText: '继续编辑'
+    })
+  } finally {
+    confirmingEnvEditDiscard = false
+  }
+}
+
+async function cancelEnvEditDialog() {
+  if (!(await confirmEnvEditDiscard())) return
+  envEditDialog.value = false
+}
+
+async function handleEnvEditClose(done) {
+  if (!(await confirmEnvEditDiscard())) return
+  done()
+}
 
 const memberDialog = ref(false)
 const memberProject = ref(null)
@@ -273,12 +359,12 @@ function onProjectCommand(command, row) {
 }
 
 async function cloneProjectRow(project) {
-  await ElMessageBox.confirm(
+  if (!(await confirmAction(
     `复制项目「${project.name}」？将新建一个项目，包含全部环境与 Mock 配置；` +
       '复制出的规则默认停用，令牌、授权、Cache、消息与日志不复制。',
     '复制项目',
     { type: 'info', confirmButtonText: '复制' }
-  )
+  ))) return
   try {
     const { data } = await cloneProject(project.id)
     await refreshProjects()
@@ -289,12 +375,12 @@ async function cloneProjectRow(project) {
 }
 
 async function cloneEnvironmentRow(environment) {
-  await ElMessageBox.confirm(
+  if (!(await confirmAction(
     `复制环境「${environment.name} (${environment.code})」？副本编码自动加 -copy，` +
       '并复制其中的 HTTP 规则（保持原启停状态）；令牌与授权不复制。',
     '复制环境',
     { type: 'info', confirmButtonText: '复制' }
-  )
+  ))) return
   try {
     const { data } = await cloneEnvironment(environment.id)
     await loadEnvironments()
@@ -383,6 +469,7 @@ function openCreate() {
   projectForm.webhookUrl = ''
   createStarterEnvironments.value = false
   clearProjectFormErrors()
+  projectBaseline.value = projectFormSnapshot()
   projectDialog.value = true
   focusProjectField('code')
 }
@@ -395,6 +482,7 @@ function openEdit(project) {
   projectForm.webhookUrl = project.webhookUrl || ''
   createStarterEnvironments.value = false
   clearProjectFormErrors()
+  projectBaseline.value = projectFormSnapshot()
   projectDialog.value = true
 }
 
@@ -408,6 +496,7 @@ function fixWebhookNotice() {
   projectForm.webhookUrl = notice.webhookUrl || ''
   clearProjectFormErrors()
   projectFormErrors.webhookUrl = notice.message
+  projectBaseline.value = projectFormSnapshot()
   projectDialog.value = true
   focusProjectField('webhookUrl')
 }
@@ -651,7 +740,7 @@ async function removeProject(project) {
   const counts = impact
     ? `HTTP 规则 ${impact.httpRules} 条 · 方法规则 ${impact.methodRules} 条 · 消息 Topic ${impact.mqTopics} 个 · 缓存 Key ${impact.cacheEntries} 个 · 调用日志 ${impact.logs} 条`
     : '影响范围统计暂不可用'
-  const { value } = await ElMessageBox.prompt(
+  const value = await promptAction(
     `将永久删除项目「${project.name} (${project.code})」，并级联删除：\n${counts}\n\n此操作不可恢复。请输入项目编码 ${project.code} 确认。`,
     '删除项目',
     {
@@ -661,7 +750,7 @@ async function removeProject(project) {
       inputPlaceholder: project.code,
       inputValidator: (input) => input === project.code || `请输入完整项目编码 ${project.code}`
     }
-  ).catch(() => ({ value: null }))
+  )
   if (value !== project.code) return
   const deletingCurrent = store.currentId === project.id
   await deleteProject(project.id)
@@ -717,6 +806,7 @@ function editEnvironment(environment) {
   envEditForm.name = environment.name
   envEditForm.description = environment.description || ''
   envEditForm.production = isProductionEnvironment(environment)
+  envEditBaseline.value = envEditSnapshot()
   envEditDialog.value = true
 }
 
@@ -737,19 +827,19 @@ async function saveEnvironment() {
 }
 
 async function makeDefault(environment) {
-  await ElMessageBox.confirm(
+  if (!(await confirmAction(
     `将环境 ${environment.name} (${environment.code}) 设为默认？新建规则未指定环境时会归到这里；` +
       'Mock 请求仍必须显式带 X-Mock-Env，不会自动回退。',
     '设为默认环境',
     { type: 'warning' }
-  )
+  ))) return
   await setDefaultEnvironment(environment.id)
   await loadEnvironments()
   ElMessage.success('默认环境已切换')
 }
 
 async function removeEnvironment(environment) {
-  await ElMessageBox.confirm(`确定删除环境 ${environment.name} (${environment.code}) 吗？`, '删除环境', { type: 'warning' })
+  if (!(await confirmAction(`确定删除环境 ${environment.name} (${environment.code}) 吗？`, '删除环境', { type: 'warning' }))) return
   try {
     await deleteEnvironment(environment.id)
   } catch (error) {
@@ -819,11 +909,11 @@ async function changeMemberRole(member, role) {
 }
 
 async function removeMember(member) {
-  await ElMessageBox.confirm(
+  if (!(await confirmAction(
     `移除成员 ${member.username}？其项目角色与全部环境授权会一并删除。`,
     '移除成员',
     { type: 'warning' }
-  )
+  ))) return
   try {
     await removeProjectMember(memberProject.value.id, member.username)
   } catch (error) {
@@ -887,9 +977,9 @@ async function changeGrant(member, permission) {
 }
 
 async function removeGrant(member) {
-  await ElMessageBox.confirm(`撤销 ${member.username} 对该环境的授权？`, '撤销授权', {
+  if (!(await confirmAction(`撤销 ${member.username} 对该环境的授权？`, '撤销授权', {
     type: 'warning'
-  })
+  }))) return
   try {
     await removeEnvironmentMember(
       grantProject.value.id,
@@ -1066,6 +1156,7 @@ async function removeGrant(member) {
       :close-on-click-modal="!projectSaving"
       :close-on-press-escape="!projectSaving"
       :show-close="!projectSaving"
+      :before-close="handleProjectClose"
     >
       <el-form label-width="90px" @submit.prevent="saveProject">
         <el-form-item label="项目编码" required :error="projectFormErrors.code">
@@ -1114,7 +1205,7 @@ async function removeGrant(member) {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button :disabled="projectSaving" @click="projectDialog = false">取消</el-button>
+        <el-button :disabled="projectSaving" @click="cancelProjectDialog">取消</el-button>
         <el-button type="primary" :loading="projectSaving" @click="saveProject">
           {{ editingProject ? '保存' : '创建项目' }}
         </el-button>
@@ -1256,7 +1347,12 @@ async function removeGrant(member) {
       </el-table>
     </el-dialog>
 
-    <el-dialog v-model="envEditDialog" :title="`编辑环境 - ${envEditing?.code || ''}`" width="480px">
+    <el-dialog
+      v-model="envEditDialog"
+      :title="`编辑环境 - ${envEditing?.code || ''}`"
+      width="480px"
+      :before-close="handleEnvEditClose"
+    >
       <el-alert
         v-if="envEditing"
         type="info"
@@ -1279,7 +1375,7 @@ async function removeGrant(member) {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="envEditDialog = false">取消</el-button>
+        <el-button @click="cancelEnvEditDialog">取消</el-button>
         <el-button type="primary" @click="saveEnvironment">保存</el-button>
       </template>
     </el-dialog>

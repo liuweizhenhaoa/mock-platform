@@ -10,6 +10,7 @@ import { concreteMockPath, mockBaseUrl } from '../utils/endpoint'
 import { buildAccessSnippets } from '../utils/mockAccess'
 import { actorLabel } from '../utils/actor'
 import { formatDateTime } from '../utils/time'
+import { confirmAction, promptAction } from '../utils/confirm'
 import {
   cloneHttpRule,
   createHttpRule,
@@ -1683,12 +1684,13 @@ async function saveAsTemplate() {
     ElMessage.error(error.message)
     return
   }
-  const { value } = await ElMessageBox.prompt('保存当前规则为项目模板，环境与有效期不会写入模板。', '存为模板', {
+  const value = await promptAction('保存当前规则为项目模板，环境与有效期不会写入模板。', '存为模板', {
     inputValue: form.name || '常用规则',
     inputPattern: /\S+/,
     inputErrorMessage: '请填写模板名称',
     confirmButtonText: '保存模板'
   })
+  if (value === null) return
   templateSaving.value = true
   try {
     const templatePayload = {
@@ -1727,7 +1729,7 @@ async function saveAsTemplate() {
 }
 
 async function removeTemplate(template) {
-  await ElMessageBox.confirm(`删除模板「${template.name}」？规则不会受影响。`, '删除模板', { type: 'warning' })
+  if (!(await confirmAction(`删除模板「${template.name}」？规则不会受影响。`, '删除模板', { type: 'warning' }))) return
   try {
     await deleteRuleTemplate(store.currentId, template.id)
     await loadTemplates()
@@ -2264,7 +2266,7 @@ function resetEditor() {
 }
 
 async function remove(rule) {
-  await ElMessageBox.confirm(`确定删除规则「${rule.name}」吗？删除后进入回收站保留 30 天。`, '删除规则', { type: 'warning' })
+  if (!(await confirmAction(`确定删除规则「${rule.name}」吗？删除后进入回收站保留 30 天。`, '删除规则', { type: 'warning' }))) return
   const { data } = await deleteHttpRule(rule.id)
   await loadRules()
   if (editingId.value === rule.id) {
@@ -2324,11 +2326,11 @@ function toggleSelectAll() {
 
 async function batchSetEnabled(enabled) {
   if (!selectedRules.value.length) return
-  await ElMessageBox.confirm(
+  if (!(await confirmAction(
     `确定${enabled ? '启用' : '停用'}选中的 ${selectedRules.value.length} 条规则吗？`,
     '批量操作',
     { type: 'warning' }
-  )
+  ))) return
   for (const rule of selectedRules.value) {
     if (rule.enabled === enabled) continue
     await updateHttpRule(rule.id, { ...rule, enabled })
@@ -2339,11 +2341,11 @@ async function batchSetEnabled(enabled) {
 
 async function batchDelete() {
   if (!selectedRules.value.length) return
-  await ElMessageBox.confirm(
+  if (!(await confirmAction(
     `确定删除选中的 ${selectedRules.value.length} 条规则吗？批量删除不支持撤销。`,
     '批量删除',
     { type: 'warning' }
-  )
+  ))) return
   for (const rule of selectedRules.value) {
     await deleteHttpRule(rule.id)
   }
@@ -2657,11 +2659,11 @@ async function submitClone(enable = false) {
 
 async function batchClone() {
   if (!selectedRules.value.length) return
-  await ElMessageBox.confirm(
+  if (!(await confirmAction(
     `将选中的 ${selectedRules.value.length} 条规则各复制一份（默认停用），继续？`,
     '批量复制',
     { type: 'info', confirmButtonText: '复制' }
-  )
+  ))) return
   let copied = 0
   for (const rule of selectedRules.value) {
     try {

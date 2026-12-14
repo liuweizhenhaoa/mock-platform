@@ -15,6 +15,7 @@ import PtBadge from '../components/ui/PtBadge.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
 import { formatDateTime } from '../utils/time'
+import { confirmAction } from '../utils/confirm'
 import {
   backfillTtlSeconds,
   cacheFilterHidesDirtyEntry,
@@ -35,6 +36,7 @@ const loading = ref(false)
 const loadError = ref('')
 const result = ref(null)
 const keyword = ref('')
+const keywordInput = ref('')
 const formError = ref('')
 const valueError = ref('')
 const opError = ref('')
@@ -297,6 +299,7 @@ async function confirmDiscard(message, confirmButtonText = '放弃修改') {
 
 async function handleKeywordChange(nextValue) {
   const next = nextValue ?? ''
+  keywordInput.value = next
   if (next === keyword.value) return
   if (cacheFilterHidesDirtyEntry({
     entry: selectedEntry.value,
@@ -371,11 +374,11 @@ async function flushAll() {
     ElMessage.warning('生产环境禁止操作 Mock 缓存')
     return
   }
-  await ElMessageBox.confirm(
+  if (!(await confirmAction(
     `将清空环境「${envLabel.value}」的全部缓存，当前列表共 ${entries.value.length} 个 Key；其他环境不受影响，此操作不可恢复。`,
     '清空缓存',
     { type: 'warning', confirmButtonText: '清空当前环境缓存', cancelButtonText: '取消' }
-  )
+  ))) return
   try {
     const { data } = await flushCache(store.currentId, environmentCode.value)
     resetEditor()
@@ -450,7 +453,7 @@ function handleKeydown(event) {
             <small>{{ entries.length }} 个</small>
           </div>
           <el-input
-            :model-value="keyword"
+            :model-value="keywordInput"
             placeholder="搜索 Key 或 Value"
             clearable
             size="small"
