@@ -1,10 +1,15 @@
 import api from './client'
 
+// Saving a rule serialises the whole response body plus a version snapshot, so a large
+// formatted body can legitimately take longer than the global 20s read budget.
+const SAVE_TIMEOUT_MS = 60000
+
 export const listHttpRules = (projectId) => api.get(`/projects/${projectId}/http-rules`)
 export const createHttpRule = (projectId, payload, force = false) =>
-  api.post(`/projects/${projectId}/http-rules`, payload, { params: { force } })
+  api.post(`/projects/${projectId}/http-rules`, payload,
+    { params: { force }, timeout: SAVE_TIMEOUT_MS })
 export const updateHttpRule = (ruleId, payload, force = false) =>
-  api.put(`/http-rules/${ruleId}`, payload, { params: { force } })
+  api.put(`/http-rules/${ruleId}`, payload, { params: { force }, timeout: SAVE_TIMEOUT_MS })
 export const deleteHttpRule = (ruleId) => api.delete(`/http-rules/${ruleId}`)
 export const cloneHttpRule = (ruleId, payload = {}) =>
   api.post(`/http-rules/${ruleId}/clone`, payload)

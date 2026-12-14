@@ -339,6 +339,9 @@ const previewBody = computed(() => {
   return text || '（空响应体）'
 })
 const previewBytes = computed(() => new TextEncoder().encode(form.responseBody || '').length)
+/** Matches the backend guard: larger bodies are rejected with HTTP 413 before any write. */
+const RESPONSE_BODY_LIMIT_BYTES = 10 * 1024 * 1024
+const responseBodyOverLimit = computed(() => previewBytes.value > RESPONSE_BODY_LIMIT_BYTES)
 const previewHeaders = computed(() => {
   const rows = responseHeaderRows.value
     .filter((row) => row.name)
@@ -1286,9 +1289,13 @@ function buildPayload() {
   } catch (error) {
     throw error
   }
-  const { matchBodyText, ...ruleForm } = form
+  const { matchBodyText, responseBody, ...ruleForm } = form
+  // Steps always carry their own body, so the top-level copy would duplicate up to 1MB per
+  // save. Keep the field present (empty) for the API contract without resending the text.
+  const hasSequence = Boolean(form.responseSequence?.steps?.length)
   return {
     ...ruleForm,
+    responseBody: hasSequence ? '' : responseBody,
     ...expiryPayload(expiryMode.value),
     bodyMatchValue: form.bodyMatchType === 'NONE' ? null : form.bodyMatchValue,
     matchBody: matchBodyPayload(matchBodyText),
@@ -1396,6 +1403,9 @@ async function validate() {
   const conditionError = validateMatchBody(form.matchBodyText)
   if (conditionError) errors.matchBody = conditionError
   if (responseJsonError.value) errors.responseBody = responseJsonError.value
+  else if (responseBodyOverLimit.value) {
+    errors.responseBody = `响应体 ${(previewBytes.value / 1048576).toFixed(1)}MB 超过 10MB 上限，请精简后再保存`
+  }
   if (sequenceError.value) errors.sequence = sequenceError.value
   const sourceIpError = ipSpecError(form.sourceIps)
   if (sourceIpError) errors.sourceIps = sourceIpError
@@ -1516,6 +1526,11 @@ async function save(runAfter = false, force = false, options = {}) {
       conflicts.value = saveError.response.data?.conflicts || []
       pendingSave.value = { runAfter }
       conflictVisible.value = true
+      return false
+    }
+    if (saveError.response?.status === 413) {
+      ElMessage.error(saveError.response.data?.message
+        || '响应体超过 10MB 上限，服务端已拒绝保存')
       return false
     }
     ElMessage.error(saveError.response?.data?.message || '保存失败')
@@ -2821,7 +2836,9 @@ function testStatusType(code) {
                     <div class="body-foot">
                       <span v-if="responseJsonError" class="field-error">{{ responseJsonError }}</span>
                       <span v-else class="muted">右侧实时预览最终返回，语法错误会就地提示。</span>
-                      <span class="muted">{{ previewBytes }} B</span>
+                      <span class="muted" :class="{ 'field-error': responseBodyOverLimit }">
+                        {{ previewBytes }} B<span v-if="responseBodyOverLimit"> · 超过 10MB 上限</span>
+                      </span>
                     </div>
                     <p class="muted token-hint" v-pre>
                       动态占位：{{random.uuid}} {{random.int:1:100}} {{now}} {{seq}} ·

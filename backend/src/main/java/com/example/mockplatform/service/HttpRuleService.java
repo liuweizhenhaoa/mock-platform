@@ -14,9 +14,12 @@ import com.example.mockplatform.entity.RecycleBinItem;
 import com.example.mockplatform.repository.HttpMockRuleRepository;
 import com.example.mockplatform.repository.RecycleBinItemRepository;
 import com.example.mockplatform.security.AuditSupport;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,6 +38,8 @@ public class HttpRuleService {
             Set.of("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "ANY");
     private static final Set<String> BODY_MATCH_TYPES = Set.of("NONE", "EXACT", "CONTAINS", "JSON");
     private static final int MAX_BODY_MATCH_VALUE = 1024 * 1024;
+    /** Hard ceiling for a single response body; larger saves are rejected with 413. */
+    private static final int MAX_RESPONSE_BODY_BYTES = 10 * 1024 * 1024;
     private static final int MAX_TARGET_HOST_LENGTH = 255;
     /** host, optional *. wildcard, optional :port. */
     private static final java.util.regex.Pattern TARGET_HOST_PATTERN = java.util.regex.Pattern.compile(
@@ -292,7 +297,12 @@ public class HttpRuleService {
         applyMatchBody(rule, request);
         rule.setStatusCode(request.statusCode() == null ? 200 : request.statusCode());
         rule.setContentType(isBlank(request.contentType()) ? "application/json" : request.contentType());
-        rule.setResponseBody(request.responseBody() == null ? "" : request.responseBody());
+        String responseBody = request.responseBody() == null ? "" : request.responseBody();
+        if (responseBody.getBytes(StandardCharsets.UTF_8).length > MAX_RESPONSE_BODY_BYTES) {
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,
+                    "响应体超过 10MB 上限，请精简后再保存");
+        }
+        rule.setResponseBody(responseBody);
         rule.setResponseHeaders(ResponseHeaderPolicy.validateAndSanitize(request.responseHeaders()));
         rule.setDelayMs(request.delayMs() == null ? 0 : request.delayMs());
         rule.setPriority(request.priority() == null ? 0 : request.priority());
