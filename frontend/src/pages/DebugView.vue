@@ -7,6 +7,7 @@ import { useProjectStore } from '../store/project'
 import { listHttpRules } from '../api/httpRules'
 import { disableRule, enableRule } from '../api/collaboration'
 import { backendBaseUrl } from '../utils/endpoint'
+import { describeApiError } from '../api/client'
 import { actorLabel } from '../utils/actor'
 import { MISS_REASON_TEXT } from '../utils/missReason'
 import { extractBatchNo } from '../utils/deepLink'
@@ -354,16 +355,36 @@ async function stopMatchedRule() {
     '停用规则',
     { type: 'warning' }
   ))) return
-  await disableRule(store.currentId, 'HTTP', rule.id, '从调试面板停用')
-  ElMessage.success('已停用规则')
-  await loadRules()
+  try {
+    await disableRule(
+      store.currentId,
+      'HTTP',
+      rule.id,
+      '从调试面板停用',
+      { skipGlobalError: true }
+    )
+    ElMessage.success('已停用规则')
+    await loadRules()
+  } catch (error) {
+    ElMessage.error(describeApiError(error, '停用规则失败'))
+  }
 }
 
 async function enableMatchedOneHour() {
   if (!matchedRule.value) return
-  await enableRule(store.currentId, 'HTTP', matchedRule.value.id, { minutes: 60 })
-  ElMessage.success('已开启 1 小时')
-  await loadRules()
+  try {
+    await enableRule(
+      store.currentId,
+      'HTTP',
+      matchedRule.value.id,
+      { minutes: 60 },
+      { skipGlobalError: true }
+    )
+    ElMessage.success('已开启 1 小时')
+    await loadRules()
+  } catch (error) {
+    ElMessage.error(describeApiError(error, '开启规则失败'))
+  }
 }
 
 function statusType(code) {

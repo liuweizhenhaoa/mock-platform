@@ -6,21 +6,21 @@ const readOptions = { timeout: READ_TIMEOUT_MS, skipGlobalError: true }
 export const getActiveRules = (projectId, environment) =>
   api.get(`/projects/${projectId}/active-rules`, { params: { environment }, ...readOptions })
 
-export const emergencyStop = (projectId, environment) =>
-  api.post(`/projects/${projectId}/emergency-stop`, null, { params: { environment } })
+export const emergencyStop = (projectId, environment, config = {}) =>
+  api.post(`/projects/${projectId}/emergency-stop`, null, { params: { environment }, ...config })
 
-export const emergencyRestore = (projectId, environment) =>
-  api.post(`/projects/${projectId}/emergency-restore`, null, { params: { environment } })
+export const emergencyRestore = (projectId, environment, config = {}) =>
+  api.post(`/projects/${projectId}/emergency-restore`, null, { params: { environment }, ...config })
 
-export const requestDisable = (projectId, resourceType, ruleId, reason) =>
-  api.post(`/projects/${projectId}/rules/${resourceType}/${ruleId}/request-disable`, { reason })
+export const requestDisable = (projectId, resourceType, ruleId, reason, config = {}) =>
+  api.post(`/projects/${projectId}/rules/${resourceType}/${ruleId}/request-disable`, { reason }, config)
 
-export const enableRule = (projectId, resourceType, ruleId, { minutes = 60, permanent = false } = {}) =>
+export const enableRule = (projectId, resourceType, ruleId, { minutes = 60, permanent = false } = {}, config = {}) =>
   api.post(`/projects/${projectId}/rules/${resourceType}/${ruleId}/enable`, null,
-    { params: { minutes, permanent } })
+    { params: { minutes, permanent }, ...config })
 
-export const disableRule = (projectId, resourceType, ruleId, reason) =>
-  api.post(`/projects/${projectId}/rules/${resourceType}/${ruleId}/disable`, null, { params: { reason } })
+export const disableRule = (projectId, resourceType, ruleId, reason, config = {}) =>
+  api.post(`/projects/${projectId}/rules/${resourceType}/${ruleId}/disable`, null, { params: { reason }, ...config })
 
 export const listActivity = (projectId, params) =>
   api.get(`/projects/${projectId}/activity`, { params, ...readOptions })
@@ -35,10 +35,10 @@ export const exportActivity = (projectId, params) =>
   })
 
 export const listRecycle = (projectId) => api.get(`/projects/${projectId}/recycle`)
-export const restoreRecycleItem = (projectId, itemId) =>
-  api.post(`/projects/${projectId}/recycle/${itemId}/restore`)
-export const purgeRecycleItem = (projectId, itemId) =>
-  api.delete(`/projects/${projectId}/recycle/${itemId}`)
+export const restoreRecycleItem = (projectId, itemId, config = {}) =>
+  api.post(`/projects/${projectId}/recycle/${itemId}/restore`, null, config)
+export const purgeRecycleItem = (projectId, itemId, config = {}) =>
+  api.delete(`/projects/${projectId}/recycle/${itemId}`, config)
 
 export const listVersions = (projectId, resourceType, ruleId) =>
   api.get(`/projects/${projectId}/rules/${resourceType}/${ruleId}/versions`)

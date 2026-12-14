@@ -26,6 +26,7 @@ const loading = ref(false)
 const loadError = ref('')
 const stopping = ref(false)
 const restoring = ref(false)
+const renewing = ref(false)
 const payload = ref({
   rules: [], activeCount: 0, notMineCount: 0, expiringSoonCount: 0, lastEmergencyStop: null
 })
@@ -113,6 +114,7 @@ function openRenew(rule) {
 }
 
 async function submitRenew() {
+  if (renewing.value) return
   if (isProduction.value) {
     ElMessage.warning('生产环境禁止启用 Mock 规则')
     return
@@ -121,9 +123,22 @@ async function submitRenew() {
   if (!rule) return
   const permanent = renewMode.value === 'permanent'
   const minutes = renewMode.value === '1h' ? 60 : renewMode.value === '1d' ? 1440 : 10080
-  await enableRule(store.currentId, rule.type, rule.ruleId, { minutes, permanent })
-  ElMessage.success(permanent ? '已设为永久有效' : '有效期已延长')
-  await load()
+  renewing.value = true
+  try {
+    await enableRule(
+      store.currentId,
+      rule.type,
+      rule.ruleId,
+      { minutes, permanent },
+      { skipGlobalError: true }
+    )
+    ElMessage.success(permanent ? '已设为永久有效' : '有效期已延长')
+    await load()
+  } catch (error) {
+    ElMessage.error(describeApiError(error, '续期失败'))
+  } finally {
+    renewing.value = false
+  }
 }
 
 async function copyTarget() {
@@ -149,9 +164,19 @@ async function stopRule(rule) {
     '停用规则',
     { type: 'warning' }
   ))) return
-  await disableRule(store.currentId, rule.type, rule.ruleId, '从生效面板停用')
-  ElMessage.success('已停用')
-  await load()
+  try {
+    await disableRule(
+      store.currentId,
+      rule.type,
+      rule.ruleId,
+      '从生效面板停用',
+      { skipGlobalError: true }
+    )
+    ElMessage.success('已停用')
+    await load()
+  } catch (error) {
+    ElMessage.error(describeApiError(error, '停用规则失败'))
+  }
 }
 
 async function stopAll() {
@@ -164,9 +189,15 @@ async function stopAll() {
   ))) return
   stopping.value = true
   try {
-    const { data } = await emergencyStop(store.currentId, store.currentEnvironmentCode || undefined)
+    const { data } = await emergencyStop(
+      store.currentId,
+      store.currentEnvironmentCode || undefined,
+      { skipGlobalError: true }
+    )
     ElMessage.success(`已停用 ${data.totalDisabled} 条 Mock，活动流已记录`)
     await load()
+  } catch (error) {
+    ElMessage.error(describeApiError(error, '环境应急全停失败'))
   } finally {
     stopping.value = false
   }
@@ -186,11 +217,17 @@ async function restoreAll() {
   ))) return
   restoring.value = true
   try {
-    const { data } = await emergencyRestore(store.currentId, store.currentEnvironmentCode || undefined)
+    const { data } = await emergencyRestore(
+      store.currentId,
+      store.currentEnvironmentCode || undefined,
+      { skipGlobalError: true }
+    )
     ElMessage.success(data.totalRestored
       ? `已恢复 ${data.totalRestored} 条 Mock，活动流已记录`
       : '没有可恢复的规则（可能已过期或被删除）')
     await load()
+  } catch (error) {
+    ElMessage.error(describeApiError(error, '解除应急全停失败'))
   } finally {
     restoring.value = false
   }
@@ -420,13 +457,13 @@ function ownerInitial(owner) {
           <section class="md-section">
             <div class="md-section-title">续期</div>
             <div class="renew-inline">
-              <el-radio-group v-model="renewMode" :disabled="isProduction">
+              <el-radio-group v-model="renewMode" :disabled="isProduction || renewing">
                 <el-radio-button value="1h">1 小时</el-radio-button>
                 <el-radio-button value="1d">1 天</el-radio-button>
                 <el-radio-button value="7d">7 天</el-radio-button>
                 <el-radio-button value="permanent">永久</el-radio-button>
               </el-radio-group>
-              <el-button type="primary" :disabled="isProduction" @click="submitRenew">确认续期</el-button>
+              <el-button type="primary" :loading="renewing" :disabled="isProduction || renewing" @click="submitRenew">确认续期</el-button>
             </div>
             <p class="field-hint">{{ isProduction ? '生产环境禁止启用 Mock 规则。' : '续期只延长当前规则有效期，不修改匹配条件和返回值。' }}</p>
           </section>

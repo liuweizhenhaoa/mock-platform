@@ -631,14 +631,20 @@ async function disableRule() {
   ))) return
   actionLoading.value = true
   try {
-    await apiDisableRule(store.currentId, log.type, log.ruleId, '从调用日志停用')
+    await apiDisableRule(
+      store.currentId,
+      log.type,
+      log.ruleId,
+      '从调用日志停用',
+      { skipGlobalError: true }
+    )
     ElMessage.success(`已停用规则「${log.ruleName || '#' + log.ruleId}」`)
     if (detail.value?.id === log.id) {
       detail.value = { ...detail.value, ruleOwner: detail.value.ruleOwner }
     }
     await load()
   } catch (error) {
-    ElMessage.error(error.response?.data?.message || '停用规则失败')
+    ElMessage.error(describeApiError(error, '停用规则失败'))
   } finally {
     actionLoading.value = false
   }
@@ -649,18 +655,24 @@ async function enableOneHour() {
   const log = detail.value
   actionLoading.value = true
   try {
-    await enableRule(store.currentId, log.type, log.ruleId, { minutes: 60 })
+    await enableRule(
+      store.currentId,
+      log.type,
+      log.ruleId,
+      { minutes: 60 },
+      { skipGlobalError: true }
+    )
     ElMessage.success(`已开启 1 小时：「${log.ruleName || '#' + log.ruleId}」`)
     await load()
   } catch (error) {
-    ElMessage.error(error.response?.data?.message || '开启规则失败')
+    ElMessage.error(describeApiError(error, '开启规则失败'))
   } finally {
     actionLoading.value = false
   }
 }
 
 async function applyDisable() {
-  if (!detail.value?.ruleId) return
+  if (!detail.value?.ruleId || actionLoading.value) return
   const log = detail.value
   const value = await promptAction(
     `向规则 owner「${actorLabel(log.ruleOwner)}」申请停用「${log.ruleName || '#' + log.ruleId}」，请填写原因：`,
@@ -668,8 +680,21 @@ async function applyDisable() {
     { inputPattern: /\S+/, inputErrorMessage: '请填写申请原因', confirmButtonText: '提交申请' }
   )
   if (value === null) return
-  await requestDisable(store.currentId, log.type, log.ruleId, value)
-  ElMessage.success('停用申请已记录到活动流')
+  actionLoading.value = true
+  try {
+    await requestDisable(
+      store.currentId,
+      log.type,
+      log.ruleId,
+      value,
+      { skipGlobalError: true }
+    )
+    ElMessage.success('停用申请已记录到活动流')
+  } catch (error) {
+    ElMessage.error(describeApiError(error, '申请停用失败'))
+  } finally {
+    actionLoading.value = false
+  }
 }
 </script>
 
@@ -911,7 +936,7 @@ async function applyDisable() {
           <el-button v-if="detail.ruleId" size="small" plain :loading="actionLoading" @click="enableOneHour">
             开启 1 小时
           </el-button>
-          <el-button v-if="detail.ruleId" size="small" plain @click="applyDisable">申请停用</el-button>
+          <el-button v-if="detail.ruleId" size="small" plain :loading="actionLoading" @click="applyDisable">申请停用</el-button>
           <el-button v-if="detail.type === 'HTTP'" size="small" plain @click="debugSame">去调试面板</el-button>
           <PlatformJumpLinks :batch="detailBatchNo" :trace-id="detail.traceId || ''" />
         </div>

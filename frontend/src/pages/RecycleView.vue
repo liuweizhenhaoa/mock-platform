@@ -60,13 +60,17 @@ async function restore(row) {
   } catch (error) {
     return
   }
-  const { data } = await restoreRecycleItem(store.currentId, row.id)
-  if (data.restoredAsDisabled) {
-    ElMessage.warning(`已恢复「${data.name}」：${data.message}`)
-  } else {
-    ElMessage.success(`已恢复「${data.name}」`)
+  try {
+    const { data } = await restoreRecycleItem(store.currentId, row.id, { skipGlobalError: true })
+    if (data.restoredAsDisabled) {
+      ElMessage.warning(`已恢复「${data.name}」：${data.message}`)
+    } else {
+      ElMessage.success(`已恢复「${data.name}」`)
+    }
+    await load()
+  } catch (error) {
+    ElMessage.error(describeApiError(error, '恢复规则失败'))
   }
-  await load()
 }
 
 async function purge(row) {
@@ -78,9 +82,13 @@ async function purge(row) {
   } catch (error) {
     return
   }
-  await purgeRecycleItem(store.currentId, row.id)
-  ElMessage.success('已彻底删除')
-  await load()
+  try {
+    await purgeRecycleItem(store.currentId, row.id, { skipGlobalError: true })
+    ElMessage.success('已彻底删除')
+    await load()
+  } catch (error) {
+    ElMessage.error(describeApiError(error, '彻底删除失败'))
+  }
 }
 
 function typeLabel(type) {
