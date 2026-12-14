@@ -122,6 +122,43 @@ const command = computed(() => {
 
 const jarLink = computed(() => (store.currentId ? agentJarUrl(store.currentId) : '#'))
 
+const accessMode = ref('idea')
+const agentOptions = computed(() => {
+  const parts = [
+    `server=${backendBaseUrl}`,
+    `projectCode=${project.value?.code || '<项目编码>'}`
+  ]
+  if (environmentCode.value) parts.push(`environment=${environmentCode.value}`)
+  return parts.join(',')
+})
+const ideaVmOption = computed(() =>
+  `-javaagent:/absolute/path/to/mock-agent.jar=${agentOptions.value}`
+)
+const mavenCommand = computed(() =>
+  `mvn spring-boot:run -Dspring-boot.run.jvmArguments="${ideaVmOption.value}"`
+)
+const scriptExample = computed(() => `#!/usr/bin/env bash
+set -euo pipefail
+
+APP_JAR="\${APP_JAR:-/path/to/your-application.jar}"
+AGENT_JAR="\${AGENT_JAR:-/path/to/mock-agent.jar}"
+AGENT_ARG="-javaagent:\${AGENT_JAR}=${agentOptions.value}"
+
+exec java "\${AGENT_ARG}" -jar "\${APP_JAR}" "$@"`)
+const agentParameters = [
+  { name: 'server / base_url', defaultValue: 'http://localhost:8081', description: '平台地址；规则拉取、心跳与命中上报都走它。' },
+  { name: 'projectCode / project', defaultValue: 'DEMO', description: '拉取哪个项目的规则，填项目编码。' },
+  { name: 'environment / env', defaultValue: '默认环境', description: '只加载该环境的方法规则；编码不存在时探针会明确报错，不会回退。' },
+  { name: 'refreshSeconds', defaultValue: '3', description: '规则刷新周期（秒）；0 表示只在启动时拉取一次。' },
+  { name: 'heartbeatSeconds', defaultValue: '10', description: '心跳周期（秒），范围 1–3600；启动时立即上报一次。' },
+  { name: 'agentId', defaultValue: '自动派生', description: '可选的稳定接入标识；不填时按主机 + 项目 + 环境 + 主类生成。' }
+]
+const accessModes = [
+  { key: 'idea', label: 'IDEA' },
+  { key: 'maven', label: 'Maven' },
+  { key: 'script', label: '启动脚本' }
+]
+
 async function load() {
   if (!store.currentId) return
   loading.value = true
@@ -150,6 +187,15 @@ async function copyCommand() {
     ElMessage.success('javaagent 启动命令已复制')
   } catch (error) {
     ElMessage.warning('复制失败，请手动选择命令文本')
+  }
+}
+
+async function copySnippet(text, label) {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success(`${label}已复制`)
+  } catch (error) {
+    ElMessage.warning('复制失败，请手动选择文本')
   }
 }
 
@@ -267,6 +313,79 @@ function formatTime(value) {
         </el-card>
       </el-col>
     </el-row>
+
+    <el-card shadow="never" class="section-card agent-methods">
+      <template #header>
+        <div class="card-head">
+          <b>三种接入方式</b>
+          <span class="muted">参数完全一致，按你的启动方式任选一种</span>
+        </div>
+      </template>
+      <p class="muted agent-methods-lede">
+        先<a :href="jarLink" target="_blank">下载 mock-agent.jar</a>，再把下面的
+        <code class="mono">-javaagent</code> 参数放到应用启动前。路径按你机器上的实际位置替换。
+      </p>
+      <el-tabs v-model="accessMode" class="agent-method-tabs">
+        <el-tab-pane v-for="mode in accessModes" :key="mode.key" :label="mode.label" :name="mode.key">
+          <div v-if="mode.key === 'idea'" class="agent-method-body">
+            <p class="agent-method-note">
+              IDEA：Run/Debug Configurations → 选中应用 → Modify options → Add VM options，
+              粘贴下面这行。只填 VM options，不要再加 <code class="mono">java</code> 前缀。
+            </p>
+            <div class="command-head">
+              <span>VM options</span>
+              <el-button size="small" type="primary" plain @click="copySnippet(ideaVmOption, 'IDEA VM options')">
+                复制
+              </el-button>
+            </div>
+            <pre class="command-box">{{ ideaVmOption }}</pre>
+          </div>
+          <div v-else-if="mode.key === 'maven'" class="agent-method-body">
+            <p class="agent-method-note">
+              Maven：适用于 Spring Boot Maven 插件。该参数由插件转交给
+              <code class="mono">spring-boot:run</code> 启动的应用 JVM；非 Spring Boot 项目请用启动脚本。
+            </p>
+            <div class="command-head">
+              <span>命令行</span>
+              <el-button size="small" type="primary" plain @click="copySnippet(mavenCommand, 'Maven 启动命令')">
+                复制
+              </el-button>
+            </div>
+            <pre class="command-box">{{ mavenCommand }}</pre>
+          </div>
+          <div v-else class="agent-method-body">
+            <p class="agent-method-note">
+              启动脚本：保存为 <code class="mono">start-with-agent.sh</code>，执行
+              <code class="mono">chmod +x start-with-agent.sh</code>。APP_JAR / AGENT_JAR
+              可用环境变量覆盖。
+            </p>
+            <div class="command-head">
+              <span>start-with-agent.sh</span>
+              <el-button size="small" type="primary" plain @click="copySnippet(scriptExample, '启动脚本')">
+                复制
+              </el-button>
+            </div>
+            <pre class="command-box">{{ scriptExample }}</pre>
+          </div>
+        </el-tab-pane>
+      </el-tabs>
+      <details class="agent-params">
+        <summary>参数说明（与探针实际读取的键名一致）</summary>
+        <dl class="agent-param-list">
+          <div v-for="parameter in agentParameters" :key="parameter.name" class="agent-param">
+            <dt class="mono">{{ parameter.name }}</dt>
+            <dd>
+              <span class="agent-param-default">默认 {{ parameter.defaultValue }}</span>
+              {{ parameter.description }}
+            </dd>
+          </div>
+        </dl>
+        <p class="agent-method-note">
+          还支持配置文件：<code class="mono">-javaagent:mock-agent.jar=config=/etc/mock-agent.properties</code>；
+          完整参数与优先级见 README 的「探针参数」。
+        </p>
+      </details>
+    </el-card>
 
     <div
       class="md-layout agent-diagnostics"
@@ -473,6 +592,101 @@ function formatTime(value) {
 
 .agent-guide-card {
   scroll-margin-top: 16px;
+}
+
+.agent-methods-lede {
+  margin: 0 0 4px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.agent-methods-lede a {
+  color: var(--pt-accent-text);
+}
+
+.agent-method-tabs :deep(.el-tabs__header) {
+  margin-bottom: 12px;
+}
+
+.agent-method-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent-method-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--pt-muted);
+}
+
+.agent-method-note code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--pt-panel-2);
+  color: var(--pt-text);
+}
+
+.command-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--pt-faint);
+}
+
+.agent-params {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--pt-line-soft);
+}
+
+.agent-params summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--pt-text);
+}
+
+.agent-param-list {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.agent-param {
+  display: grid;
+  grid-template-columns: minmax(160px, 0.9fr) minmax(0, 2fr);
+  gap: 12px;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.agent-param dt {
+  color: var(--pt-text);
+}
+
+.agent-param dd {
+  margin: 0;
+  color: var(--pt-muted);
+}
+
+.agent-param-default {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--pt-panel-2);
+  color: var(--pt-faint);
+  font-size: 10.5px;
+}
+
+@media (max-width: 720px) {
+  .agent-param {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
 }
 
 .agent-rule-item {
