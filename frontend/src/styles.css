@@ -1838,3 +1838,10 @@ kbd {
     padding-right: var(--pt-space-4);
   }
 }
+
+/* JSON textareas: explicit 格式化 button above the field, auto-format on blur/paste. */
+.json-format-tools {
+  display: flex;
+  justify-content: flex-end;
+  margin: 0 0 4px;
+}
