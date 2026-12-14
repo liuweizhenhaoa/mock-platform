@@ -15,6 +15,11 @@ import PtBadge from '../components/ui/PtBadge.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
 import { formatDateTime } from '../utils/time'
+import {
+  backfillTtlSeconds,
+  cacheFilterHidesDirtyEntry,
+  filterCacheEntries
+} from '../utils/cacheEntry'
 
 const store = useProjectStore()
 const project = computed(() => store.currentProject)
@@ -58,13 +63,10 @@ const resultTitle = computed(() => {
   return result.value?.found ? '已读取缓存' : 'Key 不存在'
 })
 
-const filteredEntries = computed(() => {
-  const value = keyword.value.trim().toLowerCase()
-  if (!value) return entries.value
-  return entries.value.filter((row) =>
-    [row.cacheKey, row.value].some((item) => String(item || '').toLowerCase().includes(value))
-  )
-})
+const filteredEntries = computed(() => filterCacheEntries(entries.value, keyword.value))
+// Absolute expiry of the entry loaded into the form, so the editor can show it
+// and warn before a TTL change turns an expiring key into a permanent one.
+const entryExpireAt = ref(null)
 
 const creating = ref(false)
 const selection = useListSelection({
@@ -163,10 +165,22 @@ async function save() {
     ElMessage.warning('请填写 Value')
     return
   }
+  const ttlSeconds = Number(form.ttlSeconds) > 0 ? Number(form.ttlSeconds) : 0
+  if (entryExpireAt.value && ttlSeconds === 0) {
+    try {
+      await ElMessageBox.confirm(
+        `该 Key 当前有过期时间（${formatDateTime(entryExpireAt.value)}），TTL=0 会改为永不过期。`,
+        '改为永不过期',
+        { type: 'warning', confirmButtonText: '改为永不过期', cancelButtonText: '继续编辑' }
+      )
+    } catch (error) {
+      return
+    }
+  }
   try {
     const { data } = await setCache(
       store.currentId,
-      { key: form.key, value: form.value, ttlSeconds: form.ttlSeconds },
+      { key: form.key, value: form.value, ttlSeconds },
       environmentCode.value
     )
     resultOp.value = 'SET'
@@ -175,6 +189,7 @@ async function save() {
     await loadEntries()
     const row = entries.value.find((item) => item.cacheKey === data.cacheKey)
     if (row) selection.select(row)
+    entryExpireAt.value = row?.expireAt || data.expireAt || null
     markCacheClean()
     ElMessage.success('已写入缓存')
   } catch (error) {
@@ -244,7 +259,8 @@ function loadEntry(row) {
   result.value = null
   form.key = row.cacheKey
   form.value = row.value
-  form.ttlSeconds = 0
+  form.ttlSeconds = backfillTtlSeconds(row.expireAt)
+  entryExpireAt.value = row.expireAt || null
   formError.value = ''
   markCacheClean()
 }
@@ -255,21 +271,47 @@ function resetEditor() {
   form.key = ''
   form.value = ''
   form.ttlSeconds = 0
+  entryExpireAt.value = null
   formError.value = ''
   markCacheClean()
 }
 
-async function confirmDiscard(message) {
+let confirmingDiscard = false
+
+async function confirmDiscard(message, confirmButtonText = '放弃修改') {
+  if (confirmingDiscard) return false
+  confirmingDiscard = true
   try {
     await ElMessageBox.confirm(message, '放弃修改', {
       type: 'warning',
-      confirmButtonText: '放弃修改',
+      confirmButtonText,
       cancelButtonText: '继续编辑'
     })
     return true
   } catch (error) {
     return false
+  } finally {
+    confirmingDiscard = false
   }
+}
+
+async function handleKeywordChange(nextValue) {
+  const next = nextValue ?? ''
+  if (next === keyword.value) return
+  if (cacheFilterHidesDirtyEntry({
+    entry: selectedEntry.value,
+    dirty: cacheDirty.value,
+    nextKeyword: next
+  })) {
+    if (!(await confirmDiscard('当前 Key 的修改尚未保存，修改搜索条件隐藏后将丢弃。', '放弃并搜索'))) return
+    // Discard the draft explicitly, especially when the next filter matches
+    // nothing and the selection fallback will not run to replace the editor.
+    if (!filterCacheEntries(entries.value, next).length) {
+      selection.clear({ history: 'replace' })
+      resetEditor()
+    }
+  }
+  keyword.value = next
 }
 
 async function chooseEntry(row) {
@@ -408,11 +450,12 @@ function handleKeydown(event) {
             <small>{{ entries.length }} 个</small>
           </div>
           <el-input
-            v-model="keyword"
+            :model-value="keyword"
             placeholder="搜索 Key 或 Value"
             clearable
             size="small"
             class="md-list-search"
+            @update:model-value="handleKeywordChange"
           />
           <div class="cache-list-actions">
             <el-button size="small" :disabled="isProduction" @click="startCreate">新建 Key</el-button>
@@ -542,7 +585,10 @@ function handleKeydown(event) {
                 </el-form-item>
                 <el-form-item label="TTL(秒)">
                   <el-input-number v-model="form.ttlSeconds" :min="0" :max="8640000" class="full-width" />
-                  <div class="field-hint">0 表示永不过期</div>
+                  <div v-if="entryExpireAt" class="field-hint">
+                    当前过期时间：{{ formatDateTime(entryExpireAt) }}（已回填剩余 TTL；改为 0 才会永不过期）
+                  </div>
+                  <div v-else class="field-hint">0 表示永不过期</div>
                 </el-form-item>
               </template>
               <div v-else class="op-hint">

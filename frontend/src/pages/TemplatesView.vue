@@ -61,6 +61,21 @@ const versionPreview = ref(null)
 const editorVisible = ref(false)
 const createForm = reactive({ name: '', resourceType: 'HTTP', payload: '' })
 const createErrors = reactive({ name: '', payload: '' })
+const createBaseline = ref('')
+
+function createSnapshot() {
+  return JSON.stringify({
+    name: createForm.name,
+    resourceType: createForm.resourceType,
+    payload: createForm.payload
+  })
+}
+function markCreateClean() {
+  createBaseline.value = createSnapshot()
+}
+const createDirty = computed(() =>
+  editorVisible.value && createBaseline.value !== '' && createSnapshot() !== createBaseline.value
+)
 
 const jsonFormat = useJsonFormat()
 const editPayloadJson = jsonFormat.bind(
@@ -221,8 +236,8 @@ function resetEditor() {
 
 let confirmingDiscard = false
 
-async function confirmDiscard(message, confirmButtonText = '放弃修改') {
-  if (!dirty.value) return true
+async function confirmUnsaved(isDirty, message, confirmButtonText = '放弃修改') {
+  if (!isDirty) return true
   if (confirmingDiscard) return false
   confirmingDiscard = true
   try {
@@ -239,8 +254,12 @@ async function confirmDiscard(message, confirmButtonText = '放弃修改') {
   }
 }
 
+async function confirmDiscard(message, confirmButtonText = '放弃修改') {
+  return confirmUnsaved(dirty.value, message, confirmButtonText)
+}
+
 function handleBeforeUnload(event) {
-  if (!dirty.value) return
+  if (!dirty.value && !createDirty.value) return
   event.preventDefault()
   event.returnValue = ''
 }
@@ -255,9 +274,13 @@ onBeforeUnmount(() => {
   }
 })
 
-onBeforeRouteLeave(async () =>
-  confirmDiscard('当前模板有未保存的修改，离开后将丢弃这些内容。')
-)
+onBeforeRouteLeave(async () => {
+  if (!dirty.value && !createDirty.value) return true
+  const message = createDirty.value
+    ? '新建模板有未保存的修改，离开后将丢弃这些内容。'
+    : '当前模板有未保存的修改，离开后将丢弃这些内容。'
+  return confirmUnsaved(true, message)
+})
 
 async function handleKeywordChange(nextValue) {
   const next = nextValue ?? ''
@@ -333,6 +356,7 @@ function openCreate() {
   createForm.payload = pretty(JSON.stringify(exampleFor(createForm.resourceType)))
   createErrors.name = ''
   createErrors.payload = ''
+  markCreateClean()
   editorVisible.value = true
 }
 
@@ -340,14 +364,48 @@ function exampleFor(type) {
   return type === 'METHOD' ? METHOD_EXAMPLE : HTTP_EXAMPLE
 }
 
-function loadExample() {
-  createForm.payload = pretty(JSON.stringify(exampleFor(createForm.resourceType)))
+async function loadExample() {
+  const next = pretty(JSON.stringify(exampleFor(createForm.resourceType)))
+  if (next === createForm.payload) {
+    createErrors.payload = ''
+    return
+  }
+  if (createDirty.value && !(await confirmUnsaved(
+    true, '当前内容已修改，载入示例将覆盖这些修改。', '覆盖内容'))) return
+  createForm.payload = next
   createErrors.payload = ''
 }
 
-function loadEditExample() {
-  editForm.payload = pretty(JSON.stringify(exampleFor(editForm.resourceType)))
+async function loadEditExample() {
+  const next = pretty(JSON.stringify(exampleFor(editForm.resourceType)))
+  if (next === editForm.payload) {
+    editErrors.payload = ''
+    return
+  }
+  if (dirty.value && !(await confirmUnsaved(
+    true, '当前模板内容已修改，载入示例将覆盖这些修改。', '覆盖内容'))) return
+  editForm.payload = next
   editErrors.payload = ''
+}
+
+async function confirmCreateDiscard() {
+  if (!createDirty.value) return true
+  return confirmUnsaved(true, '新建模板有未保存的修改，关闭后将丢弃。')
+}
+
+async function cancelCreate() {
+  if (!(await confirmCreateDiscard())) return
+  editorVisible.value = false
+}
+
+function handleCreateClose(done) {
+  if (!createDirty.value) {
+    done()
+    return
+  }
+  confirmCreateDiscard().then((closed) => {
+    if (closed) done()
+  })
 }
 
 function readPayload(raw, targetErrors) {
@@ -377,6 +435,7 @@ async function saveTemplate() {
       payload
     })
     editorVisible.value = false
+    createBaseline.value = ''
     activeType.value = createForm.resourceType
     ElMessage.success('模板已创建，已打开右侧编辑')
     await load()
@@ -769,7 +828,7 @@ function closeImport() {
       </section>
     </div>
 
-    <el-dialog v-model="editorVisible" title="新建模板" width="680px">
+    <el-dialog v-model="editorVisible" title="新建模板" width="680px" :before-close="handleCreateClose">
       <el-form label-position="top" @submit.prevent>
         <el-row :gutter="12">
           <el-col :span="10">
@@ -807,7 +866,7 @@ function closeImport() {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="editorVisible = false">取消</el-button>
+        <el-button @click="cancelCreate">取消</el-button>
         <el-button type="primary" :loading="saving" @click="saveTemplate">创建模板</el-button>
       </template>
     </el-dialog>
