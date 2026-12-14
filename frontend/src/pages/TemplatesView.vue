@@ -626,7 +626,7 @@ function closeImport() {
               <div class="payload-toolbar">
                 <span class="muted">保存路径 / 方法 / 匹配条件 / 返回值等字段；不要包含环境和有效期。</span>
                 <div class="payload-toolbar-actions">
-                  <el-button size="small" link type="primary" @click="editPayloadJson.format">格式化</el-button>
+                  <el-button size="small" link type="primary" @mousedown.prevent @click="editPayloadJson.format">格式化</el-button>
                   <el-button size="small" link type="primary" @click="loadEditExample">载入示例</el-button>
                 </div>
               </div>
@@ -728,7 +728,7 @@ function closeImport() {
           <div class="payload-toolbar">
             <span class="muted">保存路径 / 方法 / 匹配条件 / 返回值等字段；不要包含环境和有效期。</span>
             <div class="payload-toolbar-actions">
-              <el-button size="small" link type="primary" @click="createPayloadJson.format">格式化</el-button>
+              <el-button size="small" link type="primary" @mousedown.prevent @click="createPayloadJson.format">格式化</el-button>
               <el-button size="small" link type="primary" @click="loadExample">载入示例</el-button>
             </div>
           </div>

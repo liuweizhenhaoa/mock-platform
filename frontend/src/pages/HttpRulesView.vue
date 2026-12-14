@@ -2829,6 +2829,7 @@ function testStatusType(code) {
                         link
                         type="primary"
                         title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+                        @mousedown.prevent
                         @click="bodyMatchValueJson.format"
                       >格式化</el-button>
                     </div>
@@ -2859,6 +2860,7 @@ function testStatusType(code) {
                             link
                             type="primary"
                             title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+                            @mousedown.prevent
                             @click="matchBodyJson.format"
                           >格式化</el-button>
                         </div>
@@ -3004,6 +3006,7 @@ function testStatusType(code) {
                         link
                         type="primary"
                         title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+                        @mousedown.prevent
                         @click="responseBodyJson.format"
                       >格式化</el-button>
                     </div>
@@ -3359,6 +3362,7 @@ function testStatusType(code) {
                       link
                       type="primary"
                       title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+                      @mousedown.prevent
                       @click="testBodyJson.format"
                     >格式化</el-button>
                   </div>

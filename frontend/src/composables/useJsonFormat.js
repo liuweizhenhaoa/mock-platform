@@ -19,6 +19,8 @@ export function useJsonFormat() {
     const result = formatJsonText(get())
     if (result.reason === 'empty') {
       ElMessage.info(`${label}为空，无需格式化`)
+    } else if (result.reason === 'template') {
+      ElMessage.info(`${label}包含模板变量，已保持原样`)
     } else if (result.reason === 'invalid') {
       ElMessage.warning(`${label}不是合法 JSON，已保持原样`)
     } else if (result.reason === 'scalar') {

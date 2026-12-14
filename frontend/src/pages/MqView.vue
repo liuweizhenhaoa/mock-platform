@@ -904,6 +904,7 @@ function pretty(value) {
                       link
                       type="primary"
                       title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+                      @mousedown.prevent
                       @click="publishContentJson.format"
                     >格式化</el-button>
                   </div>
@@ -939,6 +940,7 @@ function pretty(value) {
                       link
                       type="primary"
                       title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+                      @mousedown.prevent
                       @click="publishHeadersJson.format"
                     >格式化</el-button>
                   </div>
@@ -1180,6 +1182,7 @@ function pretty(value) {
                   link
                   type="primary"
                   title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+                  @mousedown.prevent
                   @click="replyBodyJson.format"
                 >格式化</el-button>
               </div>
