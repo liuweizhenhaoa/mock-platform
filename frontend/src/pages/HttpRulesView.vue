@@ -5503,7 +5503,9 @@ function testStatusType(code) {
   gap: var(--pt-space-2);
 }
 
-@media (max-width: 1400px) {
+/* Keep the three panes side by side down to 1260px; below that the list
+   becomes a drawer so the editor + preview rail keep their minimum width. */
+@media (max-width: 1259px) {
   .rules-layout {
     grid-template-columns: minmax(0, 1fr);
   }

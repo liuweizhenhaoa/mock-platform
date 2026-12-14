@@ -146,8 +146,16 @@ kbd {
 .page {
   width: 100%;
   max-width: var(--pt-content-max);
-  margin: 0 auto;
+  /* Hug the sidebar: free space stays on the right, never between nav and content. */
+  margin: 0;
   padding: 22px 24px 64px;
+}
+
+/* Wide screens: let the work area grow without pinning a hard pixel width. */
+@media (min-width: 1600px) {
+  .page {
+    max-width: min(1560px, calc(100vw - var(--pt-side-w) - 48px));
+  }
 }
 
 .crumb {
