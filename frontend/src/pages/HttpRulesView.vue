@@ -31,6 +31,7 @@ import {
   shadowPreview
 } from '../utils/rulePrecedence'
 import { envSwitchTarget } from '../utils/envRoute'
+import { useJsonFormat } from '../composables/useJsonFormat'
 import RuleTemplateManager from '../components/RuleTemplateManager.vue'
 import RuleVersionPanel from '../components/RuleVersionPanel.vue'
 import OpenApiImportDialog from '../components/OpenApiImportDialog.vue'
@@ -124,6 +125,29 @@ const form = reactive({
 const headerRows = ref([])
 const queryRows = ref([])
 const responseHeaderRows = ref([])
+
+const jsonFormat = useJsonFormat()
+const responseBodyJson = jsonFormat.bind(
+  () => form.responseBody,
+  (text) => { form.responseBody = text },
+  '响应体'
+)
+const matchBodyJson = jsonFormat.bind(
+  () => form.matchBodyText,
+  (text) => { form.matchBodyText = text },
+  'matchBody'
+)
+const bodyMatchValueJson = jsonFormat.bind(
+  () => form.bodyMatchValue,
+  (text) => { form.bodyMatchValue = text },
+  'Body 条件',
+  () => form.bodyMatchType === 'JSON'
+)
+const testBodyJson = jsonFormat.bind(
+  () => testBody.value,
+  (text) => { testBody.value = text },
+  '测试请求体'
+)
 
 const project = computed(() => store.currentProject)
 const currentEnvironment = computed(() => store.currentEnvironment)
@@ -2491,6 +2515,15 @@ function testStatusType(code) {
                         <el-option label="JSON 子集" value="JSON" />
                       </el-select>
                     </div>
+                    <div v-if="form.bodyMatchType === 'JSON'" class="json-format-tools">
+                      <el-button
+                        size="small"
+                        link
+                        type="primary"
+                        title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+                        @click="bodyMatchValueJson.format"
+                      >格式化</el-button>
+                    </div>
                     <el-input
                       v-if="form.bodyMatchType !== 'NONE'"
                       v-model="form.bodyMatchValue"
@@ -2499,6 +2532,8 @@ function testStatusType(code) {
                       class="mono"
                       placeholder='EXACT / CONTAINS 填文本；JSON 填子集对象，如 {"user":{"name":"alice"}}'
                       @input="errors.bodyMatchValue = ''"
+                      @blur="bodyMatchValueJson.onBlur"
+                      @paste="bodyMatchValueJson.onPaste"
                     />
                     <div v-if="errors.bodyMatchValue || bodyMatchError()" class="field-error">
                       {{ errors.bodyMatchValue || bodyMatchError() }}
@@ -2510,6 +2545,15 @@ function testStatusType(code) {
                           <b>JSON 字段条件（matchBody）</b>
                           <span class="condition-note">按金额/批次等字段区分，全部满足才命中</span>
                         </div>
+                        <div class="json-format-tools">
+                          <el-button
+                            size="small"
+                            link
+                            type="primary"
+                            title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+                            @click="matchBodyJson.format"
+                          >格式化</el-button>
+                        </div>
                         <el-input
                           v-model="form.matchBodyText"
                           type="textarea"
@@ -2517,6 +2561,8 @@ function testStatusType(code) {
                           class="mono"
                           placeholder='[{"path":"amount","operator":"gte","value":1000}]'
                           @input="errors.matchBody = ''"
+                          @blur="matchBodyJson.onBlur"
+                          @paste="matchBodyJson.onPaste"
                         />
                         <div class="field-hint">
                           JSON 数组；path 支持嵌套 order.amount 与数组 items[0].sku；
@@ -2581,6 +2627,15 @@ function testStatusType(code) {
                     </el-form-item>
                   </div>
                   <el-form-item label="响应体" :error="errors.responseBody">
+                    <div class="json-format-tools">
+                      <el-button
+                        size="small"
+                        link
+                        type="primary"
+                        title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+                        @click="responseBodyJson.format"
+                      >格式化</el-button>
+                    </div>
                     <el-input
                       v-model="form.responseBody"
                       type="textarea"
@@ -2588,6 +2643,8 @@ function testStatusType(code) {
                       class="mono"
                       placeholder='{"ok": true}'
                       @input="errors.responseBody = ''"
+                      @blur="responseBodyJson.onBlur"
+                      @paste="responseBodyJson.onPaste"
                     />
                     <div class="body-foot">
                       <span v-if="responseJsonError" class="field-error">{{ responseJsonError }}</span>
@@ -2797,12 +2854,23 @@ function testStatusType(code) {
                   <template v-if="editorMode === 'create' || dirty">会先保存当前修改。</template>
                 </p>
                 <el-form-item label="测试请求体（可选）" :error="testBodyError">
+                  <div class="json-format-tools">
+                    <el-button
+                      size="small"
+                      link
+                      type="primary"
+                      title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
+                      @click="testBodyJson.format"
+                    >格式化</el-button>
+                  </div>
                   <el-input
                     v-model="testBody"
                     type="textarea"
                     :rows="3"
                     class="mono"
                     placeholder="POST / PUT 可填 JSON，GET 留空即可"
+                    @blur="testBodyJson.onBlur"
+                    @paste="testBodyJson.onPaste"
                   />
                 </el-form-item>
                 <div class="test-headers">
