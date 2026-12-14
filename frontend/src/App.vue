@@ -141,11 +141,21 @@ const menuGroups = computed(() => [
       { key: 'agent', label: '探针接入', icon: 'target', badgeText: agentOffline.value ? '离线' : '' },
       { key: 'recordings', label: '流量录制', icon: 'play' }
     ]
+  },
+  {
+    title: '工作区',
+    items: [
+      { key: 'projects', label: '项目与成员', icon: 'box' },
+      { key: 'settings', label: '设置', icon: 'settings' }
+    ]
   }
 ])
 
-const isGlobalRoute = computed(() => ['/projects', '/settings'].includes(route.path))
-const activeSection = computed(() => (isGlobalRoute.value ? '' : currentSection.value))
+const activeSection = computed(() => {
+  if (route.path === GLOBAL_PATHS.projects) return 'projects'
+  if (route.path === GLOBAL_PATHS.settings) return 'settings'
+  return currentSection.value
+})
 const currentProjectName = computed(() => store.currentProject?.name || '未选择项目')
 const currentEnvName = computed(() => store.currentEnvironment?.name || '未选择环境')
 

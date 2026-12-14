@@ -47,6 +47,17 @@ const environment = computed(() => store.currentEnvironment)
 const environmentCode = computed(() => store.currentEnvironmentCode)
 const isProduction = computed(() => store.isProduction)
 const isDemo = computed(() => project.value?.code === 'DEMO')
+const onboardingDismissed = ref(localStorage.getItem('mock-onboarding-dismissed') === '1')
+const hasOwnProject = computed(() =>
+  store.projects.some((item) =>
+    item.code !== 'DEMO' && ['OWNER', 'ADMIN'].includes(item.access)
+  )
+)
+// First run: only the seeded Demo project is visible. The guide disappears as
+// soon as the user owns a real project or dismisses it.
+const showOnboarding = computed(() =>
+  Boolean(project.value) && isDemo.value && !hasOwnProject.value && !onboardingDismissed.value
+)
 
 const environmentAgents = computed(() =>
   agents.value.filter((agent) => !environmentCode.value || agent.environment === environmentCode.value)
@@ -456,6 +467,37 @@ async function copyBaseUrl() {
   }
 }
 
+function dismissOnboarding() {
+  onboardingDismissed.value = true
+  try {
+    localStorage.setItem('mock-onboarding-dismissed', '1')
+  } catch (error) {
+    // Private mode may reject storage; the banner still hides for this session.
+  }
+}
+
+function startOnboardingProject() {
+  router.push('/projects?new=1')
+}
+
+function startOnboardingRule() {
+  go('http-rules', { new: '1' })
+}
+
+async function copyOnboardingAddress() {
+  if (!mockBase.value) {
+    ElMessage.warning('当前项目还没有可复制的 Mock 地址')
+    return
+  }
+  const envCode = store.currentEnvironmentCode || 'dev'
+  try {
+    await navigator.clipboard.writeText(mockBase.value)
+    ElMessage.success(`Mock 地址已复制；调用时显式带 X-Mock-Env: ${envCode}`)
+  } catch (error) {
+    ElMessage.warning(`复制失败，请手动选择：${mockBase.value}`)
+  }
+}
+
 async function copyAccessSnippet(kind) {
   const text = accessSnippets.value[kind]
   if (!text) {
@@ -486,6 +528,43 @@ async function copyAccessSnippet(kind) {
     </PageHeader>
 
     <ProductionMockAlert :environment="environment" />
+
+    <section v-if="showOnboarding" class="onboarding" aria-labelledby="onboarding-title">
+      <header class="onboarding-head">
+        <div>
+          <span class="onboarding-kicker">开始使用</span>
+          <h2 id="onboarding-title">三步把你的第一个 Mock 接上</h2>
+          <p>当前只有示例项目 Demo。按顺序完成下面三步，或者直接点任意一步开始。</p>
+        </div>
+        <el-button text size="small" @click="dismissOnboarding">暂时跳过</el-button>
+      </header>
+      <div class="onboarding-steps">
+        <button type="button" class="onboarding-step" @click="startOnboardingProject">
+          <span class="onboarding-index">1</span>
+          <span class="onboarding-copy">
+            <b>新建项目</b>
+            <small>给你的服务建项目，自动得到默认环境</small>
+          </span>
+          <PtIcon name="arrow" :size="14" class="onboarding-arrow" />
+        </button>
+        <button type="button" class="onboarding-step" @click="startOnboardingRule">
+          <span class="onboarding-index">2</span>
+          <span class="onboarding-copy">
+            <b>新建规则</b>
+            <small>先写方法与路径，再配返回；可一键带入 /pay 示例</small>
+          </span>
+          <PtIcon name="arrow" :size="14" class="onboarding-arrow" />
+        </button>
+        <button type="button" class="onboarding-step" @click="copyOnboardingAddress">
+          <span class="onboarding-index">3</span>
+          <span class="onboarding-copy">
+            <b>复制地址调用</b>
+            <small class="mono">{{ mockBase || '选择项目后生成' }} · X-Mock-Env: {{ store.currentEnvironmentCode || 'dev' }}</small>
+          </span>
+          <PtIcon name="arrow" :size="14" class="onboarding-arrow" />
+        </button>
+      </div>
+    </section>
 
     <section class="pt-cards" aria-label="当前环境关键指标">
       <div class="pt-stat">
@@ -701,6 +780,8 @@ async function copyAccessSnippet(kind) {
         >
           <template #actions>
             <el-button type="primary" :disabled="isProduction" @click="go('http-rules', { new: '1' })">新建规则</el-button>
+            <el-button :disabled="isProduction" @click="go('http-rules', { import: '1' })">导入文档</el-button>
+            <el-button :disabled="isProduction" @click="go('http-rules', { curl: '1' })">粘贴 curl</el-button>
             <el-button @click="go('debug')">去调试</el-button>
           </template>
         </EmptyState>
@@ -912,6 +993,128 @@ async function copyAccessSnippet(kind) {
 <style scoped>
 .workbench {
   padding-bottom: var(--pt-space-7);
+}
+
+.onboarding {
+  margin-bottom: var(--pt-space-4);
+  padding: var(--pt-space-4);
+  border: 1px solid var(--pt-accent-line);
+  border-radius: var(--pt-r-panel);
+  background:
+    var(--pt-glow),
+    linear-gradient(180deg, var(--pt-accent-soft), transparent 70%),
+    var(--pt-panel);
+  box-shadow: var(--pt-shadow-card);
+}
+
+.onboarding-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--pt-space-3);
+  margin-bottom: var(--pt-space-3);
+}
+
+.onboarding-kicker {
+  display: inline-block;
+  margin-bottom: 2px;
+  color: var(--pt-accent-text);
+  font-size: var(--pt-font-xs);
+  font-weight: var(--pt-weight-semibold);
+  letter-spacing: 0.04em;
+}
+
+.onboarding-head h2 {
+  margin: 0;
+  font-size: var(--pt-font-md);
+  line-height: var(--pt-lh-md);
+  color: var(--pt-text);
+}
+
+.onboarding-head p {
+  margin: 2px 0 0;
+  color: var(--pt-muted);
+  font-size: var(--pt-font-sm);
+  line-height: var(--pt-lh-sm);
+}
+
+.onboarding-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--pt-space-3);
+}
+
+.onboarding-step {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-3);
+  min-width: 0;
+  padding: var(--pt-space-3);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel);
+  color: var(--pt-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--pt-dur-fast) var(--pt-ease-out),
+    background-color var(--pt-dur-fast) var(--pt-ease-out);
+}
+
+.onboarding-step:hover {
+  border-color: var(--pt-accent-line);
+  background: var(--pt-row-hover);
+}
+
+.onboarding-step:focus-visible {
+  outline: 2px solid var(--pt-focus);
+  outline-offset: 2px;
+}
+
+.onboarding-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--pt-accent);
+  color: var(--pt-white);
+  font-size: var(--pt-font-sm);
+  font-weight: var(--pt-weight-semibold);
+}
+
+.onboarding-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.onboarding-copy b {
+  font-size: var(--pt-font-base);
+  font-weight: var(--pt-weight-medium);
+}
+
+.onboarding-copy small {
+  overflow: hidden;
+  color: var(--pt-muted);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.onboarding-arrow {
+  flex: none;
+  margin-left: auto;
+  color: var(--pt-faint);
+}
+
+@media (max-width: 900px) {
+  .onboarding-steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .stat-slash {
