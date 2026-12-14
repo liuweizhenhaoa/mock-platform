@@ -15,6 +15,8 @@ import PtIcon from '../components/ui/PtIcon.vue'
 import { useListSelection } from '../composables/useListSelection'
 import {
   activityFilterQuery,
+  appliedActivityFilterQuery,
+  hasPendingActivityFilters,
   mergeActivityFilterQuery,
   readActivityFilters
 } from '../utils/activityQuery'
@@ -40,6 +42,7 @@ const selectedEvent = computed(() => eventSelection.selected.value)
 const initialActivityFilters = readActivityFilters(route.query)
 const dateRange = ref(initialActivityFilters.dateRange)
 const filters = reactive({ ...initialActivityFilters.filters })
+const filtersPending = computed(() => hasPendingActivityFilters(route.query, filters, dateRange.value))
 const defaultRangeTime = [
   new Date(2000, 0, 1, 0, 0, 0),
   new Date(2000, 0, 1, 23, 59, 59)
@@ -112,7 +115,7 @@ async function load() {
   loadError.value = ''
   try {
     const { data } = await listActivity(store.currentId, {
-      ...queryParams(),
+      ...appliedQueryParams(),
       page: page.value - 1,
       size: pageSize.value
     })
@@ -127,16 +130,14 @@ async function load() {
   }
 }
 
-function queryParams() {
-  const [start, end] = dateRange.value || []
-  return {
-    environment: filters.environment || undefined,
-    actor: filters.actor || undefined,
-    action: filters.action || undefined,
-    resourceType: filters.resourceType || undefined,
-    from: start ? new Date(start).toISOString() : undefined,
-    to: end ? new Date(end).toISOString() : undefined
-  }
+function appliedQueryParams() {
+  return appliedActivityFilterQuery(route.query)
+}
+
+// Pagination, refresh and export all read the filters already active in the URL, never pending input.
+function handleSizeChange() {
+  page.value = 1
+  load()
 }
 
 function exportFilename(headers) {
@@ -151,7 +152,7 @@ async function exportCsv() {
   if (!store.currentId) return
   exporting.value = true
   try {
-    const response = await exportActivity(store.currentId, queryParams())
+    const response = await exportActivity(store.currentId, appliedQueryParams())
     const blob = response.data instanceof Blob
       ? response.data
       : new Blob([response.data], { type: 'text/csv;charset=utf-8' })
@@ -326,7 +327,10 @@ function openResource() {
           <el-button @click="resetFilters">重置</el-button>
         </div>
       </div>
-      <p class="activity-filter-hint">条件会同步到地址栏，刷新或分享可恢复当前筛选；回车或点「筛选」立即生效。</p>
+      <p v-if="filtersPending" class="activity-filter-pending" role="status">
+        筛选条件已修改但尚未应用：翻页、刷新和导出仍使用地址栏中已生效的筛选；按回车或点「筛选」应用新条件。
+      </p>
+      <p v-else class="activity-filter-hint">条件会同步到地址栏，刷新或分享可恢复当前筛选；回车或点「筛选」立即生效。</p>
     </div>
 
     <div v-if="loadError" class="data-panel activity-state">
@@ -399,7 +403,7 @@ function openResource() {
             layout="prev, pager, next"
             small
             @current-change="load"
-            @size-change="applyFilters"
+            @size-change="handleSizeChange"
           />
           <div class="md-kbd-hint activity-kbd">
             <kbd>↑</kbd><kbd>↓</kbd> 切换记录
@@ -544,6 +548,16 @@ function openResource() {
   padding: 0 14px 10px;
   color: var(--pt-faint);
   font-size: 11px;
+  line-height: 1.5;
+}
+
+.activity-filter-pending {
+  margin: 0;
+  padding: 8px 14px;
+  border-top: 1px solid var(--el-color-warning-light-7);
+  background: var(--el-color-warning-light-9);
+  color: var(--el-color-warning);
+  font-size: 12px;
   line-height: 1.5;
 }
 

@@ -54,6 +54,16 @@ export function readActivityFilters(query = {}) {
   }
 }
 
+export function appliedActivityFilterQuery(query = {}) {
+  const parsed = readActivityFilters(query)
+  return activityFilterQuery(parsed.filters, parsed.dateRange)
+}
+
+export function hasPendingActivityFilters(query = {}, filters = {}, dateRange = []) {
+  return JSON.stringify(activityFilterQuery(filters, dateRange))
+    !== JSON.stringify(appliedActivityFilterQuery(query))
+}
+
 export function mergeActivityFilterQuery(baseQuery = {}, filters = {}, dateRange = []) {
   const query = { ...(baseQuery || {}) }
   for (const key of ACTIVITY_FILTER_QUERY_KEYS) delete query[key]

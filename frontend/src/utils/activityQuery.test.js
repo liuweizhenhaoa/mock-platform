@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   activityFilterQuery,
+  appliedActivityFilterQuery,
+  hasPendingActivityFilters,
   mergeActivityFilterQuery,
   readActivityFilters,
   sameActivityFilterQuery
@@ -82,4 +84,49 @@ test('sameActivityFilterQuery compares normalized filter state only', () => {
   assert.equal(sameActivityFilterQuery(query, { actor: 'other', environment: 'dev' }, [from, to]), false)
   assert.equal(sameActivityFilterQuery({ id: 9 }, { actor: '' }, []), true)
   assert.equal(sameActivityFilterQuery({ actor: 'local' }, { actor: 'local', action: 'DELETED' }, []), false)
+})
+
+test('appliedActivityFilterQuery only returns filters already active in the URL', () => {
+  assert.deepEqual(appliedActivityFilterQuery({
+    id: 211,
+    actor: 'alice',
+    environment: 'dev',
+    from: '2026-12-01T00:00:00.000Z',
+    to: '2026-12-14T23:59:59.000Z'
+  }), {
+    environment: 'dev',
+    actor: 'alice',
+    from: '2026-12-01T00:00:00.000Z',
+    to: '2026-12-14T23:59:59.000Z'
+  })
+  assert.deepEqual(appliedActivityFilterQuery({ id: 211 }), {})
+  assert.deepEqual(appliedActivityFilterQuery({ from: 'bad', to: 'bad', actor: '  ' }), {})
+})
+
+test('hasPendingActivityFilters flags unsubmitted input without leaking it', () => {
+  const from = new Date('2026-12-01T00:00:00.000Z')
+  const to = new Date('2026-12-02T00:00:00.000Z')
+  const query = { id: 211, actor: 'alice', from: from.toISOString(), to: to.toISOString() }
+  assert.equal(hasPendingActivityFilters(query, {
+    actor: 'R13-PENDING-ACTOR',
+    environment: '',
+    action: '',
+    resourceType: ''
+  }, []), true)
+  assert.equal(hasPendingActivityFilters(query, {
+    actor: 'alice',
+    environment: '',
+    action: '',
+    resourceType: ''
+  }, [from, to]), false)
+  assert.equal(hasPendingActivityFilters(query, {
+    actor: 'alice ',
+    environment: '',
+    action: '',
+    resourceType: ''
+  }, [from, to]), false)
+  assert.equal(hasPendingActivityFilters({ id: 211 }, {
+    actor: 'R13-PENDING-ACTOR'
+  }, []), true)
+  assert.equal(hasPendingActivityFilters({ id: 211 }, {}, []), false)
 })
