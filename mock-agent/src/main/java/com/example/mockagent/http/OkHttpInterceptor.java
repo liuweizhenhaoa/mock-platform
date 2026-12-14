@@ -234,22 +234,33 @@ public final class OkHttpInterceptor {
             String contentType = contentType(responseHeaders);
             byte[] body = null;
             boolean skipped = false;
-            Object responseBody = invokeQuietly(response, "body");
-            if (responseBody != null) {
+            if (invokeQuietly(response, "body") != null) {
                 if (isBinary(contentType)) {
                     skipped = true;
                 } else {
+                    // peekBody buffers at most `limit` bytes without consuming the real body.
                     int limit = com.example.mockagent.record.RecordingRuntime.maxBodyBytes() + 1;
-                    Object peek = responseBody.getClass().getMethod("peekBody", long.class)
-                            .invoke(responseBody, (long) limit);
+                    Object peek = response.getClass().getMethod("peekBody", long.class)
+                            .invoke(response, (long) limit);
                     body = peek == null ? null
                             : (byte[]) peek.getClass().getMethod("bytes").invoke(peek);
                 }
             }
             RequestBodyPayload requestBody = requestBody(request);
+            Map<String, List<String>> requestHeaders = headersOf(request);
+            if (!hasHeader(requestHeaders, "content-type")) {
+                // OkHttp adds the body's Content-Type only in BridgeInterceptor, which runs after
+                // newCall returns; read it from the body so JSON request bodies get redacted.
+                Object requestBodyObject = invokeQuietly(request, "body");
+                Object bodyContentType = requestBodyObject == null ? null
+                        : invokeQuietly(requestBodyObject, "contentType");
+                if (bodyContentType != null) {
+                    requestHeaders.put("Content-Type", List.of(String.valueOf(bodyContentType)));
+                }
+            }
             com.example.mockagent.record.RecordingRuntime.record(
                     String.valueOf(reflective(request, "method")),
-                    urlOf(request), headersOf(request), requestBody.bytes(), requestBody.skipped(),
+                    urlOf(request), requestHeaders, requestBody.bytes(), requestBody.skipped(),
                     status, responseHeaders, body, skipped,
                     (System.nanoTime() - startNanos) / 1_000_000L);
         } catch (Throwable t) {
@@ -296,6 +307,10 @@ public final class OkHttpInterceptor {
             // Best effort, same as request headers.
         }
         return result;
+    }
+
+    private static boolean hasHeader(Map<String, List<String>> headers, String name) {
+        return headers.keySet().stream().anyMatch(key -> name.equalsIgnoreCase(key));
     }
 
     private static boolean isBinary(String contentType) {
