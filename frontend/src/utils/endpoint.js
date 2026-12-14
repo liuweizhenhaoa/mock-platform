@@ -45,6 +45,6 @@ export function agentCommand({ projectCode, environmentCode, server = backendBas
 
 export function environmentHint(environmentCode) {
   return environmentCode
-    ? `X-Mock-Env: ${environmentCode}`
-    : '未设置 X-Mock-Env 时使用默认环境'
+    ? `请求必须显式带 X-Mock-Env: ${environmentCode}`
+    : 'X-Mock-Env 必填：缺少时返回 400 MISSING_ENV，不会回退默认环境'
 }

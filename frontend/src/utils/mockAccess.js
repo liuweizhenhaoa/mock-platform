@@ -6,8 +6,9 @@ export const MOCK_ENV_HEADER = 'X-Mock-Env'
  * One place for every copyable /mock entry so the URL, curl and fetch snippets
  * always agree on the path and on whether X-Mock-Env is present.
  *
- * Default environments may omit the header, but we keep it (with a comment)
- * so the snippet still documents which environment it targets.
+ * X-Mock-Env is mandatory for /mock/** requests: a missing header is rejected
+ * with 400 MISSING_ENV and never falls back to the default environment. Every
+ * snippet therefore keeps the header and says so in a comment.
  */
 export function buildMockUrl(projectCode, path = '', query = '') {
   const url = exampleMockUrl(projectCode, path)
@@ -51,8 +52,11 @@ function jsString(value) {
 }
 
 function envComment(isDefaultEnvironment, envCode) {
-  if (!envCode || !isDefaultEnvironment) return ''
-  return '默认环境：去掉 X-Mock-Env 也会落到这里'
+  if (!envCode) return ''
+  // Keep the note for default environments too: the header is never optional.
+  return isDefaultEnvironment
+    ? `环境头必填：${MOCK_ENV_HEADER}: ${envCode}（默认环境也不会自动回退）`
+    : `${MOCK_ENV_HEADER}: ${envCode} 必填，缺少会返回 400 MISSING_ENV`
 }
 
 function buildCurl({ url, method, envCode, isDefaultEnvironment, headers, body, contentType, note }) {

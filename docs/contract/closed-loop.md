@@ -30,7 +30,7 @@
 - HTTP 规则可匹配：`method` / `path`（段级通配）/ `matchHeaders` / `matchQuery` / `bodyMatchType+bodyMatchValue`；可配置 `statusCode`、`contentType`、`responseBody`、`responseHeaders`、`delayMs (0..60000)`、`priority`、`enabled`、`expiresAt`（不传 `permanent=true` 默认 24h）
 - 其他能力：Java 方法 Mock（ByteBuddy agent）、MQ Topic、Redis 风格 Cache
 - 入口：`/mock/{projectCode}` 与 `/mock/{projectCode}/**`（`MockEntryController.java:20-23`）
-- 环境选择：请求头 `X-Mock-Env`，缺省用项目默认环境；显式未知 code 返回 404，不回退
+- 环境选择：请求头 `X-Mock-Env` **必填**；缺少返回 400 `MISSING_ENV`，不回退默认环境；显式未知 code 返回 404
 
 ### 2.2 check-platform（Python 3.12 / FastAPI / SQLAlchemy / SQLite 元数据库）
 
@@ -281,7 +281,7 @@ check run 默认 90 天、diff 默认 30 天（`RUN_RETENTION_DAYS` / `RUN_DIFF_
 ### 7.5 mock HTTP 请求级幂等（opt-in，2026-12-10）
 
 - **开关**：仅当请求显式携带 `Idempotency-Key` 时启用；无键请求完全走原有路径与响应契约。键最长 200 字符，包含控制字符时返回 `400 IDEMPOTENCY_KEY_INVALID`。
-- **作用域**：`(project_id, environment, idem_key)`，环境为 `X-Mock-Env` 解析后的不可变 code（缺省为项目默认环境），数据库唯一约束 `uq_request_idempotency_scope`。
+- **作用域**：`(project_id, environment, idem_key)`，环境为必填 `X-Mock-Env` 解析后的不可变 code（缺少该头时请求在入口已被 400 `MISSING_ENV` 拒绝），数据库唯一约束 `uq_request_idempotency_scope`。
 - **指纹**：`method + 相对路径 + 原始 query + Content-Type + 声明 Content-Length + body`（null 分隔）的 SHA-256；body 与日志采样一致，最多读取 1MiB+1。同键不同指纹返回 `409 IDEMPOTENCY_KEY_REUSED`。
 - **占位与租约**：执行前先 INSERT `request_idempotency` 占位并在独立事务提交。默认 TTL 24h（`MOCK_IDEMPOTENCY_TTL_HOURS`）、等待 5s（`MOCK_IDEMPOTENCY_WAIT_SECONDS`）、租约 90s（`MOCK_IDEMPOTENCY_LEASE_SECONDS`）、心跳 30s（`MOCK_IDEMPOTENCY_HEARTBEAT_SECONDS`）。持租约进程按 attempt 条件续租；进程崩溃、租约过期后，同键请求用条件 UPDATE 原地接管，`attempt` 递增。
 - **完成与重放**：执行成功后保存 status、headers、body 并置 `completed_at`；同键重复请求直接重放，响应头 `X-Mock-Idempotent-Replay: true`，并带 `X-Mock-Idempotency-Attempt`。等待超时返回 `409 IDEMPOTENCY_IN_PROGRESS` + `Retry-After: 1`。重放/冲突/进行中不写调用日志，实际执行只写一条。

@@ -49,7 +49,7 @@
 - **项目归属与成员**：认证模式下项目有 `owner`，并可通过 `project_members` 共享给 `EDITOR` / `VIEWER`；平台 `ADMIN` 可跨项目读写。单项目配置（改名、删除、Webhook）仍仅项目 owner（或 ADMIN）。本机免登录模式下不校验归属，所有项目均可见可改。
 - **审计字段**：Project、HTTP/方法规则、MQ Topic/MQ Rule、缓存条目均带只读的 `createdBy` / `updatedBy`，创建/更新时自动记录当前身份（`local` 或真实登录用户）；字段结构在两种模式下保持一致。
 - **接入身份 = 配置声明**：Java Agent 在配置文件中声明 `base_url`、`project`、`environment`；平台据此识别来源并按 `environment` 落数据。没有 Token、没有 `X-Agent-Token`、没有凭证校验，身份边界依赖内网与配置声明（详见 5.3 与 [迁移说明](docs/token-removal-migration.md)）。
-- **`/mock/**`**：平台不再校验 Mock Token。环境隔离仅按请求的 `X-Mock-Env`（缺省为项目默认环境）生效；请只在可信内网暴露实例，公网暴露必须叠加认证/网关。
+- **`/mock/**`**：平台不再校验 Mock Token。环境隔离仅按请求的 `X-Mock-Env` 生效，该请求头**必填**：缺少时返回 400 `MISSING_ENV`，不会回退默认环境；请只在可信内网暴露实例，公网暴露必须叠加认证/网关。
 
 > 本机实际运行时 JDK 为 21，`pom.xml` 以 `release=17` 编译，因此产物可在 Java 17+ 运行。
 
@@ -295,7 +295,7 @@ curl -s -b "$COOKIE" "$BASE/api/projects"
 curl -s -b "$COOKIE" "$BASE/api/projects/1/environments" | jq '.[] | {id,code,name,owner,isDefault}'
 ```
 
-接入侧不需要任何凭证：探针用配置文件声明 `base_url` / `project` / `environment`；HTTP 调用用 `X-Mock-Env` 选择环境。Token 相关接口（`/tokens`、`.../mock-token`、`.../agent-token`）已删除，`MOCK_REQUIRE_AGENT_TOKEN` 等开关一并废弃；存量列保留为只读废弃位，见 [迁移说明](docs/token-removal-migration.md)。
+接入侧不需要任何凭证：探针用配置文件声明 `base_url` / `project` / `environment`；HTTP 调用用必填的 `X-Mock-Env` 选择环境（缺少返回 400 `MISSING_ENV`，不回落默认环境）。Token 相关接口（`/tokens`、`.../mock-token`、`.../agent-token`）已删除，`MOCK_REQUIRE_AGENT_TOKEN` 等开关一并废弃；存量列保留为只读废弃位，见 [迁移说明](docs/token-removal-migration.md)。
 
 后续章节的 `/api/**` curl 在认证模式下默认已执行上面的登录并带上 `-b "$COOKIE"`；本机免登录模式无需 cookie。`/mock/**` 与健康检查两种模式都无需登录。
 
@@ -322,10 +322,10 @@ curl -s -b "$COOKIE" "$BASE/api/projects/1/environments" | jq '.[] | {id,code,na
      -d '{"name":"pay query","path":"/pay/orders/{id}","method":"GET","statusCode":200,
           "contentType":"application/json","responseBody":"{\"paid\":true}","delayMs":50,
           "priority":0,"enabled":true}'
-   curl -s "$BASE/mock/PAY/pay/orders/123"
+   curl -s "$BASE/mock/PAY/pay/orders/123" -H 'X-Mock-Env: default'
    ```
 
-   平台不校验 Mock Token。非默认环境在请求中带 `X-Mock-Env: <环境编码>` 即可定向；缺省为默认环境。请只在可信内网暴露实例，公网暴露必须叠加认证/网关。
+   平台不校验 Mock Token。所有 `/mock/**` 请求都必须显式带 `X-Mock-Env: <环境编码>`；缺少该头返回 400 `MISSING_ENV`，不会回退默认环境。请只在可信内网暴露实例，公网暴露必须叠加认证/网关。
 
    业务侧只需把目标服务地址从真实服务切到 `http://<mock-host>:8081/mock/PAY`（路径保持不变），无需登录。
 
@@ -349,7 +349,7 @@ curl -s -b "$COOKIE" "$BASE/api/projects/1/environments" | jq '.[] | {id,code,na
 环境用于在同一项目内隔离不同阶段（如 dev / test / prod）的规则。
 
 - **编码（code）不可变**：创建后不可修改、项目内唯一，`X-Mock-Env` 只接受编码，不接受显示名；显示名可随时修改，改名不影响已有引用。
-- **默认环境**：每个项目自动创建且仅有一个默认环境（`code=default`）。请求未携带 `X-Mock-Env` 时使用默认环境。
+- **默认环境**：每个项目自动创建且仅有一个默认环境。新建规则未指定环境时归属默认环境；Mock 请求**不会**回退默认环境，缺少 `X-Mock-Env` 直接返回 400 `MISSING_ENV`。
 - **未知环境不回落**：携带 `X-Mock-Env` 但环境不存在时返回 HTTP 404，响应体 `matched=false`、`missReason=ENV_NOT_FOUND`，并记录带请求环境名的调用日志；绝不静默使用默认环境。
 - **严格隔离**：请求环境 A 只匹配 `environmentId=A` 的 HTTP / 方法 / MQ 规则与缓存 key，不做默认环境兜底，也没有“所有环境生效”的全局规则。新建规则默认归属当前环境，`environmentId` 必须属于当前项目且非空。
 - **存量数据**：启动时自动把 `environmentId` 为空或不属于本项目的规则（含 MQ 规则、缓存 key）迁移到项目默认环境，并补齐缺失的默认环境。
@@ -381,7 +381,7 @@ Token 子系统已整体移除：不再生成、展示、轮换或校验 Token�
 
 - **探针声明**：接入方在配置文件（或启动参数/环境变量）中声明 `base_url`、`project`、`environment`、`enabled`，可选 `agentId`。平台按 `project` 定位项目、按 `environment` 落数据；未知环境编码返回 404，不回落默认。
 - **无凭证**：探针请求不带 `token` 参数、不带 `X-Agent-Token`；即使配置里残留旧的 `token=...` / `agentToken=...`，探针也只是忽略并打印一次提示，不会发送。
-- **HTTP Mock**：不再校验 `X-Mock-Token`；环境隔离只依赖 `X-Mock-Env`。请只在可信内网暴露平台；公网访问必须在网关/反代层叠加认证。
+- **HTTP Mock**：不再校验 `X-Mock-Token`；环境隔离只依赖必填的 `X-Mock-Env`（缺少返回 400 `MISSING_ENV`，不回落默认环境）。请只在可信内网暴露平台；公网访问必须在网关/反代层叠加认证。
 - **身份边界**：项目/环境归属来自内网与配置声明，不是密码学凭证。不要将 `/mock/**` 与 `/api/agent/**` 直接暴露到公网。
 - **存量数据**：数据库中的 `mock_token` / `agent_token` 等列保留但不再读写（`@Deprecated` + `@JsonIgnore`），未做物理删列；旧值不参与任何校验。完整清单与回滚/清理建议见 [docs/token-removal-migration.md](docs/token-removal-migration.md)。
 - **管理台**：Token 页面、导航入口、项目/环境 Token 列与弹窗均已删除；「项目与成员」只保留项目、环境、成员与授权。
@@ -391,8 +391,8 @@ Token 子系统已整体移除：不再生成、展示、轮换或校验 Token�
 ## 6. HTTP Mock
 
 - 统一入口：`/mock/{projectCode}/**`，例如 `/mock/DEMO/api/users/1`。
-- 环境选择：请求头 `X-Mock-Env: <环境编码>`；缺省使用项目默认环境，未知编码返回 404 + `missReason=ENV_NOT_FOUND`（详见 5.1）。
-- 访问控制：平台不校验 Mock Token；环境隔离只按 `X-Mock-Env` 生效（缺省为默认环境）。请只在可信内网暴露实例；公网访问必须叠加认证/网关。
+- 环境选择：请求头 `X-Mock-Env: <环境编码>` **必填**；缺少返回 400 + `missReason=MISSING_ENV`，未知编码返回 404 + `missReason=ENV_NOT_FOUND`（详见 5.1）。
+- 访问控制：平台不校验 Mock Token；环境隔离只按 `X-Mock-Env` 生效（必填，缺省不回落）。请只在可信内网暴露实例；公网访问必须叠加认证/网关。
 - 路径支持：精确匹配、`*` 匹配单段、`{var}` 匹配单段、`**` 匹配任意多段。
 - 请求头：值为 `*` 表示只要求存在；否则大小写不敏感地做“包含”匹配。
 - Query：值为 `*` 表示只要求存在；否则大小写不敏感地做等值匹配。
@@ -461,15 +461,15 @@ Token 子系统已整体移除：不再生成、展示、轮换或校验 Token�
 ```bash
 # 金额 100 命中“小单”规则（规则需先按示例创建）
 curl -i -X POST http://127.0.0.1:8081/mock/<project>/pay \
-  -H 'Content-Type: application/json' -d '{"amount":100}'
+  -H 'X-Mock-Env: dev' -H 'Content-Type: application/json' -d '{"amount":100}'
 
 # 1000.00 按数值命中“大单”规则
 curl -i -X POST http://127.0.0.1:8081/mock/<project>/pay \
-  -H 'Content-Type: application/json' -d '{"amount":"1000.00"}'
+  -H 'X-Mock-Env: dev' -H 'Content-Type: application/json' -d '{"amount":"1000.00"}'
 
 # 500 两边都不满足：404 BODY_MISMATCH，不会落回任何旧规则
 curl -i -X POST http://127.0.0.1:8081/mock/<project>/pay \
-  -H 'Content-Type: application/json' -d '{"amount":500}'
+  -H 'X-Mock-Env: dev' -H 'Content-Type: application/json' -d '{"amount":500}'
 ```
 
 ### 6.3 响应头
@@ -495,14 +495,14 @@ curl -i -X POST http://127.0.0.1:8081/mock/<project>/pay \
 种子数据：
 
 ```bash
-# 200 + 示例 JSON + 20ms 延迟（无需登录）
-curl -i http://localhost:8081/mock/DEMO/api/users/1
+# 200 + 示例 JSON + 20ms 延迟（无需登录；环境头必填）
+curl -i http://localhost:8081/mock/DEMO/api/users/1 -H 'X-Mock-Env: dev'
 
 # Query 命中 keyword=mock
-curl 'http://localhost:8081/mock/DEMO/api/search?keyword=mock'
+curl 'http://localhost:8081/mock/DEMO/api/search?keyword=mock' -H 'X-Mock-Env: dev'
 
 # 未命中 -> 404 明确提示
-curl -i http://localhost:8081/mock/DEMO/not-exists
+curl -i http://localhost:8081/mock/DEMO/not-exists -H 'X-Mock-Env: dev'
 ```
 
 同 POST path、不同 body 的两条规则（同优先级，按 body 区分；响应头包含 Location、两条 Set-Cookie 和 X-Custom）：
@@ -548,12 +548,12 @@ curl -b "$COOKIE" -X POST http://localhost:8081/api/projects/1/http-rules \
 
 # 命中 create 规则，并看到 Location / 两条 Set-Cookie / X-Custom
 curl -i -X POST http://localhost:8081/mock/DEMO/orders \
-  -H 'Content-Type: application/json' \
+  -H 'X-Mock-Env: dev' -H 'Content-Type: application/json' \
   --data-binary '{"type":"create"}'
 
 # 命中 cancel 规则；请求可带额外字段（JSON 子集）
 curl -i -X POST http://localhost:8081/mock/DEMO/orders \
-  -H 'Content-Type: application/json' \
+  -H 'X-Mock-Env: dev' -H 'Content-Type: application/json' \
   --data-binary '{"type":"cancel","reason":"user"}'
 ```
 
@@ -1167,7 +1167,7 @@ HTTP Mock 支持可选的请求级幂等，**只有显式携带 `Idempotency-Key
 | `mock.idempotency.lease-seconds` | `MOCK_IDEMPOTENCY_LEASE_SECONDS` | `90` | 执行租约；进程崩溃后到期可被同键请求接管 |
 | `mock.idempotency.heartbeat-seconds` | `MOCK_IDEMPOTENCY_HEARTBEAT_SECONDS` | `30` | 持租约线程的续租间隔 |
 
-- 作用域：`(project_id, environment, idem_key)`，数据库唯一约束 `uq_request_idempotency_scope`；环境取 `X-Mock-Env` 解析结果（缺省为默认环境）。键最长 200 字符，包含控制字符时返回 `400 IDEMPOTENCY_KEY_INVALID`。
+- 作用域：`(project_id, environment, idem_key)`，数据库唯一约束 `uq_request_idempotency_scope`；环境取必填的 `X-Mock-Env` 解析结果（缺少该头时请求在入口已被 400 `MISSING_ENV` 拒绝）。键最长 200 字符，包含控制字符时返回 `400 IDEMPOTENCY_KEY_INVALID`。
 - 指纹：`method + 相对路径 + 原始 query + Content-Type + 声明 Content-Length + body` 的 SHA-256；同键不同指纹返回 `409 IDEMPOTENCY_KEY_REUSED`。
 - 执行与重放：首个请求先落 `request_idempotency` claim 再执行；完成后保存 status/headers/body。重复请求直接重放，响应头带 `X-Mock-Idempotent-Replay: true` 与 `X-Mock-Idempotency-Attempt`。租约过期后同键请求用条件更新原地接管，`attempt` 递增。
 - 日志：实际执行只写一条调用日志；重放、冲突、进行中均不写日志。完成标记与调用日志在同一事务提交：日志写失败会回滚完成标记并释放 claim，避免“已记日志但未完成”，也不会出现“已完成但缺日志”。
@@ -1296,7 +1296,7 @@ MOCK_SKIP_PASSWORD_CHANGE=true \
 - 第二账号无法读取/修改他人项目的规则、统计（403/404）；
 - `createdBy` / `updatedBy` 记录真实操作人（项目、规则）；
 - 探针接入：无 Token 请求（心跳、规则拉取、注解、命中）均 200；按 `environment` 正确落数据；未知环境 404；请求里残留 `X-Agent-Token` 不会改变归属；
-- `/mock/**` 不再要求 `X-Mock-Token`；`X-Mock-Env` 决定环境，未知环境 404；
+- `/mock/**` 不再要求 `X-Mock-Token`；必填的 `X-Mock-Env` 决定环境，缺少 400 `MISSING_ENV`、未知环境 404；
 - 非法 Origin 的 CORS 预检被拒，`http://localhost:5173` 被允许；
 - 后端只监听 `127.0.0.1`，不监听 `*`。
 
@@ -1437,7 +1437,7 @@ BASE_URL=http://127.0.0.1:8085 ./scripts/verify-environments.sh
 
 - 项目创建后自动且仅有一个默认环境；环境编码重复 400；
 - 未指定环境的新规则归属默认环境；`X-Mock-Env` 只认编码；
-- dev/prod 严格隔离：prod 无规则时不会命中 dev 规则；未带请求头使用默认环境；
+- dev/prod 严格隔离：prod 无规则时不会命中 dev 规则；未带 `X-Mock-Env` 返回 400 `MISSING_ENV`，不回落默认环境；
 - 未知环境 404 + `matched=false` + `missReason=ENV_NOT_FOUND`，不回落默认；
 - 跨项目 `environmentId` 被拒绝；
 - 环境改名后编码与规则引用不变；
@@ -1570,6 +1570,6 @@ BASE_URL=http://127.0.0.1:8084 ./scripts/verify-import-export.sh # 导入导出�
 ./scripts/demo-method.sh        # 方法 Mock 演示（配置注册，无 token）
 
 curl http://localhost:8081/api/health
-curl http://localhost:8081/mock/DEMO/api/users/1
+curl http://localhost:8081/mock/DEMO/api/users/1 -H 'X-Mock-Env: dev'
 curl -b /tmp/mock-platform.cookie http://localhost:8081/api/projects
 ```

@@ -162,7 +162,7 @@ const missReasonText = computed(() => {
 const missEnvText = computed(() =>
   activeEnvironment.value?.code
     ? `X-Mock-Env: ${activeEnvironment.value.code}`
-    : '未设置 X-Mock-Env（会落到默认环境）'
+    : '未选择环境：请求缺少 X-Mock-Env 会返回 400 MISSING_ENV'
 )
 
 const effectiveHeaders = computed(() => {
