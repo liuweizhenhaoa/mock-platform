@@ -71,6 +71,13 @@ mock:
       cron: "${MOCK_LOG_CLEANUP_CRON:0 30 3 * * *}"
       # Each batch commits independently; 1..N is clamped in LogRetentionService.
       batch-size: ${MOCK_LOG_CLEANUP_BATCH_SIZE:1000}
+  recording:
+    # Opt-in outbound traffic capture. The probe also needs recordEnabled=true; this switch
+    # (per environment) can only pause or resume an opted-in probe.
+    max-body-bytes: ${MOCK_RECORDING_MAX_BODY_BYTES:262144}
+    max-entries: ${MOCK_RECORDING_MAX_ENTRIES:200}
+    # Captures older than this are removed by a five-minute cleanup pass.
+    retention-seconds: ${MOCK_RECORDING_RETENTION_SECONDS:3600}
   # Opt-in request idempotency for HTTP mocks. Only requests carrying an
   # Idempotency-Key header create a claim; requests without one keep the
   # original path and response contract exactly.

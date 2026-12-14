@@ -6,6 +6,7 @@ import com.example.mockplatform.dto.AgentHitRequest;
 import com.example.mockplatform.dto.AgentHttpRule;
 import com.example.mockplatform.dto.AgentOfflineRequest;
 import com.example.mockplatform.dto.AgentRule;
+import com.example.mockplatform.dto.AgentRecordingUpload;
 import com.example.mockplatform.common.NotFoundException;
 import com.example.mockplatform.dto.AnnotationReportResult;
 import com.example.mockplatform.entity.Environment;
@@ -22,6 +23,7 @@ import com.example.mockplatform.service.LogService;
 import com.example.mockplatform.service.MethodRuleService;
 import com.example.mockplatform.service.ProductionGuard;
 import com.example.mockplatform.service.ProjectService;
+import com.example.mockplatform.service.RecordingService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -50,6 +52,7 @@ public class AgentController {
     private final AnnotationRuleService annotationRuleService;
     private final MethodMockRuleRepository methodRuleRepository;
     private final JsonSupport jsonSupport;
+    private final RecordingService recordingService;
 
     public AgentController(MethodRuleService methodRuleService,
                            HttpRuleService httpRuleService,
@@ -59,7 +62,8 @@ public class AgentController {
                            ProjectService projectService,
                            AnnotationRuleService annotationRuleService,
                            MethodMockRuleRepository methodRuleRepository,
-                           JsonSupport jsonSupport) {
+                           JsonSupport jsonSupport,
+                           RecordingService recordingService) {
         this.methodRuleService = methodRuleService;
         this.httpRuleService = httpRuleService;
         this.projectRepository = projectRepository;
@@ -69,6 +73,7 @@ public class AgentController {
         this.annotationRuleService = annotationRuleService;
         this.methodRuleRepository = methodRuleRepository;
         this.jsonSupport = jsonSupport;
+        this.recordingService = recordingService;
     }
 
     @GetMapping("/rules")
@@ -123,12 +128,23 @@ public class AgentController {
 
     @PostMapping("/heartbeat")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public void heartbeat(@Valid @RequestBody AgentHeartbeatRequest request,
-                          HttpServletRequest httpRequest) {
+    public Map<String, Object> heartbeat(@Valid @RequestBody AgentHeartbeatRequest request,
+                                         HttpServletRequest httpRequest) {
         Project project = requireProject(request.projectCode());
-        projectService.resolveEnvironment(project.getId(), request.environment());
+        Environment environment = projectService.resolveEnvironment(project.getId(), request.environment());
         // The peer address is the only trusted source IP; X-Forwarded-For is deliberately ignored.
         agentStatusService.heartbeat(project, request, httpRequest.getRemoteAddr());
+        // Recording is opt-in on the probe; this switch can only pause an opted-in probe.
+        return Map.of("recording", recordingService.agentConfig(project, environment));
+    }
+
+    /** Redacted outbound captures from a probe whose local recording switch is enabled. */
+    @PostMapping("/recordings")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public Map<String, Object> recordings(@RequestBody AgentRecordingUpload request) {
+        Project project = requireProject(request.projectCode());
+        Environment environment = projectService.resolveEnvironment(project.getId(), request.environment());
+        return recordingService.ingest(project, environment, request);
     }
 
     /**
