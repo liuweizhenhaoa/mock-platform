@@ -10,6 +10,7 @@ import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.dto.ImportError;
 import com.example.mockplatform.dto.ImportPreview;
 import com.example.mockplatform.dto.ImportResult;
+import com.example.mockplatform.dto.MatchCondition;
 import com.example.mockplatform.dto.MethodRuleRequest;
 import com.example.mockplatform.dto.ProjectCloneRequest;
 import com.example.mockplatform.dto.MqRuleRequest;
@@ -136,7 +137,8 @@ public class PortabilityService {
                                 readListMap(rule.getResponseHeaders()),
                                 rule.getStatusCode(), rule.getContentType(), rule.getResponseBody(),
                                 rule.getDelayMs(), rule.getPriority(), rule.isEnabled(),
-                                rule.getSourceIps(), matchBodyOf(rule.getMatchBody())))
+                                rule.getSourceIps(), matchBodyOf(rule.getMatchBody()),
+                                matchConditionsOf(rule.getMatchConditions())))
                         .toList();
         List<ExportBundle.MethodRuleData> methodRules =
                 methodRuleRepository.findByProjectIdOrderByPriorityDescIdAsc(projectId).stream()
@@ -203,7 +205,7 @@ public class PortabilityService {
                         rule.matchHeaders(), rule.matchQuery(), rule.bodyMatchType(),
                         rule.bodyMatchValue(), rule.responseHeaders(), rule.statusCode(),
                         rule.contentType(), rule.responseBody(), rule.delayMs(), rule.priority(),
-                        false, rule.sourceIps(), rule.matchBody()))
+                        false, rule.sourceIps(), rule.matchBody(), rule.matchConditions()))
                 .toList();
         List<ExportBundle.MethodRuleData> methodRules = data.methodRules().stream()
                 .map(rule -> new ExportBundle.MethodRuleData(
@@ -365,7 +367,8 @@ public class PortabilityService {
                     entry.bodyMatchType(), entry.bodyMatchValue(), entry.statusCode(), entry.contentType(),
                     entry.responseBody(), entry.responseHeaders(), entry.delayMs(), entry.priority(),
                     entry.enabled(), environment.getId(), null, true,
-                    entry.sourceIps(), entry.targetHost(), entry.matchBody());
+                    entry.sourceIps(), entry.targetHost(), entry.matchBody(), null,
+                    entry.matchConditions());
             if (action.kind() == Kind.CREATE) {
                 httpRuleService.create(target.getId(), request);
             } else {
@@ -829,10 +832,12 @@ public class PortabilityService {
         boolean enabled = boolValue(node, "enabled", true, file, label, errors);
         String sourceIps = optionalIpSpec(node, "sourceIps", file, label, errors);
         List<BodyCondition> matchBody = parseMatchBody(node.get("matchBody"), file, label, errors);
+        List<MatchCondition> matchConditions =
+                parseMatchConditions(node.get("matchConditions"), file, label, errors);
         return new HttpEntry(file, environment, ruleName, path, method, targetHost, matchHeaders, matchQuery,
                 bodyMatchType, bodyMatchValue, responseHeaders, statusCode, contentType,
                 responseBody == null ? "" : responseBody, delayMs, priority, enabled, sourceIps,
-                matchBody);
+                matchBody, matchConditions);
     }
 
     /** Optional array of JSON field conditions; older packs simply omit it. */
@@ -860,6 +865,38 @@ public class PortabilityService {
         try {
             List<BodyCondition> conditions = objectMapper.readValue(json,
                     new TypeReference<List<BodyCondition>>() {
+                    });
+            return conditions == null ? List.of() : conditions;
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    /** Optional operator conditions; older packs omit the field entirely. */
+    private List<MatchCondition> parseMatchConditions(JsonNode node, String file, String label,
+                                                      List<ImportError> errors) {
+        if (node == null || node.isNull()) {
+            return List.of();
+        }
+        try {
+            List<MatchCondition> raw = objectMapper.convertValue(node,
+                    new TypeReference<List<MatchCondition>>() {
+                    });
+            return MatchConditionMatcher.normalize(raw);
+        } catch (IllegalArgumentException e) {
+            errors.add(new ImportError(file, label, "matchConditions", e.getMessage()));
+            return List.of();
+        }
+    }
+
+    /** Stored matchConditions JSON -> typed conditions; malformed rows export as "no conditions". */
+    private List<MatchCondition> matchConditionsOf(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<MatchCondition> conditions = objectMapper.readValue(json,
+                    new TypeReference<List<MatchCondition>>() {
                     });
             return conditions == null ? List.of() : conditions;
         } catch (Exception e) {
@@ -1206,7 +1243,9 @@ public class PortabilityService {
                 && entry.enabled() == rule.isEnabled()
                 && ipSpecEquals(entry.sourceIps(), rule.getSourceIps())
                 && Objects.equals(entry.matchBody() == null ? List.of() : entry.matchBody(),
-                        matchBodyOf(rule.getMatchBody()));
+                        matchBodyOf(rule.getMatchBody()))
+                && Objects.equals(entry.matchConditions() == null ? List.of() : entry.matchConditions(),
+                        matchConditionsOf(rule.getMatchConditions()));
     }
 
     private boolean methodEquals(MethodEntry entry, MethodMockRule rule) {
@@ -1300,7 +1339,8 @@ public class PortabilityService {
                      String bodyMatchType, String bodyMatchValue,
                      Map<String, List<String>> responseHeaders, int statusCode, String contentType,
                      String responseBody, int delayMs, int priority, boolean enabled,
-                     String sourceIps, List<BodyCondition> matchBody) {
+                     String sourceIps, List<BodyCondition> matchBody,
+                     List<MatchCondition> matchConditions) {
     }
 
     record MethodEntry(String file, String environment, String className, String methodName,

@@ -48,8 +48,28 @@ public record HttpRuleRequest(
          */
         List<BodyCondition> matchBody,
         /** Optional stateful responses; null keeps the single response above. */
-        ResponseSequence responseSequence
+        ResponseSequence responseSequence,
+        /**
+         * Optional operator conditions over header/query/body (equals, contains, regex,
+         * exists...). Null/empty keeps the legacy matchers unchanged; all conditions are ANDed.
+         */
+        List<MatchCondition> matchConditions
 ) {
+
+    /** Backwards-compatible constructor for callers that do not use matchConditions. */
+    public HttpRuleRequest(String name, String path, String method,
+                           Map<String, String> matchHeaders, Map<String, String> matchQuery,
+                           String bodyMatchType, String bodyMatchValue,
+                           Integer statusCode, String contentType, String responseBody,
+                           Map<String, List<String>> responseHeaders, Integer delayMs,
+                           Integer priority, Boolean enabled, Long environmentId, Instant expiresAt,
+                           Boolean permanent, String sourceIps, String targetHost,
+                           List<BodyCondition> matchBody, ResponseSequence responseSequence) {
+        this(name, path, method, matchHeaders, matchQuery, bodyMatchType, bodyMatchValue,
+                statusCode, contentType, responseBody, responseHeaders, delayMs, priority,
+                enabled, environmentId, expiresAt, permanent, sourceIps, targetHost, matchBody,
+                responseSequence, null);
+    }
 
     /** Backwards-compatible constructor for callers that do not use response sequences. */
     public HttpRuleRequest(String name, String path, String method,

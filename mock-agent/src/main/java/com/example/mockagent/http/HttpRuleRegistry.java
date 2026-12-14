@@ -153,7 +153,8 @@ public final class HttpRuleRegistry {
             if (!nonBodyMatches(rule, method, uri, headers)) {
                 continue;
             }
-            if (bodyType(rule) != BodyType.NONE || hasMatchBody(rule)) {
+            if (bodyType(rule) != BodyType.NONE || hasMatchBody(rule)
+                    || MatchConditionMatcher.needsBody(rule.getMatchConditions())) {
                 return true;
             }
         }
@@ -194,7 +195,8 @@ public final class HttpRuleRegistry {
                 && methodMatches(rule.getMethod(), method)
                 && pathMatches(rule.getPath(), uri.getPath() == null ? "/" : uri.getPath())
                 && headersMatch(rule.getMatchHeaders(), headers)
-                && queryMatch(rule.getMatchQuery(), uri.getRawQuery());
+                && queryMatch(rule.getMatchQuery(), uri.getRawQuery())
+                && headerQueryConditionsMatch(rule, headers, uri.getRawQuery());
     }
 
     static boolean hostMatches(String pattern, URI uri) {
@@ -417,7 +419,8 @@ public final class HttpRuleRegistry {
         BodyType type = bodyType(rule);
         List<AgentHttpRule.BodyCondition> conditions = rule.getMatchBody();
         boolean hasConditions = conditions != null && !conditions.isEmpty();
-        if (type == BodyType.NONE && !hasConditions) {
+        boolean needsBodyConditions = MatchConditionMatcher.needsBody(rule.getMatchConditions());
+        if (type == BodyType.NONE && !hasConditions && !needsBodyConditions) {
             return true;
         }
         if (body == null) {
@@ -434,15 +437,50 @@ public final class HttpRuleRegistry {
         if (!legacyMatched) {
             return false;
         }
-        if (!hasConditions) {
+        if (!hasConditions && !needsBodyConditions) {
             return true;
         }
         try {
             JsonNode actual = MAPPER.readTree(text);
-            return conditionsMatch(conditions, actual);
+            return (!hasConditions || conditionsMatch(conditions, actual))
+                    && bodyConditionsMatch(rule, actual);
         } catch (Exception e) {
             return false;
         }
+    }
+
+    private static boolean bodyConditionsMatch(AgentHttpRule rule, JsonNode body) {
+        List<AgentHttpRule.MatchCondition> conditions = rule.getMatchConditions();
+        if (conditions == null || conditions.isEmpty()
+                || !MatchConditionMatcher.needsBody(conditions)) {
+            return true;
+        }
+        List<AgentHttpRule.MatchCondition> bodyOnly = new ArrayList<>();
+        for (AgentHttpRule.MatchCondition condition : conditions) {
+            if (condition != null && "BODY".equalsIgnoreCase(condition.getSource())) {
+                bodyOnly.add(condition);
+            }
+        }
+        return MatchConditionMatcher.matches(bodyOnly, Map.of(), Map.of(), body);
+    }
+
+    private static boolean headerQueryConditionsMatch(AgentHttpRule rule,
+                                                      Map<String, List<String>> headers,
+                                                      String rawQuery) {
+        List<AgentHttpRule.MatchCondition> conditions = rule.getMatchConditions();
+        if (conditions == null || conditions.isEmpty()) {
+            return true;
+        }
+        List<AgentHttpRule.MatchCondition> withoutBody = new ArrayList<>();
+        for (AgentHttpRule.MatchCondition condition : conditions) {
+            if (condition != null && !"BODY".equalsIgnoreCase(condition.getSource())) {
+                withoutBody.add(condition);
+            }
+        }
+        if (withoutBody.isEmpty()) {
+            return true;
+        }
+        return MatchConditionMatcher.matches(withoutBody, headers, parseQuery(rawQuery), null);
     }
 
     private static boolean hasMatchBody(AgentHttpRule rule) {
@@ -664,7 +702,8 @@ public final class HttpRuleRegistry {
 
     private static int conditionCount(AgentHttpRule rule) {
         return (rule.getMatchHeaders() == null ? 0 : rule.getMatchHeaders().size())
-                + (rule.getMatchQuery() == null ? 0 : rule.getMatchQuery().size());
+                + (rule.getMatchQuery() == null ? 0 : rule.getMatchQuery().size())
+                + (rule.getMatchConditions() == null ? 0 : rule.getMatchConditions().size());
     }
 
     private static int literalSegments(AgentHttpRule rule) {

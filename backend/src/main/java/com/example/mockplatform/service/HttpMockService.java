@@ -1,6 +1,7 @@
 package com.example.mockplatform.service;
 
 import com.example.mockplatform.dto.BodyCondition;
+import com.example.mockplatform.dto.MatchCondition;
 import com.example.mockplatform.dto.ResponseStep;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.HttpMockRule;
@@ -371,7 +372,7 @@ public class HttpMockService {
             if ("NO_RULE".equals(missReason) && reason != null) {
                 missReason = reason;
             }
-            if (fallbackRule == null && !hasMatchBody(rule)
+            if (fallbackRule == null && !hasMatchBody(rule) && !hasMatchConditions(rule)
                     && matchesIgnoringBody(rule, request, path)) {
                 fallbackRule = rule;
             }
@@ -601,7 +602,92 @@ public class HttpMockService {
         return methodMatches(rule, request) && pathMatches(rule.getPath(), path)
                 && sourceIpMatches(rule, request)
                 && headersMatch(rule, request) && queryMatch(rule, request)
+                && matchConditionsMatch(rule, request, body)
                 && evaluateBody(rule, body).status() == BodyMatch.MATCH;
+    }
+
+    /**
+     * Optional operator conditions (header/query/body) are strict: a failure never falls back to
+     * a lower-priority rule (the dispatch loop only falls back for legacy body-only rules).
+     */
+    private boolean matchConditionsMatch(HttpMockRule rule, HttpServletRequest request, BodyContext body) {
+        List<MatchCondition> conditions = storedMatchConditions(rule);
+        if (conditions == null) {
+            return false;
+        }
+        if (conditions.isEmpty()) {
+            return true;
+        }
+        JsonNode json = null;
+        if (MatchConditionMatcher.needsBody(conditions)) {
+            if (body.tooLarge) {
+                return false;
+            }
+            json = body.json();
+            if (json == null) {
+                return false;
+            }
+        }
+        return MatchConditionMatcher.matches(conditions, requestHeaders(request),
+                queryValues(request.getQueryString()), json);
+    }
+
+    /** Null means the stored JSON cannot be parsed; an empty list means no conditions. */
+    private List<MatchCondition> storedMatchConditions(HttpMockRule rule) {
+        String json = rule.getMatchConditions();
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<MatchCondition> conditions = jsonSupport.readList(json, MatchCondition.class);
+            return conditions == null ? List.of() : conditions;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private boolean hasMatchConditions(HttpMockRule rule) {
+        List<MatchCondition> conditions = storedMatchConditions(rule);
+        return conditions == null || !conditions.isEmpty();
+    }
+
+    private Map<String, List<String>> requestHeaders(HttpServletRequest request) {
+        Map<String, List<String>> headers = new LinkedHashMap<>();
+        var names = request.getHeaderNames();
+        if (names == null) {
+            return headers;
+        }
+        while (names.hasMoreElements()) {
+            String name = names.nextElement();
+            headers.put(name, java.util.Collections.list(request.getHeaders(name)));
+        }
+        return headers;
+    }
+
+    /** Raw query only: servlet parameters would also include form-encoded bodies. */
+    private Map<String, List<String>> queryValues(String rawQuery) {
+        Map<String, List<String>> query = new LinkedHashMap<>();
+        if (rawQuery == null || rawQuery.isEmpty()) {
+            return query;
+        }
+        for (String pair : rawQuery.split("&")) {
+            if (pair.isEmpty()) {
+                continue;
+            }
+            int eq = pair.indexOf('=');
+            String name = decodeQuery(eq < 0 ? pair : pair.substring(0, eq));
+            String value = eq < 0 ? "" : decodeQuery(pair.substring(eq + 1));
+            query.computeIfAbsent(name, key -> new ArrayList<>()).add(value);
+        }
+        return query;
+    }
+
+    private String decodeQuery(String value) {
+        try {
+            return URLDecoder.decode(value, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return value;
+        }
     }
 
     /** Only the TCP peer address is used; X-Forwarded-For is never trusted for matching. */
@@ -621,6 +707,9 @@ public class HttpMockService {
         }
         if (!queryMatch(rule, request)) {
             return "QUERY_MISMATCH";
+        }
+        if (!matchConditionsMatch(rule, request, body)) {
+            return "CONDITIONS_MISMATCH";
         }
         return switch (evaluateBody(rule, body).status()) {
             case MISMATCH -> "BODY_MISMATCH";
@@ -677,8 +766,10 @@ public class HttpMockService {
     }
 
     private int conditionSpecificity(HttpMockRule rule) {
+        List<MatchCondition> conditions = storedMatchConditions(rule);
         return jsonSupport.readStringMap(rule.getMatchHeaders()).size()
-                + jsonSupport.readStringMap(rule.getMatchQuery()).size();
+                + jsonSupport.readStringMap(rule.getMatchQuery()).size()
+                + (conditions == null ? 0 : conditions.size());
     }
 
     private int literalPathSegments(HttpMockRule rule) {
@@ -1131,6 +1222,36 @@ public class HttpMockService {
                     if (!any) {
                         failures.add(condition("QUERY", entry.getKey(), entry.getValue(),
                                 String.join(",", values), "查询参数 " + entry.getKey() + " 不匹配"));
+                    }
+                }
+            }
+            List<MatchCondition> matchConditions = storedMatchConditions(rule);
+            if (matchConditions == null) {
+                failures.add(condition("CONDITION", "matchConditions",
+                        "valid JSON conditions", "unparseable",
+                        "规则 matchConditions 不是合法 JSON，请重新保存该规则"));
+            } else if (!matchConditions.isEmpty()) {
+                JsonNode conditionBody = null;
+                if (MatchConditionMatcher.needsBody(matchConditions)) {
+                    conditionBody = body.tooLarge ? null : body.json();
+                    if (body.tooLarge) {
+                        failures.add(condition("CONDITION", "body", "≤ 1MB", "> 1MB",
+                                "请求体超过 1MB 匹配上限"));
+                    } else if (conditionBody == null) {
+                        failures.add(condition("CONDITION", "body", "JSON body",
+                                snippet(body.text), "条件要求按 JSON 字段匹配，但请求体不是合法 JSON"));
+                    }
+                }
+                if (!body.tooLarge && (conditionBody != null
+                        || !MatchConditionMatcher.needsBody(matchConditions))) {
+                    for (MatchConditionMatcher.Failure failure : MatchConditionMatcher.evaluate(
+                            matchConditions, requestHeaders(request),
+                            queryValues(request.getQueryString()), conditionBody)) {
+                        Map<String, Object> item = condition("CONDITION", failure.field(),
+                                failure.expected(), failure.actual(), failure.message());
+                        item.put("source", failure.type());
+                        item.put("operator", failure.operator());
+                        failures.add(item);
                     }
                 }
             }

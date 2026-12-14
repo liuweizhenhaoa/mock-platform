@@ -20,6 +20,8 @@ public record AgentHttpRule(
         String bodyMatchType,
         String bodyMatchValue,
         List<BodyCondition> matchBody,
+        /** Optional header/query/body operator conditions; all ANDed with the other matchers. */
+        List<MatchCondition> matchConditions,
         Integer priority
 ) {
 }

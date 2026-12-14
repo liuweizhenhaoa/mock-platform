@@ -23,9 +23,51 @@ public class AgentHttpRule {
     private String bodyMatchType;
     private String bodyMatchValue;
     private List<BodyCondition> matchBody;
+    private List<MatchCondition> matchConditions;
     private Integer priority;
 
-    /** Mirrors the platform-side condition shape; kept as JSON nodes for type fidelity. */
+    /** Optional operator condition over header/query/body; mirrors the platform DTO. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class MatchCondition {
+        private String source;
+        private String field;
+        private String operator;
+        private JsonNode value;
+
+        public String getSource() {
+            return source;
+        }
+
+        public void setSource(String source) {
+            this.source = source;
+        }
+
+        public String getField() {
+            return field;
+        }
+
+        public void setField(String field) {
+            this.field = field;
+        }
+
+        public String getOperator() {
+            return operator;
+        }
+
+        public void setOperator(String operator) {
+            this.operator = operator;
+        }
+
+        public JsonNode getValue() {
+            return value;
+        }
+
+        public void setValue(JsonNode value) {
+            this.value = value;
+        }
+    }
+
+    /** JSON body field condition used by the legacy matchBody field. */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class BodyCondition {
         private String path;
@@ -135,6 +177,14 @@ public class AgentHttpRule {
 
     public void setMatchBody(List<BodyCondition> matchBody) {
         this.matchBody = matchBody;
+    }
+
+    public List<MatchCondition> getMatchConditions() {
+        return matchConditions;
+    }
+
+    public void setMatchConditions(List<MatchCondition> matchConditions) {
+        this.matchConditions = matchConditions;
     }
 
     public Integer getPriority() {
