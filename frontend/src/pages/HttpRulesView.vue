@@ -41,6 +41,7 @@ import {
   shadowPreview
 } from '../utils/rulePrecedence'
 import { envSwitchTarget } from '../utils/envRoute'
+import { extractBatchNo } from '../utils/deepLink'
 import { useJsonFormat } from '../composables/useJsonFormat'
 import RuleTemplateManager from '../components/RuleTemplateManager.vue'
 import RuleVersionPanel from '../components/RuleVersionPanel.vue'
@@ -48,6 +49,7 @@ import OpenApiImportDialog from '../components/OpenApiImportDialog.vue'
 import HttpRuleDiagnosticsDialog from '../components/HttpRuleDiagnosticsDialog.vue'
 import OpenApiCoverageDialog from '../components/OpenApiCoverageDialog.vue'
 import OpenApiContractDialog from '../components/OpenApiContractDialog.vue'
+import PlatformJumpLinks from '../components/PlatformJumpLinks.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
@@ -392,6 +394,13 @@ const recentLoading = ref(false)
 const recentOnlyRule = ref(true)
 const testHeaderRows = ref([])
 const cloneFromTemplate = ref(false)
+const testBatchNo = computed(() => extractBatchNo({
+  tradeBatch: testLog.value?.tradeBatch,
+  headers: testRequest.value?.headers,
+  responseHeaders: testResult.value?.headers,
+  body: testLog.value?.requestBody || testRequest.value?.body || testLog.value?.responseSummary || testResult.value?.body
+}))
+
 const testMatched = computed(() => Boolean(testLog.value?.matched))
 const testDiagnostics = computed(() => {
   if (!testLog.value?.diagnostics) return null
@@ -4129,6 +4138,7 @@ function testStatusType(code) {
                       查看本次日志
                     </el-button>
                     <span v-if="testResult.traceId" class="mono trace-line">{{ testResult.traceId }}</span>
+                    <PlatformJumpLinks :batch="testBatchNo" :trace-id="testResult.traceId || ''" />
                   </div>
                 </div>
               </div>

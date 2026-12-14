@@ -16,6 +16,8 @@ import TemplatesView from '../pages/TemplatesView.vue'
 import SettingsView from '../pages/SettingsView.vue'
 import { useAuthStore } from '../store/auth'
 import { useProjectStore } from '../store/project'
+import { useDeepLinkStore } from '../store/deepLink'
+import { pickDeepLinkParams } from '../utils/deepLink'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -62,8 +64,9 @@ const router = createRouter({
   ]
 })
 
-async function resolveRoot() {
+async function resolveRoot(to) {
   const store = useProjectStore()
+  const deepLinkQuery = pickDeepLinkParams(to?.query)
   try {
     if (!store.projects.length) {
       await store.loadProjects()
@@ -86,7 +89,9 @@ async function resolveRoot() {
     store.environments[0]
   if (!environment) return { path: '/projects' }
   store.selectEnvironment(environment.id)
-  return { path: `/p/${project.code}/e/${environment.code}/overview` }
+  const target = { path: `/p/${project.code}/e/${environment.code}/overview` }
+  if (Object.keys(deepLinkQuery).length) target.query = deepLinkQuery
+  return target
 }
 
 router.beforeEach(async (to) => {
@@ -97,8 +102,11 @@ router.beforeEach(async (to) => {
     await auth.fetchMe()
   }
 
+  // Cross-platform deep links arrive on the root route: capture batch/traceId/runId into the
+  // shared context before the redirect to the scoped overview so they survive refreshes.
   if (to.name === 'root' || to.name === 'overview-root') {
-    return resolveRoot()
+    useDeepLinkStore().capture(to.query)
+    return resolveRoot(to)
   }
 
   if (to.meta.scoped) {

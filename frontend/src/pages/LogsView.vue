@@ -3,12 +3,14 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from '../element'
 import { useProjectStore } from '../store/project'
+import { useDeepLinkStore } from '../store/deepLink'
 import { getLog, listLogs, exportLogs } from '../api/logs'
 import { describeApiError } from '../api/client'
 import { disableRule as apiDisableRule, enableRule, requestDisable } from '../api/collaboration'
 import { backendBaseUrl } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
 import { exportLogParams, listLogParams } from '../utils/logQuery'
+import { extractBatchNo, resolveLogPrefill } from '../utils/deepLink'
 import { missReasonText } from '../utils/missReason'
 import { useListSelection } from '../composables/useListSelection'
 import PageHeader from '../components/ui/PageHeader.vue'
@@ -17,8 +19,11 @@ import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
+import PlatformJumpLinks from '../components/PlatformJumpLinks.vue'
+import DeepLinkBanner from '../components/DeepLinkBanner.vue'
 
 const store = useProjectStore()
+const deepLink = useDeepLinkStore()
 const route = useRoute()
 const router = useRouter()
 const project = computed(() => store.currentProject)
@@ -30,7 +35,9 @@ const size = ref(20)
 const logTypes = ['HTTP', 'METHOD', 'MQ', 'CACHE']
 const type = ref(logTypes.includes(route.query.type) ? route.query.type : '')
 const matched = ref('')
-const traceFilter = ref(route.query.traceId || '')
+const initialPrefill = resolveLogPrefill(route.query, deepLink.$state)
+const traceFilter = ref(initialPrefill.traceId)
+const tradeBatchFilter = ref(initialPrefill.tradeBatch)
 const headerNameFilter = ref(typeof route.query.headerName === 'string' ? route.query.headerName : '')
 const headerValueFilter = ref(typeof route.query.headerValue === 'string' ? route.query.headerValue : '')
 const instanceFilter = ref('')
@@ -79,9 +86,12 @@ watch(
 )
 
 watch(
-  () => route.query.traceId,
-  (value) => {
-    traceFilter.value = value || ''
+  () => [route.query.traceId, route.query.batch, route.query.tradeBatch],
+  () => {
+    const prefill = resolveLogPrefill(route.query, deepLink.$state)
+    if (prefill.traceId === traceFilter.value && prefill.tradeBatch === tradeBatchFilter.value) return
+    traceFilter.value = prefill.traceId
+    tradeBatchFilter.value = prefill.tradeBatch
     onFilterChange()
   }
 )
@@ -136,6 +146,7 @@ async function load() {
       matched: matched.value,
       environment: store.currentEnvironmentCode,
       traceId: traceFilter.value,
+      tradeBatch: tradeBatchFilter.value,
       headerName: headerNameFilter.value.trim(),
       headerValue: headerValueFilter.value.trim(),
       instanceId: instanceFilter.value,
@@ -185,6 +196,7 @@ async function exportCsv() {
       matched: matched.value,
       environment: store.currentEnvironmentCode,
       traceId: traceFilter.value,
+      tradeBatch: tradeBatchFilter.value,
       headerName: headerNameFilter.value.trim(),
       headerValue: headerValueFilter.value.trim(),
       instanceId: instanceFilter.value,
@@ -243,6 +255,28 @@ function filterByTrace(traceId) {
   traceFilter.value = traceId
   onFilterChange()
 }
+
+function clearDeepLinkContext() {
+  deepLink.clear()
+  traceFilter.value = ''
+  tradeBatchFilter.value = ''
+  const query = { ...route.query }
+  let changed = false
+  for (const key of ['batch', 'traceId', 'runId']) {
+    if (key in query) {
+      delete query[key]
+      changed = true
+    }
+  }
+  if (changed) router.replace({ path: route.path, query })
+  onFilterChange()
+}
+
+const detailBatchNo = computed(() => extractBatchNo({
+  tradeBatch: detail.value?.tradeBatch,
+  headerText: detail.value?.requestHeaders,
+  body: detail.value?.requestBody || detail.value?.responseSummary
+}))
 
 function filterByHeader(name, value) {
   headerNameFilter.value = name || ''
@@ -554,6 +588,8 @@ async function applyDisable() {
       </template>
     </PageHeader>
 
+    <DeepLinkBanner hint="已带入调用日志筛选" @clear="clearDeepLinkContext" />
+
     <EmptyState
       v-if="!project"
       title="还没有可用的项目"
@@ -594,6 +630,15 @@ async function applyDisable() {
             clearable
             size="small"
             class="md-list-search"
+            @keyup.enter="onFilterChange"
+            @clear="onFilterChange"
+          />
+          <el-input
+            v-model="tradeBatchFilter"
+            placeholder="按批次号（X-Trade-Batch）"
+            clearable
+            size="small"
+            class="md-list-search log-batch-filter"
             @keyup.enter="onFilterChange"
             @clear="onFilterChange"
           />
@@ -767,6 +812,7 @@ async function applyDisable() {
           </el-button>
           <el-button v-if="detail.ruleId" size="small" plain @click="applyDisable">申请停用</el-button>
           <el-button v-if="detail.type === 'HTTP'" size="small" plain @click="debugSame">去调试面板</el-button>
+          <PlatformJumpLinks :batch="detailBatchNo" :trace-id="detail.traceId || ''" />
         </div>
 
         <div class="md-detail-body log-detail-body">
@@ -797,6 +843,13 @@ async function applyDisable() {
                   >
                     {{ detail.clientTraceId }}
                   </el-button>
+                  <span v-else class="muted">-</span>
+                </dd>
+              </div>
+              <div class="detail-field">
+                <dt>批次号（X-Trade-Batch）</dt>
+                <dd>
+                  <span v-if="detailBatchNo" class="mono">{{ detailBatchNo }}</span>
                   <span v-else class="muted">-</span>
                 </dd>
               </div>
@@ -1546,7 +1599,8 @@ async function applyDisable() {
   width: 100%;
 }
 
-.log-instance-filter {
+.log-instance-filter,
+.log-batch-filter {
   margin-top: var(--pt-space-2);
 }
 

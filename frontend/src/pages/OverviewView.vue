@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from '../element'
 import { useProjectStore } from '../store/project'
+import { useDeepLinkStore } from '../store/deepLink'
 import { getHealth } from '../api/system'
 import { listAgents } from '../api/projects'
 import { getActiveRules } from '../api/collaboration'
@@ -14,6 +15,7 @@ import { mockBaseUrl, environmentHint } from '../utils/endpoint'
 import { buildAccessSnippets } from '../utils/mockAccess'
 import { isTemplateRule } from '../utils/rulePrecedence'
 import { logMissText } from '../utils/missReason'
+import { extractBatchNo } from '../utils/deepLink'
 import { formatDateTime, formatTime } from '../utils/time'
 import PageHeader from '../components/ui/PageHeader.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
@@ -21,8 +23,11 @@ import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
+import DeepLinkBanner from '../components/DeepLinkBanner.vue'
+import PlatformJumpLinks from '../components/PlatformJumpLinks.vue'
 
 const store = useProjectStore()
+const deepLink = useDeepLinkStore()
 const route = useRoute()
 const router = useRouter()
 
@@ -430,6 +435,27 @@ function missReasons(log) {
   }
 }
 
+function logBatchNo(log) {
+  return extractBatchNo({
+    tradeBatch: log?.tradeBatch,
+    headerText: log?.requestHeaders,
+    body: log?.responseSummary || log?.requestBody
+  })
+}
+
+function clearDeepLinkContext() {
+  deepLink.clear()
+  const query = { ...route.query }
+  let changed = false
+  for (const key of ['batch', 'traceId', 'runId']) {
+    if (key in query) {
+      delete query[key]
+      changed = true
+    }
+  }
+  if (changed) router.replace({ path: route.path, query })
+}
+
 function saveAsRule(log) {
   router.push({
     path: sectionPath('http-rules'),
@@ -528,6 +554,8 @@ async function copyAccessSnippet(kind) {
     </PageHeader>
 
     <ProductionMockAlert :environment="environment" />
+
+    <DeepLinkBanner hint="来自跨平台链接，已存入全局上下文" @clear="clearDeepLinkContext" />
 
     <section v-if="showOnboarding" class="onboarding" aria-labelledby="onboarding-title">
       <header class="onboarding-head">
@@ -817,6 +845,10 @@ async function copyAccessSnippet(kind) {
                   <span class="k">Trace</span>
                   <span class="v mono">{{ log.traceId || '-' }}</span>
                 </div>
+                <div v-if="logBatchNo(log)" class="detail-cell">
+                  <span class="k">批次</span>
+                  <span class="v mono">{{ logBatchNo(log) }}</span>
+                </div>
                 <div class="detail-cell">
                   <span class="k">环境</span>
                   <span class="v">{{ log.environment || '-' }}</span>
@@ -849,6 +881,7 @@ async function copyAccessSnippet(kind) {
               <div class="detail-actions">
                 <el-button size="small" type="primary" @click="saveAsRule(log)">存为规则</el-button>
                 <el-button size="small" @click="openDebug(log)">去调试</el-button>
+                <PlatformJumpLinks :batch="logBatchNo(log)" :trace-id="log.traceId || ''" />
               </div>
             </div>
           </article>

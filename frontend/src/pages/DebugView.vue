@@ -9,12 +9,14 @@ import { disableRule, enableRule } from '../api/collaboration'
 import { backendBaseUrl } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
 import { MISS_REASON_TEXT } from '../utils/missReason'
+import { extractBatchNo } from '../utils/deepLink'
 import { useJsonFormat } from '../composables/useJsonFormat'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
+import PlatformJumpLinks from '../components/PlatformJumpLinks.vue'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -179,6 +181,16 @@ const effectiveHeaders = computed(() => {
   }
   return headers
 })
+
+const responseBatchNo = computed(() => extractBatchNo({
+  headerText: headerRows.value
+    .filter((row) => (row.name || '').trim())
+    .map((row) => `${row.name}: ${row.value ?? ''}`)
+    .join('\n'),
+  headers: effectiveHeaders.value,
+  responseHeaders: response.value?.headers,
+  body: response.value?.body
+}))
 
 function rowsFromQuery(query) {
   if (!query) return []
@@ -489,6 +501,7 @@ function statusLabel(code, text) {
             <StatusTag :status="statusType(response.status)" :label="statusLabel(response.status, response.statusText)" />
             <PtBadge v-if="traceId" tone="ok" class="mono trace-tag">{{ traceId }}</PtBadge>
             <span class="muted">耗时 {{ response.durationMs }} ms</span>
+            <PlatformJumpLinks :batch="responseBatchNo" :trace-id="traceId" variant="link" />
           </div>
           <div v-if="isMissResponse" class="miss-card" data-testid="debug-miss-card">
             <div class="miss-head">
