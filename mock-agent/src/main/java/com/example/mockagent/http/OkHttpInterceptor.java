@@ -50,7 +50,8 @@ public final class OkHttpInterceptor {
      * whose final-method advice cannot use MethodDelegation.
      */
     public static Object wrapCall(Object call, Object request) {
-        if (!HttpForwarder.active() || request == null || call == null) {
+        if ((!HttpForwarder.active() && !com.example.mockagent.record.RecordingRuntime.active())
+                || request == null || call == null) {
             return call;
         }
         try {
@@ -100,19 +101,27 @@ public final class OkHttpInterceptor {
         }
 
         private Object execute(Object proxy) throws Throwable {
+            long start = System.nanoTime();
             HttpForwarder.ForwardedResponse mock = decide();
             if (mock == null) {
-                return delegate(delegate, "execute");
+                Object response = delegate(delegate, "execute");
+                record(request, response, start);
+                return response;
             }
             return buildResponse(request, mock);
         }
 
         private void enqueue(Object proxy, Method method, Object[] args) throws Throwable {
             Object callback = args == null || args.length < 1 ? null : args[0];
+            long start = System.nanoTime();
             HttpForwarder.ForwardedResponse mock = decide();
             if (mock == null) {
-                delegate(delegate, method.getName(), method.getParameterTypes(), args == null
-                        ? new Object[0] : args);
+                Object wrappedCallback = wrapCallback(callback, request, start);
+                Object[] callArgs = args == null ? new Object[0] : args.clone();
+                if (callArgs.length > 0) {
+                    callArgs[0] = wrappedCallback;
+                }
+                delegate(delegate, method.getName(), method.getParameterTypes(), callArgs);
                 return;
             }
             Object response = buildResponse(request, mock);
@@ -132,6 +141,33 @@ public final class OkHttpInterceptor {
                     }
                 }
             });
+        }
+
+        private Object wrapCallback(Object callback, Object request, long start) {
+            if (callback == null || !com.example.mockagent.record.RecordingRuntime.active()) {
+                return callback;
+            }
+            try {
+                Class<?> callbackInterface = Class.forName("okhttp3.Callback", false,
+                        callback.getClass().getClassLoader());
+                if (!callbackInterface.isInstance(callback)) {
+                    return callback;
+                }
+                return Proxy.newProxyInstance(callback.getClass().getClassLoader(),
+                        new Class<?>[]{callbackInterface}, (proxy, method, args) -> {
+                            if ("onResponse".equals(method.getName()) && args != null
+                                    && args.length == 2) {
+                                record(request, args[1], start);
+                            } else if ("onFailure".equals(method.getName()) && args != null
+                                    && args.length == 2) {
+                                recordFailure(request, args[1], start);
+                            }
+                            return invokeQuietly(callback, method, args);
+                        });
+            } catch (Throwable t) {
+                warnOnce("unable to wrap OkHttp callback: " + t);
+                return callback;
+            }
         }
 
         private HttpForwarder.ForwardedResponse decide() {
@@ -187,8 +223,108 @@ public final class OkHttpInterceptor {
         }
     }
 
-    private static URI urlOf(Object request) {
+    private static void record(Object request, Object response, long startNanos) {
+        if (!com.example.mockagent.record.RecordingRuntime.active()
+                || request == null || response == null) {
+            return;
+        }
         try {
+            int status = ((Number) reflective(response, "code")).intValue();
+            Map<String, List<String>> responseHeaders = mapHeaders(reflective(response, "headers"));
+            String contentType = contentType(responseHeaders);
+            byte[] body = null;
+            boolean skipped = false;
+            Object responseBody = invokeQuietly(response, "body");
+            if (responseBody != null) {
+                if (isBinary(contentType)) {
+                    skipped = true;
+                } else {
+                    int limit = com.example.mockagent.record.RecordingRuntime.maxBodyBytes() + 1;
+                    Object peek = responseBody.getClass().getMethod("peekBody", long.class)
+                            .invoke(responseBody, (long) limit);
+                    body = peek == null ? null
+                            : (byte[]) peek.getClass().getMethod("bytes").invoke(peek);
+                }
+            }
+            RequestBodyPayload requestBody = requestBody(request);
+            com.example.mockagent.record.RecordingRuntime.record(
+                    String.valueOf(reflective(request, "method")),
+                    urlOf(request), headersOf(request), requestBody.bytes(), requestBody.skipped(),
+                    status, responseHeaders, body, skipped,
+                    (System.nanoTime() - startNanos) / 1_000_000L);
+        } catch (Throwable t) {
+            warnOnce("unable to record OkHttp exchange: " + t);
+        }
+    }
+
+    private static void recordFailure(Object request, Object error, long startNanos) {
+        // A failed call never produced a response; recording only successes keeps the list a
+        // faithful map of calls that can be replayed as rules.
+    }
+
+    private static RequestBodyPayload requestBody(Object request) {
+        try {
+            Object body = reflective(request, "body");
+            if (body == null) {
+                return new RequestBodyPayload(null, false);
+            }
+            byte[] data = readBody(request);
+            return new RequestBodyPayload(data, data == null);
+        } catch (Throwable t) {
+            return new RequestBodyPayload(null, true);
+        }
+    }
+
+    private static Map<String, List<String>> mapHeaders(Object headers) {
+        Map<String, List<String>> result = new LinkedHashMap<>();
+        try {
+            Object multimap = reflective(headers, "toMultimap");
+            if (multimap instanceof Map<?, ?> map) {
+                for (Map.Entry<?, ?> entry : map.entrySet()) {
+                    if (!(entry.getKey() instanceof String name)
+                            || !(entry.getValue() instanceof List<?> values)) {
+                        continue;
+                    }
+                    List<String> strings = new ArrayList<>();
+                    for (Object value : values) {
+                        strings.add(String.valueOf(value));
+                    }
+                    result.put(name, strings);
+                }
+            }
+        } catch (Throwable ignored) {
+            // Best effort, same as request headers.
+        }
+        return result;
+    }
+
+    private static boolean isBinary(String contentType) {
+        if (contentType == null) {
+            return false;
+        }
+        String type = contentType.toLowerCase(java.util.Locale.ROOT);
+        return type.startsWith("image/") || type.startsWith("audio/") || type.startsWith("video/")
+                || type.contains("octet-stream") || type.contains("pdf")
+                || type.contains("zip") || type.contains("protobuf")
+                || type.contains("multipart/form-data");
+    }
+
+    private static Object invokeQuietly(Object target, Method method, Object[] args) {
+        try {
+            if (!method.canAccess(target)) {
+                method.setAccessible(true);
+            }
+            return method.invoke(target, args);
+        } catch (Throwable t) {
+            warnOnce("OkHttp callback failed: " + t);
+            return null;
+        }
+    }
+
+    private record RequestBodyPayload(byte[] bytes, boolean skipped) {
+    }
+
+    private static URI urlOf(Object request) {        try {
             Object url = reflective(request, "url");
             return (URI) reflective(url, "uri");
         } catch (Throwable t) {

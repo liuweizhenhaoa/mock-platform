@@ -145,6 +145,8 @@ public final class AgentStatusReporter {
             payload.put("instrumentedClasses", instrumentedClasses);
             payload.put("version", version);
             payload.put("environment", current.getEnvironment());
+            payload.put("recordingLocalEnabled",
+                    com.example.mockagent.record.RecordingRuntime.isLocalEnabled());
             List<Map<String, Object>> statusPayload = new ArrayList<>();
             for (RuleValidator.RuleStatus status : ruleStatuses) {
                 Map<String, Object> item = new LinkedHashMap<>();
@@ -165,6 +167,12 @@ public final class AgentStatusReporter {
             HttpResponse<String> response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 MockAgent.log("heartbeat rejected with HTTP " + response.statusCode());
+            } else if (com.example.mockagent.record.RecordingRuntime.isLocalEnabled()
+                    && response.body() != null && !response.body().isBlank()) {
+                // The platform owns the per-environment switch. A probe without the local
+                // recordEnabled flag never reaches this branch and never captures anything.
+                com.example.mockagent.record.RecordingRuntime.applyServerConfig(
+                        MAPPER.readTree(response.body()).path("recording"));
             }
         } catch (Exception e) {
             MockAgent.log("unable to report heartbeat: " + e.getMessage());

@@ -42,11 +42,15 @@ public final class AgentConfig {
     private final String httpInterceptClients;
     private final int httpInterceptTimeoutMs;
     private final int httpInterceptMaxResponseBytes;
+    private final boolean recordEnabled;
+    private final int recordMaxBodyBytes;
+    private final int recordMaxEntries;
 
     private AgentConfig(boolean enabled, String server, String projectCode, int refreshSeconds,
                         int heartbeatSeconds, String environment, String agentId,
                         boolean httpIntercept, String httpInterceptClients, int httpInterceptTimeoutMs,
-                        int httpInterceptMaxResponseBytes) {
+                        int httpInterceptMaxResponseBytes,
+                        boolean recordEnabled, int recordMaxBodyBytes, int recordMaxEntries) {
         this.enabled = enabled;
         this.server = server;
         this.projectCode = projectCode;
@@ -58,6 +62,9 @@ public final class AgentConfig {
         this.httpInterceptClients = httpInterceptClients;
         this.httpInterceptTimeoutMs = httpInterceptTimeoutMs;
         this.httpInterceptMaxResponseBytes = httpInterceptMaxResponseBytes;
+        this.recordEnabled = recordEnabled;
+        this.recordMaxBodyBytes = recordMaxBodyBytes;
+        this.recordMaxEntries = recordMaxEntries;
     }
 
     public static AgentConfig parse(String args) {
@@ -95,7 +102,10 @@ public final class AgentConfig {
                 normalizeClients(values.get("httpInterceptClients")),
                 clampHttpTimeout(parseInt(values.get("httpInterceptTimeoutMs"), 3000)),
                 clampResponseBytes(parseInt(values.get("httpInterceptMaxResponseBytes"),
-                        4 * 1024 * 1024)));
+                        4 * 1024 * 1024)),
+                parseBoolean(values.get("recordEnabled"), false, "recordEnabled"),
+                clampRecordBody(parseInt(values.get("recordMaxBodyBytes"), 256 * 1024)),
+                clampRecordEntries(parseInt(values.get("recordMaxEntries"), 200)));
     }
 
     /**
@@ -128,6 +138,9 @@ public final class AgentConfig {
         values.put("httpInterceptClients", "resttemplate,okhttp,apache4,apache5,feign,webclient");
         values.put("httpInterceptTimeoutMs", "3000");
         values.put("httpInterceptMaxResponseBytes", String.valueOf(4 * 1024 * 1024));
+        values.put("recordEnabled", "false");
+        values.put("recordMaxBodyBytes", String.valueOf(256 * 1024));
+        values.put("recordMaxEntries", "200");
         return values;
     }
 
@@ -175,6 +188,9 @@ public final class AgentConfig {
         apply(values, "httpInterceptTimeoutMs", env.get("MOCK_AGENT_HTTP_INTERCEPT_TIMEOUT_MS"));
         apply(values, "httpInterceptMaxResponseBytes",
                 env.get("MOCK_AGENT_HTTP_INTERCEPT_MAX_RESPONSE_BYTES"));
+        apply(values, "recordEnabled", env.get("MOCK_AGENT_RECORD_ENABLED"));
+        apply(values, "recordMaxBodyBytes", env.get("MOCK_AGENT_RECORD_MAX_BODY_BYTES"));
+        apply(values, "recordMaxEntries", env.get("MOCK_AGENT_RECORD_MAX_ENTRIES"));
     }
 
     private static void applyAll(Map<String, String> values, Map<String, String> source, String origin) {
@@ -217,6 +233,9 @@ public final class AgentConfig {
             case "httpintercepttimeoutms", "http_intercept_timeout_ms", "httptimeoutms" -> "httpInterceptTimeoutMs";
             case "httpinterceptmaxresponsebytes", "http_intercept_max_response_bytes",
                     "httpmaxresponsebytes", "maxresponsebytes" -> "httpInterceptMaxResponseBytes";
+            case "recordenabled", "record_enabled", "record" -> "recordEnabled";
+            case "recordmaxbodybytes", "record_max_body_bytes", "recordbodymax" -> "recordMaxBodyBytes";
+            case "recordmaxentries", "record_max_entries", "recordentries" -> "recordMaxEntries";
             case "config", "configfile", "config_file" -> "config";
             default -> null;
         };
@@ -272,9 +291,17 @@ public final class AgentConfig {
         return Math.min(64 * 1024 * 1024, Math.max(1024, value));
     }
 
+    /** Recorded bodies are capped at 1MB; larger values are marked skipped/truncated. */
+    private static int clampRecordBody(int value) {
+        return Math.min(1024 * 1024, Math.max(1024, value));
+    }
+
+    private static int clampRecordEntries(int value) {
+        return Math.min(5000, Math.max(1, value));
+    }
+
     /** Comma separated client ids; blanks collapse so callers can test membership directly. */
-    private static String normalizeClients(String value) {
-        if (value == null || value.isBlank()) {
+    private static String normalizeClients(String value) {        if (value == null || value.isBlank()) {
             return "";
         }
         StringBuilder builder = new StringBuilder();
@@ -408,6 +435,19 @@ public final class AgentConfig {
         return httpInterceptMaxResponseBytes;
     }
 
+    /** Opt-in capture switch. Off by default and independent from HTTP mock interception. */
+    public boolean isRecordEnabled() {
+        return recordEnabled;
+    }
+
+    public int getRecordMaxBodyBytes() {
+        return recordMaxBodyBytes;
+    }
+
+    public int getRecordMaxEntries() {
+        return recordMaxEntries;
+    }
+
     /**
      * Fallback production detection for platforms that predate the {@code X-Mock-Allowed}
      * signal. The platform header always wins when present.
@@ -432,6 +472,9 @@ public final class AgentConfig {
                 + ", httpIntercept=" + httpIntercept
                 + ", httpInterceptClients=" + httpInterceptClients
                 + ", httpInterceptTimeoutMs=" + httpInterceptTimeoutMs
-                + ", httpInterceptMaxResponseBytes=" + httpInterceptMaxResponseBytes;
+                + ", httpInterceptMaxResponseBytes=" + httpInterceptMaxResponseBytes
+                + ", recordEnabled=" + recordEnabled
+                + ", recordMaxBodyBytes=" + recordMaxBodyBytes
+                + ", recordMaxEntries=" + recordMaxEntries;
     }
 }

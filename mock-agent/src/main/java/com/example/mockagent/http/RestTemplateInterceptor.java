@@ -8,7 +8,9 @@ import net.bytebuddy.implementation.bind.annotation.SuperCall;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.SequenceInputStream;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -51,13 +53,17 @@ public final class RestTemplateInterceptor {
     public static Object createRequest(@Origin Method method,
                                        @AllArguments Object[] args,
                                        @SuperCall Callable<?> original) throws Exception {
-        if (!HttpForwarder.active() || args == null || args.length < 2
+        if ((!HttpForwarder.active()
+                && !com.example.mockagent.record.RecordingRuntime.active())
+                || args == null || args.length < 2
                 || !(args[0] instanceof URI) || args[1] == null) {
             return original.call();
         }
         URI uri = (URI) args[0];
         String httpMethod = String.valueOf(args[1]);
-        if (HttpForwarder.isPlatformUri(uri) || !HttpRuleRegistry.hasTarget(httpMethod, uri)) {
+        if (HttpForwarder.isPlatformUri(uri)
+                || (!HttpRuleRegistry.hasTarget(httpMethod, uri)
+                && !com.example.mockagent.record.RecordingRuntime.active())) {
             return original.call();
         }
         Object delegate = original.call();
@@ -131,10 +137,13 @@ public final class RestTemplateInterceptor {
         }
 
         private Object execute() throws Throwable {
+            long start = System.nanoTime();
             byte[] captured = bodyRequested ? body.toByteArray() : null;
             Map<String, List<String>> headerMap = snapshotHeaders();
-            HttpForwarder.ForwardedResponse mock = HttpForwarder.forward(
-                    new HttpForwarder.Request(httpMethod, uri, headerMap, captured));
+            HttpForwarder.ForwardedResponse mock = HttpRuleRegistry.hasTarget(httpMethod, uri)
+                    ? HttpForwarder.forward(
+                    new HttpForwarder.Request(httpMethod, uri, headerMap, captured))
+                    : null;
             if (mock == null) {
                 if (bodyRequested) {
                     OutputStream target = (OutputStream) reflective(delegate, HTTP_OUTPUT_MESSAGE, "getBody");
@@ -142,9 +151,113 @@ public final class RestTemplateInterceptor {
                         target.write(captured);
                     }
                 }
-                return reflective(delegate, CLIENT_HTTP_REQUEST, "execute");
+                Object response = reflective(delegate, CLIENT_HTTP_REQUEST, "execute");
+                if (com.example.mockagent.record.RecordingRuntime.active()
+                        && response != null) {
+                    return captureResponse(response, start, headerMap, captured,
+                            bodyRequested);
+                }
+                return response;
             }
             return mockResponse(mock);
+        }
+
+        private Object captureResponse(Object response, long startNanos,
+                                       Map<String, List<String>> requestHeaders,
+                                       byte[] requestBody, boolean bodyRequested) {
+            try {
+                Object headersObject = reflective(response, HTTP_MESSAGE, "getHeaders");
+                Map<String, List<String>> responseHeaders = toHeaderMap(headersObject);
+                String contentType = firstValue(responseHeaders, "content-type");
+                int status = statusCode(response);
+                byte[] prefix = null;
+                InputStream remainder = null;
+                boolean truncated = false;
+                boolean skipped = false;
+                if (isBinary(contentType)) {
+                    skipped = true;
+                } else {
+                    InputStream input = (InputStream) reflective(response,
+                            CLIENT_HTTP_RESPONSE, "getBody");
+                    if (input != null) {
+                        int limit = com.example.mockagent.record.RecordingRuntime.maxBodyBytes();
+                        prefix = input.readNBytes(limit + 1);
+                        if (prefix.length > limit) {
+                            truncated = true;
+                            remainder = input;
+                        }
+                    }
+                }
+                boolean requestSkipped = requestBody == null && bodyRequested;
+                com.example.mockagent.record.RecordingRuntime.record(
+                        httpMethod, uri, requestHeaders, requestBody, requestSkipped,
+                        status, responseHeaders, prefix, skipped,
+                        (System.nanoTime() - startNanos) / 1_000_000L);
+                if (skipped || prefix == null) {
+                    return response;
+                }
+                final InputStream rest = remainder;
+                final byte[] buffered = prefix;
+                Object wrapped = Proxy.newProxyInstance(loader,
+                        new Class<?>[]{Class.forName(CLIENT_HTTP_RESPONSE, false, loader)},
+                        (proxy, method, args) -> {
+                            if ("getBody".equals(method.getName())) {
+                                return rest == null
+                                        ? new ByteArrayInputStream(buffered)
+                                        : new SequenceInputStream(
+                                        new ByteArrayInputStream(buffered), rest);
+                            }
+                            return reflective(response, method, args);
+                        });
+                return wrapped;
+            } catch (Throwable t) {
+                MockAgentLogger.warnOnce("resttemplate", "unable to record response: " + t);
+                return response;
+            }
+        }
+
+        private Map<String, List<String>> toHeaderMap(Object headers) {
+            Map<String, List<String>> result = new LinkedHashMap<>();
+            if (headers instanceof Map<?, ?> map) {
+                for (Map.Entry<?, ?> entry : map.entrySet()) {
+                    if (!(entry.getKey() instanceof String name)
+                            || !(entry.getValue() instanceof List<?> values)) {
+                        continue;
+                    }
+                    List<String> strings = new ArrayList<>();
+                    for (Object value : values) {
+                        strings.add(String.valueOf(value));
+                    }
+                    result.put(name, strings);
+                }
+            }
+            return result;
+        }
+
+        private int statusCode(Object response) {
+            try {
+                Object raw = reflective(response, CLIENT_HTTP_RESPONSE, "getRawStatusCode");
+                if (raw instanceof Number number) {
+                    return number.intValue();
+                }
+            } catch (Throwable ignored) {
+                // Spring 6 keeps getRawStatusCode as a default method; try the enum path below.
+            }
+            try {
+                Object status = reflective(response, CLIENT_HTTP_RESPONSE, "getStatusCode");
+                if (status instanceof Number number) {
+                    return number.intValue();
+                }
+                if (status != null) {
+                    Object value = status.getClass().getMethod("value").invoke(status);
+                    if (value instanceof Number number) {
+                        return number.intValue();
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Fall through to 0: the capture still records headers and body.
+            }
+            return 0;
         }
 
         private Map<String, List<String>> snapshotHeaders() {
@@ -237,6 +350,26 @@ public final class RestTemplateInterceptor {
             }
             return headers;
         }
+    }
+
+    private static String firstValue(Map<String, List<String>> headers, String name) {
+        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+            if (name.equalsIgnoreCase(entry.getKey()) && !entry.getValue().isEmpty()) {
+                return entry.getValue().get(0);
+            }
+        }
+        return null;
+    }
+
+    private static boolean isBinary(String contentType) {
+        if (contentType == null) {
+            return false;
+        }
+        String type = contentType.toLowerCase(java.util.Locale.ROOT);
+        return type.startsWith("image/") || type.startsWith("audio/") || type.startsWith("video/")
+                || type.contains("octet-stream") || type.contains("pdf")
+                || type.contains("zip") || type.contains("protobuf")
+                || type.contains("multipart/form-data");
     }
 
     private static Object reflective(Object target, String interfaceName, String methodName) throws Exception {

@@ -41,6 +41,7 @@ public final class MockAgent {
             return;
         }
         config.validate();
+        com.example.mockagent.record.RecordingRuntime.configure(config);
         // Start heartbeat before fetching rules so an unreachable platform only delays this
         // daemon thread, never premain / business startup.
         AgentStatusReporter.start(config);
@@ -53,7 +54,8 @@ public final class MockAgent {
 
         Set<String> classNames = new LinkedHashSet<>(RuleRegistry.classNames());
         classNames.addAll(scanResult.methodsByClass().keySet());
-        if (classNames.isEmpty() && !config.isHttpIntercept()) {
+        if (classNames.isEmpty() && !config.isHttpIntercept()
+                && !com.example.mockagent.record.RecordingRuntime.isLocalEnabled()) {
             log("no method rules, @Mock annotations or outbound HTTP intercept to install");
             return;
         }
