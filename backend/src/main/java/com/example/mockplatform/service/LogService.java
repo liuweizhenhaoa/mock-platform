@@ -99,6 +99,17 @@ public class LogService {
                                      String environment, String instanceId, String traceId,
                                      Long ruleId, String path, String tradeBatch,
                                      int page, int size) {
+        return query(projectId, type, matched, environment, instanceId, traceId, ruleId, path,
+                tradeBatch, null, null, page, size);
+    }
+
+    /** Same query with an optional generic request-header filter (name and/or value). */
+    @Transactional(readOnly = true)
+    public Page<InvocationLog> query(Long projectId, String type, Boolean matched,
+                                     String environment, String instanceId, String traceId,
+                                     Long ruleId, String path, String tradeBatch,
+                                     String headerName, String headerValue,
+                                     int page, int size) {
         projectService.get(projectId);
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)),
                 Sort.by(Sort.Direction.DESC, "id"));
@@ -108,9 +119,10 @@ public class LogService {
         String normalizedInstance = normalizeInstanceId(instanceId);
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
         String normalizedBatch = normalizeTradeBatch(tradeBatch);
+        String headerNeedle = normalizeHeaderNeedle(headerName, headerValue);
         Page<InvocationLog> result = logRepository.search(projectId, normalizedType, matched,
-                normalizedEnvironment, normalizedInstance, normalizedTrace, normalizedBatch, ruleId,
-                normalizePathPattern(path), pageable);
+                normalizedEnvironment, normalizedInstance, normalizedTrace, normalizedBatch,
+                headerNeedle, ruleId, normalizePathPattern(path), pageable);
         result.getContent().forEach(this::enrichOwner);
         return result;
     }
@@ -149,6 +161,17 @@ public class LogService {
                                            List<String> environments, String instanceId,
                                            String traceId, Long ruleId, String path,
                                            String tradeBatch, int page, int size) {
+        return queryScoped(projectId, type, matched, environments, instanceId, traceId, ruleId,
+                path, tradeBatch, null, null, page, size);
+    }
+
+    /** Scoped variant with an optional generic request-header filter. */
+    @Transactional(readOnly = true)
+    public Page<InvocationLog> queryScoped(Long projectId, String type, Boolean matched,
+                                           List<String> environments, String instanceId,
+                                           String traceId, Long ruleId, String path,
+                                           String tradeBatch, String headerName, String headerValue,
+                                           int page, int size) {
         projectService.get(projectId);
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)),
                 Sort.by(Sort.Direction.DESC, "id"));
@@ -159,9 +182,10 @@ public class LogService {
         String normalizedInstance = normalizeInstanceId(instanceId);
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
         String normalizedBatch = normalizeTradeBatch(tradeBatch);
+        String headerNeedle = normalizeHeaderNeedle(headerName, headerValue);
         Page<InvocationLog> result = logRepository.searchScoped(projectId, normalizedType, matched,
-                environments, normalizedInstance, normalizedTrace, normalizedBatch, ruleId,
-                normalizePathPattern(path), pageable);
+                environments, normalizedInstance, normalizedTrace, normalizedBatch, headerNeedle,
+                ruleId, normalizePathPattern(path), pageable);
         result.getContent().forEach(this::enrichOwner);
         return result;
     }
@@ -193,6 +217,15 @@ public class LogService {
     public LogExport export(Long projectId, String type, Boolean matched,
                             String environment, String instanceId, String traceId,
                             Long ruleId, String path, String tradeBatch) {
+        return export(projectId, type, matched, environment, instanceId, traceId, ruleId, path,
+                tradeBatch, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public LogExport export(Long projectId, String type, Boolean matched,
+                            String environment, String instanceId, String traceId,
+                            Long ruleId, String path, String tradeBatch,
+                            String headerName, String headerValue) {
         projectService.get(projectId);
         Pageable pageable = PageRequest.of(0, EXPORT_LIMIT + 1,
                 Sort.by(Sort.Direction.DESC, "id"));
@@ -202,9 +235,10 @@ public class LogService {
         String normalizedInstance = normalizeInstanceId(instanceId);
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
         String normalizedBatch = normalizeTradeBatch(tradeBatch);
+        String headerNeedle = normalizeHeaderNeedle(headerName, headerValue);
         return toExport(logRepository.search(projectId, normalizedType, matched,
-                normalizedEnvironment, normalizedInstance, normalizedTrace, normalizedBatch, ruleId,
-                normalizePathPattern(path), pageable).getContent());
+                normalizedEnvironment, normalizedInstance, normalizedTrace, normalizedBatch,
+                headerNeedle, ruleId, normalizePathPattern(path), pageable).getContent());
     }
 
     @Transactional(readOnly = true)
@@ -231,6 +265,15 @@ public class LogService {
     public LogExport exportScoped(Long projectId, String type, Boolean matched,
                                   List<String> environments, String instanceId, String traceId,
                                   Long ruleId, String path, String tradeBatch) {
+        return exportScoped(projectId, type, matched, environments, instanceId, traceId, ruleId,
+                path, tradeBatch, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public LogExport exportScoped(Long projectId, String type, Boolean matched,
+                                  List<String> environments, String instanceId, String traceId,
+                                  Long ruleId, String path, String tradeBatch,
+                                  String headerName, String headerValue) {
         projectService.get(projectId);
         if (environments == null || environments.isEmpty()) {
             return new LogExport(List.of(), false);
@@ -241,9 +284,10 @@ public class LogService {
         String normalizedInstance = normalizeInstanceId(instanceId);
         String normalizedTrace = traceId == null || traceId.isBlank() ? null : traceId.trim();
         String normalizedBatch = normalizeTradeBatch(tradeBatch);
+        String headerNeedle = normalizeHeaderNeedle(headerName, headerValue);
         return toExport(logRepository.searchScoped(projectId, normalizedType, matched,
-                environments, normalizedInstance, normalizedTrace, normalizedBatch, ruleId,
-                normalizePathPattern(path), pageable).getContent());
+                environments, normalizedInstance, normalizedTrace, normalizedBatch, headerNeedle,
+                ruleId, normalizePathPattern(path), pageable).getContent());
     }
 
     private static String normalizeInstanceId(String instanceId) {
@@ -252,6 +296,19 @@ public class LogService {
 
     private static String normalizeTradeBatch(String tradeBatch) {
         return tradeBatch == null || tradeBatch.isBlank() ? null : tradeBatch.trim();
+    }
+
+    /**
+     * Combines an optional header name and value into the needle used against the sanitized,
+     * lower-cased request-header block ("Name: value" lines). Null means no header filter.
+     */
+    static String normalizeHeaderNeedle(String headerName, String headerValue) {
+        String name = headerName == null ? "" : headerName.trim().toLowerCase();
+        String value = headerValue == null ? "" : headerValue.trim().toLowerCase();
+        if (name.isEmpty() && value.isEmpty()) return null;
+        if (name.isEmpty()) return ": " + value;
+        if (value.isEmpty()) return name + ":";
+        return name + ": " + value;
     }
 
     /** Case-insensitive contains pattern; null keeps the filter disabled. */

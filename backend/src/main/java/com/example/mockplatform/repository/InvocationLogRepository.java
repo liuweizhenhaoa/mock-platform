@@ -21,6 +21,7 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
             + "and (:instanceId is null or l.instanceId = :instanceId) "
             + "and (:traceId is null or l.traceId = :traceId or l.clientTraceId = :traceId) "
             + "and (:tradeBatch is null or l.tradeBatch = :tradeBatch) "
+            + "and (:headerNeedle is null or locate(:headerNeedle, lower(l.requestHeaders)) > 0) "
             + "and (:ruleId is null or l.ruleId = :ruleId) "
             + "and (:pathPattern is null or lower(l.requestPath) like :pathPattern "
             + "     or lower(l.target) like :pathPattern)")
@@ -31,6 +32,7 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
                                @Param("instanceId") String instanceId,
                                @Param("traceId") String traceId,
                                @Param("tradeBatch") String tradeBatch,
+                               @Param("headerNeedle") String headerNeedle,
                                @Param("ruleId") Long ruleId,
                                @Param("pathPattern") String pathPattern,
                                Pageable pageable);
@@ -42,6 +44,7 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
             + "and (:instanceId is null or l.instanceId = :instanceId) "
             + "and (:traceId is null or l.traceId = :traceId or l.clientTraceId = :traceId) "
             + "and (:tradeBatch is null or l.tradeBatch = :tradeBatch) "
+            + "and (:headerNeedle is null or locate(:headerNeedle, lower(l.requestHeaders)) > 0) "
             + "and (:ruleId is null or l.ruleId = :ruleId) "
             + "and (:pathPattern is null or lower(l.requestPath) like :pathPattern "
             + "     or lower(l.target) like :pathPattern)")
@@ -52,6 +55,7 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
                                      @Param("instanceId") String instanceId,
                                      @Param("traceId") String traceId,
                                      @Param("tradeBatch") String tradeBatch,
+                                     @Param("headerNeedle") String headerNeedle,
                                      @Param("ruleId") Long ruleId,
                                      @Param("pathPattern") String pathPattern,
                                      Pageable pageable);

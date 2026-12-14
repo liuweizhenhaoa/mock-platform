@@ -212,6 +212,28 @@ class TradeMockChecklistIntegrationTest {
                         .header("Host", "127.0.0.1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(1));
+
+        // Generic request-header filtering replaces the hard-coded business batch filter.
+        var byHeader = logService.query(project.getId(), "HTTP", null, null, null, null,
+                null, null, null, "X-Trade-Batch", "BATCH-9", 0, 20);
+        assertThat(byHeader.getTotalElements()).isEqualTo(1);
+        var byHeaderNameOnly = logService.query(project.getId(), "HTTP", null, null, null, null,
+                null, null, null, "x-trace-id", null, 0, 20);
+        assertThat(byHeaderNameOnly.getTotalElements()).isEqualTo(1);
+        var byHeaderValueOnly = logService.query(project.getId(), "HTTP", null, null, null, null,
+                null, null, null, null, "client-trace-9", 0, 20);
+        assertThat(byHeaderValueOnly.getTotalElements()).isEqualTo(1);
+        var byHeaderMiss = logService.query(project.getId(), "HTTP", null, null, null, null,
+                null, null, null, "X-Trade-Batch", "BATCH-404", 0, 20);
+        assertThat(byHeaderMiss.getTotalElements()).isZero();
+
+        mockMvc.perform(get("/api/projects/{id}/logs", project.getId())
+                        .param("headerName", "X-Trade-Batch")
+                        .param("headerValue", "BATCH-9")
+                        .header("Host", "127.0.0.1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].tradeBatch").value("BATCH-9"));
     }
 
     private Project project(String codePrefix) {

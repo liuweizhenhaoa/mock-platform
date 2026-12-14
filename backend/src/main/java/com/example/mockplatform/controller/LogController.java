@@ -43,6 +43,8 @@ public class LogController {
                                     @RequestParam(required = false) String instanceId,
                                     @RequestParam(required = false) String traceId,
                                     @RequestParam(required = false) String tradeBatch,
+                                    @RequestParam(required = false) String headerName,
+                                    @RequestParam(required = false) String headerValue,
                                     @RequestParam(required = false) Long ruleId,
                                     @RequestParam(required = false) String path,
                                     @RequestParam(defaultValue = "0") int page,
@@ -52,15 +54,15 @@ public class LogController {
             // stored under the requested code. Existing private environments stay hidden.
             projectGuard.requireExistingEnvironmentCodeForRead(projectId, environment);
             return logService.query(projectId, type, matched, environment, instanceId, traceId,
-                    ruleId, path, tradeBatch, page, size);
+                    ruleId, path, tradeBatch, headerName, headerValue, page, size);
         }
         if (!projectGuard.hasFullEnvironmentAccess(projectId)) {
             return logService.queryScoped(projectId, type, matched,
                     projectGuard.accessibleEnvironmentCodes(projectId), instanceId, traceId,
-                    ruleId, path, tradeBatch, page, size);
+                    ruleId, path, tradeBatch, headerName, headerValue, page, size);
         }
         return logService.query(projectId, type, matched, null, instanceId, traceId,
-                ruleId, path, tradeBatch, page, size);
+                ruleId, path, tradeBatch, headerName, headerValue, page, size);
     }
 
     @GetMapping("/export")
@@ -71,20 +73,22 @@ public class LogController {
                                          @RequestParam(required = false) String instanceId,
                                          @RequestParam(required = false) String traceId,
                                          @RequestParam(required = false) String tradeBatch,
+                                         @RequestParam(required = false) String headerName,
+                                         @RequestParam(required = false) String headerValue,
                                          @RequestParam(required = false) Long ruleId,
                                          @RequestParam(required = false) String path) {
         LogService.LogExport export;
         if (environment != null && !environment.isBlank()) {
             projectGuard.requireExistingEnvironmentCodeForRead(projectId, environment);
             export = logService.export(projectId, type, matched, environment, instanceId, traceId,
-                    ruleId, path, tradeBatch);
+                    ruleId, path, tradeBatch, headerName, headerValue);
         } else if (!projectGuard.hasFullEnvironmentAccess(projectId)) {
             export = logService.exportScoped(projectId, type, matched,
                     projectGuard.accessibleEnvironmentCodes(projectId), instanceId, traceId,
-                    ruleId, path, tradeBatch);
+                    ruleId, path, tradeBatch, headerName, headerValue);
         } else {
             export = logService.export(projectId, type, matched, null, instanceId, traceId,
-                    ruleId, path, tradeBatch);
+                    ruleId, path, tradeBatch, headerName, headerValue);
         }
 
         HttpHeaders headers = new HttpHeaders();
