@@ -219,8 +219,12 @@ function resetEditor() {
   versionLoading.value = false
 }
 
+let confirmingDiscard = false
+
 async function confirmDiscard(message, confirmButtonText = '放弃修改') {
   if (!dirty.value) return true
+  if (confirmingDiscard) return false
+  confirmingDiscard = true
   try {
     await ElMessageBox.confirm(message, '未保存的修改', {
       type: 'warning',
@@ -230,6 +234,8 @@ async function confirmDiscard(message, confirmButtonText = '放弃修改') {
     return true
   } catch (error) {
     return false
+  } finally {
+    confirmingDiscard = false
   }
 }
 
@@ -300,7 +306,10 @@ async function closeDetail() {
 function handleKeydown(event) {
   if (event.key === 'Escape') {
     if (dirty.value || editing.value) {
+      // Keep this Escape from also reaching the document-level Escape handler
+      // that the confirmation MessageBox registers when it opens.
       event.preventDefault()
+      event.stopPropagation()
       closeDetail()
     }
     return
