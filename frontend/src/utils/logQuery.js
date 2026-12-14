@@ -51,3 +51,87 @@ function filterParams(filters) {
   }
   return params
 }
+
+export const LOG_FILTER_QUERY_KEYS = [
+  'type',
+  'matched',
+  'traceId',
+  'batch',
+  'tradeBatch',
+  'headerName',
+  'headerValue',
+  'instanceId',
+  'path',
+  'ruleId'
+]
+
+const LOG_TYPES = ['HTTP', 'METHOD', 'MQ', 'CACHE']
+
+function textOf(value) {
+  if (Array.isArray(value)) return textOf(value[0])
+  if (typeof value === 'string') return value.trim()
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return ''
+}
+
+/** Canonical route query for the invocation-log filters (empty values omitted). */
+export function logFilterQuery(filters = {}) {
+  const query = {}
+  const type = textOf(filters.type)
+  if (LOG_TYPES.includes(type)) query.type = type
+
+  if (filters.matched === true || filters.matched === 'true') {
+    query.matched = 'true'
+  } else if (filters.matched === false || filters.matched === 'false') {
+    query.matched = 'false'
+  }
+
+  const traceId = textOf(filters.traceId)
+  if (traceId) query.traceId = traceId
+
+  const tradeBatch = textOf(filters.tradeBatch) || textOf(filters.batch)
+  if (tradeBatch) query.tradeBatch = tradeBatch
+
+  for (const key of ['headerName', 'headerValue', 'instanceId', 'path']) {
+    const value = textOf(filters[key])
+    if (value) query[key] = value
+  }
+
+  const ruleId = textOf(filters.ruleId)
+  if (ruleId) query.ruleId = ruleId
+
+  return query
+}
+
+/** Parse route query back into filter inputs; `batch` remains a supported alias of `tradeBatch`. */
+export function readLogFilters(query = {}) {
+  const type = textOf(query?.type)
+  const matched = textOf(query?.matched)
+  return {
+    type: LOG_TYPES.includes(type) ? type : '',
+    matched: matched === 'true' || matched === 'false' ? matched : '',
+    traceId: textOf(query?.traceId),
+    tradeBatch: textOf(query?.batch) || textOf(query?.tradeBatch),
+    headerName: textOf(query?.headerName),
+    headerValue: textOf(query?.headerValue),
+    instanceId: textOf(query?.instanceId),
+    path: textOf(query?.path),
+    ruleId: textOf(query?.ruleId)
+  }
+}
+
+/**
+ * Replace only the filter keys in an existing query so selection (`id`), `returnTo` and other
+ * page state survive filter edits and refresh/back navigation.
+ */
+export function mergeLogFilterQuery(baseQuery = {}, filters = {}) {
+  const query = { ...(baseQuery || {}) }
+  for (const key of LOG_FILTER_QUERY_KEYS) delete query[key]
+  return Object.assign(query, logFilterQuery(filters))
+}
+
+/** True when the address bar already describes the same filter state. */
+export function sameLogFilterQuery(query = {}, filters = {}) {
+  const current = logFilterQuery(readLogFilters(query))
+  return JSON.stringify(current) === JSON.stringify(logFilterQuery(filters))
+}

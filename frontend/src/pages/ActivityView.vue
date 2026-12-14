@@ -13,6 +13,11 @@ import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
 import { useListSelection } from '../composables/useListSelection'
+import {
+  activityFilterQuery,
+  mergeActivityFilterQuery,
+  readActivityFilters
+} from '../utils/activityQuery'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -32,8 +37,9 @@ const eventSelection = useListSelection({
   fallback: true
 })
 const selectedEvent = computed(() => eventSelection.selected.value)
-const dateRange = ref([])
-const filters = reactive({ environment: '', actor: '', action: '', resourceType: '' })
+const initialActivityFilters = readActivityFilters(route.query)
+const dateRange = ref(initialActivityFilters.dateRange)
+const filters = reactive({ ...initialActivityFilters.filters })
 const defaultRangeTime = [
   new Date(2000, 0, 1, 0, 0, 0),
   new Date(2000, 0, 1, 23, 59, 59)
@@ -61,6 +67,35 @@ const TYPE_OPTIONS = [
 ]
 
 const envOptions = computed(() => store.environments || [])
+
+function filtersSignature(filterState, range) {
+  return JSON.stringify(activityFilterQuery(filterState, range))
+}
+
+function querySignature(query) {
+  const keys = Object.keys(query || {}).sort()
+  return JSON.stringify(keys.map((key) => [key, query[key]]))
+}
+
+function routeFilterSignature() {
+  const parsed = readActivityFilters(route.query)
+  return filtersSignature(parsed.filters, parsed.dateRange)
+}
+
+let lastRouteFilterKey = routeFilterSignature()
+
+watch(
+  routeFilterSignature,
+  (nextKey) => {
+    if (nextKey === lastRouteFilterKey) return
+    lastRouteFilterKey = nextKey
+    const parsed = readActivityFilters(route.query)
+    Object.assign(filters, parsed.filters)
+    dateRange.value = parsed.dateRange
+    page.value = 1
+    load()
+  }
+)
 
 watch(
   () => store.currentId,
@@ -141,18 +176,30 @@ async function exportCsv() {
   }
 }
 
-function applyFilters() {
-  page.value = 1
-  load()
+async function applyFilters() {
+  const nextQuery = mergeActivityFilterQuery(route.query, filters, dateRange.value)
+  const nextKey = filtersSignature(filters, dateRange.value)
+  if (querySignature(route.query) === querySignature(nextQuery)) {
+    lastRouteFilterKey = nextKey
+    page.value = 1
+    await load()
+    return
+  }
+  const filtersChanged = nextKey !== lastRouteFilterKey
+  await router.push({ path: route.path, query: nextQuery, hash: route.hash })
+  if (!filtersChanged) {
+    page.value = 1
+    await load()
+  }
 }
 
-function resetFilters() {
+async function resetFilters() {
   filters.environment = ''
   filters.actor = ''
   filters.action = ''
   filters.resourceType = ''
   dateRange.value = []
-  applyFilters()
+  await applyFilters()
 }
 
 function actionLabel(action) {
@@ -279,6 +326,7 @@ function openResource() {
           <el-button @click="resetFilters">重置</el-button>
         </div>
       </div>
+      <p class="activity-filter-hint">条件会同步到地址栏，刷新或分享可恢复当前筛选；回车或点「筛选」立即生效。</p>
     </div>
 
     <div v-if="loadError" class="data-panel activity-state">
@@ -489,6 +537,14 @@ function openResource() {
 
 .activity-filter-panel > .filter-bar {
   border-bottom: none;
+}
+
+.activity-filter-hint {
+  margin: 0;
+  padding: 0 14px 10px;
+  color: var(--pt-faint);
+  font-size: 11px;
+  line-height: 1.5;
 }
 
 .activity-state {

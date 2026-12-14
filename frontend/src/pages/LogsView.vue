@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from '../element'
 import { useProjectStore } from '../store/project'
@@ -9,7 +9,13 @@ import { describeApiError } from '../api/client'
 import { disableRule as apiDisableRule, enableRule, requestDisable } from '../api/collaboration'
 import { backendBaseUrl } from '../utils/endpoint'
 import { actorLabel } from '../utils/actor'
-import { exportLogParams, listLogParams } from '../utils/logQuery'
+import {
+  exportLogParams,
+  listLogParams,
+  logFilterQuery,
+  mergeLogFilterQuery,
+  readLogFilters
+} from '../utils/logQuery'
 import { extractBatchNo, resolveLogPrefill } from '../utils/deepLink'
 import { missReasonText } from '../utils/missReason'
 import { useListSelection } from '../composables/useListSelection'
@@ -33,16 +39,17 @@ const total = ref(0)
 const page = ref(1)
 const size = ref(20)
 const logTypes = ['HTTP', 'METHOD', 'MQ', 'CACHE']
-const type = ref(logTypes.includes(route.query.type) ? route.query.type : '')
-const matched = ref('')
+const initialUrlFilters = readLogFilters(route.query)
 const initialPrefill = resolveLogPrefill(route.query, deepLink.$state)
+const type = ref(initialUrlFilters.type)
+const matched = ref(initialUrlFilters.matched)
 const traceFilter = ref(initialPrefill.traceId)
 const tradeBatchFilter = ref(initialPrefill.tradeBatch)
-const headerNameFilter = ref(typeof route.query.headerName === 'string' ? route.query.headerName : '')
-const headerValueFilter = ref(typeof route.query.headerValue === 'string' ? route.query.headerValue : '')
-const instanceFilter = ref('')
-const pathFilter = ref(typeof route.query.path === 'string' ? route.query.path : '')
-const ruleFilter = ref(route.query.ruleId ? String(route.query.ruleId) : '')
+const headerNameFilter = ref(initialUrlFilters.headerName)
+const headerValueFilter = ref(initialUrlFilters.headerValue)
+const instanceFilter = ref(initialUrlFilters.instanceId)
+const pathFilter = ref(initialUrlFilters.path)
+const ruleFilter = ref(initialUrlFilters.ruleId)
 const ruleIdParam = computed(() => {
   const value = String(ruleFilter.value || '').trim()
   return /^\d+$/.test(value) ? Number(value) : undefined
@@ -85,56 +92,100 @@ watch(
   { immediate: true }
 )
 
+const FILTER_DEBOUNCE_MS = 300
+let filterTimer = null
+let lastRouteFilterKey = ''
+
+function collectFilters() {
+  return {
+    type: type.value,
+    matched: matched.value,
+    traceId: traceFilter.value,
+    tradeBatch: tradeBatchFilter.value,
+    headerName: headerNameFilter.value,
+    headerValue: headerValueFilter.value,
+    instanceId: instanceFilter.value,
+    path: pathFilter.value,
+    ruleId: ruleFilter.value
+  }
+}
+
+function effectiveRouteFilters(query) {
+  const url = readLogFilters(query)
+  const prefill = resolveLogPrefill(query, deepLink.$state)
+  return {
+    ...url,
+    traceId: prefill.traceId,
+    tradeBatch: prefill.tradeBatch
+  }
+}
+
+function filtersSignature(filters) {
+  return JSON.stringify(logFilterQuery(filters))
+}
+
+function routeFilterSignature() {
+  return filtersSignature(effectiveRouteFilters(route.query))
+}
+
+function applyRouteFiltersToInputs() {
+  const effective = effectiveRouteFilters(route.query)
+  type.value = effective.type
+  matched.value = effective.matched
+  traceFilter.value = effective.traceId
+  tradeBatchFilter.value = effective.tradeBatch
+  headerNameFilter.value = effective.headerName
+  headerValueFilter.value = effective.headerValue
+  instanceFilter.value = effective.instanceId
+  pathFilter.value = effective.path
+  ruleFilter.value = effective.ruleId
+}
+
+function querySignature(query) {
+  const keys = Object.keys(query || {}).sort()
+  return JSON.stringify(keys.map((key) => [key, query[key]]))
+}
+
+function clearFilterTimer() {
+  if (filterTimer) {
+    clearTimeout(filterTimer)
+    filterTimer = null
+  }
+}
+
+lastRouteFilterKey = routeFilterSignature()
+
+// Address bar is the source of truth: refresh, shared links and back/forward all land here.
 watch(
-  () => [route.query.traceId, route.query.batch, route.query.tradeBatch],
-  () => {
-    const prefill = resolveLogPrefill(route.query, deepLink.$state)
-    if (prefill.traceId === traceFilter.value && prefill.tradeBatch === tradeBatchFilter.value) return
-    traceFilter.value = prefill.traceId
-    tradeBatchFilter.value = prefill.tradeBatch
-    onFilterChange()
+  routeFilterSignature,
+  (nextKey) => {
+    if (nextKey === lastRouteFilterKey) return
+    lastRouteFilterKey = nextKey
+    applyRouteFiltersToInputs()
+    if (ruleFilterInvalid.value) {
+      ElMessage.warning('规则 ID 需为数字')
+      return
+    }
+    page.value = 1
+    load()
   }
 )
 
+// Direct interaction: typing applies automatically after a short debounce, Enter/查询 applies now.
 watch(
-  () => [route.query.headerName, route.query.headerValue],
-  ([name, value]) => {
-    const nextName = typeof name === 'string' ? name : ''
-    const nextValue = typeof value === 'string' ? value : ''
-    if (nextName === headerNameFilter.value && nextValue === headerValueFilter.value) return
-    headerNameFilter.value = nextName
-    headerValueFilter.value = nextValue
-    onFilterChange()
+  () => filtersSignature(collectFilters()),
+  (key) => {
+    if (key === lastRouteFilterKey) return
+    clearFilterTimer()
+    filterTimer = setTimeout(() => {
+      filterTimer = null
+      if (filtersSignature(collectFilters()) === lastRouteFilterKey) return
+      applyFiltersNow()
+    }, FILTER_DEBOUNCE_MS)
   }
 )
 
-watch(
-  () => route.query.type,
-  (value) => {
-    type.value = logTypes.includes(value) ? value : ''
-    onFilterChange()
-  }
-)
-
-watch(
-  () => route.query.ruleId,
-  (value) => {
-    const next = value ? String(value) : ''
-    if (next === ruleFilter.value) return
-    ruleFilter.value = next
-    onFilterChange()
-  }
-)
-
-watch(
-  () => route.query.path,
-  (value) => {
-    const next = typeof value === 'string' ? value : ''
-    if (next === pathFilter.value) return
-    pathFilter.value = next
-    onFilterChange()
-  }
-)
+onBeforeUnmount(clearFilterTimer)
 
 async function load() {
   if (!store.currentId) return
@@ -164,13 +215,57 @@ async function load() {
   }
 }
 
-function onFilterChange() {
+async function applyFiltersNow(options = {}) {
+  clearFilterTimer()
   if (ruleFilterInvalid.value) {
     ElMessage.warning('规则 ID 需为数字')
     return
   }
-  page.value = 1
-  load()
+  const collected = collectFilters()
+  if (deepLink.hasContext && !String(collected.traceId || '').trim() && !String(collected.tradeBatch || '').trim()) {
+    deepLink.clear()
+  }
+  const nextQuery = mergeLogFilterQuery(route.query, collected)
+  for (const key of options.deleteKeys || []) delete nextQuery[key]
+  const nextKey = filtersSignature(effectiveRouteFilters(nextQuery))
+  if (querySignature(route.query) === querySignature(nextQuery)) {
+    lastRouteFilterKey = nextKey
+    page.value = 1
+    await load()
+    return
+  }
+  const filtersChanged = nextKey !== lastRouteFilterKey
+  await router.push({ path: route.path, query: nextQuery, hash: route.hash })
+  if (!filtersChanged) {
+    page.value = 1
+    await load()
+  }
+}
+
+async function clearFilters() {
+  deepLink.clear()
+  type.value = ''
+  matched.value = ''
+  traceFilter.value = ''
+  tradeBatchFilter.value = ''
+  headerNameFilter.value = ''
+  headerValueFilter.value = ''
+  instanceFilter.value = ''
+  pathFilter.value = ''
+  ruleFilter.value = ''
+  await applyFiltersNow({ deleteKeys: ['runId'] })
+}
+
+async function copyFilterLink() {
+  const query = mergeLogFilterQuery(route.query, collectFilters())
+  const href = router.resolve({ path: route.path, query, hash: route.hash }).href
+  const url = `${window.location.origin}${href}`
+  try {
+    await navigator.clipboard.writeText(url)
+    ElMessage.success('筛选链接已复制，刷新或分享可恢复当前条件')
+  } catch (error) {
+    ElMessage.info(url)
+  }
 }
 
 function downloadFilename(headers) {
@@ -253,23 +348,14 @@ function closeDetail() {
 
 function filterByTrace(traceId) {
   traceFilter.value = traceId
-  onFilterChange()
+  applyFiltersNow()
 }
 
-function clearDeepLinkContext() {
+async function clearDeepLinkContext() {
   deepLink.clear()
   traceFilter.value = ''
   tradeBatchFilter.value = ''
-  const query = { ...route.query }
-  let changed = false
-  for (const key of ['batch', 'traceId', 'runId']) {
-    if (key in query) {
-      delete query[key]
-      changed = true
-    }
-  }
-  if (changed) router.replace({ path: route.path, query })
-  onFilterChange()
+  await applyFiltersNow({ deleteKeys: ['runId'] })
 }
 
 const detailBatchNo = computed(() => extractBatchNo({
@@ -281,7 +367,7 @@ const detailBatchNo = computed(() => extractBatchNo({
 function filterByHeader(name, value) {
   headerNameFilter.value = name || ''
   headerValueFilter.value = value || ''
-  onFilterChange()
+  applyFiltersNow()
 }
 
 /**
@@ -613,13 +699,13 @@ async function applyDisable() {
             <small>{{ total }} 条</small>
           </div>
           <div class="log-filter-row">
-            <el-select v-model="type" placeholder="全部类型" clearable size="small" class="log-filter-select" @change="onFilterChange">
+            <el-select v-model="type" placeholder="全部类型" clearable size="small" class="log-filter-select" @change="applyFiltersNow">
               <el-option label="HTTP" value="HTTP" />
               <el-option label="METHOD" value="METHOD" />
               <el-option label="MQ" value="MQ" />
               <el-option label="CACHE" value="CACHE" />
             </el-select>
-            <el-select v-model="matched" placeholder="命中情况" clearable size="small" class="log-filter-select" @change="onFilterChange">
+            <el-select v-model="matched" placeholder="命中情况" clearable size="small" class="log-filter-select" @change="applyFiltersNow">
               <el-option label="仅命中" value="true" />
               <el-option label="仅未命中" value="false" />
             </el-select>
@@ -630,8 +716,8 @@ async function applyDisable() {
             clearable
             size="small"
             class="md-list-search"
-            @keyup.enter="onFilterChange"
-            @clear="onFilterChange"
+            @keyup.enter="applyFiltersNow"
+            @clear="applyFiltersNow"
           />
           <el-input
             v-model="tradeBatchFilter"
@@ -639,8 +725,8 @@ async function applyDisable() {
             clearable
             size="small"
             class="md-list-search log-batch-filter"
-            @keyup.enter="onFilterChange"
-            @clear="onFilterChange"
+            @keyup.enter="applyFiltersNow"
+            @clear="applyFiltersNow"
           />
           <el-input
             v-model="instanceFilter"
@@ -648,8 +734,8 @@ async function applyDisable() {
             clearable
             size="small"
             class="md-list-search log-instance-filter"
-            @keyup.enter="onFilterChange"
-            @clear="onFilterChange"
+            @keyup.enter="applyFiltersNow"
+            @clear="applyFiltersNow"
           />
           <div class="log-filter-row log-header-filter">
             <el-input
@@ -658,8 +744,8 @@ async function applyDisable() {
               clearable
               size="small"
               class="log-filter-select"
-              @keyup.enter="onFilterChange"
-              @clear="onFilterChange"
+              @keyup.enter="applyFiltersNow"
+              @clear="applyFiltersNow"
             />
             <el-input
               v-model="headerValueFilter"
@@ -667,8 +753,8 @@ async function applyDisable() {
               clearable
               size="small"
               class="log-filter-select"
-              @keyup.enter="onFilterChange"
-              @clear="onFilterChange"
+              @keyup.enter="applyFiltersNow"
+              @clear="applyFiltersNow"
             />
           </div>
           <div class="log-filter-row">
@@ -678,8 +764,8 @@ async function applyDisable() {
               clearable
               size="small"
               class="log-filter-select"
-              @keyup.enter="onFilterChange"
-              @clear="onFilterChange"
+              @keyup.enter="applyFiltersNow"
+              @clear="applyFiltersNow"
             />
             <el-input
               v-model="ruleFilter"
@@ -687,11 +773,17 @@ async function applyDisable() {
               clearable
               size="small"
               class="log-filter-select"
-              @keyup.enter="onFilterChange"
-              @clear="onFilterChange"
+              @keyup.enter="applyFiltersNow"
+              @clear="applyFiltersNow"
             />
           </div>
           <p v-if="ruleFilterInvalid" class="log-filter-error">规则 ID 需为数字</p>
+          <div class="log-filter-actions">
+            <el-button size="small" type="primary" plain @click="applyFiltersNow">查询</el-button>
+            <el-button size="small" @click="clearFilters">清空筛选</el-button>
+            <el-button size="small" text @click="copyFilterLink">复制筛选链接</el-button>
+          </div>
+          <p class="log-filter-hint">输入后约 0.3 秒自动筛选，回车立即生效；条件已同步到地址栏，刷新可恢复。</p>
         </div>
 
         <div class="md-list-scroll">
@@ -766,7 +858,7 @@ async function applyDisable() {
             small
             layout="prev, pager, next"
             @current-change="load"
-            @size-change="onFilterChange"
+            @size-change="applyFiltersNow"
           />
         </div>
       </aside>
@@ -1608,6 +1700,24 @@ async function applyDisable() {
   margin: -2px 0 var(--pt-space-2);
   color: var(--pt-p0-text);
   font-size: 11px;
+}
+
+.log-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pt-space-1);
+  margin-bottom: var(--pt-space-2);
+}
+
+.log-filter-actions .el-button + .el-button {
+  margin-left: 0;
+}
+
+.log-filter-hint {
+  margin: 0 0 var(--pt-space-2);
+  color: var(--pt-faint);
+  font-size: 11px;
+  line-height: 1.5;
 }
 
 .log-miss-reason {

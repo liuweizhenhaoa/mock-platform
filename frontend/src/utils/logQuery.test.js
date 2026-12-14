@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { exportLogParams, listLogParams } from './logQuery.js'
+import {
+  exportLogParams,
+  listLogParams,
+  logFilterQuery,
+  mergeLogFilterQuery,
+  readLogFilters,
+  sameLogFilterQuery
+} from './logQuery.js'
 
 test('list params keep the original empty-filter behaviour', () => {
   assert.deepEqual(listLogParams({
@@ -118,4 +125,87 @@ test('generic request-header filters are additive and omitted when empty', () =>
   })
   assert.equal('headerName' in exportLogParams({ headerName: '' }), false)
   assert.equal('headerValue' in exportLogParams({ headerValue: '' }), false)
+})
+
+test('log filters serialize to a canonical query and omit empty values', () => {
+  assert.deepEqual(logFilterQuery({
+    type: 'HTTP',
+    matched: 'true',
+    traceId: ' tr-1 ',
+    tradeBatch: ' BATCH-1 ',
+    headerName: 'X-Trade-Batch',
+    headerValue: 'BATCH-1',
+    instanceId: 'node-a:8081',
+    path: '/pay',
+    ruleId: '150',
+    ignored: 'x'
+  }), {
+    type: 'HTTP',
+    matched: 'true',
+    traceId: 'tr-1',
+    tradeBatch: 'BATCH-1',
+    headerName: 'X-Trade-Batch',
+    headerValue: 'BATCH-1',
+    instanceId: 'node-a:8081',
+    path: '/pay',
+    ruleId: '150'
+  })
+  assert.deepEqual(logFilterQuery({ type: 'NOPE', matched: 'maybe', path: '  ' }), {})
+})
+
+test('readLogFilters restores every field and accepts the batch alias', () => {
+  assert.deepEqual(readLogFilters({
+    type: 'METHOD',
+    matched: 'false',
+    traceId: 'tr-2',
+    batch: 'BATCH-2',
+    headerName: 'X-A',
+    headerValue: 'v',
+    instanceId: 'node-b',
+    path: '/x',
+    ruleId: '12'
+  }), {
+    type: 'METHOD',
+    matched: 'false',
+    traceId: 'tr-2',
+    tradeBatch: 'BATCH-2',
+    headerName: 'X-A',
+    headerValue: 'v',
+    instanceId: 'node-b',
+    path: '/x',
+    ruleId: '12'
+  })
+  assert.deepEqual(readLogFilters({ type: 'INVALID', matched: '1' }).type, '')
+  assert.equal(readLogFilters({ matched: '1' }).matched, '')
+  assert.equal(readLogFilters({ tradeBatch: 'B2', batch: 'B1' }).tradeBatch, 'B1')
+})
+
+test('mergeLogFilterQuery keeps selection and returnTo while replacing old filter keys', () => {
+  assert.deepEqual(mergeLogFilterQuery({
+    id: 822,
+    returnTo: '/overview',
+    runId: 'RUN-1',
+    path: '/old',
+    batch: 'OLD-BATCH',
+    matched: 'true'
+  }, {
+    path: '/new',
+    tradeBatch: 'NEW-BATCH'
+  }), {
+    id: 822,
+    returnTo: '/overview',
+    runId: 'RUN-1',
+    path: '/new',
+    tradeBatch: 'NEW-BATCH'
+  })
+})
+
+test('sameLogFilterQuery normalizes aliases, order and empty state', () => {
+  assert.equal(sameLogFilterQuery({ id: 1, batch: 'B1', path: '/pay' }, {
+    tradeBatch: 'B1',
+    path: '/pay'
+  }), true)
+  assert.equal(sameLogFilterQuery({ id: 1, path: '/pay' }, { path: '/other' }), false)
+  assert.equal(sameLogFilterQuery({ id: 1 }, { path: '' }), true)
+  assert.equal(sameLogFilterQuery({ batch: 'B1' }, {}), false)
 })

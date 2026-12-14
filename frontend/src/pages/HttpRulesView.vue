@@ -41,6 +41,12 @@ import {
   shadowPreview
 } from '../utils/rulePrecedence'
 import { envSwitchTarget } from '../utils/envRoute'
+import {
+  parseRuleId,
+  ruleBelongsToEnvironment,
+  sameRuleQuery,
+  withRuleIdQuery
+} from '../utils/ruleQuery'
 import { extractBatchNo } from '../utils/deepLink'
 import { useJsonFormat } from '../composables/useJsonFormat'
 import RuleTemplateManager from '../components/RuleTemplateManager.vue'
@@ -629,9 +635,57 @@ watch(
       const rule = rules.value.find((item) => item.id === editRuleId)
       if (rule) openEdit(rule, { editing: true })
     }
+    let missingRuleId = false
+    if (!editorMode.value) {
+      const rawId = route.query.id
+      const requestedRuleId = parseRuleId(rawId)
+      if (requestedRuleId) {
+        const rule = ruleForCurrentEnvironment(requestedRuleId)
+        if (rule) {
+          openEdit(rule)
+        } else {
+          missingRuleId = true
+          ElMessage.warning(`规则 #${requestedRuleId} 不存在或不在当前环境`)
+        }
+      } else if (rawId !== undefined && rawId !== null && String(rawId).trim() !== '') {
+        missingRuleId = true
+        ElMessage.warning('规则不存在')
+      }
+    }
+    if (missingRuleId) {
+      await syncRuleIdToUrl(null)
+    }
     if (!editorMode.value) autoSelectRule()
   },
   { immediate: true }
+)
+
+watch(
+  () => route.query.id,
+  async (value) => {
+    if (value === undefined || value === null || value === '') return
+    const id = parseRuleId(value)
+    if (!id) {
+      ElMessage.warning('规则不存在')
+      await syncRuleIdToUrl(null)
+      return
+    }
+    if (editorMode.value === 'edit' && editingId.value === id) return
+    if (!(await confirmDiscard())) {
+      const currentId = editingId.value || selectedRuleId.value
+      if (currentId) await syncRuleIdToUrl(currentId)
+      else await syncRuleIdToUrl(null)
+      return
+    }
+    const rule = ruleForCurrentEnvironment(id)
+    if (!rule) {
+      ElMessage.warning(`规则 #${id} 不存在或不在当前环境`)
+      await syncRuleIdToUrl(null)
+      if (!editorMode.value) autoSelectRule()
+      return
+    }
+    openEdit(rule, { syncUrl: false })
+  }
 )
 
 watch(
@@ -699,17 +753,29 @@ async function confirmDiscard() {
 
 onBeforeRouteLeave(async () => confirmDiscard())
 
-function clearQueryKeys(keys) {
+async function clearQueryKeys(keys) {
   const query = { ...route.query }
   for (const key of keys) delete query[key]
-  if (JSON.stringify(query) !== JSON.stringify(route.query)) {
-    router.replace({ query })
+  if (!sameRuleQuery(query, route.query)) {
+    await router.replace({ query, hash: route.hash })
   }
+}
+
+function syncRuleIdToUrl(ruleId, options = {}) {
+  const next = withRuleIdQuery(route.query, ruleId, options)
+  if (sameRuleQuery(route.query, next)) return Promise.resolve()
+  return router.replace({ query: next, hash: route.hash }).catch(() => {})
+}
+
+function ruleForCurrentEnvironment(id) {
+  const rule = rules.value.find((item) => item.id === id)
+  if (!rule) return null
+  return ruleBelongsToEnvironment(rule, store.currentEnvironmentId) ? rule : null
 }
 
 async function openCreateFromQuery() {
   if (!(await openCreate())) {
-    clearQueryKeys(['new', 'method', 'path', 'fromLogId', 'templateId'])
+    await clearQueryKeys(['new', 'method', 'path', 'fromLogId', 'templateId'])
     return
   }
   const templateIdFromQuery = Number(route.query.templateId)
@@ -724,7 +790,7 @@ async function openCreateFromQuery() {
     if (method || path) form.name = ''
   }
   markClean()
-  clearQueryKeys(['new', 'method', 'path', 'fromLogId', 'templateId'])
+  await clearQueryKeys(['new', 'method', 'path', 'fromLogId', 'templateId'])
 }
 
 function envName(id) {
@@ -835,6 +901,7 @@ async function dismissEditor() {
   testLog.value = null
   contextLog.value = null
   clearErrors()
+  await syncRuleIdToUrl(null, { dropEditRuleId: true })
 }
 
 function rowsFromJson(json) {
@@ -1083,6 +1150,7 @@ async function openCreate(skipGuard = false) {
   pathTouched.value = false
   editingId.value = null
   selectedRuleId.value = null
+  await syncRuleIdToUrl(null, { dropEditRuleId: true })
   Object.assign(form, {
     name: '',
     path: '',
@@ -1581,6 +1649,9 @@ function openEdit(rule, options = {}) {
   editingId.value = rule.id
   selectedRuleId.value = rule.id
   rememberRule(rule)
+  if (options.syncUrl !== false) {
+    syncRuleIdToUrl(rule.id, { dropEditRuleId: options.editing !== true })
+  }
   Object.assign(form, {
     name: rule.name,
     path: rule.path,
@@ -1938,19 +2009,28 @@ async function save(runAfter = false, force = false, options = {}) {
     await loadRecentLogs()
     markClean()
     if (form.responseSequence) await loadSequenceState(savedId)
+    let envRouteChanged = false
+    const savedRuleQuery = withRuleIdQuery(route.query, savedId, {
+      dropEditRuleId: true,
+      dropTransient: true
+    })
     if (!fromGuard && form.environmentId && form.environmentId !== store.currentEnvironmentId) {
       const targetEnvironment = environmentFor(form.environmentId)
       store.selectEnvironment(form.environmentId)
       rememberRule({ id: savedId })
       if (targetEnvironment && route.meta.scoped && route.params.envCode !== targetEnvironment.code) {
         // Keep the address bar in sync with the environment the rule was actually saved into.
-        router.replace({
+        envRouteChanged = true
+        await router.replace({
           name: route.name,
           params: { ...route.params, envCode: targetEnvironment.code },
-          query: route.query,
+          query: savedRuleQuery,
           hash: route.hash
         })
       }
+    }
+    if (!envRouteChanged) {
+      await syncRuleIdToUrl(savedId, { dropEditRuleId: true, dropTransient: true })
     }
     const savedRule = rules.value.find((rule) => rule.id === savedId)
     const snippets = buildRequestSnippets({
@@ -2094,6 +2174,7 @@ async function remove(rule) {
     selectedRuleId.value = null
     savedBanner.value = null
     contextLog.value = null
+    await syncRuleIdToUrl(null, { dropEditRuleId: true })
   }
   selectedRules.value = selectedRules.value.filter((item) => item.id !== rule.id)
   const recycleItemId = data?.recycleItemId
@@ -2170,6 +2251,7 @@ async function batchDelete() {
     editorMode.value = ''
     editingId.value = null
     selectedRuleId.value = null
+    await syncRuleIdToUrl(null, { dropEditRuleId: true })
   }
   selectedRules.value = []
   ElMessage.success('已批量删除')
@@ -2273,6 +2355,18 @@ function copyFetch(rule) {
     buildRequestSnippets(ruleSnippetOptions(rule)).fetch,
     'fetch 已复制（可直接粘贴到浏览器控制台）'
   )
+}
+
+function copyRuleLink() {
+  const ruleId = selectedRuleId.value || editingId.value
+  if (!ruleId) return
+  const query = withRuleIdQuery(route.query, ruleId, {
+    dropEditRuleId: true,
+    dropTransient: true
+  })
+  const resolved = router.resolve({ path: route.path, query, hash: route.hash })
+  const origin = typeof window === 'undefined' ? '' : window.location.origin
+  return writeSnippet(`${origin}${resolved.href}`, `规则 #${ruleId} 链接已复制`)
 }
 
 function copyPreviewCurl() {
@@ -2483,6 +2577,10 @@ async function batchClone() {
 }
 
 function onEditorCommand(command) {
+  if (command === 'copy-rule-link') {
+    copyRuleLink()
+    return
+  }
   if (!currentRule.value) return
   if (command === 'version') openVersionTab()
   else if (command === 'toggle-enabled') toggleCurrentRuleEnabled()
@@ -3011,6 +3109,7 @@ function testStatusType(code) {
                   data-testid="rule-run"
                   @click="saveAndRunTest"
                 >试跑</el-button>
+                <el-button size="small" @click="copyRuleLink">复制规则链接</el-button>
                 <el-button size="small" @click="startEdit">编辑规则</el-button>
               </template>
               <template v-else>
@@ -3034,7 +3133,8 @@ function testStatusType(code) {
                       {{ currentRule.enabled ? '停用规则' : '启用规则' }}
                     </el-dropdown-item>
                     <el-dropdown-item command="version">版本历史</el-dropdown-item>
-                    <el-dropdown-item command="copy-url" divided>复制地址</el-dropdown-item>
+                    <el-dropdown-item command="copy-rule-link" divided>复制规则链接</el-dropdown-item>
+                    <el-dropdown-item command="copy-url">复制地址</el-dropdown-item>
                     <el-dropdown-item command="copy-curl">复制 curl</el-dropdown-item>
                     <el-dropdown-item command="copy-fetch">复制 fetch</el-dropdown-item>
                     <el-dropdown-item command="debug">去调试台</el-dropdown-item>
