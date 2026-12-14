@@ -59,6 +59,7 @@ const LEGACY_PATHS = {
   logs: '/logs',
   debug: '/debug',
   agent: '/agent',
+  recordings: '/recordings',
   'active-rules': '/active-rules',
   activity: '/activity',
   recycle: '/recycle'
@@ -79,6 +80,7 @@ const SECTION_LABELS = {
   logs: '调用日志',
   debug: '调试台',
   agent: '探针接入',
+  recordings: '流量录制',
   'active-rules': '生效中的 Mock',
   activity: '活动流',
   recycle: '回收站',
@@ -136,7 +138,8 @@ const menuGroups = computed(() => [
     title: '接入调试',
     items: [
       { key: 'debug', label: '调试台', icon: 'terminal' },
-      { key: 'agent', label: '探针接入', icon: 'target', badgeText: agentOffline.value ? '离线' : '' }
+      { key: 'agent', label: '探针接入', icon: 'target', badgeText: agentOffline.value ? '离线' : '' },
+      { key: 'recordings', label: '流量录制', icon: 'play' }
     ]
   }
 ])
