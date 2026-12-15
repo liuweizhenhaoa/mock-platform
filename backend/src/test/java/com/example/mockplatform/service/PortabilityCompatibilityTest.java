@@ -1,11 +1,15 @@
 package com.example.mockplatform.service;
 
+import com.example.mockplatform.dto.AgentAnnotation;
+import com.example.mockplatform.dto.AgentAnnotationReport;
 import com.example.mockplatform.dto.ExportBundle;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.dto.ImportPreview;
 import com.example.mockplatform.dto.ImportResult;
 import com.example.mockplatform.dto.MethodRuleRequest;
+import com.example.mockplatform.dto.ProjectCloneRequest;
 import com.example.mockplatform.dto.ProjectRequest;
+import com.example.mockplatform.entity.MethodMockRule;
 import com.example.mockplatform.entity.Project;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -38,6 +42,8 @@ class PortabilityCompatibilityTest {
     private HttpRuleService httpRuleService;
     @Autowired
     private MethodRuleService methodRuleService;
+    @Autowired
+    private AnnotationRuleService annotationRuleService;
     @Autowired
     private PortabilityService portabilityService;
     @Autowired
@@ -130,6 +136,109 @@ class PortabilityCompatibilityTest {
                 .isEqualTo("192.168.0.0/16");
         assertThat(reExported.project().methodRules().get(0).targetAgentIds())
                 .isEqualTo("agent-a,agent-b");
+    }
+
+    @Test
+    void annotationProvenanceSurvivesCrossProjectImportAndProjectClone() throws Exception {
+        Project source = project("ANNOTPACK");
+        annotationRuleService.report(source, new AgentAnnotationReport(source.getCode(),
+                "agent-42", "default", List.of(
+                new AgentAnnotation("com.example.PayProbe", "quote",
+                        "com.example.PayProbe#quote(java.lang.String)",
+                        List.of("java.lang.String"), "java.lang.String", "\"quoted\""),
+                new AgentAnnotation("com.example.PayProbe", "quote",
+                        "com.example.PayProbe#quote(int)",
+                        List.of("int"), "java.lang.String", "\"quoted-int\""))));
+        List<MethodMockRule> sourceRules = methodRuleService.list(source.getId(), "default");
+        assertThat(sourceRules).hasSize(2);
+        assertThat(sourceRules).allMatch(rule ->
+                AnnotationRuleService.SOURCE_ANNOTATION.equals(rule.getSource())
+                        && "agent-42".equals(rule.getAgentId())
+                        && AnnotationRuleService.STATE_ACTIVE.equals(rule.getAnnotationState()));
+
+        MethodMockRule stringOverload = sourceRules.stream()
+                .filter(rule -> "java.lang.String".equals(rule.getParamTypes()))
+                .findFirst().orElseThrow();
+        methodRuleService.update(stringOverload.getId(), new MethodRuleRequest(
+                stringOverload.getClassName(), stringOverload.getMethodName(),
+                stringOverload.getArgMatchType(), stringOverload.getArgMatchValue(),
+                stringOverload.getReturnJson(), stringOverload.getPriority(), true,
+                stringOverload.getEnvironmentId(), true, null, true,
+                stringOverload.getTargetIps(), stringOverload.getTargetAgentIds()));
+
+        ExportBundle bundle = portabilityService.export(source.getId());
+        assertThat(bundle.project().methodRules()).hasSize(2);
+        ExportBundle.MethodRuleData exportedString = bundle.project().methodRules().stream()
+                .filter(rule -> "java.lang.String".equals(rule.paramTypes()))
+                .findFirst().orElseThrow();
+        assertThat(exportedString.source()).isEqualTo(AnnotationRuleService.SOURCE_ANNOTATION);
+        assertThat(exportedString.agentId()).isEqualTo("agent-42");
+        assertThat(exportedString.annotationState()).isEqualTo(AnnotationRuleService.STATE_ACTIVE);
+        assertThat(exportedString.annotationConfirmed()).isTrue();
+        assertThat(exportedString.methodSignature())
+                .isEqualTo("com.example.PayProbe#quote(java.lang.String)");
+        assertThat(exportedString.returnType()).isEqualTo("java.lang.String");
+
+        String copyCode = source.getCode() + System.nanoTime();
+        byte[] rewritten = objectMapper.writeValueAsBytes(new ExportBundle(bundle.schemaVersion(),
+                bundle.exportedAt(), bundle.platformVersion(), new ExportBundle.ProjectData(
+                copyCode, bundle.project().name(), bundle.project().description(),
+                bundle.project().environments(), bundle.project().httpRules(),
+                bundle.project().methodRules(), bundle.project().mqTopics())));
+        authenticateAsAdmin();
+        ImportResult imported = portabilityService.execute(rewritten, "copy");
+
+        List<MethodMockRule> importedRules = methodRuleService.list(imported.projectId(), "default");
+        assertThat(importedRules).hasSize(2);
+        assertThat(importedRules).allMatch(rule ->
+                AnnotationRuleService.SOURCE_ANNOTATION.equals(rule.getSource())
+                        && "agent-42".equals(rule.getAgentId())
+                        && AnnotationRuleService.STATE_ACTIVE.equals(rule.getAnnotationState())
+                        && rule.getMethodSignature() != null
+                        && "java.lang.String".equals(rule.getReturnType()));
+        MethodMockRule importedString = importedRules.stream()
+                .filter(rule -> "java.lang.String".equals(rule.getParamTypes()))
+                .findFirst().orElseThrow();
+        MethodMockRule importedInt = importedRules.stream()
+                .filter(rule -> "int".equals(rule.getParamTypes()))
+                .findFirst().orElseThrow();
+        assertThat(importedString.getAnnotationConfirmed()).isTrue();
+        assertThat(importedString.isEnabled()).isTrue();
+        assertThat(importedInt.getAnnotationConfirmed()).isFalse();
+        assertThat(importedInt.isEnabled()).isFalse();
+        assertThat(importedInt.getMethodSignature()).isEqualTo("com.example.PayProbe#quote(int)");
+
+        String importedKeyPrefix = "agent-42|" + imported.projectId() + "|";
+        assertThat(importedRules).allMatch(rule ->
+                rule.getAnnotationKey() != null && rule.getAnnotationKey().startsWith(importedKeyPrefix));
+        assertThat(importedString.getAnnotationKey()).isNotEqualTo(importedInt.getAnnotationKey());
+        assertThat(importedString.getAnnotationKey()).isNotEqualTo(exportedString.annotationKey());
+
+        ExportBundle reExported = portabilityService.export(imported.projectId());
+        assertThat(reExported.project().methodRules())
+                .extracting(ExportBundle.MethodRuleData::paramTypes, ExportBundle.MethodRuleData::source,
+                        ExportBundle.MethodRuleData::agentId, ExportBundle.MethodRuleData::annotationKey)
+                .containsExactlyInAnyOrder(
+                        org.assertj.core.groups.Tuple.tuple("java.lang.String",
+                                AnnotationRuleService.SOURCE_ANNOTATION, "agent-42",
+                                importedString.getAnnotationKey()),
+                        org.assertj.core.groups.Tuple.tuple("int",
+                                AnnotationRuleService.SOURCE_ANNOTATION, "agent-42",
+                                importedInt.getAnnotationKey()));
+
+        ImportResult cloned = portabilityService.cloneProject(source.getId(),
+                new ProjectCloneRequest(null, null));
+        List<MethodMockRule> clonedRules = methodRuleService.list(cloned.projectId(), "default");
+        assertThat(clonedRules).hasSize(2);
+        String clonedKeyPrefix = "agent-42|" + cloned.projectId() + "|";
+        assertThat(clonedRules).allMatch(rule ->
+                AnnotationRuleService.SOURCE_ANNOTATION.equals(rule.getSource())
+                        && "agent-42".equals(rule.getAgentId())
+                        && !rule.isEnabled()
+                        && rule.getAnnotationKey() != null
+                        && rule.getAnnotationKey().startsWith(clonedKeyPrefix)
+                        && ("java.lang.String".equals(rule.getParamTypes())
+                        || "int".equals(rule.getParamTypes())));
     }
 
     private void authenticateAsAdmin() {

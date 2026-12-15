@@ -238,7 +238,7 @@ public class AnnotationRuleService {
         return normalized;
     }
 
-    private String annotationKey(String agentId, Long projectId, Long environmentId, String signature) {
+    static String annotationKey(String agentId, Long projectId, Long environmentId, String signature) {
         return agentId + "|" + projectId + "|" + environmentId + "|" + sha256(signature);
     }
 

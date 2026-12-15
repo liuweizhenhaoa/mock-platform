@@ -149,7 +149,14 @@ public class PortabilityService {
                                 rule.getClassName(), rule.getMethodName(),
                                 rule.getArgMatchType(), rule.getArgMatchValue(),
                                 rule.getReturnJson(), rule.getPriority(), rule.isEnabled(),
-                                rule.getTargetIps(), rule.getTargetAgentIds()))
+                                rule.getTargetIps(), rule.getTargetAgentIds(),
+                                exportMethodSource(rule), blankToNull(rule.getAgentId()),
+                                blankToNull(rule.getParamTypes()), blankToNull(rule.getMethodSignature()),
+                                blankToNull(rule.getReturnType()), blankToNull(rule.getAnnotationState()),
+                                rule.getAnnotationConfirmed(), rule.getAnnotationValueProvided(),
+                                blankToNull(rule.getAnnotationKey()),
+                                formatInstant(rule.getLastReportedAt()),
+                                formatInstant(rule.getOrphanedAt())))
                         .toList();
         List<ExportBundle.MqTopicData> topics = new ArrayList<>();
         for (MqTopic topic : mqTopicRepository.findByProjectIdOrderByIdAsc(projectId)) {
@@ -211,7 +218,11 @@ public class PortabilityService {
                 .map(rule -> new ExportBundle.MethodRuleData(
                         rule.environment(), rule.className(), rule.methodName(),
                         rule.argMatchType(), rule.argMatchValue(), rule.returnJson(),
-                        rule.priority(), false, rule.targetIps(), rule.targetAgentIds()))
+                        rule.priority(), false, rule.targetIps(), rule.targetAgentIds(),
+                        rule.source(), rule.agentId(), rule.paramTypes(), rule.methodSignature(),
+                        rule.returnType(), rule.annotationState(), rule.annotationConfirmed(),
+                        rule.annotationValueProvided(), rule.annotationKey(),
+                        rule.lastReportedAt(), rule.orphanedAt()))
                 .toList();
         List<ExportBundle.MqTopicData> topics = data.mqTopics().stream()
                 .map(topic -> new ExportBundle.MqTopicData(topic.name(), topic.description(),
@@ -385,12 +396,13 @@ public class PortabilityService {
             requireImportAllowed(environment, "方法规则 " + entry.className() + "#" + entry.methodName());
             MethodRuleRequest request = new MethodRuleRequest(
                     entry.className(), entry.methodName(), entry.argMatchType(), entry.argMatchValue(),
-                    entry.returnJson(), entry.priority(), entry.enabled(), environment.getId(), null,
-                    null, true, entry.targetIps(), entry.targetAgentIds());
+                    entry.returnJson(), entry.priority(), entry.enabled(), environment.getId(),
+                    entry.annotationConfirmed(), null, true, entry.targetIps(), entry.targetAgentIds());
+            MethodRuleService.RuleOrigin origin = originOf(entry);
             if (action.kind() == Kind.CREATE) {
-                methodRuleService.create(target.getId(), request);
+                methodRuleService.createImported(target.getId(), request, false, null, origin);
             } else {
-                methodRuleService.update(action.existing().getId(), request);
+                methodRuleService.updateImported(action.existing().getId(), request, false, null, origin);
             }
         }
 
@@ -467,7 +479,8 @@ public class PortabilityService {
             }
             for (MethodMockRule rule : methodRuleRepository.findByProjectIdOrderByPriorityDescIdAsc(target.getId())) {
                 methodByKey.put(methodKey(environmentCodes.get(rule.getEnvironmentId()), rule.getClassName(),
-                        rule.getMethodName(), rule.getArgMatchType(), rule.getArgMatchValue()), rule);
+                        rule.getMethodName(), rule.getArgMatchType(), rule.getArgMatchValue(),
+                        rule.getParamTypes()), rule);
             }
             for (MqTopic topic : mqTopicRepository.findByProjectIdOrderByIdAsc(target.getId())) {
                 topicsByName.put(topic.getName(), topic);
@@ -946,8 +959,47 @@ public class PortabilityService {
         String targetIps = optionalIpSpec(node, "targetIps", file, label, errors);
         String targetAgentIds = normalizeAgentIds(
                 optionalText(node, "targetAgentIds", file, label, 2048, errors));
+        String sourceRaw = optionalText(node, "source", file, label, 16, errors);
+        String source = null;
+        if (sourceRaw != null && !sourceRaw.isBlank()) {
+            source = sourceRaw.trim().toUpperCase(Locale.ROOT);
+            if (!Set.of(AnnotationRuleService.SOURCE_MANUAL,
+                    AnnotationRuleService.SOURCE_ANNOTATION).contains(source)) {
+                errors.add(new ImportError(file, label, "source", "必须是 MANUAL / ANNOTATION"));
+                source = null;
+            }
+        }
+        String agentId = blankToNull(optionalText(node, "agentId", file, label, 128, errors));
+        String paramTypes = blankToNull(optionalText(node, "paramTypes", file, label, 1024, errors));
+        String methodSignature = blankToNull(optionalText(node, "methodSignature", file, label, 1536, errors));
+        String returnType = blankToNull(optionalText(node, "returnType", file, label, 512, errors));
+        String annotationState = blankToNull(optionalText(node, "annotationState", file, label, 16, errors));
+        if (annotationState != null) {
+            annotationState = annotationState.toUpperCase(Locale.ROOT);
+            if (!Set.of(AnnotationRuleService.STATE_ACTIVE, AnnotationRuleService.STATE_ORPHANED,
+                    AnnotationRuleService.STATE_CONFLICT).contains(annotationState)) {
+                errors.add(new ImportError(file, label, "annotationState",
+                        "必须是 ACTIVE / ORPHANED / CONFLICT"));
+                annotationState = null;
+            }
+        }
+        Boolean annotationConfirmed = optionalBool(node, "annotationConfirmed", file, label, errors);
+        Boolean annotationValueProvided = optionalBool(node, "annotationValueProvided", file, label, errors);
+        String annotationKey = blankToNull(optionalText(node, "annotationKey", file, label, 1024, errors));
+        Instant lastReportedAt = optionalInstant(node, "lastReportedAt", file, label, errors);
+        Instant orphanedAt = optionalInstant(node, "orphanedAt", file, label, errors);
+        boolean hasOrigin = source != null || agentId != null || paramTypes != null
+                || methodSignature != null || returnType != null || annotationState != null
+                || annotationConfirmed != null || annotationValueProvided != null
+                || annotationKey != null || lastReportedAt != null || orphanedAt != null;
+        if (hasOrigin && source == null) {
+            source = AnnotationRuleService.SOURCE_MANUAL;
+        }
         return new MethodEntry(file, environment, className, methodName, argMatchType,
-                argMatchValue, returnJson, priority, enabled, targetIps, targetAgentIds);
+                argMatchValue, returnJson, priority, enabled, targetIps, targetAgentIds,
+                source, agentId, paramTypes, methodSignature, returnType, annotationState,
+                annotationConfirmed, annotationValueProvided, annotationKey,
+                lastReportedAt, orphanedAt);
     }
 
     private TopicEntry parseTopic(JsonNode node, String file, Set<String> environmentCodes,
@@ -1203,14 +1255,14 @@ public class PortabilityService {
 
     private String methodKey(MethodEntry entry) {
         return methodKey(entry.environment(), entry.className(), entry.methodName(),
-                entry.argMatchType(), entry.argMatchValue());
+                entry.argMatchType(), entry.argMatchValue(), entry.paramTypes());
     }
 
     private String methodKey(String environment, String className, String methodName,
-                             String argMatchType, String argMatchValue) {
+                             String argMatchType, String argMatchValue, String paramTypes) {
         return environment + "|" + className + "|" + methodName + "|"
                 + String.valueOf(argMatchType).toUpperCase(Locale.ROOT) + "|"
-                + String.valueOf(argMatchValue);
+                + String.valueOf(argMatchValue) + "|" + (paramTypes == null ? "" : paramTypes.trim());
     }
 
     private String mqRuleKey(String environment, String name) {
@@ -1257,7 +1309,22 @@ public class PortabilityService {
                 && entry.priority() == rule.getPriority()
                 && entry.enabled() == rule.isEnabled()
                 && ipSpecEquals(entry.targetIps(), rule.getTargetIps())
-                && Objects.equals(entry.targetAgentIds(), normalizeAgentIds(rule.getTargetAgentIds()));
+                && Objects.equals(entry.targetAgentIds(), normalizeAgentIds(rule.getTargetAgentIds()))
+                && (entry.source() == null || originEquals(entry, rule));
+    }
+
+    private boolean originEquals(MethodEntry entry, MethodMockRule rule) {
+        return Objects.equals(entry.source(), exportMethodSource(rule))
+                && Objects.equals(entry.agentId(), blankToNull(rule.getAgentId()))
+                && Objects.equals(entry.paramTypes(), blankToNull(rule.getParamTypes()))
+                && Objects.equals(entry.methodSignature(), blankToNull(rule.getMethodSignature()))
+                && Objects.equals(entry.returnType(), blankToNull(rule.getReturnType()))
+                && Objects.equals(entry.annotationState(), blankToNull(rule.getAnnotationState()))
+                && Objects.equals(entry.annotationConfirmed(), rule.getAnnotationConfirmed())
+                && Objects.equals(entry.annotationValueProvided(), rule.getAnnotationValueProvided())
+                && Objects.equals(entry.annotationKey(), blankToNull(rule.getAnnotationKey()))
+                && Objects.equals(entry.lastReportedAt(), rule.getLastReportedAt())
+                && Objects.equals(entry.orphanedAt(), rule.getOrphanedAt());
     }
 
     private boolean ipSpecEquals(String left, String right) {
@@ -1308,6 +1375,62 @@ public class PortabilityService {
         return value == null || value.isEmpty() ? null : value;
     }
 
+    private String exportMethodSource(MethodMockRule rule) {
+        return AnnotationRuleService.SOURCE_ANNOTATION.equals(rule.getSource())
+                ? AnnotationRuleService.SOURCE_ANNOTATION
+                : AnnotationRuleService.SOURCE_MANUAL;
+    }
+
+    private String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    private String formatInstant(Instant value) {
+        return value == null ? null : value.toString();
+    }
+
+    private MethodRuleService.RuleOrigin originOf(MethodEntry entry) {
+        if (entry.source() == null && entry.agentId() == null && entry.paramTypes() == null
+                && entry.methodSignature() == null && entry.returnType() == null
+                && entry.annotationState() == null && entry.annotationConfirmed() == null
+                && entry.annotationValueProvided() == null && entry.annotationKey() == null
+                && entry.lastReportedAt() == null && entry.orphanedAt() == null) {
+            return null;
+        }
+        return new MethodRuleService.RuleOrigin(
+                entry.source() == null ? AnnotationRuleService.SOURCE_MANUAL : entry.source(),
+                entry.agentId(), entry.paramTypes(), entry.methodSignature(), entry.returnType(),
+                entry.annotationState(), entry.annotationConfirmed(), entry.annotationValueProvided(),
+                entry.annotationKey(), entry.lastReportedAt(), entry.orphanedAt());
+    }
+
+    private Boolean optionalBool(JsonNode node, String field, String file, String rule,
+                                 List<ImportError> errors) {
+        JsonNode value = node.get(field);
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (!value.isBoolean()) {
+            errors.add(new ImportError(file, rule, field, "必须是布尔值"));
+            return null;
+        }
+        return value.asBoolean();
+    }
+
+    private Instant optionalInstant(JsonNode node, String field, String file, String rule,
+                                    List<ImportError> errors) {
+        String text = optionalText(node, field, file, rule, 64, errors);
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        try {
+            return Instant.parse(text.trim());
+        } catch (Exception e) {
+            errors.add(new ImportError(file, rule, field, "必须是 ISO-8601 时间"));
+            return null;
+        }
+    }
+
     // ------------------------------------------------------------------ types
 
     enum Mode {
@@ -1345,7 +1468,11 @@ public class PortabilityService {
 
     record MethodEntry(String file, String environment, String className, String methodName,
                        String argMatchType, String argMatchValue, String returnJson,
-                       int priority, boolean enabled, String targetIps, String targetAgentIds) {
+                       int priority, boolean enabled, String targetIps, String targetAgentIds,
+                       String source, String agentId, String paramTypes, String methodSignature,
+                       String returnType, String annotationState, Boolean annotationConfirmed,
+                       Boolean annotationValueProvided, String annotationKey,
+                       Instant lastReportedAt, Instant orphanedAt) {
     }
 
     record MqRuleEntry(String file, String environment, String name, String matchType, String matchValue,

@@ -87,6 +87,94 @@ public class MethodRuleService {
     }
 
     /**
+     * Annotation provenance carried by portable imports/clones. Optional fields stay null for
+     * legacy packs so their existing import semantics are unchanged.
+     */
+    public record RuleOrigin(String source, String agentId, String paramTypes,
+                             String methodSignature, String returnType, String annotationState,
+                             Boolean annotationConfirmed, Boolean annotationValueProvided,
+                             String annotationKey, Instant lastReportedAt, Instant orphanedAt) {
+    }
+
+    @Transactional
+    public MethodMockRule createImported(Long projectId, MethodRuleRequest request,
+                                         boolean skipConflict, String summary, RuleOrigin origin) {
+        projectService.get(projectId);
+        MethodMockRule rule = new MethodMockRule();
+        rule.setProjectId(projectId);
+        if (origin == null) {
+            rule.setSource(AnnotationRuleService.SOURCE_MANUAL);
+            rule.setAnnotationConfirmed(true);
+        } else {
+            applyOrigin(rule, origin);
+        }
+        apply(rule, projectId, request, null);
+        refreshImportedAnnotationKey(rule);
+        if (!skipConflict) {
+            requireNoConflict(rule, null);
+        }
+        ruleRepository.save(rule);
+        recordChange(rule, ActivityService.ACTION_CREATED, summary, null);
+        return rule;
+    }
+
+    @Transactional
+    public MethodMockRule updateImported(Long ruleId, MethodRuleRequest request,
+                                         boolean skipConflict, String summary, RuleOrigin origin) {
+        MethodMockRule rule = ruleRepository.findById(ruleId)
+                .orElseThrow(() -> new NotFoundException("Method rule " + ruleId + " not found"));
+        if (origin != null) {
+            applyOrigin(rule, origin);
+        }
+        apply(rule, rule.getProjectId(), request, rule.getEnvironmentId());
+        refreshImportedAnnotationKey(rule);
+        if (!skipConflict) {
+            requireNoConflict(rule, ruleId);
+        }
+        ruleRepository.save(rule);
+        recordChange(rule, ActivityService.ACTION_UPDATED, summary, null);
+        return rule;
+    }
+
+    private void applyOrigin(MethodMockRule rule, RuleOrigin origin) {
+        boolean annotation = AnnotationRuleService.SOURCE_ANNOTATION.equals(origin.source());
+        rule.setSource(annotation ? AnnotationRuleService.SOURCE_ANNOTATION
+                : AnnotationRuleService.SOURCE_MANUAL);
+        rule.setAgentId(blankToNull(origin.agentId()));
+        rule.setParamTypes(blankToNull(origin.paramTypes()));
+        rule.setMethodSignature(blankToNull(origin.methodSignature()));
+        rule.setReturnType(blankToNull(origin.returnType()));
+        rule.setAnnotationState(blankToNull(origin.annotationState()));
+        rule.setAnnotationConfirmed(origin.annotationConfirmed() == null
+                ? !annotation : origin.annotationConfirmed());
+        rule.setAnnotationValueProvided(origin.annotationValueProvided());
+        rule.setAnnotationKey(null);
+        rule.setLastReportedAt(origin.lastReportedAt());
+        rule.setOrphanedAt(origin.orphanedAt());
+    }
+
+    /**
+     * annotationKey embeds projectId/environmentId and has a global unique index, so an imported
+     * rule must be rebound to the target project/environment instead of copying the source key.
+     */
+    private void refreshImportedAnnotationKey(MethodMockRule rule) {
+        if (rule.getAgentId() == null || rule.getEnvironmentId() == null) {
+            return;
+        }
+        String signature = rule.getMethodSignature();
+        if (signature == null || signature.isBlank()) {
+            signature = rule.getClassName() + "#" + rule.getMethodName() + "("
+                    + (rule.getParamTypes() == null ? "" : rule.getParamTypes()) + ")";
+        }
+        rule.setAnnotationKey(AnnotationRuleService.annotationKey(rule.getAgentId(),
+                rule.getProjectId(), rule.getEnvironmentId(), signature));
+    }
+
+    private String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    /**
      * Recreates a deleted method rule from its recycle snapshot as RESTORED. Annotation
      * provenance is carried over so a restored annotation rule is not treated as MANUAL.
      */

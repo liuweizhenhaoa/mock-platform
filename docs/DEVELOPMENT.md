@@ -1261,12 +1261,12 @@ HTTP Mock 支持可选的请求级幂等，**只有显式携带 `Idempotency-Key
 ### 6.6 项目导入导出包（P0-7）
 
 - 项目导入导出包包含 `schemaVersion` / `exportedAt` / `platformVersion` 以及项目、环境、HTTP/方法规则、MQ Topic 与回复规则；不含账号/审计字段、缓存值、MQ 消息与日志；规则通过环境 code 引用。
-- 当前导出为 `schemaVersion: 2`，新增 `httpRules[].sourceIps`、`methodRules[].targetIps` / `targetAgentIds`；`schemaVersion: 1` 的旧包仍可导入，IP 定向字段按空值处理并在导入说明中提示；不支持的版本返回 400 `UNSUPPORTED_SCHEMA_VERSION`（当前支持 1–2）。
+- 当前导出为 `schemaVersion: 2`，新增 `httpRules[].sourceIps`、`methodRules[].targetIps` / `targetAgentIds`，以及方法规则注解保真字段（`source` / `agentId` / `paramTypes` / `methodSignature` / `returnType` / `annotationState` / `annotationConfirmed` / `annotationValueProvided` / `annotationKey` / `lastReportedAt` / `orphanedAt`）；`schemaVersion: 1` 的旧包仍可导入，IP 定向与注解字段按空值处理并在导入说明中提示；不支持的版本返回 400 `UNSUPPORTED_SCHEMA_VERSION`（当前支持 1–2）。
 - 仅管理员可导出与导入；dry-run 与 execute 的新增/覆盖/跳过数量一致。
 - 同名项目合并按「环境 code + 规则 name + method/path（方法规则为类名+方法名+参数匹配）」匹配，二次导入全部跳过；新建副本自动生成 `-2` 后缀并标记 `(副本)`。
 - 导入只会新增或覆盖文件内出现的配置，**绝不会删除目标项目中不在文件里的规则、环境或 Topic**；不存在双向同步或镜像语义。
 - 默认环境冲突时保留目标项目现有默认环境，并在预览冲突与结果说明中注明；超过 20MB 返回结构化 413 `IMPORT_FILE_TOO_LARGE`，非法 JSON 返回 400。
-- 导入/导出只覆盖手工方法规则的字段；注解规则的 `source` / `annotationState` / `agentId` / `paramTypes` 不会写入导出包，导入后会成为手工规则。跨项目迁移注解规则时，请在目标环境让探针重新扫描并确认。
+- 导入导出保留方法规则的注解来源与关联字段（`source` / `agentId` / `paramTypes` / `methodSignature` / `returnType` / `annotationState` / 确认标记 / 上报与孤立时间）；跨项目导入与项目克隆后仍为 `source=ANNOTATION`，不会降级成手工规则。`annotationKey` 含项目/环境 ID 且全局唯一，导入时会按目标项目与环境重新绑定，不沿用源项目 key；旧版 `schemaVersion` 包缺少来源字段时仍按手工规则导入。重载方法按 `paramTypes` 区分匹配与去重。
 
 ---
 
@@ -1531,7 +1531,7 @@ curl -b /tmp/mock-platform.cookie http://localhost:8081/api/projects
 - MQ 与缓存均为单进程内存 + H2 模拟，仅适用于本地/团队内开发联调；不支持多实例共享。
 - Java Agent 仅织入启动时规则涉及的类；新增类需重启业务 JVM。已加载类在 attach 时通过 retransform 生效。
 - `@Mock` 扫描只在业务 JVM 启动时执行：新增/删除注解方法必须重启业务 JVM；扫描只上传元数据，不上传源码。注解草稿默认禁用，必须人工确认返回值后才能启用；删除注解只会标为 `ORPHANED`，不会自动删除规则。
-- 导入/导出（P0-7）只覆盖手工方法规则的字段；注解规则的 `source` / `annotationState` / `agentId` / `paramTypes` 不会写入导出包，导入后会成为手工规则。跨项目迁移注解规则时，请在目标环境让探针重新扫描并确认。
+- 导入导出（P0-7）保留方法规则注解来源与关联字段，跨项目导入/克隆不会降级成手工规则；`annotationKey` 会在导入时按目标项目/环境重新绑定，避免沿用源项目 key 触发唯一约束。需要探针重新扫描时仍以目标环境上报为准。
 - 方法返回值转换基于 Jackson 尽力而为：泛型擦除、复杂泛型、无法反序列化的类型会回退真实方法；`void` 返回 `null`。
 - 方法参数匹配基于参数文本（单参数 `String.valueOf`，多参数 JSON 数组），不区分参数类型；`ARG_TYPE_MISMATCH` 只按重载参数个数做启发式判断，不解析真实参数类型/泛型。
 - 探针状态按 `(projectId, agentId)` 保留历史；业务 JVM 重启会产生新行，旧行会继续显示但为离线，暂不自动清理。多个探针同一项目的规则校验结果以最后一次上报为准，不按探针分别保存。

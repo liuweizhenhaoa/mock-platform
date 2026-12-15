@@ -209,5 +209,5 @@ cd frontend && npm ci && npm run build
 - HTTP body 匹配最多读取 1MB（超出记 `BODY_TOO_LARGE`），日志请求体预览最多 4KB；响应序列计数在进程内存中，重启或多实例不共享。
 - 出站 HTTP 拦截不支持 JDK `java.net.http.HttpClient`；也不覆盖在织入点前自行改写 URI 的自定义客户端。平台只对 `X-Mock-Result: HIT` 使用 Mock 响应，其余回退真实请求。
 - 流量录制默认关闭，必须探针 `recordEnabled=true` 且平台环境开关打开；纯文本 body 不脱敏，二进制/超大 body 跳过或截断，默认保留 1 小时。
-- 项目导入导出只覆盖手工方法规则字段，注解规则导入后成为手工规则；导入只新增/覆盖，不删除目标项目中的其他配置；不含账号、日志、缓存值与 MQ 消息。
+- 项目导入导出（schemaVersion 2）保留方法规则的注解来源与关联信息（`source` / `agentId` / `paramTypes` / `methodSignature` / `returnType` / `annotationState` 与确认标记），跨项目导入后仍为注解规则而非手工规则；`annotationKey` 会按目标项目/环境重新绑定。导入只新增/覆盖，不删除目标项目中的其他配置；不含账号、日志、缓存值与 MQ 消息。
 - MySQL/PostgreSQL/SQLite 已实测，但 MQ/缓存仍按单进程使用；环境编码创建后不可改；历史应急全停记录无法批量解除。

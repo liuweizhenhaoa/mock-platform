@@ -75,7 +75,21 @@ public record ExportBundle(
             /** Target IP/CIDR list; blank means any agent host. Absent in schemaVersion 1 packs. */
             String targetIps,
             /** Target logical agent ids; blank means every agent in the environment. */
-            String targetAgentIds
+            String targetAgentIds,
+            /** MANUAL / ANNOTATION; absent in packs exported before annotation fidelity. */
+            String source,
+            /** Annotation reporter identity; preserved for annotation and conflict-linked rules. */
+            String agentId,
+            /** Canonical comma-separated parameter types; distinguishes overloaded methods. */
+            String paramTypes,
+            String methodSignature,
+            String returnType,
+            String annotationState,
+            Boolean annotationConfirmed,
+            Boolean annotationValueProvided,
+            String annotationKey,
+            String lastReportedAt,
+            String orphanedAt
     ) {
     }
 
