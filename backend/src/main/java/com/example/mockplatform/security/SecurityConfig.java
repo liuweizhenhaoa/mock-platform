@@ -127,6 +127,9 @@ public class SecurityConfig {
                             // Agent endpoints are registration-based, not session based: they declare
                             // project/environment and no credential is required.
                             .requestMatchers("/api/agent/**").permitAll()
+                            // Frontend bootstrap config is read-only and selected by project/env,
+                            // matching the tokenless /mock entry it describes.
+                            .requestMatchers("/api/mock-client/**").permitAll()
                             .anyRequest().authenticated());
         } else {
             // Local single-user mode: every endpoint is reachable as the fixed local identity.

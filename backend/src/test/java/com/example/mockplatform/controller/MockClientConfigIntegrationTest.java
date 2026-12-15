@@ -1,0 +1,179 @@
+package com.example.mockplatform.controller;
+
+import com.example.mockplatform.dto.EnvironmentRequest;
+import com.example.mockplatform.dto.EnvironmentUpdateRequest;
+import com.example.mockplatform.dto.HttpRuleRequest;
+import com.example.mockplatform.entity.Environment;
+import com.example.mockplatform.entity.Project;
+import com.example.mockplatform.repository.EnvironmentRepository;
+import com.example.mockplatform.repository.HttpMockRuleRepository;
+import com.example.mockplatform.repository.ProjectRepository;
+import com.example.mockplatform.service.HttpRuleService;
+import com.example.mockplatform.service.ProjectService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.web.servlet.MockMvc;
+
+import java.time.Instant;
+
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.empty;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * Frontend bootstrap config stays unauthenticated even when login is enabled, mirrors the
+ * enabled/unexpired HTTP rules of the selected environment, and never exposes paths in production.
+ */
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:h2:mem:mockclientcfg;DB_CLOSE_DELAY=-1",
+        "spring.jpa.hibernate.ddl-auto=create-drop",
+        "mock.auth.enabled=true"
+})
+@AutoConfigureMockMvc
+class MockClientConfigIntegrationTest {
+
+    private static final String PROJECT = "MOCKCLIENT";
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private ProjectRepository projectRepository;
+
+    @Autowired
+    private EnvironmentRepository environmentRepository;
+
+    @Autowired
+    private HttpMockRuleRepository httpMockRuleRepository;
+
+    @Autowired
+    private HttpRuleService httpRuleService;
+
+    @Autowired
+    private ProjectService projectService;
+
+    private Project project;
+    private Environment defaultEnv;
+    private Environment devEnv;
+
+    @BeforeEach
+    void setUp() {
+        project = projectRepository.findByCode(PROJECT).orElseGet(() -> {
+            Project created = new Project();
+            created.setCode(PROJECT);
+            created.setName("Mock Client Config");
+            created.setCreatedAt(Instant.now());
+            return projectRepository.save(created);
+        });
+        defaultEnv = environment("default", true, false);
+        devEnv = environment("dev", false, false);
+        httpMockRuleRepository.deleteAll();
+    }
+
+    @Test
+    void returnsEnabledUnexpiredPathsAndPatternsWithoutAuthentication() throws Exception {
+        HttpRuleRequest orderGet = rule("orders-get", "/api/pay/orders", "GET", true,
+                devEnv.getId(), null, true);
+        HttpRuleRequest orderPost = rule("orders-post", "/api/pay/orders", "POST", true,
+                devEnv.getId(), null, true);
+        httpRuleService.create(project.getId(), orderGet);
+        httpRuleService.create(project.getId(), orderPost);
+        httpRuleService.create(project.getId(), rule("order-detail", "/api/pay/orders/{id}", "GET",
+                true, devEnv.getId(), null, true));
+        httpRuleService.create(project.getId(), rule("pay-any", "/api/pay/**", "GET",
+                true, devEnv.getId(), null, true));
+        httpRuleService.create(project.getId(), rule("disabled", "/api/pay/disabled", "GET",
+                false, devEnv.getId(), null, true));
+        httpRuleService.create(project.getId(), rule("expired", "/api/pay/expired", "GET",
+                true, devEnv.getId(), Instant.now().minusSeconds(60), false));
+        httpRuleService.create(project.getId(), rule("default-only", "/api/default-only", "GET",
+                true, defaultEnv.getId(), null, true));
+
+        // No login/session on this request: /api/mock-client/** is tokenless like /mock/**.
+        mockMvc.perform(get("/api/mock-client/config")
+                        .param("projectCode", PROJECT)
+                        .param("envCode", "dev"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.enabled").value(true))
+                .andExpect(jsonPath("$.projectCode").value(PROJECT))
+                .andExpect(jsonPath("$.envCode").value("dev"))
+                .andExpect(jsonPath("$.paths", contains("/api/pay/orders")))
+                .andExpect(jsonPath("$.patterns", contains("/api/pay/**", "/api/pay/orders/{id}")));
+    }
+
+    @Test
+    void omittedEnvironmentResolvesToTheDefaultEnvironment() throws Exception {
+        httpRuleService.create(project.getId(), rule("default-rule", "/api/default-only", "GET",
+                true, defaultEnv.getId(), null, true));
+        httpRuleService.create(project.getId(), rule("dev-rule", "/api/dev-only", "GET",
+                true, devEnv.getId(), null, true));
+
+        mockMvc.perform(get("/api/mock-client/config")
+                        .param("projectCode", PROJECT))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.enabled").value(true))
+                .andExpect(jsonPath("$.envCode").value("default"))
+                .andExpect(jsonPath("$.paths", contains("/api/default-only")))
+                .andExpect(jsonPath("$.patterns", empty()));
+    }
+
+    @Test
+    void productionEnvironmentAlwaysDisablesAndHidesPaths() throws Exception {
+        Environment stage = projectService.createEnvironment(project.getId(),
+                new EnvironmentRequest("stage", "Stage", null, false));
+        httpRuleService.create(project.getId(), rule("legacy-stage", "/api/legacy", "GET",
+                true, stage.getId(), null, true));
+        projectService.updateEnvironment(stage.getId(),
+                new EnvironmentUpdateRequest("Stage", null, true));
+
+        mockMvc.perform(get("/api/mock-client/config")
+                        .param("projectCode", PROJECT)
+                        .param("envCode", "stage"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.enabled").value(false))
+                .andExpect(jsonPath("$.projectCode").value(PROJECT))
+                .andExpect(jsonPath("$.envCode").value("stage"))
+                .andExpect(jsonPath("$.paths", empty()))
+                .andExpect(jsonPath("$.patterns", empty()));
+    }
+
+    @Test
+    void missingAndUnknownProjectOrEnvironmentFailClearly() throws Exception {
+        mockMvc.perform(get("/api/mock-client/config"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/api/mock-client/config")
+                        .param("projectCode", "UNKNOWN-PROJECT"))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/mock-client/config")
+                        .param("projectCode", PROJECT)
+                        .param("envCode", "missing"))
+                .andExpect(status().isNotFound());
+    }
+
+    private Environment environment(String code, boolean isDefault, boolean production) {
+        return environmentRepository.findByProjectIdAndCode(project.getId(), code)
+                .orElseGet(() -> {
+                    Environment environment = new Environment();
+                    environment.setProjectId(project.getId());
+                    environment.setCode(code);
+                    environment.setName(code);
+                    environment.setDefault(isDefault);
+                    environment.setProductionExplicit(production);
+                    return environmentRepository.save(environment);
+                });
+    }
+
+    private static HttpRuleRequest rule(String name, String path, String method, boolean enabled,
+                                        Long environmentId, Instant expiresAt, boolean permanent) {
+        return new HttpRuleRequest(name, path, method, null, null, "NONE", null, 200,
+                "application/json", "{}", null, 0, 0, enabled, environmentId, expiresAt,
+                permanent, null, null);
+    }
+}
