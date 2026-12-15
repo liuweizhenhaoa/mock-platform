@@ -107,7 +107,7 @@ public final class MockAgent {
         System.err.println("[mock-agent] " + message);
     }
 
-    private static final class RuleTransformer implements AgentBuilder.Transformer {
+    static final class RuleTransformer implements AgentBuilder.Transformer {
 
         @Override
         public DynamicType.Builder<?> transform(DynamicType.Builder<?> builder,

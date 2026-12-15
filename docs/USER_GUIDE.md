@@ -313,7 +313,7 @@ java -javaagent:/path/to/mock-agent.jar=config=/etc/mock-agent.properties \
 
 在「方法 Mock」页面新建规则，填写：
 
-- 类名、方法名（例如 `com.example.demo.UserService` / `getUser`）。同名方法的所有重载都会被拦截。
+- 类名、方法名（例如 `com.example.demo.UserService` / `getUser`）。支持静态方法与实例方法，包括 `private` 实例方法和 `private static` 方法；类名必须填方法声明所在的类，且目标类需在探针启动时已纳入织入范围（运行中新增要拦截的类需重启业务 JVM）。同名方法的所有重载都会被拦截。
 - 参数匹配 `argMatchType`：`NONE`（不限制参数）、`EQUALS`、`CONTAINS`、`REGEX`。参数文本规则：单参数取 `String.valueOf(arg)`，多参数取 JSON 数组文本。
 - 返回 JSON `returnJson`：必须是合法 JSON，探针用 Jackson 转成方法真实返回类型；返回字符串时要写成带双引号的 JSON 字符串，例如 `"Hello"`；`void` 返回 `null`；转换失败会回退调用真实方法。
 - 优先级 `priority`：同一类/方法有多条规则时按优先级降序生效。
