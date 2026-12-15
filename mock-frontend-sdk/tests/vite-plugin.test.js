@@ -35,6 +35,13 @@ test('pathPatternToProxyContext mirrors platform matching and keeps query suppor
   assert.equal(matches(deep, '/api/pay/orders/123/items'), true);
   assert.equal(matches(deep, '/api/pay/orders?x=1'), true);
   assert.equal(matches(deep, '/api/payroll'), false);
+
+  const excluded = pathPatternToProxyContext('/api/pay/**', ['/api/pay/health', '/api/pay/*/internal']);
+  assert.equal(matches(excluded, '/api/pay/orders'), true);
+  assert.equal(matches(excluded, '/api/pay/health'), false);
+  assert.equal(matches(excluded, '/api/pay/health?x=1'), false);
+  assert.equal(matches(excluded, '/api/pay/orders/internal'), false);
+  assert.equal(matches(excluded, '/api/pay/orders/health'), true);
 });
 
 test('resolveProxyEntries orders support and specific proxies before broad ones', () => {
@@ -49,9 +56,12 @@ test('resolveProxyEntries orders support and specific proxies before broad ones'
   assert.equal(keys[0], '^/api/mock-client/config(?:\\?.*)?$');
   assert.equal(keys[1], '^/mock(?:/|\\?|$)');
   const order = keys.slice(2);
-  assert.equal(order[0], pathPatternToProxyContext('/api/pay/orders'));
-  assert.equal(order[1], pathPatternToProxyContext('/api/pay/**'));
-  assert.equal(order[2], pathPatternToProxyContext('/api/**'));
+  assert.equal(matches(order[0], '/api/pay/orders?x=1'), true);
+  assert.equal(matches(order[0], '/api/pay/orders/1'), false);
+  assert.equal(matches(order[1], '/api/pay/orders'), true);
+  assert.equal(matches(order[1], '/api/pay/orders/123/items'), true);
+  assert.equal(matches(order[1], '/api/pay/health?x=1'), false);
+  assert.equal(matches(order[2], '/api/real/profile'), true);
 
   const support = proxy[keys[0]];
   assert.equal(support.target, 'http://127.0.0.1:8081');
@@ -62,8 +72,8 @@ test('resolveProxyEntries orders support and specific proxies before broad ones'
   assert.equal(rule.target, 'http://127.0.0.1:8081');
   assert.equal(rule.rewrite('/api/pay/orders?x=1&y=2'), '/mock/PAY/api/pay/orders?x=1&y=2');
   assert.equal(rule.headers['X-Mock-Env'], 'dev');
-  assert.equal(rule.bypass({ url: '/api/pay/health?x=1' }), '/api/pay/health?x=1');
-  assert.equal(rule.bypass({ url: '/api/pay/orders?x=1' }), undefined);
+  assert.equal(rule.bypass, undefined);
+  assert.equal(matches(order[1], '/api/pay/health?x=1'), false);
 });
 
 test('resolveProxyEntries respects platformBase, target override and disabled config', () => {
@@ -149,12 +159,15 @@ test('mockPlatformPlugin reads mock.config.json from root and supports disabled 
     const result = plugin.config({ root: dir, server: { proxy: { '/api': 'http://real' } } });
     const proxy = result.server.proxy;
     const keys = Object.keys(proxy);
-    assert.equal(keys[2], pathPatternToProxyContext('/api/pay/orders'));
+    assert.equal(keys[2], pathPatternToProxyContext('/api/pay/orders', ['/api/pay/orders/health']));
     const rule = proxy[keys[2]];
     assert.equal(rule.target, 'http://platform.test');
     assert.equal(rule.rewrite('/api/pay/orders?x=1'), '/mock/PAY/api/pay/orders?x=1');
     assert.equal(rule.headers['X-Mock-Env'], 'dev');
-    assert.equal(rule.bypass({ url: '/api/pay/orders/health' }), '/api/pay/orders/health');
+    assert.equal(matches(keys[2], '/api/pay/orders'), true);
+    assert.equal(matches(keys[2], '/api/pay/orders?x=1'), true);
+    assert.equal(matches(keys[2], '/api/pay/orders/health'), false);
+    assert.equal(rule.bypass, undefined);
 
     writeFileSync(path.join(dir, 'mock.config.json'), JSON.stringify({
       enabled: false,

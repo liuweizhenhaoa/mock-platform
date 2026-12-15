@@ -4,7 +4,7 @@ import {
   validateConfig
 } from './config.js';
 import { loadConfigFile } from './config-file.js';
-import { matchesAny, normalizeRulePath } from './matcher.js';
+import { normalizeRulePath } from './matcher.js';
 
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -16,25 +16,36 @@ function isWildcardSegment(segment) {
     || (segment.startsWith('{') && segment.endsWith('}'));
 }
 
-/**
- * Converts a platform path/pattern into a Vite proxy regex context. Vite matches contexts
- * against req.url (path + query), so the regex accepts an optional query suffix.
- */
-export function pathPatternToProxyContext(pattern) {
+function pathPatternBody(pattern) {
   const normalized = normalizeRulePath(pattern);
   const segments = normalized.split('/');
-  let source = '^';
+  let body = '';
   for (let index = 0; index < segments.length; index += 1) {
     const segment = segments[index];
     if (segment === '**') {
-      source += '(?:/[^/]*)*';
+      body += '(?:/[^/]*)*';
     } else if (segment === '*' || (segment.startsWith('{') && segment.endsWith('}'))) {
-      source += index === 0 ? '[^/]+' : '/[^/]+';
+      body += index === 0 ? '[^/]+' : '/[^/]+';
     } else {
-      source += (index === 0 ? '' : '/') + escapeRegex(segment);
+      body += (index === 0 ? '' : '/') + escapeRegex(segment);
     }
   }
-  return `${source}(?:\\?.*)?$`;
+  return body;
+}
+
+/**
+ * Converts a platform path/pattern into a Vite proxy regex context. Vite matches contexts
+ * against req.url (path + query), so the regex accepts an optional query suffix. Excluded
+ * paths are excluded inside the regex instead of via proxy bypass so Vite can continue to
+ * the next proxy entry (for example the real backend's `/api` proxy).
+ */
+export function pathPatternToProxyContext(pattern, excludePaths = []) {
+  const guards = (excludePaths || [])
+    .map((exclude) => normalizeRulePath(exclude))
+    .filter(Boolean)
+    .map((exclude) => `(?:${pathPatternBody(exclude)})(?:\\?.*)?$`);
+  const guard = guards.length > 0 ? `(?!${guards.join('|')})` : '';
+  return `^${guard}${pathPatternBody(pattern)}(?:\\?.*)?$`;
 }
 
 function literalPrefix(path) {
@@ -86,25 +97,6 @@ function rewriteToMock(projectCode) {
   };
 }
 
-function exclusionBypass(excludePaths) {
-  if (!excludePaths || excludePaths.length === 0) {
-    return undefined;
-  }
-  return (req) => {
-    const requestUrl = req && typeof req.url === 'string' ? req.url : '';
-    if (!requestUrl) {
-      return undefined;
-    }
-    let pathname;
-    try {
-      pathname = new URL(requestUrl, 'http://mock.local').pathname;
-    } catch {
-      pathname = requestUrl.split('?')[0];
-    }
-    return matchesAny(pathname, excludePaths) ? requestUrl : undefined;
-  };
-}
-
 /**
  * Builds the proxy object entries for a normalized mock config. Specific rule paths come before
  * broader patterns; bootstrap/support proxies are placed before broad user proxies such as
@@ -128,12 +120,11 @@ export function resolveProxyEntries(rawConfig, options = {}) {
     changeOrigin: true
   };
 
-  const bypass = exclusionBypass(config.excludePaths);
   const ordered = config.paths
     .map((path, index) => ({
       path,
       index,
-      context: pathPatternToProxyContext(path),
+      context: pathPatternToProxyContext(path, config.excludePaths),
       score: specificity(path)
     }))
     .sort(compareSpecificity);
@@ -142,16 +133,12 @@ export function resolveProxyEntries(rawConfig, options = {}) {
     if (Object.prototype.hasOwnProperty.call(proxy, entry.context)) {
       continue;
     }
-    const rule = {
+    proxy[entry.context] = {
       target,
       changeOrigin: true,
       rewrite: rewriteToMock(config.projectCode),
       headers: { 'X-Mock-Env': config.envCode }
     };
-    if (bypass) {
-      rule.bypass = bypass;
-    }
-    proxy[entry.context] = rule;
   }
   return proxy;
 }

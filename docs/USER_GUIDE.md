@@ -205,7 +205,7 @@ export default defineConfig({
 
 - 读取 Vite root 下的 `mock.config.json`，为 `paths` 中精确路径和通配符生成代理规则，转发到 `platformBase`，把路径改写为 `/mock/{projectCode}{path}`（保留 query），并添加 `X-Mock-Env: {envCode}`。
 - 精确/更具体的前缀排在宽泛前缀之前，且所有 mock 代理都排在已有的 `/api` 等业务代理之前；未命中的请求继续走原有真实后端代理。
-- 自动加入 `^/api/mock-client/config` 和 `^/mock` 两个支持代理，分别用于 SDK 拉取平台配置和发送 `/mock` 请求；原有的 `excludePaths` 通过 `bypass` 跳过 mock 代理。
+- 自动加入 `^/api/mock-client/config` 和 `^/mock` 两个支持代理，分别用于 SDK 拉取平台配置和发送 `/mock` 请求；被 `excludePaths` 排除的路径不会命中 mock 代理，会继续匹配后续代理（例如现有 `/api` 真实后端代理）。
 - 插件只读取本地 `mock.config.json` 中的路径；需要按平台已启用规则自动同步路径时请使用下面的浏览器 SDK（或同时使用 SDK，插件负责提供代理）。
 
 #### 3）浏览器 SDK（自动拦截 fetch / XHR，支持平台下发配置）
