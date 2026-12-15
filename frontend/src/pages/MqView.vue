@@ -145,8 +145,8 @@ if (typeof window !== 'undefined') {
 
 onBeforeRouteLeave(async () => confirmDiscard())
 
-function discardRuleDraft() {
-  ruleSelection.clear({ notify: false })
+function discardRuleDraft({ write = true } = {}) {
+  ruleSelection.clear({ notify: false, write })
   editingRuleId.value = null
   ruleDrawer.value = false
 }
@@ -298,8 +298,13 @@ function cancelRuleEditor() {
 async function chooseTopic(id) {
   if (id === selectedTopicId.value) return
   if (!(await confirmDiscard('当前规则有未保存的修改，切换 Topic 将放弃这些内容。'))) return
-  discardRuleDraft()
+  discardRuleDraft({ write: route.query.topicId === undefined })
   selectedTopicId.value = id
+  if (route.query.topicId !== undefined) {
+    const query = { ...route.query, topicId: String(id) }
+    delete query.id
+    await router.replace({ query })
+  }
 }
 
 async function handleTabBeforeLeave(activeName, oldActiveName) {
@@ -408,7 +413,11 @@ async function loadTopics() {
     const { data } = await listTopics(store.currentId)
     topics.value = data
     if (data.length) {
-      selectedTopicId.value = data[0].id
+      const requestedTopicId = Number(route.query.topicId)
+      const requested = requestedTopicId
+        ? data.find((topic) => topic.id === requestedTopicId)
+        : null
+      selectedTopicId.value = (requested || data[0]).id
     }
   } catch (error) {
     topicsError.value = errorText(error, 'Topic 列表加载失败')

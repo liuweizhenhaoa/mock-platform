@@ -130,3 +130,53 @@ test('hasPendingActivityFilters flags unsubmitted input without leaking it', () 
   }, []), true)
   assert.equal(hasPendingActivityFilters({ id: 211 }, {}, []), false)
 })
+
+test('activityResourceLocation routes HTTP/METHOD rules with editRuleId', async () => {
+  const { activityResourceLocation } = await import('./activityQuery.js')
+  assert.deepEqual(activityResourceLocation({
+    resourceType: 'HTTP_RULE',
+    resourceId: 68,
+    environmentCode: 'dev'
+  }, { projectCode: 'PAY', envCode: 'test' }), {
+    path: '/p/PAY/e/dev/http-rules',
+    query: { editRuleId: '68' }
+  })
+  assert.deepEqual(activityResourceLocation({
+    resourceType: 'METHOD_RULE',
+    resourceId: 12,
+    environmentCode: ''
+  }, { projectCode: 'PAY', envCode: 'test' }), {
+    path: '/p/PAY/e/test/method-rules',
+    query: { editRuleId: '12' }
+  })
+})
+
+test('activityResourceLocation carries MQ topicId from event detail', async () => {
+  const { activityResourceLocation, parseActivityDetail } = await import('./activityQuery.js')
+  assert.deepEqual(activityResourceLocation({
+    resourceType: 'MQ_RULE',
+    resourceId: 9,
+    environmentCode: 'dev',
+    detail: JSON.stringify({ topicId: 31, topicName: 'orders' })
+  }, { projectCode: 'PAY', envCode: 'dev' }), {
+    path: '/p/PAY/e/dev/mq',
+    query: { id: '9', topicId: '31' }
+  })
+  assert.deepEqual(activityResourceLocation({
+    resourceType: 'MQ_RULE',
+    resourceId: 9,
+    environmentCode: 'dev',
+    detail: 'not-json'
+  }, { projectCode: 'PAY', envCode: 'dev' }), {
+    path: '/p/PAY/e/dev/mq',
+    query: { id: '9' }
+  })
+  assert.deepEqual(parseActivityDetail({ topicId: 3 }), { topicId: 3 })
+  assert.deepEqual(parseActivityDetail('not-json'), {})
+  assert.equal(activityResourceLocation({ resourceType: 'ENVIRONMENT', resourceId: 1 }, {
+    projectCode: 'PAY', envCode: 'dev'
+  }), null)
+  assert.equal(activityResourceLocation({ resourceType: 'HTTP_RULE', resourceId: 1 }, {
+    projectCode: '', envCode: 'dev'
+  }), null)
+})

@@ -158,7 +158,14 @@ export function useListSelection({
 
   watch(
     () => route.query[param],
-    () => sync()
+    (value) => {
+      const absent = value === undefined || value === null || value === ''
+      if (absent && !fallbackEnabled.value) {
+        if (selectedId.value !== null) clear({ write: false })
+        return
+      }
+      sync()
+    }
   )
   watch(list, () => sync(), { immediate: true })
 

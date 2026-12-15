@@ -75,3 +75,42 @@ export function sameActivityFilterQuery(query = {}, filters = {}, dateRange = []
   const current = activityFilterQuery(parsed.filters, parsed.dateRange)
   return JSON.stringify(current) === JSON.stringify(activityFilterQuery(filters, dateRange))
 }
+
+/** Parse an activity detail payload (JSON string or object) without throwing. */
+export function parseActivityDetail(detail) {
+  if (!detail) return {}
+  if (typeof detail === 'object') return detail
+  try {
+    const parsed = JSON.parse(detail)
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch (error) {
+    return {}
+  }
+}
+
+/**
+ * Build the rule page location for an activity event. HTTP/METHOD rules use editRuleId,
+ * while MQ rules carry the selected rule `id` and (when present in detail) `topicId` so the
+ * MQ page can pick the owning topic before restoring the rule selection from the URL.
+ */
+export function activityResourceLocation(row, { projectCode, envCode } = {}) {
+  if (!row?.resourceId) return null
+  const targetEnv = row.environmentCode || envCode
+  if (!projectCode || !targetEnv) return null
+  const section = {
+    HTTP_RULE: 'http-rules',
+    METHOD_RULE: 'method-rules',
+    MQ_RULE: 'mq'
+  }[row.resourceType]
+  if (!section) return null
+  const path = `/p/${projectCode}/e/${targetEnv}/${section}`
+  if (row.resourceType === 'MQ_RULE') {
+    const topicId = parseActivityDetail(row.detail).topicId
+    const query = { id: String(row.resourceId) }
+    if (topicId !== undefined && topicId !== null && String(topicId) !== '') {
+      query.topicId = String(topicId)
+    }
+    return { path, query }
+  }
+  return { path, query: { editRuleId: String(row.resourceId) } }
+}

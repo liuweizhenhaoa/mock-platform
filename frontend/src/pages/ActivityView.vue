@@ -15,6 +15,7 @@ import PtIcon from '../components/ui/PtIcon.vue'
 import { useListSelection } from '../composables/useListSelection'
 import {
   activityFilterQuery,
+  activityResourceLocation,
   appliedActivityFilterQuery,
   hasPendingActivityFilters,
   mergeActivityFilterQuery,
@@ -265,19 +266,13 @@ async function copyEvent() {
 
 function openResource() {
   const row = selectedEvent.value
-  if (!row?.resourceId) return
-  const projectCode = store.currentProject?.code
-  const envCode = row.environmentCode || store.currentEnvironmentCode
-  if (!projectCode || !envCode) return
-  const section = {
-    HTTP_RULE: 'http-rules',
-    METHOD_RULE: 'method-rules',
-    MQ_RULE: 'mq'
-  }[row.resourceType]
-  if (!section) return
-  const path = `/p/${projectCode}/e/${envCode}/${section}`
-  const query = section === 'mq' ? undefined : { editRuleId: String(row.resourceId) }
-  router.push({ path, query })
+  if (!row) return
+  const location = activityResourceLocation(row, {
+    projectCode: store.currentProject?.code,
+    envCode: store.currentEnvironmentCode
+  })
+  if (!location) return
+  router.push(location)
 }
 </script>
 
