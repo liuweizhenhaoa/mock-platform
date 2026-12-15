@@ -216,7 +216,12 @@ const selection = useListSelection({
   items: filteredProjects,
   getId: (project) => project.id,
   param: 'id',
-  fallback: true
+  fallback: false,
+  clearQueryKeys: ['env'],
+  onClear: () => {
+    envEditing.value = null
+    envSelection.clear({ write: false, notify: false })
+  }
 })
 const selectedProject = computed(() => selection.selected.value)
 
@@ -224,7 +229,7 @@ const envSelection = useListSelection({
   items: environments,
   getId: (environment) => environment.id,
   param: 'env',
-  fallback: true
+  fallback: false
 })
 const selectedEnvironment = computed(() => envSelection.selected.value)
 
@@ -846,7 +851,6 @@ watch(
     }
     environments.value = []
     await Promise.all([loadEnvironments(), loadMembers()])
-    envSelection.resume()
   },
   { immediate: true }
 )
@@ -1810,11 +1814,6 @@ async function removeGrant(member) {
                   <p class="muted">
                     {{ envLoading ? '正在加载环境…' : '从左侧选择一个环境查看详情与管理授权。' }}
                   </p>
-                  <el-button
-                    v-if="!envLoading && environments.length"
-                    size="small"
-                    @click="envSelection.resume()"
-                  >回到默认选中</el-button>
                 </div>
               </div>
             </section>
@@ -1886,7 +1885,6 @@ async function removeGrant(member) {
             <p>点左侧任意项目即可查看项目概况、环境管理、环境授权与成员，不需要跳转页面。</p>
             <div class="md-empty-actions">
               <el-button type="primary" @click="openCreate">新建项目</el-button>
-              <el-button v-if="filteredProjects.length" @click="selection.resume()">回到默认选中</el-button>
             </div>
             <div class="md-kbd-hint">
               <kbd>↑</kbd><kbd>↓</kbd> 切换项目 · <kbd>Esc</kbd> 取消选中

@@ -14,7 +14,8 @@ export function useListSelection({
   param = 'id',
   fallback = true,
   onSelect,
-  onClear
+  onClear,
+  clearQueryKeys = []
 }) {
   const route = useRoute()
   const router = useRouter()
@@ -36,6 +37,7 @@ export function useListSelection({
     const query = { ...route.query }
     if (value === null || value === undefined || value === '') delete query[param]
     else query[param] = String(value)
+    for (const key of clearQueryKeys) delete query[key]
     return query
   }
 
@@ -43,7 +45,8 @@ export function useListSelection({
     const query = queryFor(value)
     const current = route.query[param]
     const next = value === null || value === undefined ? undefined : String(value)
-    if ((current ?? undefined) === next) return
+    const staleRelated = clearQueryKeys.some((key) => route.query[key] !== undefined)
+    if ((current ?? undefined) === next && !staleRelated) return
     if (history === 'replace') router.replace({ query })
     else router.push({ query })
   }
@@ -69,11 +72,11 @@ export function useListSelection({
     if (write) writeQuery(getId(item), history)
   }
 
-  function clear({ history = 'replace', notify = true } = {}) {
+  function clear({ history = 'replace', notify = true, write = true } = {}) {
     selectedId.value = null
     dismissed = true
     if (notify) onClear?.()
-    writeQuery(null, history)
+    if (write) writeQuery(null, history)
   }
 
   /** Re-enable automatic first-row selection after an explicit dismissal. */

@@ -40,7 +40,7 @@ const selection = useListSelection({
   items,
   getId: (item) => item.id,
   param: 'id',
-  fallback: true
+  fallback: false
 })
 const selected = computed(() => selection.selected.value)
 
@@ -74,7 +74,6 @@ watch(
     items.value = []
     if (changed) selection.clear({ history: 'replace' })
     if (id) await load()
-    if (changed) selection.resume()
   },
   { immediate: true }
 )
@@ -133,7 +132,6 @@ async function removeItem(row) {
     await deleteRecording(row.id)
     if (wasSelected) selection.clear({ history: 'replace' })
     await load()
-    if (items.value.length) selection.resume()
     ElMessage.success('录制已删除')
   } catch (error) {
     ElMessage.error(errorText(error, '删除失败'))
@@ -439,8 +437,7 @@ function methodType(method) {
           <p v-if="items.length">点左侧任意记录即可在右侧查看请求头、请求体、响应头与响应体，并生成停用规则。</p>
           <p v-else>开启录制并确认探针已设置 recordEnabled=true 后，探针上传的请求会出现在左侧列表。</p>
           <div class="md-empty-actions">
-            <el-button v-if="items.length" :disabled="!items.length" @click="selection.resume()">回到默认选中</el-button>
-            <el-button v-else size="small" @click="load">刷新</el-button>
+            <el-button size="small" @click="load">刷新</el-button>
           </div>
           <div class="md-kbd-hint"><kbd>↑</kbd><kbd>↓</kbd> 切换记录 · <kbd>Esc</kbd> 取消选中</div>
         </div>
