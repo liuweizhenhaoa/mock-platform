@@ -113,7 +113,7 @@ curl -i -X GET 'http://localhost:8081/mock/DEMO/api/hello' \
 | 场景 | 推荐方式 |
 | --- | --- |
 | 前端联调、接口测试、脚本里直接替换真实接口地址 | 外部直调 `/mock/...` |
-| 前端项目只希望 Mock 少量接口，其余继续走真实后端 | Vite proxy 分流或请求白名单 |
+| 前端项目只希望 Mock 少量接口，其余继续走真实后端 | 配置化接入：`mock.config.json` + Vite 插件或浏览器 SDK（见 3.2） |
 | 业务 Java 应用要做方法 Mock、拦截自己的出站 HTTP 调用、录制流量 | 给业务 JVM 挂探针 `-javaagent` |
 
 ### 3.1 外部直调 `/mock/...`
@@ -144,13 +144,131 @@ curl -i -X POST 'http://localhost:8081/mock/PAY/api/pay/orders' \
 **访问限制提醒**
 
 - 默认本机免登录模式只接受 Host 为 `localhost` / `127.0.0.1` / `[::1]` 的请求，并会拒绝带 `X-Forwarded-For` 的请求（返回 `403 LOCAL_MODE_EXTERNAL_ACCESS_BLOCKED`）。团队共享或对外访问需要先启用认证，见 README 第 4 节。
-- 免登录模式下 `/api/**` 管理接口可直接调用；启用认证后 `/api/**` 需要登录会话，而 `/mock/**` 和 `/api/agent/**` 不做登录校验，但仍有环境与生产门禁。不要把这两个入口直接暴露到公网。
+- 免登录模式下 `/api/**` 管理接口可直接调用；启用认证后 `/api/**` 需要登录会话，而 `/mock/**`、`/api/agent/**` 和只读的 `/api/mock-client/config` 不做登录校验，但仍有环境与生产门禁。不要把免登录入口直接暴露到公网。
 
-### 3.2 前端本地按需 mock（Vite proxy 分流或请求白名单）
+### 3.2 前端本地按需 mock（配置化接入推荐）
 
-平台没有内置的前端 SDK；下面是在**你自己的前端项目**里实现的两种常用做法，只 Mock 部分接口，其余请求照常走真实后端。示例中的项目编码 `PAY`、环境编码 `dev` 请替换成实际值。
+仓库提供零依赖的 `mock-frontend-sdk/` 模块（浏览器 SDK + Vite 插件）。只需要在前端项目根目录放一份 `mock.config.json`，再按场景二选一：
 
-#### 方式 A：请求白名单 + 同源代理（推荐）
+- **Vite 插件**：读取同一份 `mock.config.json`，自动注入 `server.proxy`，业务代码零改动，适合常规开发服务器代理方式。
+- **浏览器 SDK**：应用启动最早期调用一次 `installMockClient(config)`，自动拦截 `fetch` 和 `XMLHttpRequest`，并支持从平台拉取该环境的规则路径、mock 404 回退真实后端。
+
+示例中的项目编码 `PAY`、环境编码 `dev` 请替换成实际值。`mock-frontend-sdk` 是仓库内的本地包，下面示例假设已通过本地路径/workspace 关联；若直接引用仓库目录，把导入路径换成相对路径即可。
+
+#### 1）配置文件 `mock.config.json`
+
+```json
+{
+  "enabled": true,
+  "projectCode": "PAY",
+  "envCode": "dev",
+  "paths": ["/api/pay/orders", "/api/pay/**"],
+  "excludePaths": ["/api/pay/health"],
+  "platformBase": "http://127.0.0.1:8081",
+  "refreshIntervalMs": 30000,
+  "fallbackOn404": false
+}
+```
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | 总开关。为 `false` 时 Vite 插件不注入代理、SDK 不拦截请求；为 `true` 时必填 `projectCode` 和 `envCode` |
+| `projectCode` | 无 | 平台项目编码，请求改写到 `/mock/{projectCode}{path}` |
+| `envCode` | 无 | 环境编码，命中请求带 `X-Mock-Env: {envCode}` |
+| `paths` | `[]` | 本地白名单，支持精确路径和通配符 `*`（单段）、`**`（任意段，含零段）、`{var}`（单段变量），匹配语义与平台规则路径一致 |
+| `excludePaths` | `[]` | 排除路径，优先级高于白名单和平台下发的 patterns；也兼容旧写法 `exclude`。排除项只取本地配置 |
+| `platformBase` | `http://127.0.0.1:8081` | 平台地址。Vite 插件作为代理目标（留空时回退默认值）；SDK 用于拼接配置接口地址，设为 `""` 表示请求同源 `/api/mock-client/config`（配合 Vite 插件自动提供的支持代理即可） |
+| `refreshIntervalMs` | `30000` | SDK 专用。大于 0 时启动即拉取平台配置并定时刷新；`0` 表示不自动拉取平台配置、只用本地 `paths`（仍可调用 `handle.refresh()` 手动拉取）。Vite 插件忽略该字段 |
+| `fallbackOn404` | `false` | SDK 专用。为 `true` 时 mock 返回 404 会回退到真实后端（保留原 method/headers/query/body）；为 `false` 时直接返回 mock 的 404。Vite 插件不做 404 回退 |
+
+#### 2）Vite 插件（业务代码零改动）
+
+```js
+// vite.config.js（你的前端项目）
+import { defineConfig } from 'vite'
+import mockPlatformPlugin from 'mock-frontend-sdk/vite'
+
+export default defineConfig({
+  plugins: [mockPlatformPlugin()],
+  server: {
+    proxy: {
+      '/api': {
+        target: 'http://real-api.example.com',
+        changeOrigin: true
+      }
+    }
+  }
+})
+```
+
+插件只在开发服务（`serve`）生效，自动完成：
+
+- 读取 Vite root 下的 `mock.config.json`，为 `paths` 中精确路径和通配符生成代理规则，转发到 `platformBase`，把路径改写为 `/mock/{projectCode}{path}`（保留 query），并添加 `X-Mock-Env: {envCode}`。
+- 精确/更具体的前缀排在宽泛前缀之前，且所有 mock 代理都排在已有的 `/api` 等业务代理之前；未命中的请求继续走原有真实后端代理。
+- 自动加入 `^/api/mock-client/config` 和 `^/mock` 两个支持代理，分别用于 SDK 拉取平台配置和发送 `/mock` 请求；原有的 `excludePaths` 通过 `bypass` 跳过 mock 代理。
+- 插件只读取本地 `mock.config.json` 中的路径；需要按平台已启用规则自动同步路径时请使用下面的浏览器 SDK（或同时使用 SDK，插件负责提供代理）。
+
+#### 3）浏览器 SDK（自动拦截 fetch / XHR，支持平台下发配置）
+
+在应用启动入口最早期调用一次：
+
+```js
+// src/main.js（你的前端项目）
+import { installMockClient } from 'mock-frontend-sdk'
+
+const mockClient = installMockClient({
+  projectCode: 'PAY',
+  envCode: 'dev',
+  // 平台不可达时的本地兜底白名单，可按需留空
+  paths: ['/api/pay/orders', '/api/pay/**'],
+  excludePaths: ['/api/pay/health'],
+  // 配合 Vite 插件的支持代理时设为 ""，走同源配置接口
+  platformBase: '',
+  refreshIntervalMs: 30000,
+  fallbackOn404: false
+})
+```
+
+行为说明：
+
+- 自动拦截 `fetch`（支持字符串、相对/绝对地址和 `Request` 入参）和 `XMLHttpRequest`；命中白名单/平台下发路径时改写到 `/mock/{projectCode}{path}` 并加 `X-Mock-Env: {envCode}`，query、method、headers、body 保留；未命中、被排除或已经是 `/mock/...` 的请求原样放行。
+- 重复调用 `installMockClient` 不会二次包装 fetch/XHR，而是更新配置并复用已有包装；`mockClient.uninstall()` 可恢复原生 fetch/XHR 并清理定时器。
+- **平台下发配置（推荐主路线）**：`refreshIntervalMs > 0` 时，SDK 启动立即拉取 `GET {platformBase}/api/mock-client/config?projectCode=...&envCode=...`，成功时使用返回的 `enabled`、`paths`、`patterns` 作为当前生效路径（本地 `excludePaths` 仍生效）；之后每隔 `refreshIntervalMs` 自动刷新。拉取失败或超时则回退使用本地 `paths` 白名单，下一轮刷新会自动重试。生产环境平台固定返回 `enabled: false`，SDK 会停止 mock。
+- 拉取配置的请求本身不经过拦截、不带 `X-Mock-Env`。
+- `fallbackOn404: true` 时，当 mock 响应为 404，fetch 和 XHR 都会按原请求回退真实后端（XHR 回退期间不会把 mock 404 事件暴露给业务回调，同步 XHR 也支持回退）；默认 `false` 则直接返回 mock 的 404。
+- SDK 改写后的 mock 请求是**同源相对路径** `/mock/...`，因此需要同源 `/mock` 代理（上面的 Vite 插件已自动添加）；如果不用 Vite 插件，请自行把 `/mock` 配到平台，或在页面与平台同源部署时直接使用。`platformBase` 只决定配置接口的请求地址。
+
+#### 4）平台下发配置接口
+
+```http
+GET /api/mock-client/config?projectCode=PAY&envCode=dev
+```
+
+返回示例：
+
+```json
+{
+  "enabled": true,
+  "projectCode": "PAY",
+  "envCode": "dev",
+  "paths": ["/api/pay/orders"],
+  "patterns": ["/api/pay/**", "/api/pay/orders/{id}"]
+}
+```
+
+行为与限制：
+
+- 只读接口，无需登录凭证，可访问性与 `/mock` 一致；响应带 `Cache-Control: no-store`。
+- 汇总当前环境**已启用且未过期**的 HTTP 规则路径并去重：纯字面量路径进入 `paths`，包含 `*` / `**` / `{var}` 的通配符进入 `patterns`；停用、过期和其他环境的规则不会返回。
+- `envCode` 省略时使用项目默认环境；缺少 `projectCode` 返回 400，项目或环境不存在返回 404。
+- 生产环境一律返回 `enabled: false` 和空的 `paths`/`patterns`。
+- 该接口只下发路径白名单；具体请求是否命中仍由平台按规则的方法、条件、延迟等配置判定。拉取失败时 SDK 会回退本地白名单，因此生产构建建议设置 `enabled: false` 或不要配置本地 `paths`。
+
+#### 5）兜底：不使用 SDK/插件时的手写方式
+
+如果暂时不接入 `mock-frontend-sdk/`，原来的手写请求白名单或 Vite proxy 分流仍然可用。
+
+**手动方式 1：请求白名单 + 同源代理**
 
 先在前端项目的 Vite 配置里，把 `/mock` 代理到平台，把 `/api` 代理到真实后端：
 
@@ -205,7 +323,7 @@ request('/api/user/profile')
 
 平台里的规则路径仍然写 `/api/pay/orders`（不含 `/mock/PAY`），环境选 `dev`。
 
-#### 方式 B：Vite proxy 直接按路径分流
+**手动方式 2：Vite proxy 直接按路径分流**
 
 只想把某一段路径转发到 Mock 平台、业务代码完全不改时，可以在 Vite 里直接用 `rewrite` 改写路径并补环境头：
 
@@ -665,6 +783,8 @@ Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制�
 | 健康检查 | `curl -sS http://127.0.0.1:8081/api/health` |
 | Swagger UI | `http://localhost:8081/swagger-ui.html` |
 | Mock 入口 | `http://localhost:8081/mock/{projectCode}{path}` |
+| 前端配置下发 | `GET /api/mock-client/config?projectCode=PAY&envCode=dev`（无需登录；生产环境返回 `enabled: false`） |
+| 前端接入模块 | `mock-frontend-sdk/`：`mock.config.json` + Vite 插件（`mock-frontend-sdk/vite`）或浏览器 SDK（`installMockClient`） |
 | 必填环境头 | `X-Mock-Env: <envCode>`（默认环境也必须带） |
 | 演示规则 | `curl -i 'http://localhost:8081/mock/DEMO/api/users/1' -H 'X-Mock-Env: default'` |
 | JSON 请求示例 | `curl -i -X POST 'http://localhost:8081/mock/PAY/api/pay/orders' -H 'X-Mock-Env: dev' -H 'Content-Type: application/json' --data-raw '{"order":{"amount":1000}}'` |
