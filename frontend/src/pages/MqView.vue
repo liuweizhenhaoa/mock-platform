@@ -240,7 +240,7 @@ const ruleSelection = useListSelection({
   param: 'id',
   // The rules list lives in a tab; don't put a hidden rule id in the URL
   // while the user is still on the publish tab.
-  fallback: () => activeTab.value === 'rules',
+  fallback: false,
   onSelect: (rule) => openEditRule(rule),
   onClear: () => {
     editingRuleId.value = null
@@ -256,7 +256,7 @@ const messageSelection = useListSelection({
   param: 'msg',
   // Same rule as the rule tab: only expose ?msg= while the messages tab is in
   // front of the user.
-  fallback: () => activeTab.value === 'messages'
+  fallback: false
 })
 const selectedMessage = computed(() => messageSelection.selected.value)
 const selectedMessageHeaders = computed(() => {
@@ -370,8 +370,6 @@ watch(selectedTopicId, async (id) => {
   // selected row, otherwise the right pane would stay hidden.
   if (route.query.id) activeTab.value = 'rules'
   else if (route.query.msg) activeTab.value = 'messages'
-  ruleSelection.resume()
-  if (activeTab.value === 'messages') messageSelection.resume()
 })
 
 async function stripQueryParam(key) {
@@ -390,10 +388,8 @@ watch(activeTab, (tab) => {
   tabSwitchPromise = (async () => {
     if (tab === 'rules') {
       await stripQueryParam('msg')
-      ruleSelection.resume()
     } else if (tab === 'messages') {
       await stripQueryParam('id')
-      messageSelection.resume()
     }
   })()
 })
@@ -653,7 +649,6 @@ async function saveRule(runTest = false) {
   await loadRules()
   const savedRule = savedId ? rules.value.find((item) => item.id === savedId) : null
   if (savedRule) ruleSelection.select(savedRule, { history: 'replace' })
-  else ruleSelection.resume()
   const topic = topics.value.find((item) => item.id === selectedTopicId.value)
   savedRuleBanner.value = {
     id: savedId,
@@ -705,7 +700,6 @@ async function removeRule(rule) {
   }
   const { data } = await deleteMqRule(rule.id)
   await loadRules()
-  if (wasEditing) ruleSelection.resume()
   ElNotification({
     title: '已删除 MQ 规则',
     message: `${rule.name} 已移入回收站，5 秒内可撤销`,
@@ -1148,24 +1142,18 @@ function pretty(value) {
                     tabindex="0"
                     @click="chooseRule(rule)"
                     @keydown.enter.self="chooseRule(rule)"
+                    :title="`${rule.name} · ${rule.matchType} ${rule.matchValue || '任意消息'} · 回复 ${rule.replyBody}`"
                   >
-                    <div class="md-item-main">
-                      <div class="md-item-title">
-                        <span>{{ rule.name }}</span>
-                      </div>
-                      <div class="md-item-meta">
-                        <span>{{ rule.matchType }}</span>
-                        <span>·</span>
-                        <span>{{ rule.matchValue || '任意消息' }}</span>
-                      </div>
-                      <div class="mq-rule-reply mono">{{ rule.replyBody }}</div>
-                      <div class="md-item-flags">
-                        <StatusTag :status="rule.enabled ? 'enabled' : 'disabled'" />
-                        <PtBadge tone="neutral">{{ rule.delayMs }} ms</PtBadge>
-                        <PtBadge v-if="!rule.expiresAt" tone="ok">永久</PtBadge>
-                        <span v-else class="muted">{{ formatExpiry(rule.expiresAt) }}</span>
-                      </div>
-                    </div>
+                    <span class="mq-rule-main">
+                      <span class="mq-rule-name">{{ rule.name }}</span>
+                      <span class="mq-rule-match mono">{{ rule.matchType }} · {{ rule.matchValue || '任意消息' }}</span>
+                    </span>
+                    <span class="mq-rule-reply mono">{{ rule.replyBody }}</span>
+                    <span class="mq-rule-flags">
+                      <StatusTag :status="rule.enabled ? 'enabled' : 'disabled'" />
+                      <PtBadge tone="neutral">{{ rule.delayMs }} ms</PtBadge>
+                      <span v-if="rule.expiresAt" class="muted mq-rule-expiry">{{ formatExpiry(rule.expiresAt) }}</span>
+                    </span>
                   </div>
                 </template>
               </div>
@@ -1343,7 +1331,6 @@ function pretty(value) {
                 <p>点左侧任意规则即可在右侧直接调整触发条件、回复内容、延迟与有效期；新增等低频流程仍保留抽屉。</p>
                 <div class="md-empty-actions">
                   <el-button type="primary" :disabled="isProduction" @click="openCreateRule">新增规则</el-button>
-                  <el-button :disabled="!filteredRules.length" @click="ruleSelection.resume()">回到默认选中</el-button>
                 </div>
                 <div class="md-kbd-hint">
                   <kbd>↑</kbd><kbd>↓</kbd> 切换规则
@@ -1401,30 +1388,23 @@ function pretty(value) {
                     :class="{ 'is-active': selectedMessage?.id === message.id }"
                     role="button"
                     tabindex="0"
+                    :title="`#${message.id} ${message.content}`"
                     @click="messageSelection.select(message)"
                     @keydown.enter.self="messageSelection.select(message)"
                   >
-                    <div class="md-item-main">
-                      <div class="md-item-title">
-                        <span class="mono">#{{ message.id }}</span>
-                        <StatusTag
-                          :status="message.direction === 'PRODUCED' ? 'success' : 'warning'"
-                          :label="message.direction"
-                        />
-                        <StatusTag
-                          :status="message.consumed ? 'success' : 'neutral'"
-                          :label="message.consumed ? '已消费' : '未消费'"
-                        />
-                      </div>
-                      <div class="mq-message-preview mono" :title="message.content">{{ message.content }}</div>
-                      <div class="md-item-meta">
-                        <span>{{ formatTime(message.createdAt) }}</span>
-                        <template v-if="message.matchedRuleId">
-                          <span>·</span>
-                          <span>规则 #{{ message.matchedRuleId }}</span>
-                        </template>
-                      </div>
-                    </div>
+                    <span class="mono mq-message-id">#{{ message.id }}</span>
+                    <StatusTag
+                      :status="message.direction === 'PRODUCED' ? 'success' : 'warning'"
+                      :label="message.direction"
+                    />
+                    <StatusTag
+                      :status="message.consumed ? 'success' : 'neutral'"
+                      :label="message.consumed ? '已消费' : '未消费'"
+                    />
+                    <span class="mq-message-preview mono" :title="message.content">{{ message.content }}</span>
+                    <span class="mq-message-meta muted">
+                      {{ formatTime(message.createdAt) }}<template v-if="message.matchedRuleId"> · #{{ message.matchedRuleId }}</template>
+                    </span>
                   </div>
                   <EmptyState
                     v-if="!filteredMessages.length"
@@ -1533,7 +1513,6 @@ function pretty(value) {
                 <h3>选择一条消息查看详情</h3>
                 <p>点左侧任意消息即可在这里查看消息头、Headers 与完整载荷，支持复制载荷或整条消息。</p>
                 <div class="md-empty-actions">
-                  <el-button :disabled="!filteredMessages.length" @click="messageSelection.resume()">查看最新一条</el-button>
                   <el-button @click="loadMessages">刷新</el-button>
                 </div>
                 <div class="md-kbd-hint">
@@ -2022,23 +2001,76 @@ function pretty(value) {
   margin-top: 8px;
 }
 
-.mq-rule-item {
-  align-items: flex-start;
+.mq-rule-layout {
+  grid-template-columns: clamp(400px, 32vw, 520px) minmax(0, 1fr);
+}
+
+.mq-message-layout {
+  grid-template-columns: clamp(440px, 34vw, 560px) minmax(0, 1fr);
+}
+
+.mq-rule-item,
+.mq-message-item {
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px;
+  overflow: hidden;
+}
+
+.mq-rule-main {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.mq-rule-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.mq-rule-match {
+  flex: none;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--pt-muted);
 }
 
 .mq-rule-reply {
-  margin-top: 3px;
-  max-height: 32px;
+  flex: 1 1 60px;
+  min-width: 0;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 10.5px;
-  line-height: 16px;
-  color: var(--pt-muted);
-  word-break: break-all;
+  color: var(--pt-faint);
 }
 
-.mq-rule-item .md-item-flags {
-  flex-wrap: wrap;
-  margin-top: 4px;
+.mq-rule-flags {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mq-rule-expiry {
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.mq-message-id {
+  flex: none;
+  font-size: 11px;
+  color: var(--pt-faint);
 }
 
 /* ---------- message master-detail ---------- */
@@ -2046,23 +2078,20 @@ function pretty(value) {
   margin-top: 4px;
 }
 
-.mq-message-item {
-  align-items: flex-start;
-}
-
-.mq-message-item .md-item-title {
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
 .mq-message-preview {
-  margin-top: 3px;
+  flex: 1 1 80px;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 10.5px;
-  line-height: 16px;
+  font-size: 11px;
   color: var(--pt-muted);
+}
+
+.mq-message-meta {
+  flex: none;
+  font-size: 10px;
+  white-space: nowrap;
 }
 
 .mq-message-detail {

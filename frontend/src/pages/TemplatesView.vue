@@ -133,7 +133,7 @@ const selection = useListSelection({
   items: filtered,
   getId: (item) => item.id,
   param: 'id',
-  fallback: true,
+  fallback: false,
   onSelect: (row) => openEditor(row),
   onClear: () => resetEditor()
 })
@@ -159,7 +159,6 @@ watch(
     resetEditor()
     if (!id) return
     await load()
-    selection.resume()
   },
   { immediate: true }
 )
@@ -630,7 +629,7 @@ function closeImport() {
     </PageHeader>
 
     <div
-      class="md-layout"
+      class="md-layout templates-layout"
       :class="{ 'has-selection': Boolean(editing) }"
       @keydown="handleKeydown"
     >
@@ -684,8 +683,9 @@ function closeImport() {
               v-for="row in filtered"
               :key="row.id"
               type="button"
-              class="md-item"
+              class="md-item template-item"
               :class="{ 'is-active': String(selectedId) === String(row.id) }"
+              :title="`${row.name} · ${preview(row)}`"
               @click="selectTemplate(row)"
             >
               <span class="md-item-main">
@@ -821,7 +821,6 @@ function closeImport() {
           <p>从左侧选中模板即可在右侧查看并编辑 JSON 内容、历史版本，也可以把它应用到一条新规则。</p>
           <div class="md-empty-actions">
             <el-button type="primary" @click="openCreate">新建模板</el-button>
-            <el-button :disabled="!templates.length" @click="selection.resume()">回到默认选中</el-button>
           </div>
           <div class="md-kbd-hint"><kbd>↑</kbd><kbd>↓</kbd> 切换模板 · <kbd>Esc</kbd> 取消选中</div>
         </div>
@@ -922,6 +921,46 @@ function closeImport() {
 </template>
 
 <style scoped>
+.templates-layout {
+  grid-template-columns: clamp(380px, 30vw, 480px) minmax(0, 1fr);
+}
+
+.template-item {
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 8px;
+  overflow: hidden;
+}
+
+.template-item .md-item-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.template-item .md-item-title {
+  flex: 0 1 auto;
+  max-width: 52%;
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.template-item .md-item-meta {
+  flex: 1 1 60px;
+  min-width: 0;
+  margin-top: 0;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+
 .type-switch {
   display: flex;
   width: 100%;

@@ -84,7 +84,7 @@ const selection = useListSelection({
   items: filteredEntries,
   getId: (row) => row.cacheKey,
   param: 'key',
-  fallback: true,
+  fallback: false,
   onSelect: (row) => loadEntry(row),
   onClear: () => {
     if (!creating.value) resetEditor()
@@ -135,7 +135,6 @@ watch(
     creating.value = false
     if (id) {
       await loadEntries()
-      selection.resume()
     }
   },
   { immediate: true }
@@ -465,7 +464,7 @@ function handleKeydown(event) {
 
     <div
       v-else
-      class="md-layout"
+      class="md-layout cache-layout"
       :class="{ 'has-selection': detailOpen }"
       @keydown="handleKeydown"
     >
@@ -507,8 +506,9 @@ function handleKeydown(event) {
               v-for="row in filteredEntries"
               :key="row.cacheKey"
               type="button"
-              class="md-item"
+              class="md-item cache-item"
               :class="{ 'is-active': selection.selectedId.value === row.cacheKey }"
+              :title="`${row.cacheKey} = ${row.value}`"
               @click="chooseEntry(row)"
             >
               <span class="md-item-main">
@@ -686,7 +686,6 @@ function handleKeydown(event) {
           <p>左侧选中 Key 后会载入右侧编辑区，可以读取、改写、设置 TTL 或删除；也可以新建一个 Key。</p>
           <div class="md-empty-actions">
             <el-button type="primary" :disabled="isProduction" @click="startCreate">新建 Key</el-button>
-            <el-button :disabled="!entries.length" @click="selection.resume()">回到默认选中</el-button>
           </div>
           <div class="md-kbd-hint"><kbd>↑</kbd><kbd>↓</kbd> 切换 Key · <kbd>Esc</kbd> 取消选中</div>
         </div>
@@ -974,6 +973,45 @@ function handleKeydown(event) {
   display: flex;
   gap: var(--pt-space-2);
   margin-top: var(--pt-space-2);
+}
+
+.cache-layout {
+  grid-template-columns: clamp(400px, 30vw, 480px) minmax(0, 1fr);
+}
+
+.cache-item {
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 8px;
+  overflow: hidden;
+}
+
+.cache-item .md-item-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cache-item .md-item-title {
+  flex: 0 1 auto;
+  max-width: 48%;
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cache-item .md-item-meta {
+  flex: 1 1 60px;
+  display: block;
+  min-width: 0;
+  margin-top: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cache-list-foot {

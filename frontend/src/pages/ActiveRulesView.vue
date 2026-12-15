@@ -46,7 +46,7 @@ const selection = useListSelection({
   items: rules,
   getId: (rule) => `${rule.type}-${rule.ruleId}`,
   param: 'id',
-  fallback: true,
+  fallback: false,
   onSelect: () => {
     renewMode.value = '1h'
   }
@@ -72,7 +72,6 @@ watch(
     }
     if (id) {
       await load()
-      selection.resume()
     }
   },
   { immediate: true }
@@ -498,7 +497,6 @@ function ownerInitial(owner) {
           <h3>选择一条生效规则</h3>
           <p>右侧会展示有效期、归属、最近命中，并可以直接续期、停用或复制目标。</p>
           <div class="md-empty-actions">
-            <el-button :disabled="!rules.length" @click="selection.resume()">回到默认选中</el-button>
             <el-button @click="router.push(sectionPath('http-rules'))">前往 HTTP Mock</el-button>
           </div>
           <div class="md-kbd-hint"><kbd>↑</kbd><kbd>↓</kbd> 切换规则 · <kbd>Esc</kbd> 取消选中</div>

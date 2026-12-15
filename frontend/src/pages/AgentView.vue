@@ -54,7 +54,7 @@ const ruleSelection = useListSelection({
   items: invalidRules,
   getId: (rule) => rule.id,
   param: 'id',
-  fallback: true
+  fallback: false
 })
 const selectedInvalidRule = computed(() => ruleSelection.selected.value)
 
@@ -524,7 +524,6 @@ function formatTime(value) {
             <el-button type="primary" :loading="revalidating" @click="revalidate">重新扫描规则</el-button>
             <el-button @click="scrollToGuide">查看接入说明</el-button>
             <el-button @click="copyDiagnostics">复制诊断命令</el-button>
-            <el-button v-if="invalidRules.length" text @click="ruleSelection.resume()">回到默认选中</el-button>
           </div>
           <div v-if="invalidRules.length" class="md-kbd-hint">
             <kbd>↑</kbd><kbd>↓</kbd> 切换规则

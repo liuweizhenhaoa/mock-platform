@@ -25,7 +25,7 @@ const selection = useListSelection({
   items: rows,
   getId: (row) => row.id,
   param: 'id',
-  fallback: true
+  fallback: false
 })
 const selected = computed(() => selection.selected.value)
 
@@ -311,9 +311,6 @@ function closeDetail() {
           <div class="md-empty-icon"><PtIcon name="box" :size="20" /></div>
           <h3>选择一条已删除规则</h3>
           <p>点左侧任意记录即可在右侧查看删除快照，并直接恢复或彻底删除。</p>
-          <div class="md-empty-actions">
-            <el-button :disabled="!rows.length" @click="selection.resume()">回到默认选中</el-button>
-          </div>
           <div class="md-kbd-hint">
             <kbd>↑</kbd><kbd>↓</kbd> 切换记录
             <span class="muted">·</span>

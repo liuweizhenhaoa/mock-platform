@@ -90,7 +90,7 @@ const selection = useListSelection({
   items: logs,
   getId: (row) => row.id,
   param: 'id',
-  fallback: true,
+  fallback: false,
   onSelect: (row) => loadDetail(row),
   onClear: () => {
     detail.value = null
@@ -109,7 +109,6 @@ watch(
     loadedDetailId = null
     if (!id) return
     await load()
-    selection.resume()
   },
   { immediate: true }
 )
@@ -1191,7 +1190,6 @@ async function applyDisable() {
           <h3>选择一条调用记录</h3>
           <p>右侧会展示请求上下文、命中或未命中原因、候选规则失败条件以及请求/响应 diff。</p>
           <div class="md-empty-actions">
-            <el-button :disabled="!logs.length" @click="selection.resume()">回到默认选中</el-button>
             <el-button @click="router.push(sectionPath('debug'))">前往调试台</el-button>
           </div>
           <div class="md-kbd-hint"><kbd>↑</kbd><kbd>↓</kbd> 切换记录 · <kbd>Esc</kbd> 取消选中</div>

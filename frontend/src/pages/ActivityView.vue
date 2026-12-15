@@ -36,7 +36,7 @@ const eventSelection = useListSelection({
   items: rows,
   getId: (row) => row.id,
   param: 'id',
-  fallback: true
+  fallback: false
 })
 const selectedEvent = computed(() => eventSelection.selected.value)
 const initialActivityFilters = readActivityFilters(route.query)
@@ -485,9 +485,6 @@ function openResource() {
           <div class="md-empty-icon"><PtIcon name="activity" :size="20" /></div>
           <h3>选择一条活动记录</h3>
           <p>点左侧任意记录即可在右侧查看操作人、动作、环境与完整变更明细，不需要跳转页面。</p>
-          <div class="md-empty-actions">
-            <el-button :disabled="!rows.length" @click="eventSelection.resume()">回到默认选中</el-button>
-          </div>
           <div class="md-kbd-hint">
             <kbd>↑</kbd><kbd>↓</kbd> 切换记录
             <span class="muted">·</span>

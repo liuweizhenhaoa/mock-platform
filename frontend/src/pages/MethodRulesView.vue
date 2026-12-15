@@ -179,7 +179,7 @@ const selection = useListSelection({
   items: filteredRules,
   getId: (rule) => rule.id,
   param: 'id',
-  fallback: true,
+  fallback: false,
   onSelect: (rule) => openEdit(rule),
   onClear: () => {
     editingId.value = null
@@ -1007,8 +1007,6 @@ async function save(confirmAnnotation = false, force = false, options = {}) {
   const savedRule = savedRuleId ? rules.value.find((rule) => rule.id === savedRuleId) : null
   if (savedRule) {
     selection.select(savedRule, { history: 'replace' })
-  } else {
-    selection.resume()
   }
   ElMessage.success(confirmAnnotation ? '已确认并启用' : (enabled ? '已保存并生效' : '已保存，规则处于停用状态'))
   return true
@@ -1147,7 +1145,6 @@ async function remove(rule) {
   }
   const { data } = await deleteMethodRule(rule.id)
   await Promise.all([loadRules(), loadAgents()])
-  if (wasEditing) selection.resume()
   ElNotification({
     title: '已删除方法规则',
     message: `${rule.className}#${rule.methodName} 已移入回收站，5 秒内可撤销`,
@@ -1270,7 +1267,6 @@ async function batchDelete() {
     selection.clear({ notify: false })
   }
   await Promise.all([loadRules(), loadAgents()])
-  if (editingDeleted) selection.resume()
   ElMessage.success('已批量删除')
 }
 </script>
@@ -1414,6 +1410,7 @@ async function batchDelete() {
               :key="rule.id"
               class="md-item method-item"
               :class="{ 'is-active': editingId === rule.id }"
+              :title="`${rule.className}#${rule.methodName} · ${envCode(rule.environmentId) || '当前环境'}`"
               role="button"
               tabindex="0"
               @click="chooseRule(rule)"
@@ -1425,29 +1422,25 @@ async function batchDelete() {
                 @click.stop
                 @change="(checked) => toggleRuleSelection(rule, checked)"
               />
-              <div class="md-item-main">
-                <div class="md-item-title">
-                  <span class="mono">{{ rule.className }}</span>
-                </div>
-                <div class="method-item-signature mono muted">
-                  #{{ rule.methodName }}<template v-if="rule.paramTypes">({{ rule.paramTypes }})</template>
-                </div>
-                <div class="md-item-meta">
-                  <span>{{ envCode(rule.environmentId) || '当前环境' }}</span>
-                  <span>·</span>
-                  <span>{{ rule.expiresAt ? formatExpiry(rule.expiresAt) : '永久' }}</span>
-                </div>
-                <div class="md-item-flags">
-                  <StatusTag v-if="isAnnotation(rule)" status="warning" label="注解" />
-                  <StatusTag v-if="rule.targetIps || rule.targetAgentIds" status="success" label="定向" />
-                  <template v-if="!rule.enabled && !isAnnotation(rule)">
-                    <StatusTag status="disabled" label="停用" />
-                  </template>
-                  <el-tooltip v-else :content="validationDescriptor(rule).detail" placement="top">
-                    <StatusTag :status="validationDescriptor(rule).type" :label="validationDescriptor(rule).label" />
-                  </el-tooltip>
-                </div>
-              </div>
+              <span class="method-item-main">
+                <span
+                  class="method-item-signature mono"
+                  :title="`${rule.className}#${rule.methodName}${rule.paramTypes ? `(${rule.paramTypes})` : ''}`"
+                >{{ rule.className }}#{{ rule.methodName }}<template v-if="rule.paramTypes">({{ rule.paramTypes }})</template></span>
+                <span class="method-item-meta muted">
+                  {{ envCode(rule.environmentId) || '当前环境' }} · {{ rule.expiresAt ? formatExpiry(rule.expiresAt) : '永久' }}
+                </span>
+              </span>
+              <span class="method-item-flags">
+                <StatusTag v-if="isAnnotation(rule)" status="warning" label="注解" />
+                <StatusTag v-if="rule.targetIps || rule.targetAgentIds" status="success" label="定向" />
+                <template v-if="!rule.enabled && !isAnnotation(rule)">
+                  <StatusTag status="disabled" label="停用" />
+                </template>
+                <el-tooltip v-else :content="validationDescriptor(rule).detail" placement="top">
+                  <StatusTag :status="validationDescriptor(rule).type" :label="validationDescriptor(rule).label" />
+                </el-tooltip>
+              </span>
             </div>
           </template>
         </div>
@@ -1766,7 +1759,6 @@ async function batchDelete() {
           <p>点左侧任意规则即可在右侧直接编辑拦截目标、参数匹配与返回内容；保存与启用状态都在右侧完成，不再打开抽屉。</p>
           <div class="md-empty-actions">
             <el-button type="primary" :disabled="isProduction" @click="openCreate">新建规则</el-button>
-            <el-button :disabled="!filteredRules.length" @click="selection.resume()">回到默认选中</el-button>
           </div>
           <div class="md-kbd-hint">
             <kbd>↑</kbd><kbd>↓</kbd> 切换规则
@@ -2310,6 +2302,7 @@ async function batchDelete() {
 
 .method-workspace {
   margin-top: 12px;
+  grid-template-columns: clamp(380px, 30vw, 480px) minmax(0, 1fr);
 }
 
 .method-list-actions,
@@ -2353,26 +2346,49 @@ async function batchDelete() {
 }
 
 .method-item {
-  align-items: flex-start;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 7px;
+  overflow: hidden;
 }
 
 .method-item-check {
   flex: none;
-  margin-top: 2px;
+  height: 18px;
+  margin-right: 0;
+}
+
+.method-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .method-item-signature {
-  margin-top: 1px;
-  font-size: 11px;
-  line-height: 16px;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--pt-text);
 }
 
-.method-item .md-item-flags {
-  flex-wrap: wrap;
-  margin-top: 3px;
+.method-item-meta {
+  flex: none;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.method-item-flags {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .md-list-panel :deep(.el-empty) {

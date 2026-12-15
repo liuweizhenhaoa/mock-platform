@@ -764,7 +764,6 @@ watch(
     if (missingRuleId) {
       await syncRuleIdToUrl(null)
     }
-    if (!editorMode.value) autoSelectRule()
   },
   { immediate: true }
 )
@@ -790,7 +789,6 @@ watch(
     if (!rule) {
       ElMessage.warning(`规则 #${id} 不存在或不在当前环境`)
       await syncRuleIdToUrl(null)
-      if (!editorMode.value) autoSelectRule()
       return
     }
     openEdit(rule, { syncUrl: false })
@@ -1079,6 +1077,14 @@ function onRecentLogKeydown(event) {
     event.preventDefault()
     openRecentLog(next)
   }
+}
+
+function onEditorEscape(event) {
+  if (event.key !== 'Escape' || event.defaultPrevented) return
+  if (!editorMode.value || activeRecentLogId.value) return
+  if (document.querySelector('.el-message-box, .el-overlay-dialog, .el-drawer')) return
+  event.preventDefault()
+  dismissEditor()
 }
 
 onMounted(() => window.addEventListener('keydown', onRecentLogKeydown))
@@ -3005,7 +3011,7 @@ function testStatusType(code) {
 </script>
 
 <template>
-  <div class="page">
+  <div class="page" @keydown.esc="onEditorEscape">
     <PageHeader
       title="HTTP Mock"
       :subtitle="project
@@ -3181,6 +3187,7 @@ function testStatusType(code) {
                 :class="{ active: selectedRuleId === rule.id }"
                 role="button"
                 tabindex="0"
+                :title="`#${rule.id} ${readableRuleName(rule)} · ${rule.method} ${rule.path}`"
                 @click="selectRule(rule)"
                 @keydown.enter="selectRule(rule)"
               >
@@ -3190,35 +3197,23 @@ function testStatusType(code) {
                   @click.stop
                   @change="toggleRuleSelection(rule)"
                 />
-                <div class="rule-item-main">
-                  <div class="rule-name">
-                    <span
-                      class="dot"
-                      :class="isExpired(rule) ? 'dot-expired' : (rule.enabled ? 'dot-on' : 'dot-off')"
-                    />
-                    <span class="rule-id mono" title="规则 ID，可在搜索框按 #ID 查找">#{{ rule.id }}</span>
-                    <span class="name-text">{{ readableRuleName(rule) }}</span>
-                  </div>
-                  <div class="rule-path">
-                    <span class="method-chip" :class="`method-${(rule.method || 'GET').toLowerCase()}`">
-                      {{ rule.method }}
-                    </span>
-                    <span class="path-text mono">{{ rule.path }}</span>
-                  </div>
-                </div>
                 <span
-                  v-if="rule.sourceIps"
-                  class="rule-flag"
-                  :title="`来源 IP：${rule.sourceIps}`"
-                >IP 定向</span>
+                  class="dot"
+                  :class="isExpired(rule) ? 'dot-expired' : (rule.enabled ? 'dot-on' : 'dot-off')"
+                  :title="isExpired(rule) ? '已过期' : (rule.enabled ? '启用中' : '已停用')"
+                />
                 <span
-                  v-if="rule.targetHost"
-                  class="rule-flag"
-                  :title="`出站目标：${rule.targetHost}`"
-                >出站</span>
+                  class="method-chip"
+                  :class="`method-${(rule.method || 'GET').toLowerCase()}`"
+                >{{ rule.method }}</span>
+                <span class="path-text mono" :title="rule.path">{{ rule.path }}</span>
+                <span class="name-text" :title="readableRuleName(rule)">{{ readableRuleName(rule) }}</span>
+                <span v-if="rule.sourceIps" class="rule-flag" :title="`来源 IP：${rule.sourceIps}`">IP</span>
+                <span v-if="rule.targetHost" class="rule-flag" :title="`出站目标：${rule.targetHost}`">出站</span>
                 <span v-if="isExpired(rule)" class="rule-flag danger">过期</span>
                 <span v-else-if="isTemplateRule(rule)" class="rule-flag warn" title="停用模板，不参与命中">模板</span>
                 <span v-else-if="!rule.enabled" class="rule-flag">停用</span>
+                <span v-else class="rule-flag is-on">启用</span>
                 <el-dropdown
                   trigger="click"
                   class="row-more"
@@ -3425,6 +3420,7 @@ function testStatusType(code) {
                 >试跑</el-button>
                 <el-button size="small" @click="copyRuleLink">复制规则链接</el-button>
                 <el-button size="small" @click="startEdit">编辑规则</el-button>
+                <el-button size="small" @click="dismissEditor">收起</el-button>
               </template>
               <template v-else>
                 <el-button v-if="isCreateMode" size="small" @click="openCurlPaste">
@@ -4850,7 +4846,7 @@ function testStatusType(code) {
 <style scoped>
 .rules-layout {
   display: grid;
-  grid-template-columns: 272px minmax(0, 1fr);
+  grid-template-columns: clamp(340px, 27vw, 420px) minmax(0, 1fr);
   gap: var(--pt-space-4);
   align-items: start;
 }
@@ -4988,11 +4984,13 @@ function testStatusType(code) {
 .rule-item {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 8px;
+  gap: 5px;
+  height: 32px;
+  padding: 0 6px;
   border: 1px solid transparent;
   border-radius: var(--pt-r-md);
   cursor: pointer;
+  overflow: hidden;
   transition:
     background-color var(--pt-dur-fast) var(--pt-ease-out),
     border-color var(--pt-dur-fast) var(--pt-ease-out);
@@ -5015,53 +5013,25 @@ function testStatusType(code) {
   flex: none;
 }
 
-.rule-item-main {
-  flex: 1;
-  min-width: 0;
-}
-
-.rule-name {
-  display: flex;
-  align-items: center;
-  gap: var(--pt-space-1);
-  min-width: 0;
+.path-text {
+  flex: 0 1 auto;
+  max-width: 44%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--pt-muted);
 }
 
 .name-text {
+  flex: 1 1 48px;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--pt-font-sm);
   font-weight: 500;
   color: var(--pt-text);
-}
-
-.rule-id {
-  flex: none;
-  padding: 0 4px;
-  border: 1px solid var(--pt-line-soft);
-  border-radius: var(--pt-r-pill);
-  background: var(--pt-panel-2);
-  color: var(--pt-faint);
-  font-size: 10px;
-  line-height: 16px;
-  letter-spacing: 0.01em;
-}
-
-.rule-path {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 3px;
-  min-width: 0;
-}
-
-.path-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-  color: var(--pt-faint);
 }
 
 .dot {
@@ -5096,6 +5066,10 @@ function testStatusType(code) {
 
 .rule-flag.warn {
   color: var(--pt-warn-text);
+}
+
+.rule-flag.is-on {
+  color: var(--pt-ok);
 }
 
 .row-more {
@@ -7410,7 +7384,7 @@ function testStatusType(code) {
     bottom: 0;
     left: 0;
     z-index: 60;
-    width: min(340px, 88vw);
+    width: min(400px, 92vw);
     max-height: none;
     padding: 16px 14px;
     border-left: none;
