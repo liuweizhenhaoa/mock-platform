@@ -12,8 +12,9 @@ For each rule in the spec:
     permanent in the target environment.
 
 Everything else already on an existing rule (name, delay, priority, enabled
-state, environment, expiry/permanent state) is preserved. Scenario rules 72-75
-live on ``/pay`` and are managed by ``seed-trade-payment-exception-rules.sh``.
+state, environment, expiry/permanent state) is preserved. Conditional scenario
+rules on ``/pay`` (for example the ``X-Mock-Scenario`` rules) are matched separately
+and managed by ``seed-trade-payment-exception-rules.sh``.
 
 Usage:
     python3 scripts/update-trade-payment-contract-rules.py --dry-run
@@ -98,6 +99,40 @@ def desired_match(rule: dict, target: dict) -> tuple[str, str | None]:
     return (str(body_type).upper(), body_value)
 
 
+def as_mapping(value) -> dict:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def as_list(value) -> list:
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return []
+        return parsed if isinstance(parsed, list) else []
+    return []
+
+
+def is_base_rule(rule: dict) -> bool:
+    """True when the rule has no header/query/body condition beyond method+path+bodyMatch."""
+    return (
+        not as_mapping(rule.get("matchHeaders"))
+        and not as_mapping(rule.get("matchQuery"))
+        and not as_list(rule.get("matchBody"))
+        and not as_list(rule.get("matchConditions"))
+    )
+
+
 def request_payload(rule: dict, target: dict) -> dict:
     """Build a full update request while preserving expiry/permanent state.
 
@@ -109,20 +144,23 @@ def request_payload(rule: dict, target: dict) -> dict:
         "name": rule["name"],
         "path": rule["path"],
         "method": rule["method"],
-        "matchHeaders": rule.get("matchHeaders") or {},
-        "matchQuery": rule.get("matchQuery") or {},
+        "matchHeaders": as_mapping(rule.get("matchHeaders")),
+        "matchQuery": as_mapping(rule.get("matchQuery")),
         "bodyMatchType": body_type,
         "bodyMatchValue": body_value,
         "statusCode": rule.get("statusCode"),
         "contentType": rule.get("contentType"),
         "responseBody": target["responseBody"],
-        "responseHeaders": rule.get("responseHeaders") or {},
+        "responseHeaders": as_mapping(rule.get("responseHeaders")),
         "delayMs": rule.get("delayMs"),
         "priority": rule.get("priority"),
         "enabled": rule.get("enabled"),
         "environmentId": rule.get("environmentId"),
         "sourceIps": rule.get("sourceIps"),
         "targetHost": rule.get("targetHost"),
+        "matchBody": as_list(rule.get("matchBody")),
+        "responseSequence": rule.get("responseSequence"),
+        "matchConditions": as_list(rule.get("matchConditions")),
     }
 
 
@@ -202,10 +240,11 @@ def main() -> int:
             if rule.get("environmentId") == environment["id"]
             and str(rule.get("method", "")).upper() == method
             and rule.get("path") == path
+            and is_base_rule(rule)
         ]
         if len(matches) > 1:
             raise ApiError(
-                f"expected at most one {method} {path} rule in environment "
+                f"expected at most one unconditional {method} {path} rule in environment "
                 f"{environment['code']}, found {len(matches)}"
             )
         if not matches:

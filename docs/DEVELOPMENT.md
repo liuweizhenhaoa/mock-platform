@@ -715,11 +715,11 @@ mvn -B -pl mock-agent -Dtest=WebClientInterceptTest test
 
 ### 3.14 TradeAgent 支付场景示例
 
-`trade` 项目 `dev` 环境的基础支付规则 68–71（`/pay`、`/refund`、`/query`、`/close`）与场景规则 72–75 共用真实业务路径 `/pay`，通过不同条件分流：
+`trade` 项目 `dev` 环境的基础支付规则 68–71（`/pay`、`/refund`、`/query`、`/close`）与场景规则 147–150 共用真实业务路径 `/pay`，通过不同条件分流：
 
 - **基础规则 68–71**：method + path + `bodyMatchType=JSON`。`/pay`、`/query`、`/close` 要求请求体含 `orderNo`，`/refund` 要求含 `refundNo`；值为 `"*"` 表示“字段必须存在、值不限”。字段名与响应契约不变。
 - **兼容回退**：如果只有 body 条件不满足（例如老调用方不传 `orderNo`），平台用第一条满足 method/path/header/query/IP 的规则响应，并在响应头返回 `X-Mock-Match-Mode: fallback`；完全匹配时该头为 `exact`。回退不改变规则优先级，只在“严格匹配为零”时发生。
-- **场景规则 72–75**：路径同样是 `/pay`，`priority=100`，各自要求 `X-Mock-Scenario` 等于 `pay-timeout` / `pay-5xx` / `pay-duplicate` / `pay-balance`。不带场景头时它们不会命中，请求落回基础规则——因此场景默认不生效，按需加头即可注入。
+- **场景规则 147–150**：路径同样是 `/pay`，`priority=100`，各自要求 `X-Mock-Scenario` 等于 `pay-timeout` / `pay-5xx` / `pay-duplicate` / `pay-balance`。不带场景头时它们不会命中，请求落回基础规则——因此场景默认不生效，按需加头即可注入。
 - **退款查询 `/refund-query`**：已启用，返回 `success` / `code` / `refundNo` / `refundStatus` / `gatewayRefundNo`，字段与 69/70 对齐。
 
 ```bash
@@ -732,7 +732,7 @@ curl -i -X POST http://127.0.0.1:8081/mock/trade/pay \
 curl -i -X POST http://127.0.0.1:8081/mock/trade/pay \
   -H 'X-Mock-Env: dev' -H 'Content-Type: application/json' -d '{"amount":100}'
 
-# 场景注入：命中 72（8s 延迟），响应头 X-Mock-Rule-Id: 72
+# 场景注入：命中 147（8s 延迟），响应头 X-Mock-Rule-Id: 147
 curl -i -X POST http://127.0.0.1:8081/mock/trade/pay \
   -H 'X-Mock-Env: dev' -H 'X-Mock-Scenario: pay-timeout' \
   -d '{"orderNo":"ORD-1"}'
