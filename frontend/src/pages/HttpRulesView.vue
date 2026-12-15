@@ -66,6 +66,7 @@ import PtBadge from '../components/ui/PtBadge.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
 import EditableTitle from '../components/ui/EditableTitle.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
+import ErrorState from '../components/ui/ErrorState.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 
 const store = useProjectStore()
@@ -75,6 +76,8 @@ const router = useRouter()
 const rules = ref([])
 const environments = ref([])
 const loading = ref(false)
+const rulesError = ref('')
+const recentLogsError = ref('')
 const saving = ref(false)
 const editorMode = ref('')
 const createStep = ref(1)
@@ -911,9 +914,13 @@ function envCode(id) {
 async function loadRules() {
   if (!store.currentId) return
   loading.value = true
+  rulesError.value = ''
   try {
     const { data } = await listHttpRules(store.currentId)
     rules.value = data
+  } catch (error) {
+    rules.value = []
+    rulesError.value = error?.response?.data?.message || error?.message || '规则加载失败'
   } finally {
     loading.value = false
   }
@@ -926,6 +933,7 @@ async function loadRecentLogs() {
   }
   const seq = ++recentLogsSeq
   recentLoading.value = true
+  recentLogsError.value = ''
   try {
     const ruleId = recentOnlyRule.value && editingId.value ? editingId.value : undefined
     const { data } = await listLogs(store.currentId, {
@@ -954,7 +962,10 @@ async function loadRecentLogs() {
     }
     recentLogs.value = content
   } catch (error) {
-    if (seq === recentLogsSeq) recentLogs.value = []
+    if (seq === recentLogsSeq) {
+      recentLogs.value = []
+      recentLogsError.value = error?.response?.data?.message || error?.message || '调用记录加载失败'
+    }
   } finally {
     if (seq === recentLogsSeq) recentLoading.value = false
   }
@@ -3173,7 +3184,13 @@ function testStatusType(code) {
         </div>
 
         <div class="rule-list" v-loading="loading">
-          <template v-if="groupedRules.length">
+          <ErrorState
+            v-if="rulesError"
+            title="规则加载失败"
+            :message="rulesError"
+            @retry="loadRules"
+          />
+          <template v-else-if="groupedRules.length">
             <div v-for="group in groupedRules" :key="group.key" class="rule-group">
               <div class="group-title">
                 <span>{{ group.label }}</span>
@@ -3252,7 +3269,7 @@ function testStatusType(code) {
               : '新建第一条规则，命中后返回固定响应；停用或到期时返回 404 NO_RULE。'"
           >
             <template #actions>
-              <el-button v-if="!rules.length" type="primary" :disabled="isProduction" @click="openCreate()">新建规则</el-button>
+              <el-button v-if="!rules.length" :disabled="isProduction" @click="openCreate()">新建规则</el-button>
               <el-button v-if="!rules.length" :disabled="isProduction" @click="openOpenApiImport">导入文档</el-button>
               <el-button v-if="!rules.length" :disabled="isProduction" @click="startFromCurl">粘贴 curl</el-button>
               <el-button v-if="rules.length" @click="clearRuleFilters">清空筛选</el-button>
@@ -3290,7 +3307,7 @@ function testStatusType(code) {
               <el-button class="list-toggle" @click="listDrawerOpen = true">
                 规则列表 · {{ filteredRules.length }}
               </el-button>
-              <el-button type="primary" :disabled="isProduction" @click="openCreate()">新建第一条规则</el-button>
+              <el-button :disabled="isProduction" @click="openCreate()">新建第一条规则</el-button>
             </div>
             <p class="placeholder-tip">停用或到期后，命中该路径的请求返回 404 NO_RULE，不会回落真实接口。</p>
           </div>
@@ -3302,6 +3319,10 @@ function testStatusType(code) {
                   <button type="button" class="rail-link" @click="openSavedLogs">查看全部</button>
                 </header>
                 <p v-if="recentLoading" class="rail-empty">加载中…</p>
+                <p v-else-if="recentLogsError" class="rail-empty">
+                  调用记录加载失败：{{ recentLogsError }}
+                  <button type="button" class="rail-link" @click="loadRecentLogs">重试</button>
+                </p>
                 <ul v-else-if="recentLogs.length" class="recent-list">
                   <li v-for="log in recentLogs" :key="log.id">
                     <button
@@ -3336,6 +3357,10 @@ function testStatusType(code) {
                   <button type="button" class="rail-link" @click="openSavedLogs">查看全部</button>
                 </header>
                 <p v-if="recentLoading" class="rail-empty">加载中…</p>
+                <p v-else-if="recentLogsError" class="rail-empty">
+                  调用记录加载失败：{{ recentLogsError }}
+                  <button type="button" class="rail-link" @click="loadRecentLogs">重试</button>
+                </p>
                 <ul v-else-if="recentLogs.length" class="recent-list">
                   <li v-for="log in recentLogs" :key="log.id">
                     <button
@@ -3496,7 +3521,7 @@ function testStatusType(code) {
           >
             <template #default>
               模板只用来复用配置。需要它响应流量时，请使用「从模板生成生效规则」，生成后再按需调整条件与优先级。
-              <el-button size="small" type="primary" plain class="template-rule-action" @click="activateTemplate(currentRule)">
+              <el-button size="small" plain class="template-rule-action" @click="activateTemplate(currentRule)">
                 从模板生成生效规则
               </el-button>
             </template>
@@ -4109,7 +4134,7 @@ function testStatusType(code) {
                         <p v-if="errors.sequence" class="field-error">{{ errors.sequence }}</p>
                         <div v-if="!sequenceEnabled" class="condition-empty sequence-empty">
                           <span>未启用时每条规则始终返回上方的固定响应。</span>
-                          <el-button size="small" type="primary" :disabled="isProduction" @click="enableSequence">
+                          <el-button size="small" :disabled="isProduction" @click="enableSequence">
                             启用响应序列
                           </el-button>
                         </div>

@@ -477,7 +477,7 @@ function ownerInitial(owner) {
                 <el-radio-button value="7d">7 天</el-radio-button>
                 <el-radio-button value="permanent">永久</el-radio-button>
               </el-radio-group>
-              <el-button type="primary" :loading="renewing" :disabled="isProduction || renewing || stoppingRule" @click="submitRenew">确认续期</el-button>
+              <el-button :loading="renewing" :disabled="isProduction || renewing || stoppingRule" @click="submitRenew">确认续期</el-button>
             </div>
             <p class="field-hint">{{ isProduction ? '生产环境禁止启用 Mock 规则。' : '续期只延长当前规则有效期，不修改匹配条件和返回值。' }}</p>
           </section>

@@ -1282,7 +1282,7 @@ async function batchDelete() {
       <template #actions>
         <el-button v-if="returnTo" @click="router.push(returnTo)">返回来源</el-button>
         <el-button title="打开调用日志，并选中一条记录带入规则编辑器" @click="goLogs">从调用日志生成规则</el-button>
-        <el-button type="primary" :disabled="!project || isProduction" @click="openCreate">新建规则</el-button>
+        <el-button :type="inlineEditor ? 'default' : 'primary'" :disabled="!project || isProduction" @click="openCreate">新建规则</el-button>
       </template>
     </PageHeader>
 
@@ -1361,7 +1361,7 @@ async function batchDelete() {
           />
           <div class="method-list-actions">
             <el-button size="small" text @click="Promise.all([loadRules(), loadAgents()])">刷新</el-button>
-            <el-button size="small" type="primary" plain :disabled="isProduction" @click="openCreate">新建</el-button>
+            <el-button size="small" plain :disabled="isProduction" @click="openCreate">新建</el-button>
           </div>
           <div class="method-batch-head">
             <el-checkbox
@@ -1400,7 +1400,7 @@ async function batchDelete() {
               >
                 切到 {{ emptyEnvironmentSuggestion.environment.code }}
               </el-button>
-              <el-button v-else-if="!rules.length" type="primary" :disabled="isProduction" @click="openCreate">新建规则</el-button>
+              <el-button v-else-if="!rules.length" :disabled="isProduction" @click="openCreate">新建规则</el-button>
             </template>
           </EmptyState>
 
@@ -1630,7 +1630,6 @@ async function batchDelete() {
                 <el-button
                   size="small"
                   link
-                  type="primary"
                   title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
                   @mousedown.prevent
                   @click="returnJsonJson.format"
@@ -1758,7 +1757,7 @@ async function batchDelete() {
           <h3>选择一条方法规则</h3>
           <p>点左侧任意规则即可在右侧直接编辑拦截目标、参数匹配与返回内容；保存与启用状态都在右侧完成，不再打开抽屉。</p>
           <div class="md-empty-actions">
-            <el-button type="primary" :disabled="isProduction" @click="openCreate">新建规则</el-button>
+            <el-button :disabled="isProduction" @click="openCreate">新建规则</el-button>
           </div>
           <div class="md-kbd-hint">
             <kbd>↑</kbd><kbd>↓</kbd> 切换规则

@@ -482,7 +482,6 @@ function statusLabel(code, text) {
               <el-button
                 size="small"
                 link
-                type="primary"
                 title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
                 @mousedown.prevent
                 @click="bodyJson.format"

@@ -873,7 +873,7 @@ function pretty(value) {
   <div class="page">
     <PageHeader title="消息 Mock" :subtitle="`内置 Topic 模拟，不依赖真实 MQ · 当前环境 ${envLabel}`">
       <template #actions>
-        <el-button type="primary" :disabled="!project" @click="openCreateTopic">新建 Topic</el-button>
+        <el-button :disabled="!project" @click="openCreateTopic">新建 Topic</el-button>
       </template>
     </PageHeader>
 
@@ -970,7 +970,6 @@ function pretty(value) {
                     <el-button
                       size="small"
                       link
-                      type="primary"
                       title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
                       @mousedown.prevent
                       @click="publishContentJson.format"
@@ -1006,7 +1005,6 @@ function pretty(value) {
                     <el-button
                       size="small"
                       link
-                      type="primary"
                       title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
                       @mousedown.prevent
                       @click="publishHeadersJson.format"
@@ -1112,7 +1110,7 @@ function pretty(value) {
                 />
                 <div class="mq-list-actions">
                   <el-button size="small" text @click="loadRules">刷新</el-button>
-                  <el-button size="small" type="primary" plain :disabled="!selectedTopicId || isProduction" @click="openCreateRule">新增</el-button>
+                  <el-button size="small" plain :disabled="!selectedTopicId || isProduction" @click="openCreateRule">新增</el-button>
                 </div>
               </div>
 
@@ -1252,7 +1250,6 @@ function pretty(value) {
                 <el-button
                   size="small"
                   link
-                  type="primary"
                   title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
                   @mousedown.prevent
                   @click="replyBodyJson.format"
@@ -1330,7 +1327,7 @@ function pretty(value) {
                 <h3>选择一条自动回复规则</h3>
                 <p>点左侧任意规则即可在右侧直接调整触发条件、回复内容、延迟与有效期；新增等低频流程仍保留抽屉。</p>
                 <div class="md-empty-actions">
-                  <el-button type="primary" :disabled="isProduction" @click="openCreateRule">新增规则</el-button>
+                  <el-button :type="rules.length ? 'primary' : 'default'" :disabled="isProduction" @click="openCreateRule">新增规则</el-button>
                 </div>
                 <div class="md-kbd-hint">
                   <kbd>↑</kbd><kbd>↓</kbd> 切换规则

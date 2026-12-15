@@ -596,7 +596,6 @@ function handleKeydown(event) {
                     <el-button
                       size="small"
                       link
-                      type="primary"
                       title="格式化为 2 空格缩进；失焦或粘贴时也会自动格式化"
                       @mousedown.prevent
                       @click="valueJson.format"
@@ -685,7 +684,7 @@ function handleKeydown(event) {
           <h3>选择一个缓存 Key</h3>
           <p>左侧选中 Key 后会载入右侧编辑区，可以读取、改写、设置 TTL 或删除；也可以新建一个 Key。</p>
           <div class="md-empty-actions">
-            <el-button type="primary" :disabled="isProduction" @click="startCreate">新建 Key</el-button>
+            <el-button :disabled="isProduction" @click="startCreate">新建 Key</el-button>
           </div>
           <div class="md-kbd-hint"><kbd>↑</kbd><kbd>↓</kbd> 切换 Key · <kbd>Esc</kbd> 取消选中</div>
         </div>

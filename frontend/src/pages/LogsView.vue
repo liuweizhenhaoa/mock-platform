@@ -812,7 +812,7 @@ async function applyDisable() {
           </div>
           <p v-if="ruleFilterInvalid" class="log-filter-error">规则 ID 需为数字</p>
           <div class="log-filter-actions">
-            <el-button size="small" type="primary" plain @click="applyFiltersNow">查询</el-button>
+            <el-button size="small" plain :type="(!logs.length || detail) ? 'default' : 'primary'" @click="applyFiltersNow">查询</el-button>
             <el-button size="small" @click="clearFilters">清空筛选</el-button>
             <el-button size="small" text @click="copyFilterLink">复制筛选链接</el-button>
           </div>

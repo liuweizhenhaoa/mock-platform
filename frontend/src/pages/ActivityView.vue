@@ -432,7 +432,6 @@ function openResource() {
               <el-button
                 v-if="selectedEvent.resourceId"
                 size="small"
-                type="primary"
                 @click="openResource"
               >打开相关规则</el-button>
             </div>

@@ -57,7 +57,7 @@ const versions = ref([])
 const versionLoading = ref(false)
 const versionPreview = ref(null)
 
-// 新建仍沿用弹窗：它是从零开始的引导流程，不与右侧编辑态抢同一份草稿。
+// 新建与导入同样使用右侧面板，避免弹窗与右侧编辑态并存。
 const editorVisible = ref(false)
 const createForm = reactive({ name: '', resourceType: 'HTTP', payload: '' })
 const createErrors = reactive({ name: '', payload: '' })
@@ -88,6 +88,39 @@ const createPayloadJson = jsonFormat.bind(
   (text) => { createForm.payload = text },
   '模板内容'
 )
+
+const HTTP_METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS', 'ANY']
+const editAdvancedOpen = ref([])
+const createAdvancedOpen = ref([])
+
+function parsePayloadObject(raw) {
+  try {
+    const parsed = JSON.parse(raw)
+    if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') return null
+    return parsed
+  } catch (error) {
+    return null
+  }
+}
+
+const editPayloadObject = computed(() => parsePayloadObject(editForm.payload))
+const createPayloadObject = computed(() => parsePayloadObject(createForm.payload))
+
+function patchPayload(target, errors, patch) {
+  const current = parsePayloadObject(target.payload)
+  if (!current) return
+  Object.assign(current, patch)
+  target.payload = pretty(JSON.stringify(current))
+  errors.payload = ''
+}
+
+function patchEditPayload(patch) {
+  patchPayload(editForm, editErrors, patch)
+}
+
+function patchCreatePayload(patch) {
+  patchPayload(createForm, createErrors, patch)
+}
 
 const importInput = ref(null)
 const importVisible = ref(false)
@@ -219,6 +252,7 @@ function openEditor(row) {
   editForm.payload = pretty(row.payload)
   editErrors.name = ''
   editErrors.payload = ''
+  editAdvancedOpen.value = []
   loadVersions(row)
 }
 
@@ -325,18 +359,31 @@ async function closeDetail() {
   selection.clear()
 }
 
+async function closeRightPanel() {
+  if (importVisible.value) {
+    closeImport()
+    return
+  }
+  if (editorVisible.value) {
+    await cancelCreate()
+    return
+  }
+  await closeDetail()
+}
+
 function handleKeydown(event) {
   if (event.key === 'Escape') {
-    if (dirty.value || editing.value) {
+    if (importVisible.value || editorVisible.value || dirty.value || editing.value) {
       // Keep this Escape from also reaching the document-level Escape handler
       // that the confirmation MessageBox registers when it opens.
       event.preventDefault()
       event.stopPropagation()
-      closeDetail()
+      closeRightPanel()
     }
     return
   }
-  if (dirty.value && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) return
+  if ((dirty.value || createDirty.value) && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) return
+  if (editorVisible.value || importVisible.value) return
   selection.onKeydown(event)
 }
 
@@ -349,14 +396,33 @@ async function copyPayload() {
   }
 }
 
-function openCreate() {
+async function openCreate() {
+  if (!(await confirmDiscard('当前模板有未保存的修改，新建将关闭当前编辑。', '放弃并新建'))) return
+  if (editing.value || selection.selectedId.value !== null) selection.clear({ notify: false })
+  resetEditor()
   createForm.resourceType = activeType.value
   createForm.name = ''
   createForm.payload = pretty(JSON.stringify(exampleFor(createForm.resourceType)))
   createErrors.name = ''
   createErrors.payload = ''
+  createAdvancedOpen.value = []
   markCreateClean()
   editorVisible.value = true
+}
+
+async function handleCreateTypeChange(type) {
+  if (!type || type === createForm.resourceType) return
+  const previous = createForm.resourceType
+  const wasDirty = createDirty.value
+  createForm.resourceType = type
+  if (wasDirty && !(await confirmUnsaved(
+    true, '切换模板类型会载入对应示例并覆盖当前内容。', '切换并覆盖'))) {
+    createForm.resourceType = previous
+    return
+  }
+  createForm.payload = pretty(JSON.stringify(exampleFor(type)))
+  createErrors.payload = ''
+  markCreateClean()
 }
 
 function exampleFor(type) {
@@ -617,7 +683,7 @@ function closeImport() {
       <template #actions>
         <el-button v-if="isAdmin" :disabled="!store.currentId" :loading="importLoading" @click="pickImportFile">导入模板包</el-button>
         <el-button v-if="isAdmin" :disabled="!store.currentId" @click="exportTemplates">导出模板包</el-button>
-        <el-button type="primary" :disabled="!store.currentId" @click="openCreate">新建模板</el-button>
+        <el-button :type="(editing || editorVisible || importVisible) ? 'default' : 'primary'" :disabled="!store.currentId" @click="openCreate">新建模板</el-button>
         <input
           ref="importInput"
           type="file"
@@ -630,7 +696,7 @@ function closeImport() {
 
     <div
       class="md-layout templates-layout"
-      :class="{ 'has-selection': Boolean(editing) }"
+      :class="{ 'has-selection': Boolean(editing) || editorVisible || importVisible }"
       @keydown="handleKeydown"
     >
       <aside class="md-list-panel">
@@ -675,7 +741,7 @@ function closeImport() {
           >
             <template #actions>
               <el-button v-if="keyword" size="small" @click="handleKeywordChange('')">清空搜索</el-button>
-              <el-button v-else size="small" type="primary" @click="openCreate">新建模板</el-button>
+              <el-button v-else size="small" @click="openCreate">新建模板</el-button>
             </template>
           </EmptyState>
           <template v-else>
@@ -710,10 +776,327 @@ function closeImport() {
         </div>
       </aside>
 
-      <button type="button" class="md-scrim" aria-label="关闭详情" @click="closeDetail" />
+      <button type="button" class="md-scrim" aria-label="关闭详情" @click="closeRightPanel" />
 
-      <section v-if="editing" class="md-detail-panel is-editor">
-        <button type="button" class="md-detail-close" aria-label="关闭详情" @click="closeDetail">
+      <section v-if="importVisible" class="md-detail-panel is-editor">
+        <button type="button" class="md-detail-close" aria-label="关闭导入" @click="closeRightPanel">
+          <PtIcon name="x" :size="16" />
+        </button>
+        <div class="template-editor">
+          <header class="template-editor-head">
+            <div class="template-title-block">
+              <div class="md-tag-row">
+                <PtBadge tone="warn">导入</PtBadge>
+                <span class="mono">模板包</span>
+              </div>
+              <h2 class="template-title">导入模板包</h2>
+              <p class="template-subtitle">{{ importFile?.name || '未选择文件' }} · 先校验再写入，整包校验失败不会写入任何模板</p>
+            </div>
+            <div class="template-head-actions">
+              <el-button size="small" :disabled="importLoading" @click="pickImportFile">重新选择文件</el-button>
+              <el-button size="small" @click="closeRightPanel">收起</el-button>
+            </div>
+          </header>
+          <div class="template-editor-body">
+            <el-alert
+              v-if="importErrors.length"
+              type="error"
+              :closable="false"
+              title="模板包校验失败，整包未写入"
+              class="payload-invalid"
+            >
+              <div v-for="(item, index) in importErrors" :key="index" class="import-error">
+                {{ item.file || item.rule || '-' }}：{{ item.message }}
+              </div>
+            </el-alert>
+            <template v-if="importLoading && !importPreview && !importErrors.length">
+              <LoadingSkeleton :rows="3" />
+            </template>
+            <template v-if="importPreview">
+              <el-descriptions :column="3" border size="small" style="margin-bottom: 12px">
+                <el-descriptions-item label="模板总数">{{ importPreview.total }}</el-descriptions-item>
+                <el-descriptions-item label="新增">{{ importPreview.create }}</el-descriptions-item>
+                <el-descriptions-item label="同名">{{ importPreview.update }}</el-descriptions-item>
+              </el-descriptions>
+              <el-alert
+                v-if="importPreview.update > 0"
+                type="warning"
+                :closable="false"
+                title="存在同名模板：合并会覆盖内容并生成新版本，副本会改名创建，原模板保持不变。"
+                style="margin-bottom: 10px"
+              />
+              <el-radio-group v-model="importMode" :disabled="importPreview.update === 0">
+                <el-radio value="merge">合并（覆盖同名，保留旧版本）</el-radio>
+                <el-radio value="copy">副本（同名自动改名）</el-radio>
+              </el-radio-group>
+              <ul v-if="importPreview.conflicts?.length" class="conflict-list">
+                <li v-for="(item, index) in importPreview.conflicts" :key="index">{{ item }}</li>
+              </ul>
+            </template>
+            <template v-if="importResult">
+              <el-alert type="success" :closable="false" title="导入完成" style="margin-bottom: 10px">
+                新增 {{ importResult.created }}，覆盖 {{ importResult.updated }}。
+              </el-alert>
+              <ul class="conflict-list">
+                <li v-for="(item, index) in importResult.notes" :key="index">{{ item }}</li>
+              </ul>
+            </template>
+          </div>
+          <footer class="template-editor-footer">
+            <span class="muted">{{ importLoading ? '正在校验模板包…' : (importResult ? '已写入当前项目模板库' : (importPreview ? '确认后写入当前项目模板库' : '校验未通过')) }}</span>
+            <div class="md-detail-footer-actions">
+              <el-button @click="closeRightPanel">{{ importResult ? '完成' : '取消' }}</el-button>
+              <el-button v-if="importPreview" type="primary" :loading="importLoading" @click="runImport">
+                确认导入
+              </el-button>
+            </div>
+          </footer>
+        </div>
+      </section>
+
+      <section v-else-if="editorVisible" class="md-detail-panel is-editor">
+        <button type="button" class="md-detail-close" aria-label="关闭新建" @click="closeRightPanel">
+          <PtIcon name="x" :size="16" />
+        </button>
+        <div class="template-editor">
+          <header class="template-editor-head">
+            <div class="template-title-block">
+              <div class="md-tag-row">
+                <PtBadge :type="typeTag(createForm.resourceType)">{{ typeLabel(createForm.resourceType) }}</PtBadge>
+                <span class="mono">新建模板</span>
+              </div>
+              <h2 class="template-title">新建{{ typeLabel(createForm.resourceType) }}模板</h2>
+              <p class="template-subtitle">填写常用字段即可创建；保存后自动打开右侧编辑并生成版本历史。</p>
+            </div>
+            <div class="template-head-actions">
+              <el-button size="small" :loading="importLoading" @click="pickImportFile">导入模板包</el-button>
+              <el-button size="small" @click="closeRightPanel">收起</el-button>
+            </div>
+          </header>
+          <div class="template-editor-body">
+            <section class="md-section">
+              <el-form label-position="top" class="structured-form" @submit.prevent>
+                <el-row :gutter="12">
+                  <el-col :span="9">
+                    <el-form-item label="模板类型" required>
+                      <el-select
+                        :model-value="createForm.resourceType"
+                        style="width: 100%"
+                        @update:model-value="handleCreateTypeChange"
+                      >
+                        <el-option label="HTTP 规则" value="HTTP" />
+                        <el-option label="方法规则" value="METHOD" />
+                      </el-select>
+                    </el-form-item>
+                  </el-col>
+                  <el-col :span="15">
+                    <el-form-item label="模板名称" required :error="createErrors.name">
+                      <el-input
+                        v-model="createForm.name"
+                        maxlength="128"
+                        show-word-limit
+                        placeholder="例如：订单查询 - 固定返回"
+                        @input="createErrors.name = ''"
+                      />
+                    </el-form-item>
+                  </el-col>
+                </el-row>
+
+                <el-alert
+                  v-if="!createPayloadObject"
+                  type="error"
+                  :closable="false"
+                  show-icon
+                  title="模板内容不是合法 JSON 对象"
+                  class="payload-invalid"
+                >
+                  <template #default>展开下方「高级 JSON」修正，或点「载入示例」重新开始。</template>
+                </el-alert>
+                <template v-else-if="createForm.resourceType === 'HTTP'">
+                  <el-row :gutter="12">
+                    <el-col :span="8">
+                      <el-form-item label="方法">
+                        <el-select
+                          :model-value="createPayloadObject.method || 'GET'"
+                          style="width: 100%"
+                          @update:model-value="(value) => patchCreatePayload({ method: value })"
+                        >
+                          <el-option v-for="method in HTTP_METHODS" :key="method" :label="method" :value="method" />
+                        </el-select>
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="16">
+                      <el-form-item label="路径">
+                        <el-input
+                          class="mono"
+                          placeholder="/orders/{id}"
+                          :model-value="createPayloadObject.path || ''"
+                          @update:model-value="(value) => patchCreatePayload({ path: value })"
+                        />
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                  <el-row :gutter="12">
+                    <el-col :span="8">
+                      <el-form-item label="状态码">
+                        <el-input-number
+                          :model-value="Number(createPayloadObject.statusCode ?? 200)"
+                          :min="100"
+                          :max="599"
+                          controls-position="right"
+                          style="width: 100%"
+                          @update:model-value="(value) => patchCreatePayload({ statusCode: Number(value ?? 200) })"
+                        />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="10">
+                      <el-form-item label="Content-Type">
+                        <el-input
+                          class="mono"
+                          placeholder="application/json"
+                          :model-value="createPayloadObject.contentType || ''"
+                          @update:model-value="(value) => patchCreatePayload({ contentType: value })"
+                        />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="6">
+                      <el-form-item label="优先级">
+                        <el-input-number
+                          :model-value="Number(createPayloadObject.priority ?? 0)"
+                          :min="0"
+                          controls-position="right"
+                          style="width: 100%"
+                          @update:model-value="(value) => patchCreatePayload({ priority: Number(value ?? 0) })"
+                        />
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                  <el-form-item label="响应体">
+                    <el-input
+                      type="textarea"
+                      :rows="6"
+                      spellcheck="false"
+                      class="mono"
+                      placeholder='{"id": 1}'
+                      :model-value="createPayloadObject.responseBody || ''"
+                      @update:model-value="(value) => patchCreatePayload({ responseBody: value })"
+                    />
+                  </el-form-item>
+                </template>
+                <template v-else>
+                  <el-row :gutter="12">
+                    <el-col :span="14">
+                      <el-form-item label="类名">
+                        <el-input
+                          class="mono"
+                          placeholder="com.example.DemoService"
+                          :model-value="createPayloadObject.className || ''"
+                          @update:model-value="(value) => patchCreatePayload({ className: value })"
+                        />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="10">
+                      <el-form-item label="方法名">
+                        <el-input
+                          class="mono"
+                          placeholder="findOrder"
+                          :model-value="createPayloadObject.methodName || ''"
+                          @update:model-value="(value) => patchCreatePayload({ methodName: value })"
+                        />
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                  <el-row :gutter="12">
+                    <el-col :span="8">
+                      <el-form-item label="参数匹配">
+                        <el-select
+                          :model-value="createPayloadObject.argMatchType || 'NONE'"
+                          style="width: 100%"
+                          @update:model-value="(value) => patchCreatePayload({ argMatchType: value, argMatchValue: value === 'NONE' ? null : (createPayloadObject.argMatchValue ?? '') })"
+                        >
+                          <el-option label="不限制参数" value="NONE" />
+                          <el-option label="等于" value="EQUALS" />
+                          <el-option label="包含" value="CONTAINS" />
+                          <el-option label="正则" value="REGEX" />
+                        </el-select>
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="10">
+                      <el-form-item label="匹配值">
+                        <el-input
+                          class="mono"
+                          :disabled="(createPayloadObject.argMatchType || 'NONE') === 'NONE'"
+                          placeholder="参数匹配不是 NONE 时必填"
+                          :model-value="createPayloadObject.argMatchValue ?? ''"
+                          @update:model-value="(value) => patchCreatePayload({ argMatchValue: value })"
+                        />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="6">
+                      <el-form-item label="优先级">
+                        <el-input-number
+                          :model-value="Number(createPayloadObject.priority ?? 0)"
+                          :min="0"
+                          controls-position="right"
+                          style="width: 100%"
+                          @update:model-value="(value) => patchCreatePayload({ priority: Number(value ?? 0) })"
+                        />
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                  <el-form-item label="返回 JSON">
+                    <el-input
+                      type="textarea"
+                      :rows="6"
+                      spellcheck="false"
+                      class="mono"
+                      placeholder='{"ok": true}'
+                      :model-value="createPayloadObject.returnJson || ''"
+                      @update:model-value="(value) => patchCreatePayload({ returnJson: value })"
+                    />
+                  </el-form-item>
+                </template>
+              </el-form>
+
+              <el-collapse v-model="createAdvancedOpen" class="advanced-json">
+                <el-collapse-item name="json" title="高级 JSON 编辑（低频：匹配头、查询、响应头、Sequence 等）">
+                  <div class="payload-toolbar">
+                    <span class="muted">保存路径 / 方法 / 匹配条件 / 返回值等字段；不要包含环境和有效期。</span>
+                    <div class="payload-toolbar-actions">
+                      <el-button size="small" link @mousedown.prevent @click="createPayloadJson.format">格式化</el-button>
+                      <el-button size="small" link @click="loadExample">载入示例</el-button>
+                    </div>
+                  </div>
+                  <el-form label-position="top" @submit.prevent>
+                    <el-form-item label="模板内容（JSON）" required :error="createErrors.payload">
+                      <el-input
+                        v-model="createForm.payload"
+                        type="textarea"
+                        :rows="12"
+                        spellcheck="false"
+                        class="mono"
+                        @input="createErrors.payload = ''"
+                        @blur="createPayloadJson.onBlur"
+                        @paste="createPayloadJson.onPaste"
+                      />
+                    </el-form-item>
+                  </el-form>
+                </el-collapse-item>
+              </el-collapse>
+            </section>
+          </div>
+          <footer class="template-editor-footer">
+            <span class="muted">{{ createDirty ? '有未保存的修改' : '示例内容已预填，可直接修改' }}</span>
+            <div class="md-detail-footer-actions">
+              <el-button @click="cancelCreate">取消</el-button>
+              <el-button type="primary" :loading="saving" @click="saveTemplate">创建模板</el-button>
+            </div>
+          </footer>
+        </div>
+      </section>
+
+      <section v-else-if="editing" class="md-detail-panel is-editor">
+        <button type="button" class="md-detail-close" aria-label="关闭详情" @click="closeRightPanel">
           <PtIcon name="x" :size="16" />
         </button>
 
@@ -737,34 +1120,202 @@ function closeImport() {
             </div>
             <div class="template-head-actions">
               <el-button size="small" @click="copyPayload">复制 JSON</el-button>
-              <el-button size="small" type="primary" @click="applyTemplate(editing)">应用到新规则</el-button>
+              <el-button size="small" @click="applyTemplate(editing)">应用到新规则</el-button>
               <el-button size="small" type="danger" plain @click="removeTemplate(editing)">删除</el-button>
+              <el-button size="small" @click="closeRightPanel">收起</el-button>
             </div>
           </header>
 
           <div class="template-editor-body">
             <section class="md-section">
-              <div class="payload-toolbar">
-                <span class="muted">保存路径 / 方法 / 匹配条件 / 返回值等字段；不要包含环境和有效期。</span>
-                <div class="payload-toolbar-actions">
-                  <el-button size="small" link type="primary" @mousedown.prevent @click="editPayloadJson.format">格式化</el-button>
-                  <el-button size="small" link type="primary" @click="loadEditExample">载入示例</el-button>
-                </div>
+              <div class="md-section-title">
+                <span>常用字段</span>
+                <small>直接填写；匹配头 / 查询 / 响应头等低频字段收在高级 JSON 中</small>
               </div>
-              <el-form label-position="top" @submit.prevent>
-                <el-form-item label="模板内容（JSON）" required :error="editErrors.payload">
-                  <el-input
-                    v-model="editForm.payload"
-                    type="textarea"
-                    :rows="18"
-                    spellcheck="false"
-                    class="mono"
-                    @input="editErrors.payload = ''"
-                    @blur="editPayloadJson.onBlur"
-                    @paste="editPayloadJson.onPaste"
-                  />
-                </el-form-item>
+              <el-alert
+                v-if="!editPayloadObject"
+                type="error"
+                :closable="false"
+                show-icon
+                title="模板内容不是合法 JSON 对象"
+                class="payload-invalid"
+              >
+                <template #default>
+                  展开下方「高级 JSON」修正内容，或点「载入示例」重新开始。
+                </template>
+              </el-alert>
+              <el-form v-else label-position="top" class="structured-form" @submit.prevent>
+                <template v-if="editing.resourceType === 'HTTP'">
+                  <el-row :gutter="12">
+                    <el-col :span="8">
+                      <el-form-item label="方法">
+                        <el-select
+                          :model-value="editPayloadObject.method || 'GET'"
+                          style="width: 100%"
+                          @update:model-value="(value) => patchEditPayload({ method: value })"
+                        >
+                          <el-option v-for="method in HTTP_METHODS" :key="method" :label="method" :value="method" />
+                        </el-select>
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="16">
+                      <el-form-item label="路径">
+                        <el-input
+                          class="mono"
+                          placeholder="/orders/{id}"
+                          :model-value="editPayloadObject.path || ''"
+                          @update:model-value="(value) => patchEditPayload({ path: value })"
+                        />
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                  <el-row :gutter="12">
+                    <el-col :span="8">
+                      <el-form-item label="状态码">
+                        <el-input-number
+                          :model-value="Number(editPayloadObject.statusCode ?? 200)"
+                          :min="100"
+                          :max="599"
+                          controls-position="right"
+                          style="width: 100%"
+                          @update:model-value="(value) => patchEditPayload({ statusCode: Number(value ?? 200) })"
+                        />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="10">
+                      <el-form-item label="Content-Type">
+                        <el-input
+                          class="mono"
+                          placeholder="application/json"
+                          :model-value="editPayloadObject.contentType || ''"
+                          @update:model-value="(value) => patchEditPayload({ contentType: value })"
+                        />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="6">
+                      <el-form-item label="优先级">
+                        <el-input-number
+                          :model-value="Number(editPayloadObject.priority ?? 0)"
+                          :min="0"
+                          controls-position="right"
+                          style="width: 100%"
+                          @update:model-value="(value) => patchEditPayload({ priority: Number(value ?? 0) })"
+                        />
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                  <el-form-item label="响应体">
+                    <el-input
+                      type="textarea"
+                      :rows="6"
+                      spellcheck="false"
+                      class="mono"
+                      placeholder='{"id": 1}'
+                      :model-value="editPayloadObject.responseBody || ''"
+                      @update:model-value="(value) => patchEditPayload({ responseBody: value })"
+                    />
+                  </el-form-item>
+                </template>
+                <template v-else>
+                  <el-row :gutter="12">
+                    <el-col :span="14">
+                      <el-form-item label="类名">
+                        <el-input
+                          class="mono"
+                          placeholder="com.example.DemoService"
+                          :model-value="editPayloadObject.className || ''"
+                          @update:model-value="(value) => patchEditPayload({ className: value })"
+                        />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="10">
+                      <el-form-item label="方法名">
+                        <el-input
+                          class="mono"
+                          placeholder="findOrder"
+                          :model-value="editPayloadObject.methodName || ''"
+                          @update:model-value="(value) => patchEditPayload({ methodName: value })"
+                        />
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                  <el-row :gutter="12">
+                    <el-col :span="8">
+                      <el-form-item label="参数匹配">
+                        <el-select
+                          :model-value="editPayloadObject.argMatchType || 'NONE'"
+                          style="width: 100%"
+                          @update:model-value="(value) => patchEditPayload({ argMatchType: value, argMatchValue: value === 'NONE' ? null : (editPayloadObject.argMatchValue ?? '') })"
+                        >
+                          <el-option label="不限制参数" value="NONE" />
+                          <el-option label="等于" value="EQUALS" />
+                          <el-option label="包含" value="CONTAINS" />
+                          <el-option label="正则" value="REGEX" />
+                        </el-select>
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="10">
+                      <el-form-item label="匹配值">
+                        <el-input
+                          class="mono"
+                          :disabled="(editPayloadObject.argMatchType || 'NONE') === 'NONE'"
+                          placeholder="参数匹配不是 NONE 时必填"
+                          :model-value="editPayloadObject.argMatchValue ?? ''"
+                          @update:model-value="(value) => patchEditPayload({ argMatchValue: value })"
+                        />
+                      </el-form-item>
+                    </el-col>
+                    <el-col :span="6">
+                      <el-form-item label="优先级">
+                        <el-input-number
+                          :model-value="Number(editPayloadObject.priority ?? 0)"
+                          :min="0"
+                          controls-position="right"
+                          style="width: 100%"
+                          @update:model-value="(value) => patchEditPayload({ priority: Number(value ?? 0) })"
+                        />
+                      </el-form-item>
+                    </el-col>
+                  </el-row>
+                  <el-form-item label="返回 JSON">
+                    <el-input
+                      type="textarea"
+                      :rows="6"
+                      spellcheck="false"
+                      class="mono"
+                      placeholder='{"ok": true}'
+                      :model-value="editPayloadObject.returnJson || ''"
+                      @update:model-value="(value) => patchEditPayload({ returnJson: value })"
+                    />
+                  </el-form-item>
+                </template>
               </el-form>
+
+              <el-collapse v-model="editAdvancedOpen" class="advanced-json">
+                <el-collapse-item name="json" title="高级 JSON 编辑（低频：匹配头、查询、响应头、Sequence 等）">
+                  <div class="payload-toolbar">
+                    <span class="muted">直接编辑完整模板对象；不要包含环境和有效期。</span>
+                    <div class="payload-toolbar-actions">
+                      <el-button size="small" link @mousedown.prevent @click="editPayloadJson.format">格式化</el-button>
+                      <el-button size="small" link @click="loadEditExample">载入示例</el-button>
+                    </div>
+                  </div>
+                  <el-form label-position="top" @submit.prevent>
+                    <el-form-item label="模板内容（JSON）" required :error="editErrors.payload">
+                      <el-input
+                        v-model="editForm.payload"
+                        type="textarea"
+                        :rows="12"
+                        spellcheck="false"
+                        class="mono"
+                        @input="editErrors.payload = ''"
+                        @blur="editPayloadJson.onBlur"
+                        @paste="editPayloadJson.onPaste"
+                      />
+                    </el-form-item>
+                  </el-form>
+                </el-collapse-item>
+              </el-collapse>
             </section>
 
             <section class="md-section version-section">
@@ -818,105 +1369,15 @@ function closeImport() {
         <div class="md-empty">
           <div class="md-empty-icon"><PtIcon name="file" :size="20" /></div>
           <h3>选择一个模板</h3>
-          <p>从左侧选中模板即可在右侧查看并编辑 JSON 内容、历史版本，也可以把它应用到一条新规则。</p>
+          <p>从左侧选中模板即可在右侧用常用字段编辑内容、回看历史版本，也可以把它应用到一条新规则。</p>
           <div class="md-empty-actions">
-            <el-button type="primary" @click="openCreate">新建模板</el-button>
+            <el-button @click="openCreate">新建模板</el-button>
           </div>
           <div class="md-kbd-hint"><kbd>↑</kbd><kbd>↓</kbd> 切换模板 · <kbd>Esc</kbd> 取消选中</div>
         </div>
       </section>
     </div>
 
-    <el-dialog v-model="editorVisible" title="新建模板" width="680px" :before-close="handleCreateClose">
-      <el-form label-position="top" @submit.prevent>
-        <el-row :gutter="12">
-          <el-col :span="10">
-            <el-form-item label="模板类型" required>
-              <el-select v-model="createForm.resourceType" style="width: 100%">
-                <el-option label="HTTP 规则" value="HTTP" />
-                <el-option label="方法规则" value="METHOD" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :span="14">
-            <el-form-item label="模板名称" required :error="createErrors.name">
-              <el-input v-model="createForm.name" maxlength="128" show-word-limit @input="createErrors.name = ''" />
-            </el-form-item>
-          </el-col>
-        </el-row>
-        <el-form-item label="模板内容（JSON）" required :error="createErrors.payload">
-          <div class="payload-toolbar">
-            <span class="muted">保存路径 / 方法 / 匹配条件 / 返回值等字段；不要包含环境和有效期。</span>
-            <div class="payload-toolbar-actions">
-              <el-button size="small" link type="primary" @mousedown.prevent @click="createPayloadJson.format">格式化</el-button>
-              <el-button size="small" link type="primary" @click="loadExample">载入示例</el-button>
-            </div>
-          </div>
-          <el-input
-            v-model="createForm.payload"
-            type="textarea"
-            :rows="16"
-            spellcheck="false"
-            class="mono"
-            @input="createErrors.payload = ''"
-            @blur="createPayloadJson.onBlur"
-            @paste="createPayloadJson.onPaste"
-          />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="cancelCreate">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="saveTemplate">创建模板</el-button>
-      </template>
-    </el-dialog>
-
-    <el-dialog v-model="importVisible" title="导入模板包" width="640px" @closed="closeImport">
-      <el-alert
-        v-if="importErrors.length"
-        type="error"
-        :closable="false"
-        title="模板包校验失败，整包未写入"
-        style="margin-bottom: 12px"
-      >
-        <div v-for="(item, index) in importErrors" :key="index" class="import-error">
-          {{ item.file || item.rule || '-' }}：{{ item.message }}
-        </div>
-      </el-alert>
-      <template v-if="importPreview">
-        <el-descriptions :column="3" border size="small" style="margin-bottom: 12px">
-          <el-descriptions-item label="模板总数">{{ importPreview.total }}</el-descriptions-item>
-          <el-descriptions-item label="新增">{{ importPreview.create }}</el-descriptions-item>
-          <el-descriptions-item label="同名">{{ importPreview.update }}</el-descriptions-item>
-        </el-descriptions>
-        <el-alert
-          v-if="importPreview.update > 0"
-          type="warning"
-          :closable="false"
-          title="存在同名模板：合并会覆盖内容并生成新版本，副本会改名创建，原模板保持不变。"
-          style="margin-bottom: 10px"
-        />
-        <el-radio-group v-model="importMode" :disabled="importPreview.update === 0">
-          <el-radio value="merge">合并（覆盖同名，保留旧版本）</el-radio>
-          <el-radio value="copy">副本（同名自动改名）</el-radio>
-        </el-radio-group>
-        <ul v-if="importPreview.conflicts?.length" class="conflict-list">
-          <li v-for="(item, index) in importPreview.conflicts" :key="index">{{ item }}</li>
-        </ul>
-      </template>
-      <template v-if="importResult">
-        <el-alert type="success" :closable="false" title="导入完成" style="margin-bottom: 10px" />
-        <div class="muted">新增 {{ importResult.created }}，覆盖 {{ importResult.updated }}。</div>
-        <ul class="conflict-list">
-          <li v-for="(item, index) in importResult.notes" :key="index">{{ item }}</li>
-        </ul>
-      </template>
-      <template #footer>
-        <el-button @click="importVisible = false">{{ importResult ? '完成' : '取消' }}</el-button>
-        <el-button v-if="importPreview" type="primary" :loading="importLoading" @click="runImport">
-          确认导入
-        </el-button>
-      </template>
-    </el-dialog>
   </div>
 </template>
 
@@ -1126,6 +1587,43 @@ function closeImport() {
 .version-preview :deep(.json-box) {
   max-height: 260px;
   overflow: auto;
+}
+
+.structured-form :deep(.el-form-item) {
+  margin-bottom: 12px;
+}
+
+.structured-form :deep(.el-form-item__label) {
+  margin-bottom: 3px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--pt-muted);
+}
+
+.advanced-json {
+  margin-top: 4px;
+  border-top: 1px solid var(--pt-line-soft);
+  border-bottom: none;
+}
+
+.advanced-json :deep(.el-collapse-item__header) {
+  height: 36px;
+  font-size: 11.5px;
+  color: var(--pt-muted);
+  background: transparent;
+}
+
+.advanced-json :deep(.el-collapse-item__wrap) {
+  border-bottom: none;
+  background: transparent;
+}
+
+.advanced-json :deep(.el-collapse-item__content) {
+  padding-bottom: 4px;
+}
+
+.payload-invalid {
+  margin-bottom: 10px;
 }
 
 .import-error {

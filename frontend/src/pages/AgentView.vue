@@ -275,7 +275,7 @@ function formatTime(value) {
           <template #header>
             <div class="card-head">
               <b>启动命令</b>
-              <el-button size="small" type="primary" plain @click="copyCommand">一键复制完整命令</el-button>
+              <el-button size="small" plain @click="copyCommand">一键复制完整命令</el-button>
             </div>
           </template>
           <div class="muted" style="margin-bottom: 8px">
@@ -334,7 +334,7 @@ function formatTime(value) {
             </p>
             <div class="command-head">
               <span>VM options</span>
-              <el-button size="small" type="primary" plain @click="copySnippet(ideaVmOption, 'IDEA VM options')">
+              <el-button size="small" plain @click="copySnippet(ideaVmOption, 'IDEA VM options')">
                 复制
               </el-button>
             </div>
@@ -347,7 +347,7 @@ function formatTime(value) {
             </p>
             <div class="command-head">
               <span>命令行</span>
-              <el-button size="small" type="primary" plain @click="copySnippet(mavenCommand, 'Maven 启动命令')">
+              <el-button size="small" plain @click="copySnippet(mavenCommand, 'Maven 启动命令')">
                 复制
               </el-button>
             </div>
@@ -361,7 +361,7 @@ function formatTime(value) {
             </p>
             <div class="command-head">
               <span>start-with-agent.sh</span>
-              <el-button size="small" type="primary" plain @click="copySnippet(scriptExample, '启动脚本')">
+              <el-button size="small" plain @click="copySnippet(scriptExample, '启动脚本')">
                 复制
               </el-button>
             </div>
@@ -407,7 +407,7 @@ function formatTime(value) {
             description="探针下一轮上报后，失败项会自动出现在这里。也可以主动重新扫描，或复制诊断信息排查接入。"
           >
             <template #actions>
-              <el-button size="small" type="primary" :loading="revalidating" @click="revalidate">重新扫描</el-button>
+              <el-button size="small" :loading="revalidating" @click="revalidate">重新扫描</el-button>
               <el-button size="small" @click="copyDiagnostics">复制诊断命令</el-button>
               <el-button size="small" text @click="scrollToGuide">查看接入说明</el-button>
             </template>
@@ -459,7 +459,7 @@ function formatTime(value) {
             </div>
             <div class="md-detail-actions">
               <el-button size="small" @click="copySignature">复制签名</el-button>
-              <el-button size="small" type="primary" @click="openRule(selectedInvalidRule)">打开规则编辑</el-button>
+              <el-button size="small" @click="openRule(selectedInvalidRule)">打开规则编辑</el-button>
             </div>
           </div>
           <div class="md-detail-body">
@@ -521,7 +521,7 @@ function formatTime(value) {
             <PtBadge tone="neutral">待校验 {{ unverifiedRules.length }} 条</PtBadge>
           </div>
           <div class="md-empty-actions">
-            <el-button type="primary" :loading="revalidating" @click="revalidate">重新扫描规则</el-button>
+            <el-button :loading="revalidating" @click="revalidate">重新扫描规则</el-button>
             <el-button @click="scrollToGuide">查看接入说明</el-button>
             <el-button @click="copyDiagnostics">复制诊断命令</el-button>
           </div>
