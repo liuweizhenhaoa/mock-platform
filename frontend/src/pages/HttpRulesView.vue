@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { ElMessage, ElMessageBox, ElNotification } from '../element'
@@ -9,7 +9,7 @@ import { getLog, listLogs } from '../api/logs'
 import { concreteMockPath, mockBaseUrl } from '../utils/endpoint'
 import { buildAccessSnippets } from '../utils/mockAccess'
 import { actorLabel } from '../utils/actor'
-import { formatDateTime } from '../utils/time'
+import { formatDateTime, formatTime } from '../utils/time'
 import { confirmAction, promptAction } from '../utils/confirm'
 import {
   cloneHttpRule,
@@ -60,6 +60,7 @@ import HttpRuleDiagnosticsDialog from '../components/HttpRuleDiagnosticsDialog.v
 import OpenApiCoverageDialog from '../components/OpenApiCoverageDialog.vue'
 import OpenApiContractDialog from '../components/OpenApiContractDialog.vue'
 import PlatformJumpLinks from '../components/PlatformJumpLinks.vue'
+import HttpLogDetailPanel from '../components/HttpLogDetailPanel.vue'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
@@ -403,6 +404,12 @@ const recentLogs = ref([])
 const recentLoading = ref(false)
 // Default to this rule: opening a rule should explain that rule, not the whole environment.
 const recentOnlyRule = ref(true)
+let recentLogsSeq = 0
+const recentLogDetail = ref(null)
+const recentLogDetailLoading = ref(false)
+const recentLogDetailError = ref('')
+let recentLogDetailSeq = 0
+const activeRecentLogId = computed(() => parseRecentLogId(route.query.logId))
 const testHeaderRows = ref([])
 const cloneFromTemplate = ref(false)
 const testBatchNo = computed(() => extractBatchNo({
@@ -919,6 +926,7 @@ async function loadRecentLogs() {
     recentLogs.value = []
     return
   }
+  const seq = ++recentLogsSeq
   recentLoading.value = true
   try {
     const ruleId = recentOnlyRule.value && editingId.value ? editingId.value : undefined
@@ -929,13 +937,165 @@ async function loadRecentLogs() {
       page: 0,
       size: 20
     })
-    recentLogs.value = data.content || []
+    if (seq !== recentLogsSeq) return
+    let content = data.content || []
+    const wantedId = activeRecentLogId.value
+    if (ruleId && wantedId && !content.some((item) => String(item.id) === String(wantedId))) {
+      const { data: allData } = await listLogs(store.currentId, {
+        type: 'HTTP',
+        environment: store.currentEnvironmentCode,
+        page: 0,
+        size: 20
+      })
+      if (seq !== recentLogsSeq) return
+      const allContent = allData.content || []
+      if (allContent.some((item) => String(item.id) === String(wantedId))) {
+        content = allContent
+        recentOnlyRule.value = false
+      }
+    }
+    recentLogs.value = content
   } catch (error) {
-    recentLogs.value = []
+    if (seq === recentLogsSeq) recentLogs.value = []
   } finally {
-    recentLoading.value = false
+    if (seq === recentLogsSeq) recentLoading.value = false
   }
 }
+
+function parseRecentLogId(value) {
+  const text = Array.isArray(value) ? value[0] : value
+  const raw = String(text || '').trim()
+  if (!/^\d+$/.test(raw)) return null
+  const id = Number(raw)
+  return Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
+function logStatusCode(log) {
+  const match = String(log?.responseSummary || '').trim().match(/^(\d{3})\b/)
+  return match ? match[1] : ''
+}
+
+function logStatusClass(log) {
+  const code = Number(logStatusCode(log))
+  if (!code) return ''
+  if (code >= 500) return 'is-error'
+  if (code >= 400) return 'is-warn'
+  return 'is-ok'
+}
+
+function openRecentLog(log) {
+  if (!log?.id) return
+  if (String(route.query.logId || '') === String(log.id)) {
+    if (!recentLogDetail.value && !recentLogDetailLoading.value) loadRecentLogDetail(log.id)
+    return
+  }
+  router.push({
+    query: { ...route.query, logId: String(log.id) },
+    hash: route.hash
+  }).catch(() => {})
+}
+
+function closeRecentLog() {
+  if (route.query.logId === undefined) return
+  const query = { ...route.query }
+  delete query.logId
+  recentLogDetailSeq += 1
+  recentLogDetail.value = null
+  recentLogDetailError.value = ''
+  recentLogDetailLoading.value = false
+  router.replace({ query, hash: route.hash }).catch(() => {})
+}
+
+async function loadRecentLogDetail(id) {
+  if (!id || !store.currentId) return
+  const seq = ++recentLogDetailSeq
+  recentLogDetailLoading.value = true
+  recentLogDetailError.value = ''
+  const summary = recentLogs.value.find((item) => String(item.id) === String(id)) || null
+  recentLogDetail.value = summary
+  try {
+    const { data } = await getLog(store.currentId, id)
+    if (seq !== recentLogDetailSeq) return
+    if (data) recentLogDetail.value = data
+  } catch (error) {
+    if (seq !== recentLogDetailSeq) return
+    if (!summary) {
+      recentLogDetail.value = null
+      recentLogDetailError.value = error?.response?.data?.message || error?.message || '调用记录详情加载失败'
+    } else {
+      recentLogDetailError.value = '完整详情加载失败，当前显示列表摘要'
+    }
+  } finally {
+    if (seq === recentLogDetailSeq) recentLogDetailLoading.value = false
+  }
+}
+
+function retryRecentLogDetail() {
+  if (activeRecentLogId.value) loadRecentLogDetail(activeRecentLogId.value)
+}
+
+watch(
+  [activeRecentLogId, () => store.currentId],
+  async ([id, projectId]) => {
+    if (!id || !projectId) {
+      recentLogDetailSeq += 1
+      recentLogDetail.value = null
+      recentLogDetailError.value = ''
+      recentLogDetailLoading.value = false
+      return
+    }
+    await loadRecentLogDetail(id)
+  },
+  { immediate: true }
+)
+
+function onRecentLogKeydown(event) {
+  if (!activeRecentLogId.value) return
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+  const target = event.target
+  if (target instanceof Element
+    && target.closest('.el-overlay, .el-dialog, .el-message-box, .el-drawer, .el-popper')) {
+    return
+  }
+  const tag = String(target?.tagName || '').toLowerCase()
+  if (target?.isContentEditable || ['input', 'textarea', 'select'].includes(tag)) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeRecentLog()
+    return
+  }
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+  if (!recentLogs.value.length) return
+  const currentIndex = recentLogs.value.findIndex(
+    (item) => String(item.id) === String(activeRecentLogId.value)
+  )
+  const delta = event.key === 'ArrowDown' ? 1 : -1
+  let nextIndex = currentIndex < 0
+    ? (delta > 0 ? 0 : recentLogs.value.length - 1)
+    : currentIndex + delta
+  nextIndex = Math.min(recentLogs.value.length - 1, Math.max(0, nextIndex))
+  const next = recentLogs.value[nextIndex]
+  if (next && String(next.id) !== String(activeRecentLogId.value)) {
+    event.preventDefault()
+    openRecentLog(next)
+  }
+}
+
+onMounted(() => window.addEventListener('keydown', onRecentLogKeydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', onRecentLogKeydown))
+
+watch(
+  activeRecentLogId,
+  async (id) => {
+    if (!id) return
+    await nextTick()
+    const panel = document.querySelector('.log-detail-panel')
+    if (!panel) return
+    const rect = panel.getBoundingClientRect()
+    if (rect.top < 72) window.scrollBy({ top: rect.top - 80 })
+  },
+  { flush: 'post' }
+)
 
 watch(
   () => editingId.value,
@@ -2510,7 +2670,7 @@ function formatClock(value) {
   if (!value) return ''
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return String(value)
-  return formatDateTime(date)
+  return formatTime(date)
 }
 
 function openDebug(rule) {
@@ -3107,7 +3267,7 @@ function testStatusType(code) {
       </aside>
 
       <section class="rule-editor-panel">
-        <div v-if="!editorMode" class="editor-placeholder">
+        <div v-if="!editorMode" class="editor-placeholder" :class="{ 'has-log-detail': Boolean(activeRecentLogId) }">
           <div class="placeholder-main">
             <div class="blank-kicker">HTTP MOCK</div>
             <h2>三步完成一条 Mock</h2>
@@ -3139,31 +3299,75 @@ function testStatusType(code) {
             </div>
             <p class="placeholder-tip">停用或到期后，命中该路径的请求返回 404 NO_RULE，不会回落真实接口。</p>
           </div>
-          <aside class="placeholder-rail">
-            <section class="placeholder-card">
-              <header class="rail-head">
-                <b>最近调用</b>
-                <button type="button" class="rail-link" @click="openSavedLogs">查看全部</button>
-              </header>
-              <p v-if="recentLoading" class="rail-empty">加载中…</p>
-              <ul v-else-if="recentLogs.length" class="recent-list">
-                <li v-for="log in recentLogs" :key="log.id">
-                  <span class="recent-time mono" :title="formatMoment(log.createdAt)">{{ formatClock(log.createdAt) }}</span>
-                  <span class="recent-method mono">{{ log.httpMethod || 'GET' }}</span>
-                  <span class="recent-path mono" :title="log.requestPath">{{ log.requestPath }}</span>
-                  <span class="recent-flag" :class="log.matched ? 'is-hit' : 'is-miss'">{{ log.matched ? '命中' : '未命中' }}</span>
-                </li>
-              </ul>
-              <p v-else class="rail-empty">当前环境还没有调用记录。试跑一次或从外部请求后，这里会显示最近命中情况。</p>
-            </section>
-            <section v-if="placeholderCurl" class="placeholder-card">
-              <header class="rail-head">
-                <b>示例请求</b>
-                <span class="muted rail-note">可直接复制</span>
-              </header>
-              <pre class="rail-curl mono">{{ placeholderCurl }}</pre>
-              <el-button size="small" @click="writeCurl(placeholderCurl, '示例 curl 已复制')">复制 curl</el-button>
-            </section>
+          <aside class="placeholder-rail" :class="{ 'has-log-detail': Boolean(activeRecentLogId) }">
+            <div v-if="activeRecentLogId" class="log-workspace">
+              <section class="placeholder-card log-workspace-list">
+                <header class="rail-head">
+                  <b>最近调用</b>
+                  <button type="button" class="rail-link" @click="openSavedLogs">查看全部</button>
+                </header>
+                <p v-if="recentLoading" class="rail-empty">加载中…</p>
+                <ul v-else-if="recentLogs.length" class="recent-list">
+                  <li v-for="log in recentLogs" :key="log.id">
+                    <button
+                      type="button"
+                      class="recent-item"
+                      :class="{ 'is-active': String(activeRecentLogId) === String(log.id) }"
+                      @click="openRecentLog(log)"
+                    >
+                      <span class="recent-time mono" :title="formatMoment(log.createdAt)">{{ formatClock(log.createdAt) }}</span>
+                      <span class="recent-method mono">{{ log.httpMethod || 'GET' }}</span>
+                      <span class="recent-path mono" :title="log.requestPath">{{ log.requestPath }}</span>
+                      <span class="recent-status mono" :class="logStatusClass(log)">{{ logStatusCode(log) || '—' }}</span>
+                      <span class="recent-flag" :class="log.matched ? 'is-hit' : 'is-miss'">{{ log.matched ? '命中' : '未命中' }}</span>
+                    </button>
+                  </li>
+                </ul>
+                <p v-else class="rail-empty">当前环境还没有调用记录。试跑一次或从外部请求后，这里会显示最近命中情况。</p>
+              </section>
+              <HttpLogDetailPanel
+                :log="recentLogDetail"
+                :loading="recentLogDetailLoading"
+                :error="recentLogDetailError"
+                :project-code="project?.code || ''"
+                @close="closeRecentLog"
+                @retry="retryRecentLogDetail"
+              />
+            </div>
+            <template v-else>
+              <section class="placeholder-card">
+                <header class="rail-head">
+                  <b>最近调用</b>
+                  <button type="button" class="rail-link" @click="openSavedLogs">查看全部</button>
+                </header>
+                <p v-if="recentLoading" class="rail-empty">加载中…</p>
+                <ul v-else-if="recentLogs.length" class="recent-list">
+                  <li v-for="log in recentLogs" :key="log.id">
+                    <button
+                      type="button"
+                      class="recent-item"
+                      :class="{ 'is-active': String(activeRecentLogId) === String(log.id) }"
+                      @click="openRecentLog(log)"
+                    >
+                      <span class="recent-time mono" :title="formatMoment(log.createdAt)">{{ formatClock(log.createdAt) }}</span>
+                      <span class="recent-method mono">{{ log.httpMethod || 'GET' }}</span>
+                      <span class="recent-path mono" :title="log.requestPath">{{ log.requestPath }}</span>
+                      <span class="recent-status mono" :class="logStatusClass(log)">{{ logStatusCode(log) || '—' }}</span>
+                      <span class="recent-flag" :class="log.matched ? 'is-hit' : 'is-miss'">{{ log.matched ? '命中' : '未命中' }}</span>
+                    </button>
+                  </li>
+                </ul>
+                <p v-else class="rail-empty">当前环境还没有调用记录。试跑一次或从外部请求后，这里会显示最近命中情况。</p>
+              </section>
+              <section v-if="placeholderCurl" class="placeholder-card">
+                <header class="rail-head">
+                  <b>示例请求</b>
+                  <span class="muted rail-note">可直接复制</span>
+                </header>
+                <pre class="rail-curl mono">{{ placeholderCurl }}</pre>
+                <el-button size="small" @click="writeCurl(placeholderCurl, '示例 curl 已复制')">复制 curl</el-button>
+              </section>
+            </template>
           </aside>
         </div>
 
@@ -3356,7 +3560,7 @@ function testStatusType(code) {
             </div>
           </div>
 
-          <div class="editor-body" :class="{ 'is-conclusion': isRuleView || isCreateSuccess }">
+          <div class="editor-body" :class="{ 'is-conclusion': isRuleView || isCreateSuccess, 'has-log-detail': Boolean(activeRecentLogId) }">
             <div v-if="isCreateSuccess" class="editor-form">
               <section class="create-success" data-testid="create-success">
                 <header class="success-head">
@@ -4175,7 +4379,59 @@ function testStatusType(code) {
               </nav>
             </div>
 
-            <aside class="preview-rail">
+            <aside class="preview-rail" :class="{ 'has-log-detail': Boolean(activeRecentLogId) }">
+              <div v-if="activeRecentLogId" class="log-workspace">
+                <div class="recent-card log-workspace-list">
+                  <header class="rail-head">
+                    <div>
+                      <span class="rail-kicker">最近调用</span>
+                      <h3>{{ recentOnlyRule && editingId ? '本规则调用' : '环境最近调用' }}</h3>
+                    </div>
+                    <div class="rail-head-actions">
+                      <el-checkbox
+                        v-if="editorMode === 'edit' && editingId"
+                        v-model="recentOnlyRule"
+                        size="small"
+                        @change="loadRecentLogs"
+                      >
+                        只看本规则
+                      </el-checkbox>
+                      <el-button size="small" text type="primary" @click="openSavedLogs">全部日志</el-button>
+                    </div>
+                  </header>
+                  <div v-if="recentLoading" class="recent-empty">加载中…</div>
+                  <div v-else-if="!recentLogs.length" class="recent-empty">
+                    {{ recentOnlyRule ? '本规则还没有调用记录，关闭“只看本规则”可查看环境内其他请求。' : '当前环境还没有 HTTP 调用，试跑一次或从调试台发请求。' }}
+                  </div>
+                  <ul v-else class="recent-list">
+                    <li v-for="log in recentLogs" :key="log.id">
+                      <button
+                        type="button"
+                        class="recent-item"
+                        :class="{ 'is-active': String(activeRecentLogId) === String(log.id) }"
+                        @click="openRecentLog(log)"
+                      >
+                        <span class="recent-time mono" :title="formatMoment(log.createdAt)">{{ formatClock(log.createdAt) }}</span>
+                        <span class="recent-method mono">{{ log.httpMethod || 'GET' }}</span>
+                        <span class="recent-path mono" :title="log.requestPath">{{ log.requestPath }}</span>
+                        <span class="recent-status mono" :class="logStatusClass(log)">{{ logStatusCode(log) || '—' }}</span>
+                        <span class="recent-flag" :class="log.matched ? 'is-hit' : 'is-miss'">
+                          {{ log.matched ? '命中' : '未命中' }}
+                        </span>
+                      </button>
+                    </li>
+                  </ul>
+                </div>
+                <HttpLogDetailPanel
+                  :log="recentLogDetail"
+                  :loading="recentLogDetailLoading"
+                  :error="recentLogDetailError"
+                  :project-code="project?.code || ''"
+                  @close="closeRecentLog"
+                  @retry="retryRecentLogDetail"
+                />
+              </div>
+              <template v-else>
               <div class="preview-card">
                 <header class="rail-head">
                   <div>
@@ -4377,19 +4633,28 @@ function testStatusType(code) {
                 </div>
                 <ul v-else class="recent-list">
                   <li v-for="log in recentLogs" :key="log.id">
-                    <span class="recent-time mono" :title="formatMoment(log.createdAt)">{{ formatClock(log.createdAt) }}</span>
-                    <span class="recent-method mono">{{ log.httpMethod || 'GET' }}</span>
-                    <span class="recent-path mono" :title="log.requestPath">{{ log.requestPath }}</span>
-                    <span class="recent-flag" :class="log.matched ? 'is-hit' : 'is-miss'">
-                      {{ log.matched ? '命中' : '未命中' }}
-                    </span>
+                    <button
+                      type="button"
+                      class="recent-item"
+                      :class="{ 'is-active': String(activeRecentLogId) === String(log.id) }"
+                      @click="openRecentLog(log)"
+                    >
+                      <span class="recent-time mono" :title="formatMoment(log.createdAt)">{{ formatClock(log.createdAt) }}</span>
+                      <span class="recent-method mono">{{ log.httpMethod || 'GET' }}</span>
+                      <span class="recent-path mono" :title="log.requestPath">{{ log.requestPath }}</span>
+                      <span class="recent-status mono" :class="logStatusClass(log)">{{ logStatusCode(log) || '—' }}</span>
+                      <span class="recent-flag" :class="log.matched ? 'is-hit' : 'is-miss'">
+                        {{ log.matched ? '命中' : '未命中' }}
+                      </span>
+                    </button>
                   </li>
                 </ul>
               </div>
+              </template>
             </aside>
           </div>
 
-          <div v-if="!isRuleView && !isCreateSuccess" class="editor-savebar">
+          <div v-if="!isRuleView && !isCreateSuccess && !activeRecentLogId" class="editor-savebar">
             <span v-if="submitBlockedReason" class="step-hint" data-testid="savebar-hint">{{ submitBlockedReason }}</span>
             <span v-else-if="dirty" class="dirty-note">有未保存修改</span>
             <span v-else class="muted">
@@ -4411,6 +4676,14 @@ function testStatusType(code) {
         </template>
       </section>
     </div>
+
+    <button
+      v-if="activeRecentLogId"
+      type="button"
+      class="log-detail-scrim"
+      aria-label="关闭记录详情"
+      @click="closeRecentLog"
+    />
 
     <el-drawer v-model="versionVisible" title="版本历史" size="720px">
       <RuleVersionPanel
@@ -4943,8 +5216,8 @@ function testStatusType(code) {
   overflow: auto;
 }
 
-.placeholder-card .recent-list li {
-  cursor: default;
+.placeholder-card .recent-list .recent-item {
+  cursor: pointer;
 }
 
 .rail-link {
@@ -5317,6 +5590,48 @@ function testStatusType(code) {
   gap: 16px;
   align-items: stretch;
   padding: 16px 20px 20px;
+}
+
+.editor-body.has-log-detail,
+.editor-placeholder.has-log-detail {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.editor-body.has-log-detail > .editor-form,
+.editor-placeholder.has-log-detail > .placeholder-main {
+  display: none;
+}
+
+.log-workspace {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+
+.log-workspace-list {
+  position: sticky;
+  top: 16px;
+  max-height: calc(100vh - 96px);
+  overflow: hidden;
+}
+
+.recent-card.log-workspace-list .recent-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  justify-content: flex-start;
+}
+
+.log-workspace-list .recent-empty {
+  flex: none;
+}
+
+.placeholder-rail.has-log-detail {
+  display: block;
+  min-width: 0;
 }
 
 .editor-form {
@@ -6269,27 +6584,54 @@ function testStatusType(code) {
 .recent-list {
   display: flex;
   flex-direction: column;
-  margin: 0;
+  margin: 0 -6px;
   padding: 0;
   list-style: none;
 }
 
 .recent-list li {
-  display: grid;
-  grid-template-columns: 54px 38px minmax(0, 1fr) 42px;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 6px;
-  margin: 0 -6px;
-  border-radius: 6px;
-  font-size: 10.5px;
+  display: block;
+  margin: 0;
+  padding: 0;
 }
 
-.recent-list li:hover {
+.recent-item {
+  display: grid;
+  grid-template-columns: 58px 34px minmax(0, 1fr) 24px 34px;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pt-text);
+  font: inherit;
+  font-size: 10.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.recent-item:hover {
   background: var(--pt-row-hover);
 }
 
+.recent-item:focus-visible {
+  outline: 2px solid var(--pt-accent);
+  outline-offset: -2px;
+}
+
+.recent-item.is-active {
+  background: var(--pt-accent-soft);
+  box-shadow: inset 2px 0 0 var(--pt-accent);
+}
+
+.recent-item.is-active .recent-path {
+  color: var(--pt-text);
+}
+
 .recent-time {
+  font-size: 10px;
   color: var(--pt-faint);
 }
 
@@ -6305,6 +6647,24 @@ function testStatusType(code) {
   color: var(--pt-muted);
 }
 
+.recent-status {
+  text-align: right;
+  font-size: 10px;
+  color: var(--pt-muted);
+}
+
+.recent-status.is-ok {
+  color: var(--pt-ok-text);
+}
+
+.recent-status.is-warn {
+  color: var(--pt-warn);
+}
+
+.recent-status.is-error {
+  color: var(--pt-danger);
+}
+
 .recent-flag {
   text-align: right;
   font-size: 10px;
@@ -6316,6 +6676,22 @@ function testStatusType(code) {
 
 .recent-flag.is-miss {
   color: var(--pt-faint);
+}
+
+.log-detail-scrim {
+  display: none;
+}
+
+@media (max-width: 1100px) {
+  .log-detail-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 1300;
+    padding: 0;
+    border: 0;
+    background: var(--pt-scrim);
+  }
 }
 
 .rail-hint {
@@ -7066,6 +7442,17 @@ function testStatusType(code) {
   }
 }
 
+@media (max-width: 1100px) {
+  .log-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .log-workspace-list {
+    position: static;
+    max-height: none;
+  }
+}
+
 @media (max-width: 1000px) {
   .editor-body {
     grid-template-columns: minmax(0, 1fr);
@@ -7075,6 +7462,10 @@ function testStatusType(code) {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: start;
+  }
+
+  .log-workspace {
+    grid-column: 1 / -1;
   }
 
   .recent-card {
