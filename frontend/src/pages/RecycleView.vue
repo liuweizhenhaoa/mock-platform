@@ -230,6 +230,9 @@ function closeDetail() {
       </aside>
 
       <section class="md-detail-panel recycle-detail">
+        <button type="button" class="md-detail-close" aria-label="关闭详情" @click="closeDetail">
+          <PtIcon name="x" :size="16" />
+        </button>
         <template v-if="selected">
           <div class="md-detail-head">
             <div>

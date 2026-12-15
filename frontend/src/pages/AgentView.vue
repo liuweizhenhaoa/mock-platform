@@ -446,6 +446,9 @@ function formatTime(value) {
       </aside>
 
       <section class="md-detail-panel agent-detail-panel">
+        <button type="button" class="md-detail-close" aria-label="关闭详情" @click="closeDetail">
+          <PtIcon name="x" :size="16" />
+        </button>
         <template v-if="selectedInvalidRule">
           <div class="md-detail-head">
             <div>

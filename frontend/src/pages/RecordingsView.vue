@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from '../element'
 import { useProjectStore } from '../store/project'
+import { useListSelection } from '../composables/useListSelection'
 import {
   clearRecordings,
   deleteRecording,
@@ -13,6 +14,8 @@ import {
 import PageHeader from '../components/ui/PageHeader.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
+import PtBadge from '../components/ui/PtBadge.vue'
+import PtIcon from '../components/ui/PtIcon.vue'
 import { formatDateTime } from '../utils/time'
 
 const store = useProjectStore()
@@ -32,11 +35,14 @@ const loading = ref(false)
 const loadError = ref('')
 const savingSwitch = ref(false)
 const generatingId = ref(null)
-const detail = ref(null)
-const detailOpen = computed({
-  get: () => Boolean(detail.value),
-  set: (value) => { if (!value) detail.value = null }
+
+const selection = useListSelection({
+  items,
+  getId: (item) => item.id,
+  param: 'id',
+  fallback: true
 })
+const selected = computed(() => selection.selected.value)
 
 const duplicateCounts = computed(() => {
   const counts = new Map()
@@ -46,6 +52,10 @@ const duplicateCounts = computed(() => {
   }
   return counts
 })
+
+function duplicateCount(row) {
+  return duplicateCounts.value.get(`${String(row?.method || '').toUpperCase()} ${row?.path || ''}`) || 0
+}
 
 const limitsText = computed(() => {
   const mb = settings.value.maxBodyBytes
@@ -59,10 +69,12 @@ const limitsText = computed(() => {
 
 watch(
   () => [store.currentId, store.currentEnvironmentId],
-  async ([id]) => {
+  async ([id, envId], old) => {
+    const changed = Boolean(old) && (old[0] !== id || old[1] !== envId)
     items.value = []
-    detail.value = null
+    if (changed) selection.clear({ history: 'replace' })
     if (id) await load()
+    if (changed) selection.resume()
   },
   { immediate: true }
 )
@@ -84,6 +96,10 @@ async function load() {
   } finally {
     loading.value = false
   }
+}
+
+function closeDetail() {
+  selection.clear()
 }
 
 async function toggleRecording(value) {
@@ -112,10 +128,12 @@ async function removeItem(row) {
   } catch (error) {
     return
   }
+  const wasSelected = String(selection.selectedId.value) === String(row.id)
   try {
     await deleteRecording(row.id)
-    if (detail.value?.id === row.id) detail.value = null
+    if (wasSelected) selection.clear({ history: 'replace' })
     await load()
+    if (items.value.length) selection.resume()
     ElMessage.success('录制已删除')
   } catch (error) {
     ElMessage.error(errorText(error, '删除失败'))
@@ -134,7 +152,7 @@ async function clearAll() {
   }
   try {
     const { data } = await clearRecordings(store.currentId, environmentCode.value)
-    detail.value = null
+    selection.clear({ history: 'replace' })
     await load()
     ElMessage.success(`已清空 ${data.deleted} 条录制`)
   } catch (error) {
@@ -252,114 +270,182 @@ function methodType(method) {
       <span v-else class="paused">当前已暂停</span>
     </div>
 
-    <ErrorState v-if="loadError" :message="loadError" @retry="load" />
-
-    <el-table
-      v-else
-      v-loading="loading"
-      :data="items"
-      class="recording-table"
-      empty-text="暂无录制"
-      @row-dblclick="(row) => (detail = row)"
+    <div
+      class="md-layout recording-layout"
+      :class="{ 'has-selection': Boolean(selected) }"
+      @keydown="selection.onKeydown"
     >
-      <el-table-column label="时间" width="170">
-        <template #default="{ row }">{{ formatDateTime(row.recordedAt) }}</template>
-      </el-table-column>
-      <el-table-column label="请求" min-width="300">
-        <template #default="{ row }">
-          <div class="request-cell">
-            <el-tag :type="methodType(row.method)" size="small" effect="plain">{{ row.method }}</el-tag>
-            <span class="path" :title="row.path">{{ row.path }}</span>
-            <span v-if="row.query" class="query" :title="row.query">?{{ row.query }}</span>
-            <el-tag
-              v-if="(duplicateCounts.get(`${String(row.method || '').toUpperCase()} ${row.path}`) || 0) > 1"
-              type="warning"
-              size="small"
-              effect="light"
-            >
-              重复 {{ duplicateCounts.get(`${String(row.method || '').toUpperCase()} ${row.path}`) }}
-            </el-tag>
+      <aside class="md-list-panel">
+        <div class="md-list-head">
+          <div class="md-list-title">
+            <span>录制记录</span>
+            <small>{{ items.length }} 条</small>
           </div>
-          <div class="sub">{{ row.targetHost || '未知目标服务' }}</div>
-        </template>
-      </el-table-column>
-      <el-table-column label="响应" width="120">
-        <template #default="{ row }">
-          <el-tag :type="statusType(row.responseStatus)" size="small" effect="plain">
-            {{ row.responseStatus || '无状态' }}
-          </el-tag>
-          <div class="sub">{{ row.contentType || '-' }}</div>
-        </template>
-      </el-table-column>
-      <el-table-column label="耗时" width="90">
-        <template #default="{ row }">{{ row.durationMs }} ms</template>
-      </el-table-column>
-      <el-table-column label="请求体 / 响应体" width="220">
-        <template #default="{ row }">
-          <div class="sub">请求：{{ bodyLabel(row.requestBody, row.requestTruncated, row.requestSkipped) }}</div>
-          <div class="sub">响应：{{ bodyLabel(row.responseBody, row.responseTruncated, row.responseSkipped) }}</div>
-        </template>
-      </el-table-column>
-      <el-table-column label="操作" width="190" fixed="right">
-        <template #default="{ row }">
-          <el-button link type="primary" @click="detail = row">详情</el-button>
-          <el-button
-            link
-            type="primary"
-            :loading="generatingId === row.id"
-            @click="generate(row)"
+        </div>
+        <div class="md-list-scroll" v-loading="loading">
+          <ErrorState
+            v-if="loadError"
+            title="录制列表加载失败"
+            :message="loadError"
+            @retry="load"
+          />
+          <EmptyState
+            v-else-if="!items.length && !loading"
+            plain
+            title="还没有录制"
+            description="确认探针已设置 recordEnabled=true，并在右上角开启录制；探针会在下一次心跳后开始上传。"
           >
-            生成规则
-          </el-button>
-          <el-button link type="danger" @click="removeItem(row)">删除</el-button>
-        </template>
-      </el-table-column>
-      <template #empty>
-        <EmptyState
-          title="还没有录制"
-          description="确认探针已设置 recordEnabled=true，并在右上角开启录制；探针会在下一次心跳后开始上传。"
-        />
-      </template>
-    </el-table>
-
-    <el-drawer v-model="detailOpen" title="录制详情" size="560px">
-      <template v-if="detail">
-        <div class="detail-title">{{ detail.method }} {{ detail.path }}</div>
-        <div class="detail-sub">{{ detail.targetHost || '未知目标服务' }} · {{ formatDateTime(detail.recordedAt) }}</div>
-        <el-descriptions :column="2" border size="small" class="detail-desc">
-          <el-descriptions-item label="状态码">{{ detail.responseStatus || '无' }}</el-descriptions-item>
-          <el-descriptions-item label="耗时">{{ detail.durationMs }} ms</el-descriptions-item>
-          <el-descriptions-item label="Content-Type">{{ detail.contentType || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="查询参数">{{ detail.query || '-' }}</el-descriptions-item>
-        </el-descriptions>
-
-        <div class="detail-section">
-          <div class="detail-heading">请求头（已脱敏）</div>
-          <pre class="code-block">{{ prettyHeaders(detail.requestHeaders) }}</pre>
+            <template #actions>
+              <el-button size="small" @click="load">刷新</el-button>
+            </template>
+          </EmptyState>
+          <template v-else>
+            <button
+              v-for="row in items"
+              :key="row.id"
+              type="button"
+              class="md-item recording-item"
+              :class="{ 'is-active': String(selected?.id) === String(row.id) }"
+              @click="selection.select(row)"
+            >
+              <span class="md-item-main">
+                <span class="md-item-title">
+                  <el-tag :type="methodType(row.method)" size="small" effect="plain">{{ row.method }}</el-tag>
+                  <span class="mono recording-path" :title="row.path">{{ row.path }}</span>
+                  <span v-if="row.query" class="mono recording-query" :title="row.query">?{{ row.query }}</span>
+                </span>
+                <span class="md-item-meta">
+                  <span>{{ formatDateTime(row.recordedAt) }}</span>
+                  <span>·</span>
+                  <span>{{ row.targetHost || '未知目标服务' }}</span>
+                  <span>·</span>
+                  <span>{{ row.durationMs }} ms</span>
+                </span>
+              </span>
+              <span class="md-item-flags recording-flags">
+                <PtBadge v-if="duplicateCount(row) > 1" tone="warn">重复 {{ duplicateCount(row) }}</PtBadge>
+                <el-tag :type="statusType(row.responseStatus)" size="small" effect="plain">
+                  {{ row.responseStatus || '无状态' }}
+                </el-tag>
+              </span>
+            </button>
+          </template>
         </div>
-        <div class="detail-section">
-          <div class="detail-heading">
-            请求体
-            <span v-if="detail.requestSkipped" class="warn">二进制或不可读，已跳过</span>
-            <span v-else-if="detail.requestTruncated" class="warn">超过上限，已截断</span>
+        <div class="md-list-foot">
+          <div class="md-kbd-hint">
+            <kbd>↑</kbd><kbd>↓</kbd> 切换记录
+            <span class="muted">·</span>
+            <kbd>Esc</kbd> 取消选中
           </div>
-          <pre class="code-block">{{ detail.requestBody || '（空）' }}</pre>
         </div>
-        <div class="detail-section">
-          <div class="detail-heading">响应头（已脱敏）</div>
-          <pre class="code-block">{{ prettyHeaders(detail.responseHeaders) }}</pre>
-        </div>
-        <div class="detail-section">
-          <div class="detail-heading">
-            响应体
-            <span v-if="detail.responseSkipped" class="warn">二进制或超大，已跳过</span>
-            <span v-else-if="detail.responseTruncated" class="warn">超过上限，已截断</span>
+      </aside>
+
+      <button type="button" class="md-scrim" aria-label="关闭详情" @click="closeDetail" />
+
+      <section v-if="selected" class="md-detail-panel recording-detail">
+        <button type="button" class="md-detail-close" aria-label="关闭详情" @click="closeDetail">
+          <PtIcon name="x" :size="16" />
+        </button>
+        <div class="md-detail-head">
+          <div class="md-detail-title">
+            <div class="md-tag-row">
+              <el-tag :type="methodType(selected.method)" size="small" effect="plain">{{ selected.method }}</el-tag>
+              <el-tag :type="statusType(selected.responseStatus)" size="small" effect="plain">
+                {{ selected.responseStatus || '无状态' }}
+              </el-tag>
+              <PtBadge v-if="duplicateCount(selected) > 1" tone="warn">
+                重复 {{ duplicateCount(selected) }}
+              </PtBadge>
+            </div>
+            <h2 class="mono recording-detail-title">{{ selected.method }} {{ selected.path }}</h2>
+            <p>
+              {{ selected.targetHost || '未知目标服务' }} · {{ formatDateTime(selected.recordedAt) }}
+              · {{ selected.durationMs }} ms
+            </p>
           </div>
-          <pre class="code-block">{{ detail.responseBody || '（空）' }}</pre>
+          <div class="md-detail-actions">
+            <el-button
+              size="small"
+              type="primary"
+              :loading="generatingId === selected.id"
+              @click="generate(selected)"
+            >生成停用规则</el-button>
+            <el-button size="small" type="danger" plain @click="removeItem(selected)">删除</el-button>
+          </div>
         </div>
-        <el-button type="primary" @click="generate(detail)">生成停用规则</el-button>
-      </template>
-    </el-drawer>
+
+        <div class="md-detail-body">
+          <section class="md-section">
+            <div class="md-section-title">概览</div>
+            <dl class="md-fields">
+              <div class="md-field">
+                <dt>状态码</dt>
+                <dd>{{ selected.responseStatus || '无' }}</dd>
+              </div>
+              <div class="md-field">
+                <dt>耗时</dt>
+                <dd>{{ selected.durationMs }} ms</dd>
+              </div>
+              <div class="md-field">
+                <dt>Content-Type</dt>
+                <dd>{{ selected.contentType || '-' }}</dd>
+              </div>
+              <div class="md-field">
+                <dt>查询参数</dt>
+                <dd class="mono">{{ selected.query || '-' }}</dd>
+              </div>
+            </dl>
+          </section>
+
+          <section class="md-section">
+            <div class="md-section-title">
+              请求头
+              <small>已脱敏</small>
+            </div>
+            <pre class="code-block">{{ prettyHeaders(selected.requestHeaders) }}</pre>
+          </section>
+          <section class="md-section">
+            <div class="md-section-title">
+              请求体
+              <small v-if="selected.requestSkipped" class="warn">二进制或不可读，已跳过</small>
+              <small v-else-if="selected.requestTruncated" class="warn">超过上限，已截断</small>
+              <small v-else>{{ bodyLabel(selected.requestBody, selected.requestTruncated, selected.requestSkipped) }}</small>
+            </div>
+            <pre class="code-block">{{ selected.requestBody || '（空）' }}</pre>
+          </section>
+          <section class="md-section">
+            <div class="md-section-title">
+              响应头
+              <small>已脱敏</small>
+            </div>
+            <pre class="code-block">{{ prettyHeaders(selected.responseHeaders) }}</pre>
+          </section>
+          <section class="md-section">
+            <div class="md-section-title">
+              响应体
+              <small v-if="selected.responseSkipped" class="warn">二进制或超大，已跳过</small>
+              <small v-else-if="selected.responseTruncated" class="warn">超过上限，已截断</small>
+              <small v-else>{{ bodyLabel(selected.responseBody, selected.responseTruncated, selected.responseSkipped) }}</small>
+            </div>
+            <pre class="code-block">{{ selected.responseBody || '（空）' }}</pre>
+          </section>
+        </div>
+      </section>
+
+      <section v-else class="md-detail-panel">
+        <div class="md-empty">
+          <div class="md-empty-icon"><PtIcon name="file" :size="20" /></div>
+          <h3>{{ items.length ? '选择一条录制' : '还没有可查看的录制' }}</h3>
+          <p v-if="items.length">点左侧任意记录即可在右侧查看请求头、请求体、响应头与响应体，并生成停用规则。</p>
+          <p v-else>开启录制并确认探针已设置 recordEnabled=true 后，探针上传的请求会出现在左侧列表。</p>
+          <div class="md-empty-actions">
+            <el-button v-if="items.length" :disabled="!items.length" @click="selection.resume()">回到默认选中</el-button>
+            <el-button v-else size="small" @click="load">刷新</el-button>
+          </div>
+          <div class="md-kbd-hint"><kbd>↑</kbd><kbd>↓</kbd> 切换记录 · <kbd>Esc</kbd> 取消选中</div>
+        </div>
+      </section>
+    </div>
   </div>
 </template>
 
@@ -410,83 +496,46 @@ function methodType(method) {
   color: var(--pt-warning);
 }
 
-.recording-table {
-  --el-table-border-color: var(--pt-line);
+.recording-item {
+  align-items: center;
 }
 
-.request-cell {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.recording-item .md-item-title > :first-child {
+  flex: none;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.recording-path {
+  flex: 1 1 auto;
   min-width: 0;
-}
-
-.request-cell .path {
-  font-family: var(--pt-font-mono);
-  font-size: 12px;
-  color: var(--pt-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.request-cell .query {
-  font-family: var(--pt-font-mono);
+.recording-query {
+  flex: none;
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 11px;
-  color: var(--pt-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 140px;
-}
-
-.sub {
-  margin-top: 3px;
-  font-size: 11px;
-  color: var(--pt-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.detail-title {
-  font-family: var(--pt-font-mono);
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--pt-text);
-}
-
-.detail-sub {
-  margin: 4px 0 14px;
-  font-size: 12px;
-  color: var(--pt-muted);
-}
-
-.detail-desc {
-  margin-bottom: 14px;
-}
-
-.detail-section {
-  margin-bottom: 14px;
-}
-
-.detail-heading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--pt-text);
-}
-
-.detail-heading .warn {
   font-weight: 400;
-  color: var(--pt-warning);
+  color: var(--pt-muted);
+}
+
+.recording-flags {
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.recording-detail-title {
+  overflow-wrap: anywhere;
 }
 
 .code-block {
-  max-height: 220px;
+  max-height: 240px;
   margin: 0;
   padding: 10px;
   overflow: auto;
@@ -498,5 +547,9 @@ function methodType(method) {
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+.warn {
+  color: var(--pt-warning);
 }
 </style>

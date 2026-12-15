@@ -414,6 +414,9 @@ function openResource() {
       </aside>
 
       <section class="md-detail-panel activity-detail">
+        <button type="button" class="md-detail-close" aria-label="关闭详情" @click="closeDetail">
+          <PtIcon name="x" :size="16" />
+        </button>
         <template v-if="selectedEvent">
           <div class="md-detail-head">
             <div>
