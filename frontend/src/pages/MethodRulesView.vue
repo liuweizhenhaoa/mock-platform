@@ -32,6 +32,7 @@ import PtIcon from '../components/ui/PtIcon.vue'
 import { useListSelection } from '../composables/useListSelection'
 import { useJsonFormat } from '../composables/useJsonFormat'
 import { formatDateTime } from '../utils/time'
+import { envSwitchTarget } from '../utils/envRoute'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -135,6 +136,44 @@ const filteredRules = computed(() => {
       .includes(keyword)
   })
 })
+
+const hasSearchKeyword = computed(() => Boolean(searchKeyword.value.trim()))
+const emptyEnvironmentSuggestion = computed(() => {
+  const currentId = store.currentEnvironmentId
+  if (!currentId || loading.value) return null
+  if (rules.value.some((rule) => rule.environmentId === currentId)) return null
+  const candidates = environments.value
+    .filter((environment) => environment.id !== currentId && !environment.production)
+    .map((environment) => ({
+      environment,
+      count: rules.value.filter((rule) => rule.environmentId === environment.id).length
+    }))
+    .filter((item) => item.count > 0)
+  if (!candidates.length) return null
+  return candidates.find((item) => item.environment.code === 'dev') || candidates[0]
+})
+const emptyListTitle = computed(() => {
+  if (hasSearchKeyword.value) return '没有匹配的规则'
+  if (rules.value.length) return '当前环境没有方法规则'
+  return '还没有方法 Mock 规则'
+})
+const emptyListDescription = computed(() => {
+  if (hasSearchKeyword.value) return '换个关键词，或清空搜索查看当前环境的全部规则。'
+  if (rules.value.length) {
+    return `其他环境有 ${rules.value.length} 条规则，切换顶部环境后查看。`
+  }
+  return '新建规则后由在线探针校验类与方法；未接入探针时标记为未接入，不会停在待验证。'
+})
+function switchToSuggestedEnvironment() {
+  const suggestion = emptyEnvironmentSuggestion.value
+  if (!suggestion || !project.value) return
+  store.selectEnvironment(suggestion.environment.id)
+  // The store only remembers the choice; rewrite the shareable URL so a refresh does not fall
+  // back to the environment encoded in the address bar.
+  const target = envSwitchTarget(route, project.value.code, suggestion.environment.code)
+  if (target) router.replace(target).catch(() => {})
+  ElMessage.success(`已切到 ${suggestion.environment.name}（${suggestion.environment.code}）`)
+}
 
 const selection = useListSelection({
   items: filteredRules,
@@ -1253,6 +1292,27 @@ async function batchDelete() {
 
     <ProductionMockAlert :environment="currentEnvironment" />
 
+    <el-alert
+      v-if="emptyEnvironmentSuggestion"
+      class="empty-environment-alert"
+      type="warning"
+      show-icon
+      :closable="false"
+      title="当前环境还没有方法规则"
+    >
+      <template #default>
+        <span>
+          方法规则按环境隔离，不会在其他环境下生效。项目的
+          <b>{{ emptyEnvironmentSuggestion.environment.name }}</b>
+          <code class="mono">{{ emptyEnvironmentSuggestion.environment.code }}</code>
+          有 {{ emptyEnvironmentSuggestion.count }} 条方法规则。
+        </span>
+        <el-button size="small" type="warning" plain class="empty-environment-switch" @click="switchToSuggestedEnvironment">
+          切到 {{ emptyEnvironmentSuggestion.environment.code }}
+        </el-button>
+      </template>
+    </el-alert>
+
     <div v-if="savedBanner" class="saved-banner" :class="{ 'is-off': !savedBanner.enabled }">
       <div class="saved-main">
         <span class="saved-dot" aria-hidden="true" />
@@ -1331,14 +1391,20 @@ async function batchDelete() {
           <EmptyState
             v-else-if="!filteredRules.length && !loading"
             plain
-            :title="rules.length ? '没有匹配的规则' : '还没有方法 Mock 规则'"
-            :description="rules.length
-              ? '换个关键词，或清空搜索查看当前环境的全部规则。'
-              : '新建规则后由在线探针校验类与方法；未接入探针时标记为未接入，不会停在待验证。'"
+            :title="emptyListTitle"
+            :description="emptyListDescription"
           >
             <template #actions>
-              <el-button v-if="!rules.length" type="primary" :disabled="isProduction" @click="openCreate">新建规则</el-button>
-              <el-button v-else @click="searchKeyword = ''">清除搜索</el-button>
+              <el-button v-if="hasSearchKeyword" @click="searchKeyword = ''">清除搜索</el-button>
+              <el-button
+                v-else-if="emptyEnvironmentSuggestion"
+                type="warning"
+                plain
+                @click="switchToSuggestedEnvironment"
+              >
+                切到 {{ emptyEnvironmentSuggestion.environment.code }}
+              </el-button>
+              <el-button v-else-if="!rules.length" type="primary" :disabled="isProduction" @click="openCreate">新建规则</el-button>
             </template>
           </EmptyState>
 
@@ -1800,6 +1866,15 @@ async function batchDelete() {
 </template>
 
 <style scoped>
+.empty-environment-alert {
+  margin-bottom: var(--pt-space-3);
+}
+
+.empty-environment-switch {
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
 .rule-main {
   display: flex;
   align-items: center;
