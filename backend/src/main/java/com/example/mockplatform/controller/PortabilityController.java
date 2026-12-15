@@ -26,7 +26,7 @@ import java.util.List;
 
 /**
  * Admin-only project configuration transfer. Export never includes credentials; import accepts a
- * single JSON file (schemaVersion 1) up to 20MB and validates the whole file before writing.
+ * single JSON file (schemaVersion 1-2) up to 20MB and validates the whole file before writing.
  */
 @RestController
 @RequestMapping("/api")

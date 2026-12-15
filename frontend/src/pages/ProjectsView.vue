@@ -1322,7 +1322,7 @@ async function removeGrant(member) {
               <el-alert
                 type="info"
                 :closable="false"
-                title="仅支持 schemaVersion 1 的 JSON，最大 20MB；只导入项目/环境/规则/Topic 配置，不含账号、缓存、消息与日志。"
+                title="支持 schemaVersion 1–2 的 JSON（当前导出为 2），最大 20MB；只导入项目/环境/规则/Topic 配置，不含账号、缓存、消息与日志。"
               />
               <el-alert
                 type="warning"
