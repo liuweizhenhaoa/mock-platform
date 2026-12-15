@@ -166,14 +166,14 @@ mvn -B -DskipTests package
 mvn -B clean test
 mvn -B -pl mock-agent -am clean test
 
-# 前端构建（npm test 可跑 node --test）
-cd frontend && npm ci && npm run build
+# 前端单测与构建（Vitest）
+cd frontend && npm ci && npm test && npm run build
 ```
 
 常用验收脚本（需要隔离实例或自行启动临时端口的脚本不会动常驻 8081/5173；依赖认证/第二账号的脚本请按脚本提示启动隔离实例）：
 
 ```bash
-./scripts/verify-all.sh              # 四类 Mock 端到端验收
+./scripts/verify-all.sh              # 四类 Mock 端到端验收 + 前端 Vitest 单测
 ./scripts/verify-local-noauth.sh     # 本机免登录与认证门禁（临时端口）
 ./scripts/verify-http-completeness.sh
 ./scripts/verify-observability.sh

@@ -60,7 +60,7 @@
 ```bash
 INSTALL_FRONTEND=1 NPM_REGISTRY=http://npm.internal.example/ ./start.sh
 # 或手动安装/构建
-cd frontend && npm ci && npm run build
+cd frontend && npm ci && npm test && npm run build
 ```
 
 一键启动：
@@ -121,6 +121,7 @@ cd /path/to/mock-platform/frontend
 npm install --registry=https://registry.npmmirror.com
 npm run dev            # 默认代理到 http://127.0.0.1:8081
 # 后端换端口时：BACKEND_PORT=8082 npm run dev
+npm test               # Vitest 单测（模板筛选、日志导出参数、活动流筛选与资源直达等）
 npm run build          # 生产构建，输出 frontend/dist
 ```
 
@@ -292,7 +293,7 @@ mock-platform/
 ├── stop.sh                 # 停止由 start.sh 启动的进程
 ├── scripts/
 │   ├── demo-method.sh      # Java Agent 方法 Mock 演示（按配置接入，无 token）
-│   ├── verify-all.sh           # 四类 Mock 端到端验收（自动识别模式）
+│   ├── verify-all.sh           # 四类 Mock 端到端验收 + 前端 Vitest 单测（自动识别模式）
 │   ├── verify-security.sh      # 鉴权/隔离/CORS/监听地址验收（认证模式）
 │   ├── verify-local-noauth.sh  # 本机免登录模式 + 认证门禁验收（临时多端口实例）
 │   ├── verify-auth-mode-policy.sh # 历史账号不触发认证 / 显式认证 / 非 loopback 拒绝验收
@@ -1306,7 +1307,7 @@ HTTP Mock 支持可选的请求级幂等，**只有显式携带 `Idempotency-Key
 ```bash
 cd /path/to/mock-platform
 ~/tools/apache-maven-3.9.11/bin/mvn -B -s ~/tools/maven-settings-aliyun.xml package -DskipTests
-cd frontend && npm ci && npm run build
+cd frontend && npm ci && npm test && npm run build
 ```
 
 ### 8.2 四类 Mock 验收
@@ -1318,7 +1319,7 @@ cd /path/to/mock-platform
 ./scripts/verify-all.sh
 ```
 
-脚本会先读取 `/api/auth/me`：本机免登录模式（`mode=local`）直接以 `local` 身份运行，认证模式则用 `MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD` 登录。两种模式覆盖同样的 28 项检查：
+脚本会先读取 `/api/auth/me`：本机免登录模式（`mode=local`）直接以 `local` 身份运行，认证模式则用 `MOCK_ADMIN_USER` / `MOCK_ADMIN_PASSWORD` 登录。两种模式覆盖同样的 28 项后端检查，并在末尾运行前端 `npm test`（Vitest）：
 
 - 健康检查、DEMO 项目存在；
 - HTTP：创建规则、`createdBy`（`local` 或登录用户）、更新后 `updatedBy`、状态码、响应体、延迟、`X-Mock-Rule-Id`、请求头+Query 匹配、缺失请求头 404、未命中提示；
@@ -1499,7 +1500,7 @@ cd /path/to/mock-platform
 
 ./start.sh                      # 一键启动（8081/5173，仅 127.0.0.1）
 ./stop.sh                       # 停止
-./scripts/verify-all.sh         # 四类 Mock 验收（先登录）
+./scripts/verify-all.sh         # 四类 Mock 验收 + 前端 Vitest 单测（先登录）
 ./scripts/verify-security.sh    # 鉴权/隔离/CORS/监听地址验收
 ./scripts/verify-observability.sh # 日志排障验收
 ./scripts/verify-hardening.sh   # 强制改密 + 敏感字段脱敏验收（临时 8083）

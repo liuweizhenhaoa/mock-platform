@@ -230,6 +230,15 @@ for type in HTTP METHOD MQ CACHE; do
   check_contains "call log type $type" "$logs" "\"type\":\"$type\""
 done
 
+echo "== Frontend unit tests =="
+mkdir -p logs
+if (cd "$ROOT/frontend" && npm test > "../logs/verify-frontend-tests.log" 2>&1); then
+  ok "frontend vitest suite"
+else
+  bad "frontend vitest suite"
+  tail -40 logs/verify-frontend-tests.log
+fi
+
 echo
 echo "RESULT: PASS=$PASS FAIL=$FAIL"
 if [[ "$FAIL" -ne 0 ]]; then
