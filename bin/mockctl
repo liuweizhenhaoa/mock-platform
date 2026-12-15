@@ -1,0 +1,527 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""mockctl — Mock 平台 CLI（纯 Python3 标准库，无第三方依赖）。
+
+统一 CLI 约定（三平台一致，见 closedloop-iteration/docs/CLI总览.md）：
+  - 默认连本地 http://127.0.0.1:8081；--base-url 或环境变量 MOCK_BASE_URL 覆盖。
+  - 人类可读输出为默认；--json 输出 API 原始 JSON（机器可读）。
+  - 退出码：0=成功（probe HIT）；1=业务失败/资源不存在（HTTP 4xx、probe MISS）；2=用法/连接/服务端错误。
+  - 错误一律打印到 stderr（HTTP 状态 + 服务端 message），绝不静默失败。
+  - 不实现任何删除类操作（DELETE/回收站彻底删除/急停一律不包装）。
+
+范围（v1 按闭环实际域裁剪）：projects/environments/http-rules（创建/更新/启停/诊断）/logs/stats/
+active-rules//mock 运行时 probe。METHOD/MQ/Cache/录制/模板/导入导出/协作版本留待后续（见 docs/cli.md）。
+
+鉴权：local 免登录模式无需任何头（urllib 直连 127.0.0.1，不带 Origin/XFF）。
+认证模式用既有环境变量 MOCK_ADMIN_USER / MOCK_ADMIN_PASSWORD 登录（cookie 会话，不新增凭据存储）。
+
+注意：
+  - 规则无单条 GET 端点，rule 详情从列表过滤；matchHeaders 等回显为 JSON 字符串，本 CLI 自动解码。
+  - rule-update 为全量 PUT；--merge 先取现值合并再提交（推荐）。
+  - permanent 语义以 expiresAt=null 判定；rule-enable 缺省 permanent（长期规则），--minutes 设 TTL。
+
+示例：
+  bin/mockctl status
+  bin/mockctl projects
+  bin/mockctl envs trade
+  bin/mockctl rules trade --env dev
+  bin/mockctl rule trade 70
+  bin/mockctl rule-create trade --file /tmp/rule.json --env dev
+  bin/mockctl rule-update trade 227 --file /tmp/patch.json --merge
+  bin/mockctl rule-enable trade 227 --permanent / rule-disable trade 227 --reason cli-test
+  bin/mockctl logs trade --trade-batch E2E-local-20261215-125223 --size 50
+  bin/mockctl probe trade --path /query --method POST --env dev \\
+      --header 'X-Mock-Scenario: fb-status-drift' --body '{"orderNo":"X"}' --batch CLI-TEST
+"""
+from __future__ import annotations
+
+import argparse
+import http.cookiejar
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+DEFAULT_BASE = os.environ.get('MOCK_BASE_URL') or 'http://127.0.0.1:8081'
+JSON_STRING_FIELDS = ('matchHeaders', 'matchQuery', 'matchBody', 'matchConditions')
+REQUEST_FIELDS = ('name', 'path', 'method', 'matchHeaders', 'matchQuery', 'bodyMatchType',
+                  'bodyMatchValue', 'statusCode', 'contentType', 'responseBody', 'responseHeaders',
+                  'delayMs', 'priority', 'enabled', 'environmentId', 'expiresAt', 'sourceIps',
+                  'targetHost', 'matchBody', 'matchConditions', 'responseSequence')
+
+
+def die(msg, code=2):
+    print('error: %s' % msg, file=sys.stderr)
+    sys.exit(code)
+
+
+class Client:
+    def __init__(self, base, timeout):
+        self.base = base.rstrip('/')
+        self.timeout = timeout
+        self.opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        self._projects = None
+
+    def raw(self, method, path, payload=None, headers=None):
+        url = self.base + path
+        data = json.dumps(payload).encode('utf-8') if payload is not None else None
+        hdrs = {'Accept': 'application/json'}
+        if data is not None:
+            hdrs['Content-Type'] = 'application/json'
+        hdrs.update(headers or {})
+        req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+        try:
+            with self.opener.open(req, timeout=self.timeout) as resp:
+                body = resp.read()
+                ctype = resp.headers.get('Content-Type', '')
+                parsed = json.loads(body) if 'json' in ctype and body else body
+                return parsed, dict(resp.headers)
+        except urllib.error.HTTPError as exc:
+            text = exc.read().decode('utf-8', 'replace')
+            try:
+                err = json.loads(text)
+                detail = err.get('message') or err.get('error') or text
+                if err.get('conflicts'):
+                    detail += '；conflicts=%s' % json.dumps(
+                        [c.get('ruleId') for c in err['conflicts']], ensure_ascii=False)
+            except ValueError:
+                detail = text[:400]
+            die('HTTP %s %s %s: %s' % (exc.code, method, path, detail),
+                1 if exc.code < 500 else 2)
+        except (urllib.error.URLError, OSError) as exc:
+            die('连接失败 %s: %s' % (url, exc), 2)
+
+    def get(self, path):
+        return self.raw('GET', path)[0]
+
+    def post(self, path, payload=None):
+        return self.raw('POST', path, payload if payload is not None else {})[0]
+
+    def put(self, path, payload):
+        return self.raw('PUT', path, payload)[0]
+
+    def ensure_auth(self):
+        me = self.get('/api/auth/me')
+        if me.get('authEnabled') and not me.get('authenticated'):
+            user = os.environ.get('MOCK_ADMIN_USER')
+            pwd = os.environ.get('MOCK_ADMIN_PASSWORD')
+            if not user or not pwd:
+                die('服务启用了登录：请设置 MOCK_ADMIN_USER / MOCK_ADMIN_PASSWORD 环境变量', 2)
+            self.post('/api/auth/login', {'username': user, 'password': pwd})
+        return me
+
+    def projects(self):
+        if self._projects is None:
+            self._projects = self.get('/api/projects')
+        return self._projects
+
+    def resolve_project(self, ref):
+        for p in self.projects():
+            if str(p.get('id')) == str(ref) or p.get('code') == ref:
+                return p
+        die('HTTP 404: 项目 %s 不存在（id 或 code）' % ref, 1)
+
+    def resolve_env(self, project_id, ref):
+        envs = self.get('/api/projects/%s/environments' % project_id)
+        for e in envs:
+            if str(e.get('id')) == str(ref) or e.get('code') == ref:
+                return e
+        die('HTTP 404: 环境 %s 不存在（项目 %s）' % (ref, project_id), 1)
+
+
+def emit(args, payload, human):
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
+    else:
+        print(human() if callable(human) else human)
+
+
+def decode_rule(rule):
+    """实体回显的 JSON 字符串字段解码为结构化（便于阅读与 --merge）。"""
+    out = dict(rule)
+    for f in JSON_STRING_FIELDS:
+        v = out.get(f)
+        if isinstance(v, str) and v.strip():
+            try:
+                out[f] = json.loads(v)
+            except ValueError:
+                pass
+    out['permanent'] = out.get('expiresAt') is None
+    return out
+
+
+def rule_line(r):
+    perm = '永久' if r.get('expiresAt') is None else 'TTL至%s' % r['expiresAt']
+    return '%s  %-5s %-6s %-28s enabled=%s pri=%s %s  %s' % (
+        r.get('id'), r.get('method'), r.get('statusCode'), (r.get('path') or '')[:28],
+        r.get('enabled'), r.get('priority'), perm, (r.get('name') or '')[:40])
+
+
+def log_line(l):
+    return '%s  %-6s %-5s %-24s rule=%s batch=%s trace=%s %sms' % (
+        l.get('id'), l.get('type'), 'HIT' if l.get('matched') else 'MISS',
+        (l.get('requestPath') or '')[:24], l.get('ruleId') or '—',
+        l.get('tradeBatch') or '—', (l.get('traceId') or '')[:12], l.get('durationMs'))
+
+
+def load_json_file(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        die('载荷文件 %s 读取/解析失败: %s' % (path, exc), 2)
+
+
+def parse_headers(items):
+    headers = {}
+    for item in items or []:
+        if ':' not in item:
+            die('--header 需要 K:V 形式：%s' % item, 2)
+        k, v = item.split(':', 1)
+        headers[k.strip()] = v.strip()
+    return headers
+
+
+# ---------------------------------------------------------------- 子命令
+
+def cmd_status(args, client):
+    health = client.get('/api/health')
+    ready, _ = client.raw('GET', '/api/ready')
+    me = client.ensure_auth()
+    payload = {'health': health, 'ready': ready, 'authMode': me.get('mode')}
+    emit(args, payload, lambda: 'mock %s ready=%s projects=%s auth=%s' % (
+        health.get('status'), ready.get('status'), health.get('projects'), me.get('mode')))
+    return 0 if health.get('status') == 'UP' and ready.get('status') == 'READY' else 1
+
+
+def cmd_projects(args, client):
+    items = client.projects()
+    emit(args, items, lambda: '\n'.join(
+        ['projects: %d 个' % len(items)]
+        + ['%s  code=%s  %s' % (p.get('id'), p.get('code'), (p.get('name') or '')[:48]) for p in items]))
+    return 0
+
+
+def cmd_envs(args, client):
+    p = client.resolve_project(args.project)
+    items = client.get('/api/projects/%s/environments' % p['id'])
+    emit(args, items, lambda: '\n'.join(
+        ['environments（项目 %s）: %d 个' % (p.get('code'), len(items))]
+        + ['%s  code=%s  %s production=%s' % (e.get('id'), e.get('code'),
+                                             (e.get('name') or '')[:36], e.get('production')) for e in items]))
+    return 0
+
+
+def cmd_stats(args, client):
+    p = client.resolve_project(args.project)
+    query = '?environment=' + urllib.parse.quote(args.env) if args.env else ''
+    data = client.get('/api/projects/%s/stats%s' % (p['id'], query))
+    emit(args, data, lambda: 'stats（%s%s）: httpRules=%s methodRules=%s mqTopics=%s logs=%s matchedLogs=%s' % (
+        p.get('code'), '/' + args.env if args.env else '', data.get('httpRules'),
+        data.get('methodRules'), data.get('mqTopics'), data.get('logs'), data.get('matchedLogs')))
+    return 0
+
+
+def fetch_rules(client, project_id, env_code):
+    query = '?environment=' + urllib.parse.quote(env_code) if env_code else ''
+    return client.get('/api/projects/%s/http-rules%s' % (project_id, query))
+
+
+def cmd_rules(args, client):
+    p = client.resolve_project(args.project)
+    items = fetch_rules(client, p['id'], args.env)
+    emit(args, items, lambda: '\n'.join(
+        ['http-rules（%s%s）: %d 条（priority DESC）' % (p.get('code'), '/' + args.env if args.env else '', len(items))]
+        + [rule_line(r) for r in items]))
+    return 0
+
+
+def cmd_rule(args, client):
+    p = client.resolve_project(args.project)
+    items = fetch_rules(client, p['id'], args.env)
+    match = [r for r in items if str(r.get('id')) == str(args.id)]
+    if not match:
+        die('HTTP 404: 规则 %s 不存在（项目 %s%s）' % (
+            args.id, p.get('code'), '，注意 --env 过滤' if args.env else ''), 1)
+    data = decode_rule(match[0])
+    emit(args, data, lambda: json.dumps(data, ensure_ascii=False, indent=2, default=str))
+    return 0
+
+
+def cmd_rule_create(args, client):
+    p = client.resolve_project(args.project)
+    payload = load_json_file(args.file)
+    if args.env:
+        payload['environmentId'] = client.resolve_env(p['id'], args.env)['id']
+    data = client.post('/api/projects/%s/http-rules' % p['id'], payload)
+    emit(args, data, lambda: 'created rule id=%s enabled=%s expiresAt=%s（null=永久）' % (
+        data.get('id'), data.get('enabled'), data.get('expiresAt')))
+    return 0
+
+
+def cmd_rule_update(args, client):
+    p = client.resolve_project(args.project)
+    patch = load_json_file(args.file)
+    if args.merge:
+        items = fetch_rules(client, p['id'], args.env)
+        match = [r for r in items if str(r.get('id')) == str(args.id)]
+        if not match:
+            die('HTTP 404: 规则 %s 不存在（--merge 需要现值%s）' % (
+                args.id, '，检查 --env' if args.env else ''), 1)
+        current = decode_rule(match[0])
+        payload = {f: current[f] for f in REQUEST_FIELDS if current.get(f) is not None}
+        payload['permanent'] = current.get('expiresAt') is None
+        payload.update(patch)
+    else:
+        payload = patch
+        print('warn: 不带 --merge 的更新是全量 PUT，缺省字段回落默认值（enabled=true 等）', file=sys.stderr)
+    data = client.put('/api/http-rules/%s' % args.id, payload)
+    emit(args, data, lambda: 'updated rule id=%s enabled=%s expiresAt=%s' % (
+        data.get('id'), data.get('enabled'), data.get('expiresAt')))
+    return 0
+
+
+def cmd_rule_enable(args, client):
+    p = client.resolve_project(args.project)
+    if args.minutes:
+        query = '?minutes=%d' % args.minutes
+    else:
+        query = '?permanent=true'
+    data = client.post('/api/projects/%s/rules/http/%s/enable%s' % (p['id'], args.id, query))
+    emit(args, data, lambda: 'enabled rule %s（%s）' % (
+        args.id, 'TTL %d 分钟' % args.minutes if args.minutes else 'permanent'))
+    return 0
+
+
+def cmd_rule_disable(args, client):
+    p = client.resolve_project(args.project)
+    query = '?reason=' + urllib.parse.quote(args.reason) if args.reason else ''
+    data = client.post('/api/projects/%s/rules/http/%s/disable%s' % (p['id'], args.id, query))
+    emit(args, data, lambda: 'disabled rule %s' % args.id)
+    return 0
+
+
+def cmd_rule_diagnostics(args, client):
+    p = client.resolve_project(args.project)
+    data = client.get('/api/projects/%s/http-rules/diagnostics?environment=%s' % (
+        p['id'], urllib.parse.quote(args.env)))
+    emit(args, data, lambda: json.dumps(data, ensure_ascii=False, indent=2, default=str))
+    return 0
+
+
+def log_query(args):
+    query = {'page': args.page, 'size': args.size}
+    for key, val in (('type', args.type), ('environment', args.env), ('traceId', args.trace_id),
+                     ('tradeBatch', args.trade_batch), ('ruleId', args.rule_id), ('path', args.path),
+                     ('instanceId', args.instance_id)):
+        if val:
+            query[key] = val
+    if args.matched is not None:
+        query['matched'] = str(args.matched).lower()
+    if args.header:
+        if ':' not in args.header:
+            die('--header 需要 K:V 形式', 2)
+        k, v = args.header.split(':', 1)
+        query['headerName'], query['headerValue'] = k.strip(), v.strip()
+    return urllib.parse.urlencode(query)
+
+
+def cmd_logs(args, client):
+    p = client.resolve_project(args.project)
+    data = client.get('/api/projects/%s/logs?%s' % (p['id'], log_query(args)))
+    items = data.get('content') or []
+    emit(args, data, lambda: '\n'.join(
+        ['logs total=%s（第 %s 页，显示 %d 条）' % (data.get('totalElements'), data.get('number'), len(items))]
+        + [log_line(l) for l in items]))
+    return 0
+
+
+def cmd_log_export(args, client):
+    p = client.resolve_project(args.project)
+    body, headers = client.raw('GET', '/api/projects/%s/logs/export?%s' % (p['id'], log_query(args)))
+    if not isinstance(body, bytes):
+        body = json.dumps(body, ensure_ascii=False).encode('utf-8')
+    if args.out:
+        Path(args.out).write_bytes(body)
+        print('logs.csv 已写入 %s（%d 字节，X-Export-Count=%s）' % (
+            args.out, len(body), headers.get('X-Export-Count')))
+    else:
+        sys.stdout.write(body.decode('utf-8-sig', 'replace'))
+    return 0
+
+
+def cmd_active(args, client):
+    p = client.resolve_project(args.project)
+    query = '?environment=' + urllib.parse.quote(args.env) if args.env else ''
+    data = client.get('/api/projects/%s/active-rules%s' % (p['id'], query))
+    emit(args, data, lambda: json.dumps(data, ensure_ascii=False, indent=2, default=str))
+    return 0
+
+
+def cmd_probe(args, client):
+    p = client.resolve_project(args.project)
+    path = args.path if args.path.startswith('/') else '/' + args.path
+    url_path = '/mock/%s%s' % (p['code'], path)
+    body = None
+    if args.body:
+        raw = Path(args.body[1:]).read_text() if args.body.startswith('@') else args.body
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            die('--body 不是合法 JSON（或 @file 不存在）', 2)
+    data_bytes = json.dumps(body).encode('utf-8') if body is not None else None
+    hdrs = {'Accept': 'application/json', 'X-Mock-Env': args.env}
+    hdrs.update(parse_headers(args.header))
+    if args.scenario:
+        hdrs['X-Mock-Scenario'] = args.scenario
+    if args.batch:
+        hdrs['X-Trade-Batch'] = args.batch
+    if data_bytes is not None:
+        hdrs['Content-Type'] = 'application/json'
+    headers = hdrs
+    req = urllib.request.Request(client.base + url_path, data=data_bytes, headers=hdrs, method=args.method)
+    try:
+        with client.opener.open(req, timeout=args.timeout) as resp:
+            raw_body, resp_headers, http_status = resp.read(), dict(resp.headers), resp.status
+    except urllib.error.HTTPError as exc:
+        # MISS/环境错误也是合法 probe 结果：展示详情，退出码 1
+        raw_body, resp_headers, http_status = exc.read(), dict(exc.headers or {}), exc.code
+    except (urllib.error.URLError, OSError) as exc:
+        die('连接失败 %s: %s' % (url_path, exc), 2)
+    try:
+        data = json.loads(raw_body)
+    except ValueError:
+        data = raw_body.decode('utf-8', 'replace')
+    hit = resp_headers.get('X-Mock-Result') == 'HIT'
+    def human():
+        lines = ['probe %s %s -> HTTP %s X-Mock-Result=%s rule=%s trace=%s' % (
+            args.method, url_path, http_status, resp_headers.get('X-Mock-Result'),
+            resp_headers.get('X-Mock-Rule-Id') or '—', resp_headers.get('X-Mock-Trace-Id') or '—')]
+        text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
+        lines.append('响应: %s' % text[:600])
+        return '\n'.join(lines)
+    emit(args, {'request': {'method': args.method, 'path': url_path, 'headers': headers, 'body': body},
+                'httpStatus': http_status, 'responseHeaders': resp_headers, 'response': data}, human)
+    return 0 if hit else 1
+
+
+# ---------------------------------------------------------------- 入口
+
+def add_log_flags(p):
+    p.add_argument('--type', choices=('HTTP', 'METHOD', 'MQ', 'CACHE'))
+    p.add_argument('--env', help='环境 code')
+    p.add_argument('--matched', type=lambda v: v.lower() in ('1', 'true', 'yes'), help='true/false')
+    p.add_argument('--trade-batch', help='X-Trade-Batch 批次筛选')
+    p.add_argument('--rule-id')
+    p.add_argument('--trace-id', help='平台 X-Mock-Trace-Id')
+    p.add_argument('--header', help='请求头筛选 K:V')
+    p.add_argument('--path')
+    p.add_argument('--instance-id')
+    p.add_argument('--page', type=int, default=0)
+    p.add_argument('--size', type=int, default=20)
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog='mockctl', description='Mock 平台 CLI（默认 %s）' % DEFAULT_BASE,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='退出码：0 成功/HIT；1 业务失败/4xx/MISS；2 用法/连接/5xx。--json 输出 API 原始 JSON。')
+    parser.add_argument('--base-url', default=DEFAULT_BASE, help='服务地址（env MOCK_BASE_URL）')
+    parser.add_argument('--json', action='store_true', help='机器可读 JSON 输出')
+    parser.add_argument('--timeout', type=float, default=60, help='单请求超时秒数（默认 60，probe 可含 delayMs）')
+    sub = parser.add_subparsers(dest='command', required=True)
+
+    sub.add_parser('status', help='健康/就绪/鉴权模式（/api/health + /api/ready + /api/auth/me）')
+    sub.add_parser('projects', help='项目列表')
+
+    p = sub.add_parser('envs', help='项目环境列表')
+    p.add_argument('project', help='项目 id 或 code')
+
+    p = sub.add_parser('stats', help='项目仪表盘统计')
+    p.add_argument('project')
+    p.add_argument('--env', help='环境 code')
+
+    p = sub.add_parser('rules', help='HTTP 规则列表（priority DESC）')
+    p.add_argument('project')
+    p.add_argument('--env', help='环境 code 过滤')
+
+    p = sub.add_parser('rule', help='规则详情（列表过滤 + JSON 字符串字段解码）')
+    p.add_argument('project')
+    p.add_argument('id')
+    p.add_argument('--env', help='环境 code（缩小列表范围）')
+
+    p = sub.add_parser('rule-create', help='创建 HTTP 规则（HttpRuleRequest JSON 文件）')
+    p.add_argument('project')
+    p.add_argument('--file', required=True)
+    p.add_argument('--env', help='环境 code（解析为 environmentId 覆盖载荷）')
+
+    p = sub.add_parser('rule-update', help='更新规则（全量 PUT；--merge 先取现值合并，推荐）')
+    p.add_argument('project')
+    p.add_argument('id')
+    p.add_argument('--file', required=True)
+    p.add_argument('--merge', action='store_true')
+    p.add_argument('--env', help='环境 code（--merge 取现值用）')
+
+    p = sub.add_parser('rule-enable', help='启用规则（缺省 permanent；--minutes 设 TTL）')
+    p.add_argument('project')
+    p.add_argument('id')
+    p.add_argument('--permanent', action='store_true', help='永久启用（清空 expiresAt）；缺省即此行为')
+    p.add_argument('--minutes', type=int, help='TTL 分钟（1..10080）；与 --permanent 互斥，优先于缺省')
+
+    p = sub.add_parser('rule-disable', help='停用规则')
+    p.add_argument('project')
+    p.add_argument('id')
+    p.add_argument('--reason')
+
+    p = sub.add_parser('rule-diagnostics', help='规则诊断（environment 必填）')
+    p.add_argument('project')
+    p.add_argument('--env', required=True)
+
+    p = sub.add_parser('logs', help='调用日志（分页 + 多维筛选）')
+    p.add_argument('project')
+    add_log_flags(p)
+
+    p = sub.add_parser('log-export', help='日志 CSV 导出（同 logs 筛选，无分页）')
+    p.add_argument('project')
+    p.add_argument('--out', help='写入文件（缺省 stdout）')
+    add_log_flags(p)
+
+    p = sub.add_parser('active', help='当前生效规则面板')
+    p.add_argument('project')
+    p.add_argument('--env')
+
+    p = sub.add_parser('probe', help='运行时 /mock 调试（X-Mock-Env 必填；HIT=0 MISS=1）')
+    p.add_argument('project')
+    p.add_argument('--path', required=True, help='规则 path，如 /pay')
+    p.add_argument('--method', default='POST')
+    p.add_argument('--env', default='dev', help='X-Mock-Env 环境 code（默认 dev）')
+    p.add_argument('--header', action='append', help='K:V（可重复）')
+    p.add_argument('--scenario', help='X-Mock-Scenario 场景头')
+    p.add_argument('--batch', help='X-Trade-Batch 批次头')
+    p.add_argument('--body', help='JSON 字符串或 @file')
+    return parser
+
+
+def main():
+    args = build_parser().parse_args()
+    client = Client(args.base_url, args.timeout)
+    handlers = {'status': cmd_status, 'projects': cmd_projects, 'envs': cmd_envs, 'stats': cmd_stats,
+                'rules': cmd_rules, 'rule': cmd_rule, 'rule-create': cmd_rule_create,
+                'rule-update': cmd_rule_update, 'rule-enable': cmd_rule_enable,
+                'rule-disable': cmd_rule_disable, 'rule-diagnostics': cmd_rule_diagnostics,
+                'logs': cmd_logs, 'log-export': cmd_log_export, 'active': cmd_active, 'probe': cmd_probe}
+    try:
+        if args.command != 'status':
+            client.ensure_auth()
+        return handlers[args.command](args, client)
+    except KeyboardInterrupt:
+        die('中断', 2)
+    except (OSError, ValueError) as exc:
+        die('%s: %s' % (type(exc).__name__, exc), 2)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
