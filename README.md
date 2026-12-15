@@ -1,5 +1,7 @@
 # Mock Platform（团队内部 Mock 平台 MVP）
 
+> **新手上路：** 想快速接入和使用，请先看 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)（核心概念、5 分钟跑通、三种接入方式、规则能力、导入导出与工具、录制回放、常见限制和一页速查表）。本 README 保留完整能力清单、实现细节与验收说明。
+
 一个可独立运行的前后端 Mock 平台，覆盖四类 Mock 能力：
 
 1. **HTTP 接口 Mock**：统一入口 `/mock/{projectCode}/**`，支持路径/方法/请求头/Query 匹配，可配置状态码、响应体、Content-Type、延迟。
@@ -398,7 +400,7 @@ Token 子系统已整体移除：不再生成、展示、轮换或校验 Token�
 - Query：值为 `*` 表示只要求存在；否则大小写不敏感地做等值匹配。
 - 匹配条件顺序：先 path / method，再 header、query，最后 body。只有全部条件都满足才会命中。
 - 命中响应会带 `X-Mock-Rule-Id`、`X-Mock-Delay-Ms` 响应头；调用日志同时记录 `ruleId` / `ruleName` / 规则 owner。
-- 有效期：新建规则默认 24 小时（可改 1h/1d/7d/永久）；停用或到期后该路径返回 `404 NO_RULE`，不会回落真实接口。
+- 有效期：页面新建 HTTP 规则默认“永久”（可改 1h/1d/7d/永久）；直接调 API 新建且未传 `expiresAt` / `permanent` 时后端默认 24 小时。停用或到期后该路径返回 `404 NO_RULE`，不会回落真实接口。
 - 未命中返回 404，JSON 中包含 `"matched": false` 与 `No mock rule matched this request`。
 
 ### 6.1 规则排序（同优先级不会误抢）
@@ -1210,7 +1212,7 @@ curl -b cookie.txt "http://127.0.0.1:8081/api/projects/1/logs?type=HTTP&matched=
 
 **有效期与语义**
 
-- HTTP / 方法规则支持 `expiresAt`、`permanent`。共享环境（当前所有环境）新建 HTTP/方法规则默认 24 小时，可改为 1 小时 / 1 天 / 7 天 / 永久；编辑默认“保持当前有效期”。MQ 规则同样按环境生效，默认永久，也可显式设置。
+- HTTP / 方法规则支持 `expiresAt`、`permanent`。管理台页面新建 HTTP 规则和方法规则默认“永久”，直接调 API 新建且未传有效期时后端默认 24 小时；均可改为 1 小时 / 1 天 / 7 天 / 永久，编辑默认“保持当前有效期”。MQ 规则同样按环境生效，默认永久，也可显式设置。
 - 到期由后台每分钟扫描一次自动停用并写活动流；同时规则匹配前会过滤已过期规则，不存在“过期后最多再服务 60 秒”的窗口。
 - 剩余 10 分钟内到期的规则在「生效中的 Mock」和概览上提示续期。
 - **HTTP 停用/到期**：命中该路径返回 `404 NO_RULE`，**不会回落真实接口**；恢复默认同样是无规则，不代理。
@@ -1533,7 +1535,7 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - 方法参数匹配基于参数文本（单参数 `String.valueOf`，多参数 JSON 数组），不区分参数类型；`ARG_TYPE_MISMATCH` 只按重载参数个数做启发式判断，不解析真实参数类型/泛型。
 - 探针状态按 `(projectId, agentId)` 保留历史；业务 JVM 重启会产生新行，旧行会继续显示但为离线，暂不自动清理。多个探针同一项目的规则校验结果以最后一次上报为准，不按探针分别保存。
 - 心跳与命中上报失败只记录本地日志，不重试排队；探针离线期间平台不会把历史 `VALID` 显示为当前通过。
-- HTTP 匹配不支持正则；请求头为包含匹配，Query 为等值匹配（均忽略大小写）；body 支持 EXACT / CONTAINS / JSON 子集，不支持 JSONPath、通配符或正则。
+- 旧版 HTTP 匹配（`matchHeaders` / `matchQuery` / `bodyMatchType`）保持原有语义：请求头为包含匹配，Query 为等值匹配（均忽略大小写）；body 支持 EXACT / CONTAINS / JSON 子集，其中 `bodyMatchType=JSON` 不支持 JSONPath。旧版 `matchBody` 字段条件支持 `equals` / `notEquals` / `gt` / `gte` / `lt` / `lte` / `regex` / `exists`。新增的 `matchConditions` 支持 HEADER / QUERY / BODY 来源与 `equals` / `notEquals` / `contains` / `regex` / `exists` / `notExists` 算子，Body 使用 JSONPath 子集（仅支持 `$`、点号字段、`[n]` 下标和引号字段，不支持 `..`、`[*]` 等通配语法），非法正则/JSONPath 在保存或导入时拒绝。
 - HTTP body 匹配只读取请求最多 1MB；超出后 body 规则不命中（`BODY_TOO_LARGE`），无 body 条件的规则仍可命中。
 - 每条 MQ 消息最多触发一条自动回复规则。
 - 未命中日志中的 METHOD 上报有 5 秒节流，短时间内的重复透传只保留一条，不代表实际调用次数。

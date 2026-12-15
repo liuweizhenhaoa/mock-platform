@@ -1,0 +1,683 @@
+# Mock Platform 用户使用指南
+
+这份文档面向第一次接触 Mock Platform 的使用者，按“先跑通、再选接入方式、最后查能力与限制”的顺序组织。命令默认在本机执行，平台后端在 `http://localhost:8081`，管理台在 `http://localhost:5173`。
+
+本文只描述当前代码实际支持的能力；更完整的接口清单、实现细节和验收说明见仓库 [README](../README.md)。
+
+---
+
+## 1. 这是什么 / 核心概念
+
+| 概念 | 一句话说明 |
+| --- | --- |
+| **项目** | 一组 Mock 规则和环境，有唯一编码 `projectCode`；Mock 请求路径以 `/mock/{projectCode}` 开头。 |
+| **环境** | 项目下的隔离空间，有唯一编码（如 `default`、`dev`）；每个请求必须用 `X-Mock-Env` 明确指定环境。生产环境禁止 Mock。 |
+| **HTTP 规则** | 按方法、路径、Header、Query、JSON Body 条件匹配请求，返回指定状态码、响应体、响应头或延迟；可配置多步响应序列。 |
+| **方法规则** | 让业务 JVM 里的探针拦截指定 Java 类/方法，直接返回配置好的 JSON；不需要改业务代码。 |
+| **探针** | 挂在业务应用启动命令上的 `mock-agent.jar`（`-javaagent`）：负责方法 Mock、出站 HTTP 拦截、在线心跳和流量录制。 |
+| **调试台** | 管理台里的请求发送工具：手工填请求或选一条 HTTP 规则回填，发到 `/mock/...` 并展示命中规则、状态码、响应头与未命中原因。 |
+| **调用日志** | 记录 HTTP 调用（命中/未命中）、方法 Mock 命中、MQ/缓存等事件，可按环境、规则、Trace、Header 等筛选并导出 CSV。 |
+
+补充两点：
+
+- 每个新项目自动创建默认环境 `default`。首次启动平台且不存在 `DEMO` 项目时，会初始化一个带演示规则的 `DEMO` 项目（环境 `default` 和 `dev`）。
+- 平台另有消息 Mock、缓存 Mock、规则模板等能力，本文重点讲 HTTP 接入与方法 Mock；其余见 README。
+
+---
+
+## 2. 5 分钟跑通
+
+### 2.1 启动并打开管理台
+
+在仓库根目录执行（已启动可跳过）：
+
+```bash
+./start.sh
+```
+
+默认地址：
+
+- 管理台：`http://localhost:5173`
+- 后端健康检查：`http://127.0.0.1:8081/api/health`
+- Swagger UI：`http://localhost:8081/swagger-ui.html`
+
+确认后端已就绪：
+
+```bash
+curl -sS 'http://127.0.0.1:8081/api/health'
+```
+
+浏览器打开 `http://localhost:5173`，页面会进入当前项目/环境的概览。右上角可切换项目和同环境。第一次使用可选 `DEMO` 项目与 `default` 环境。
+
+> 想用自己的项目：左侧菜单进入「项目与成员」新建项目（编码创建后不可修改），系统会自动创建 `default` 环境；需要隔离联调时再新建 `dev` 等环境。环境编码创建后同样不可修改。新建或编辑环境时可以标记“生产环境”；编码为 `prod` / `production` 时默认自动标记为生产。
+
+### 2.2 先直接验证平台自带的演示规则
+
+新初始化的 `DEMO` 项目在 `default` 环境自带 `GET /api/users/1` 演示规则：
+
+```bash
+curl -i -X GET 'http://localhost:8081/mock/DEMO/api/users/1' \
+  -H 'X-Mock-Env: default'
+```
+
+预期返回 `200`，响应体包含 `"name":"Mocked Alice"` 和 `"source":"http-mock"`，响应头包含 `X-Mock-Result: HIT`、`X-Mock-Rule-Id` 和 `X-Mock-Trace-Id`。
+
+### 2.3 新建一条自己的 HTTP 规则并命中
+
+1. 左侧菜单点击「HTTP Mock」，点击「新建规则」。
+2. 方法选 `GET`，路径填 `/api/hello`（这是相对 `/mock/{projectCode}` 的路径，不要带 `/mock/DEMO`）。
+3. 状态码 `200`，`Content-Type` 用 `application/json`，响应体填例如：
+
+   ```json
+   {"ok":true,"from":"mock"}
+   ```
+
+4. 匹配条件先留空；页面新建规则默认有效期“永久”，保持启用，保存。
+5. 在规则列表选中这条规则，点击「复制 curl」，或在保存成功面板点击「复制 curl」。等价请求如下：
+
+```bash
+curl -i -X GET 'http://localhost:8081/mock/DEMO/api/hello' \
+  -H 'X-Mock-Env: default'
+```
+
+预期返回 `200` 和 `{"ok":true,"from":"mock"}`，响应头带 `X-Mock-Result: HIT`；在「调用日志」中能看到这次命中记录。
+
+如果规则带路径变量，例如规则路径是 `/api/users/{id}`，请求时把变量段换成实际值，例如 `/mock/DEMO/api/users/42`。
+
+> 关于“复制 curl”：
+>
+> - 一定会包含当前环境的 `X-Mock-Env` 头；非 GET/HEAD 请求会补 `Content-Type`；也会带上规则里已有的旧版匹配 Header、Query 和请求体配置。
+> - 规则里用新版“条件匹配”（`matchConditions`）配置的 Header / Query / Body 条件**不会**自动写进 curl，需要你按条件手动补 `-H`、查询参数或 `--data-raw`。
+> - 若规则设置了 `targetHost`，复制出的 curl 上方还会带一行注释说明该规则会拦截探针访问的出站目标。
+
+### 2.4 必须记住的三条规则
+
+1. **所有环境都必须显式带 `X-Mock-Env`，默认环境也不例外。**
+   - 缺少该头：返回 `400`，`missReason=MISSING_ENV`，不会自动回退到默认环境。
+   - 环境编码不存在：返回 `404`，`missReason=ENV_NOT_FOUND`。
+   - 非默认环境（例如 `dev`）把命令里的头换成 `-H 'X-Mock-Env: dev'` 即可。
+2. **未命中返回 404，不会透传到真实后端。**
+   - 未命中响应是 JSON，包含 `matched: false`、`missReason`、`environment`、`traceId`，响应头带 `X-Mock-Result: MISS`。
+   - 规则被停用或过期后，该路径返回 `404`（`missReason=NO_RULE`），同样不会回落到真实接口。
+3. **生产环境禁止 Mock。**
+   - 管理台会禁用新建/导入/启用等操作。
+   - 请求 `X-Mock-Env` 指向生产环境时，`/mock/**` 返回 `403`，响应包含 `mockAllowed: false`、`reason: PRODUCTION_ENVIRONMENT`。
+   - 探针拉取规则时会收到空列表和 `X-Mock-Allowed: false`，不会执行方法 Mock 或出站拦截；录制也永远关闭且不允许开启。
+
+---
+
+## 3. 三种接入方式
+
+按使用场景选一种即可，也可以组合使用：
+
+| 场景 | 推荐方式 |
+| --- | --- |
+| 前端联调、接口测试、脚本里直接替换真实接口地址 | 外部直调 `/mock/...` |
+| 前端项目只希望 Mock 少量接口，其余继续走真实后端 | Vite proxy 分流或请求白名单 |
+| 业务 Java 应用要做方法 Mock、拦截自己的出站 HTTP 调用、录制流量 | 给业务 JVM 挂探针 `-javaagent` |
+
+### 3.1 外部直调 `/mock/...`
+
+请求地址模板：
+
+```text
+http(s)://<平台地址>/mock/{projectCode}{规则路径}
+```
+
+每次请求必须带 `X-Mock-Env: <环境编码>`。示例：规则为 `POST /api/pay/orders`，条件为 Header `X-Channel` 等于 `blue`、Body `$.order.amount` 等于 `1000`：
+
+```bash
+curl -i -X POST 'http://localhost:8081/mock/PAY/api/pay/orders' \
+  -H 'X-Mock-Env: dev' \
+  -H 'Content-Type: application/json' \
+  -H 'X-Channel: blue' \
+  --data-raw '{"order":{"amount":1000}}'
+```
+
+**CORS 提醒（浏览器跨域直调时）**
+
+- 浏览器页面直接跨域调用 `http://localhost:8081/mock/...` 时，只有当页面 Origin 在 `MOCK_CORS_ALLOWED_ORIGINS` 白名单内才会拿到 CORS 响应头。默认只允许 `http://localhost:5173,http://127.0.0.1:5173`，不允许配置为 `*`。
+- 如果你的前端开发服务器用了其他端口，需要把该 Origin 追加到 `MOCK_CORS_ALLOWED_ORIGINS` 并重启后端。
+- curl、Postman、后端服务、自动化测试不是浏览器跨域请求，不受 CORS 影响。
+- 通过前端 Vite 的同源 `/mock` 代理访问平台时，浏览器看到的是同源请求，不涉及跨域。
+
+**访问限制提醒**
+
+- 默认本机免登录模式只接受 Host 为 `localhost` / `127.0.0.1` / `[::1]` 的请求，并会拒绝带 `X-Forwarded-For` 的请求（返回 `403 LOCAL_MODE_EXTERNAL_ACCESS_BLOCKED`）。团队共享或对外访问需要先启用认证，见 README 第 4 节。
+- 免登录模式下 `/api/**` 管理接口可直接调用；启用认证后 `/api/**` 需要登录会话，而 `/mock/**` 和 `/api/agent/**` 不做登录校验，但仍有环境与生产门禁。不要把这两个入口直接暴露到公网。
+
+### 3.2 前端本地按需 mock（Vite proxy 分流或请求白名单）
+
+平台没有内置的前端 SDK；下面是在**你自己的前端项目**里实现的两种常用做法，只 Mock 部分接口，其余请求照常走真实后端。示例中的项目编码 `PAY`、环境编码 `dev` 请替换成实际值。
+
+#### 方式 A：请求白名单 + 同源代理（推荐）
+
+先在前端项目的 Vite 配置里，把 `/mock` 代理到平台，把 `/api` 代理到真实后端：
+
+```js
+// vite.config.js（你的前端项目）
+import { defineConfig } from 'vite'
+
+export default defineConfig({
+  server: {
+    proxy: {
+      '/mock': {
+        target: 'http://127.0.0.1:8081',
+        changeOrigin: true
+      },
+      '/api': {
+        target: 'http://real-api.example.com',
+        changeOrigin: true
+      }
+    }
+  }
+})
+```
+
+再在请求封装里按路径白名单决定走 Mock 还是真实接口：
+
+```js
+// src/request.js
+const MOCK_PROJECT = 'PAY'
+const MOCK_ENV = 'dev'
+const MOCK_PATHS = [/^\/api\/pay\//, /^\/api\/coupon\//]
+
+export function request(path, options = {}) {
+  const useMock = MOCK_PATHS.some((re) => re.test(path))
+  const url = useMock ? `/mock/${MOCK_PROJECT}${path}` : path
+  const headers = {
+    ...(options.headers || {}),
+    ...(useMock ? { 'X-Mock-Env': MOCK_ENV } : {})
+  }
+  return fetch(url, { ...options, headers })
+}
+
+// 走平台 Mock：实际请求 /mock/PAY/api/pay/orders，并带 X-Mock-Env: dev
+request('/api/pay/orders', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: '{}'
+})
+
+// 不走 Mock：继续请求真实后端的 /api/user/profile
+request('/api/user/profile')
+```
+
+平台里的规则路径仍然写 `/api/pay/orders`（不含 `/mock/PAY`），环境选 `dev`。
+
+#### 方式 B：Vite proxy 直接按路径分流
+
+只想把某一段路径转发到 Mock 平台、业务代码完全不改时，可以在 Vite 里直接用 `rewrite` 改写路径并补环境头：
+
+```js
+// vite.config.js（你的前端项目）
+export default defineConfig({
+  server: {
+    proxy: {
+      '/api/pay': {
+        target: 'http://127.0.0.1:8081',
+        changeOrigin: true,
+        rewrite: (path) => `/mock/PAY${path}`,
+        headers: { 'X-Mock-Env': 'dev' }
+      },
+      '/api': {
+        target: 'http://real-api.example.com',
+        changeOrigin: true
+      }
+    }
+  }
+})
+```
+
+说明：
+
+- `/api/pay/...` 会被改写成 `/mock/PAY/api/pay/...` 发到平台，其余 `/api/...` 继续去真实后端。
+- 更具体的 `/api/pay` 必须写在更宽泛的 `/api` 前面，Vite 按配置顺序匹配代理。
+- 这套配置属于前端项目本身；如果不用 Vite 代理而是直接跨域请求 `http://127.0.0.1:8081/mock/...`，请按 3.1 配置 CORS。
+
+### 3.3 探针接入（业务 Java 应用）
+
+探针适用于三类需求：Java 方法 Mock、拦截业务应用发出的出站 HTTP 调用并改写为 Mock 响应、代理录制/回放。**仅使用 HTTP Mock、调用日志和调试台时不需要接入探针**，探针离线也不影响这些功能。
+
+#### 1）获取 jar 并启动
+
+无需给业务项目加编译依赖，只要在业务 JVM 启动命令最前面加 `-javaagent`：
+
+```bash
+java -javaagent:/absolute/path/to/mock-agent.jar=server=http://localhost:8081,projectCode=PAY,environment=dev \
+  -jar your-app.jar
+```
+
+获取 jar 的两种方式：
+
+- 管理台左侧菜单「探针接入」页面点击下载，下载接口为 `GET /api/projects/{projectId}/agent/download`，文件名为 `mock-agent.jar`。
+- 或在平台仓库本地构建：`mvn -pl mock-agent -am package -DskipTests`，产物为 `mock-agent/target/mock-agent.jar`。
+
+也支持配置文件：
+
+```properties
+# /etc/mock-agent.properties
+enabled=true
+base_url=http://127.0.0.1:8081
+project=PAY
+environment=dev
+refreshSeconds=3
+heartbeatSeconds=10
+recordEnabled=false
+```
+
+```bash
+java -javaagent:/path/to/mock-agent.jar=config=/etc/mock-agent.properties \
+  -jar your-app.jar
+```
+
+配置优先级从低到高：**内置默认值 < 配置文件 < 环境变量 < `-javaagent` 启动参数**。配置文件路径也可用环境变量 `MOCK_AGENT_CONFIG` 指定。常用参数：
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `server` / `base_url` | `http://localhost:8081` | 平台地址 |
+| `project` / `projectCode` | `DEMO` | 接入的项目编码 |
+| `environment` / `env` | 默认环境 | 接入的环境编码；编码不存在会报错，不回退 |
+| `agentId` | 自动派生 | 可选的稳定实例标识，按主机 + 项目 + 环境 + 主类派生 |
+| `refreshSeconds` | `3` | 规则刷新周期；`0` 表示只在启动时拉取一次 |
+| `heartbeatSeconds` | `10` | 心跳周期，范围 1–3600 秒；启动时立即上报一次 |
+| `httpIntercept` | `true` | 出站 HTTP 拦截总开关 |
+| `httpInterceptClients` | `resttemplate,okhttp,apache4,apache5,feign,webclient` | 启用的客户端织入列表 |
+| `httpInterceptTimeoutMs` | `3000` | 转发到 Mock 平台的超时（100–60000 ms），超时按未命中回退真实调用 |
+| `httpInterceptMaxResponseBytes` | 4 MB | Mock 响应缓冲上限（1 KB–64 MB），超限回退真实调用 |
+| `recordEnabled` | `false` | 本地录制 opt-in 开关；关闭时零抓取、零上传 |
+| `recordMaxBodyBytes` | `256 KB` | 录制单请求/响应体上限（1 KB–1 MB） |
+| `recordMaxEntries` | `200` | 探针本地录制队列条数上限（1–5000） |
+
+常用环境变量：`MOCK_AGENT_BASE_URL`、`MOCK_AGENT_PROJECT`、`MOCK_AGENT_ENVIRONMENT`、`MOCK_AGENT_AGENT_ID`、`MOCK_AGENT_REFRESH_SECONDS`、`MOCK_AGENT_HEARTBEAT_SECONDS`、`MOCK_AGENT_HTTP_INTERCEPT`、`MOCK_AGENT_HTTP_INTERCEPT_CLIENTS`、`MOCK_AGENT_HTTP_INTERCEPT_TIMEOUT_MS`、`MOCK_AGENT_HTTP_INTERCEPT_MAX_RESPONSE_BYTES`、`MOCK_AGENT_RECORD_ENABLED`、`MOCK_AGENT_RECORD_MAX_BODY_BYTES`、`MOCK_AGENT_RECORD_MAX_ENTRIES`。
+
+#### 2）在哪里确认探针在线
+
+打开管理台「探针接入」页面，右上角切换到探针所在项目和环境，页面会列出当前环境的探针实例：在线/离线、实例 ID、主机、来源 IP、PID、环境、已加载规则数、最近心跳时间、离线原因、版本等。
+
+在线判定：最近一次心跳时间不超过 `3 × heartbeatSeconds`。探针启动后会立即上报一次心跳；如果业务应用已启动但页面一直离线，先检查 `server` 地址、项目编码、环境编码以及业务 JVM 到平台的网络。
+
+#### 3）出站 HTTP 如何被 Mock
+
+给 HTTP 规则填写 `targetHost` 后，该规则不仅可通过 `/mock` 直调，也会下发给探针拦截业务应用对应的出站请求：
+
+- `targetHost` 写法：主机名或主机:端口，例如 `api.pay.example.com`、`127.0.0.1:9000`；支持通配后缀 `*.pay.example.com`（可带端口）和 `[IPv6]` / `[IPv6]:port`。只填主机部分，不带协议、路径、空格或逗号，不做 DNS 解析。**不填 `targetHost` 的规则只通过 `/mock` 入口生效，不下发探针。**
+- 支持的客户端：Spring `RestTemplate`、Spring 6.1+ `RestClient`（与 RestTemplate 共用织入点，由 `resttemplate` 开关控制）、OkHttp（同步/异步）、Apache HttpClient 4、Apache HttpClient 5、Feign、Spring `WebClient`。
+- **不支持** JDK 自带 `java.net.http.HttpClient`。
+- 拦截流程：探针周期性拉取带 `targetHost` 的启用 HTTP 规则 → 业务发起的出站调用先在探针本地按 host / method / path / header / query / body / 条件匹配 → 本地不匹配直接发真实请求，不访问平台；本地匹配则把原 method、query、body、headers 转发到平台 `/mock/{projectCode}{path}` 并带 `X-Mock-Env` → 只有平台响应头为 `X-Mock-Result: HIT` 时才用 Mock 响应返回给业务；平台未命中、报错、超时、响应为流式或超过大小上限时，探针回退真实请求。
+- 生产环境下平台对探针返回空规则和 `X-Mock-Allowed: false`，探针清空缓存并停止拦截。
+- 探针使用独立 HTTP/1.1 客户端访问平台且不走代理，不会递归拦截自己发往平台的请求。
+- 业务侧不需要添加任何 Maven 依赖（反射织入）；探针只能织入启动时规则涉及的类，后续新增要拦截的类需重启业务 JVM。
+
+#### 4）Java 方法 Mock 怎么工作
+
+在「方法 Mock」页面新建规则，填写：
+
+- 类名、方法名（例如 `com.example.demo.UserService` / `getUser`）。同名方法的所有重载都会被拦截。
+- 参数匹配 `argMatchType`：`NONE`（不限制参数）、`EQUALS`、`CONTAINS`、`REGEX`。参数文本规则：单参数取 `String.valueOf(arg)`，多参数取 JSON 数组文本。
+- 返回 JSON `returnJson`：必须是合法 JSON，探针用 Jackson 转成方法真实返回类型；返回字符串时要写成带双引号的 JSON 字符串，例如 `"Hello"`；`void` 返回 `null`；转换失败会回退调用真实方法。
+- 优先级 `priority`：同一类/方法有多条规则时按优先级降序生效。
+- 环境、启停状态，以及可选的定向条件（见下面的“按 IP 定向”）。
+
+保存时平台只校验格式；探针在下一轮刷新（默认约 3 秒）加载并回填校验结果。校验失败的规则及失败原因会显示在「方法 Mock」页面，该规则不会生效。
+
+可选：给业务项目添加 `mock-annotations` 依赖并使用 `@Mock` 注解，探针启动时会扫描 classpath 生成**未启用草稿**，需要人工到「方法 Mock」页确认返回值并启用后才生效；新增/删除注解方法需重启业务 JVM。详见 README §7.4。
+
+#### 5）按 IP 定向怎么用
+
+- **HTTP 规则的 `sourceIps`**：限制谁能调用这条 `/mock` 规则。匹配对象是平台服务端看到的 TCP 来源地址（`request.getRemoteAddr()`），不信任 `X-Forwarded-For`。支持单个 IPv4/IPv6、CIDR、逗号/空格分隔的多个值，留空表示不限；非法值保存/导入直接拒绝。示例：`127.0.0.1,10.20.0.0/16`。
+- **方法规则的 `targetIps` 和 `targetAgentIds`**：控制规则下发给哪些探针实例。`targetIps` 按探针心跳/请求的 TCP 来源 IP 或 CIDR 过滤，同样不信任 `X-Forwarded-For`；`targetAgentIds` 按逻辑 `agentId` 列表过滤。两者都留空表示下发给该环境全部探针实例；同一优先级下定向规则的优先级高于通用规则。无效 IP 保存会被拒绝。
+
+---
+
+## 4. 规则能力
+
+### 4.1 路径、方法与条件匹配
+
+HTTP 规则支持的方法包括常见 HTTP 方法；路径写法：
+
+- 精确路径：`/api/users/1`
+- `*`：匹配单段
+- `{var}`：匹配单段并可作为路径变量，例如 `/api/users/{id}`
+- `**`：匹配任意多段，例如 `/files/**/meta`
+
+HTTP 规则支持两套条件字段，可同时存在，所有条件按 **AND** 组合：
+
+**新版条件匹配 `matchConditions`**（管理台规则编辑器的条件行）：
+
+| 项 | 支持内容 |
+| --- | --- |
+| 来源 `source` | `HEADER`（请求头）、`QUERY`（查询参数）、`BODY`（JSON 请求体） |
+| 算子 `operator` | `equals`、`notEquals`、`contains`、`regex`、`exists`、`notExists` |
+| 字段 `field` | Header 名、Query 参数名，或 Body 的 JSONPath（仅 BODY 来源） |
+| 值 `value` | `exists` / `notExists` 不填值；其余填字符串、数字或布尔值等 JSON 标量 |
+
+细节：
+
+- Header 和 Query 的字段名不区分大小写，这两类来源的 `equals` / `notEquals` / `contains` 忽略大小写，多值参数中任意一个值满足即可。`regex` 使用 Java 正则的 `find()`（部分匹配），需要整段匹配请自己写 `^...$`。
+- Body 的 JSONPath 只支持一个子集：根 `$`、点号字段、`[数字]` 下标、引号字段（如 `$.order.items[0].sku`、`$['a.b']`）。**不支持** `..`、`[*]`、通配符等语法。
+- Body 的 `equals` / `notEquals` 对数字字符串按数值等价比较（如 `"1000.00"` 与 `1000`）；`contains` / `regex` 作用于节点文本。
+- 最多 50 条条件；单条字段名不超过 256 字符，正则不超过 512 字符，标量值不超过 4096 字符。
+- 非法来源、算子、正则或 JSONPath 会在**保存或导入时**直接拒绝，提示信息带 `matchConditions` 和可读原因，不会留到运行时才报错。
+
+示例：同一路径 `/pay` 的三条规则分别按不同条件命中：
+
+```json
+[
+  {"source": "HEADER", "field": "X-Channel", "operator": "equals", "value": "blue"},
+  {"source": "QUERY", "field": "scene", "operator": "regex", "value": "^pay_\\d+$"},
+  {"source": "BODY", "field": "$.order.amount", "operator": "equals", "value": 1000}
+]
+```
+
+**旧版匹配字段**（保持原有语义，老数据零迁移）：
+
+- `matchHeaders`：值为 `*` 表示只要求 Header 存在；否则大小写不敏感地做“包含”匹配。
+- `matchQuery`：值为 `*` 表示只要求参数存在；否则大小写不敏感地做等值匹配。
+- `bodyMatchType`：`NONE` / `EXACT` / `CONTAINS` / `JSON`（JSON 子集匹配，不支持 JSONPath；需要 JSONPath 或算子请用 `matchConditions`）。
+- `matchBody`：旧版 JSON Body 字段条件，支持 `equals` / `notEquals` / `gt` / `gte` / `lt` / `lte` / `regex` / `exists`。
+- 旧字段与新版 `matchConditions` 同时配置时，两套条件都必须满足。
+
+**匹配优先级与未命中**：
+
+1. `priority` 降序；
+2. 同优先级下，带来源 IP 条件（`sourceIps`）的优先于不限来源；
+3. 有 Body 匹配的优先于无 Body 匹配；
+4. 条件数量更多者优先；
+5. 路径更具体者优先：字面段更多、通配段更少；
+6. 最后按规则 `id` 升序。
+
+未命中时返回 `404` JSON，带 `matched: false`、`missReason`、`traceId`，不会透传真实后端。`missReason` 常见值：`NO_RULE`、`MISSING_ENV`、`ENV_NOT_FOUND`、`HEADERS_MISMATCH`、`QUERY_MISMATCH`、`CONDITIONS_MISMATCH`、`BODY_MISMATCH`、`BODY_INVALID`、`BODY_TOO_LARGE`、`IP_MISMATCH`。
+
+> 兼容例外：为兼容旧数据，旧版 body 条件不满足时，平台可能命中同路径、同方法且非 body 条件都满足的旧规则，并在响应头标记 `X-Mock-Match-Mode: fallback`。带新版 `matchConditions` 或 `matchBody` 的规则不满足时严格返回 `404`，不回落。
+
+### 4.2 响应模板变量
+
+响应体中可以写 `{{...}}` 模板变量，命中时渲染：
+
+| 变量 | 说明 |
+| --- | --- |
+| `{{random.uuid}}` | 随机 UUID |
+| `{{random.int:1:10}}` | 闭区间内的随机整数，最小值和最大值都包含 |
+| `{{now}}` | 当前时间，ISO-8601 UTC |
+| `{{seq}}` | 进程级递增计数，从 1 开始；后端重启后归零 |
+| `{{request.method}}` | 请求方法 |
+| `{{request.path}}` | 规则匹配后的请求路径（不含 `/mock/{projectCode}` 前缀） |
+| `{{request.query.<name>}}` | Query 参数，例如 `{{request.query.scene}}` |
+| `{{request.header.<name>}}` | 请求头，例如 `{{request.header.X-Trace-Id}}` |
+| `{{request.pathvar.<name>}}` | 路径变量，例如规则 `/users/{id}` 可用 `{{request.pathvar.id}}` |
+| `{{request.body}}` | 平台捕获并脱敏、截断后的请求体文本（日志预览上限 4KB），不要依赖它还原大报文或敏感原文 |
+
+`request.*` 的名称不区分大小写；请求里不存在的值会展开为空字符串；无法识别的变量会原样保留。命中响应中会带 `X-Mock-Result: HIT`、`X-Mock-Rule-Id`、`X-Mock-Delay-Ms`，有规则版本时带 `X-Mock-Rule-Version`，并带 `X-Mock-Trace-Id`。
+
+### 4.3 有状态响应序列
+
+同一条命中规则可以配置多步响应序列，让第 1 次、第 2 次……调用返回不同状态或响应体：
+
+- 在 HTTP 规则编辑器中配置响应序列：模式 `last`（默认，最后一步执行完后保持最后一步）或 `loop`（循环）；最多 20 步。
+- 每一步可覆盖状态码、Content-Type、响应体、响应头和延迟；未覆盖的字段沿用规则本身配置。
+- 步骤状态码范围 100–599；单步响应体 ≤256KB，总序列响应体 ≤1MB；单步延迟 0–60000ms；Content-Type ≤128 字符。
+- 命中时在延迟之前消耗一步；带相同幂等键的重放不会推进序列。
+- 响应头会带 `X-Mock-Sequence-Step`、`X-Mock-Sequence-Total`、`X-Mock-Sequence-Calls`、`X-Mock-Sequence-Mode`。
+- 序列状态保存在内存中，按“环境 + 规则”隔离；默认空闲 24 小时后回收，最多 10000 个计数器。**后端重启后计数归零，多实例部署不共享计数。**
+- 查看/重置接口：
+
+  ```bash
+  curl -sS 'http://localhost:8081/api/http-rules/<ruleId>/sequence'
+  curl -sS -X POST 'http://localhost:8081/api/http-rules/<ruleId>/sequence/reset'
+  ```
+
+- 生产环境不能保存启用的响应序列，只能查看、清除或保持不启用。
+
+### 4.4 延迟
+
+- 在规则或序列步骤里设置延迟毫秒数（页面范围 0–60000）；步骤延迟优先于规则延迟。
+- 实际生效的延迟会通过响应头 `X-Mock-Delay-Ms` 返回。
+- 延迟期间请求被中断时返回 `500 DELAY_INTERRUPTED`。
+
+### 4.5 按 IP 定向
+
+HTTP 规则的 `sourceIps` 使用方法见 3.3 第 5 点。补充：
+
+- 留空表示不限制来源；
+- 匹配的是平台服务端 TCP 来源 `remoteAddr`，不信任 `X-Forwarded-For`；
+- 非法 IP/CIDR 在保存和导入时拒绝，不做 DNS 解析。
+
+### 4.6 有效期与提示
+
+- **页面新建 HTTP 规则默认“永久”**（可选 1 小时 / 1 天 / 7 天 / 永久）；方法规则页面新建也默认“永久”。直接调用 API 新建且既未传 `expiresAt` 也未传 `permanent` 时，后端默认 24 小时。
+- 编辑规则时页面默认“保持当前有效期”；API 更新时省略 `expiresAt` 和 `permanent` 也保持原值。
+- 过期规则在运行时立即不参与匹配，且后台定时任务会停用并记入活动流。
+- 单条 HTTP 规则响应体上限 10MB，超过会被保存校验拒绝。
+
+---
+
+## 5. 导入导出与工具
+
+以下工具都在「HTTP Mock」页面顶部入口，接口均为平台 API。管理台会使用当前项目/环境；直接调 API 时请把 `<projectId>`、`<envId>` 换成实际数字 ID（可在项目/环境接口或页面地址中获取），环境编码用 `environment` 参数传递。
+
+### 5.1 OpenAPI / Postman 导入
+
+点击「HTTP Mock」→「从文档导入」：
+
+1. 选择 OpenAPI 3.x、Swagger 2 或 Postman Collection v2.1 文件（JSON/YAML，自动识别，最大 20MB）。Postman 只提取请求元数据和保存的示例响应，忽略脚本、认证、Cookie。
+2. 选择目标环境，按需勾选“只导入带示例的响应”“把必填参数作为匹配条件”“去除文档 basePath”等选项，可统一设置过期时间。
+3. 先看预览：区分新增 / 冲突 / 未变化 / 不支持的操作，可勾选要导入的行。
+4. 执行导入；冲突策略 `skip`（默认）跳过同名 method+path，或 `overwrite` 覆盖。同一 method+path 重复时只导入第一条。
+5. 生产环境禁止导入；导入需要在目标环境有编辑权限。
+
+对应接口（multipart 上传）：
+
+- 预览：`POST /api/projects/{projectId}/http-rules/import/openapi/preview`
+  - 表单字段：`file`、`environmentId`；可选 `onlyWithExample`、`includeMatchConditions`、`stripBasePath`、`expiresAt`
+- 执行：`POST /api/projects/{projectId}/http-rules/import/openapi/execute`
+  - 除上面字段外，还需要预览返回的 `specHash`；可选 `conflictStrategy`（`skip` / `overwrite`）、`include`（选中的操作 key）
+
+### 5.2 OpenAPI / Postman 导出
+
+在「HTTP Mock」顶部「导出」选择格式，或直接调用（只读，生产环境也可以导出）：
+
+```bash
+export PROJECT_ID=1
+curl -fL "http://localhost:8081/api/projects/${PROJECT_ID}/http-rules/export/openapi?environment=dev" \
+  -o PAY-dev-openapi.json
+curl -fL "http://localhost:8081/api/projects/${PROJECT_ID}/http-rules/export/postman?environment=dev" \
+  -o PAY-dev-postman.json
+```
+
+- OpenAPI：导出 OpenAPI 3.0.3，`servers` 指向 `/mock/{projectCode}`；规则 ID、优先级、启用状态、路径、条件、响应序列、来源 IP、过期时间等通过 `x-mock-*` 扩展保留；重复 method+path 放入 `x-mock-alternates`，任意方法写 `x-mock-any-method`。有兼容性转换时通过响应头 `X-Mock-Export-Warnings-Count` 和 URL 编码的 `X-Mock-Export-Warnings` 给出说明，页面会提示。
+- Postman：导出 Collection v2.1，集合变量 `baseUrl` 为 `http://localhost:8081/mock/{projectCode}`，请求自动带 `X-Mock-Env`；响应序列无法在 Postman 中表达，会警告并忽略，需要保留序列请用 OpenAPI 导出。
+
+### 5.3 OpenAPI 覆盖率
+
+「规则分析」→「OpenAPI 覆盖率」：上传文档，查看当前环境已覆盖/缺失的接口，以及文档外的多余规则。只读，不修改规则；需要 VIEW 权限，最大 20MB。
+
+```bash
+export PROJECT_ID=1
+export ENV_ID=2
+curl -sS -X POST "http://localhost:8081/api/projects/${PROJECT_ID}/http-rules/coverage/openapi" \
+  -F "file=@openapi.yaml" \
+  -F "environmentId=${ENV_ID}"
+```
+
+结果按操作区分 `covered`、`missing`、`disabled`（仅存在停用规则）、`expired`（仅存在过期规则）、`unsupported`，返回总体覆盖率 `coveragePercent` 和文档外规则警告。
+
+### 5.4 规则体检
+
+「规则分析」→「规则体检」：列出当前环境规则中值得处理的问题，只读。常见问题类型：
+
+- `EXPIRED`：已过期；`EXPIRING_SOON`：24 小时内过期；
+- `DISABLED`：已停用；
+- `DUPLICATE`：同 method + path + targetHost 重复；
+- `NEVER_HIT`：创建超过 7 天且从未命中；
+- `UNUSED`：最近命中超过 30 天。
+
+```bash
+curl -sS "http://localhost:8081/api/projects/${PROJECT_ID}/http-rules/diagnostics?environment=dev"
+```
+
+### 5.5 响应契约校验
+
+「规则分析」→「响应契约校验」：上传 OpenAPI/Swagger 文档，把当前环境规则实际配置的响应体按文档 schema 校验。只读；需要 VIEW 权限，最大 20MB。
+
+```bash
+curl -sS -X POST "http://localhost:8081/api/projects/${PROJECT_ID}/http-rules/contract/openapi" \
+  -F "file=@openapi.yaml" \
+  -F "environmentId=${ENV_ID}"
+```
+
+- 支持 `type`、`required`、`enum`、`nullable`、`items`、嵌套对象，以及 `date`、`date-time`、`uuid` 格式。
+- 非 JSON 响应、空响应体、超过 512KB 的响应体、包含 `{{` 模板变量的规则会跳过并标记 `skipped`，不做误报。
+- 页面会显示规则、对应文档操作、字段路径和错误 keyword，便于定位。
+
+### 5.6 调用日志与调试台
+
+- 「调用日志」支持按类型（HTTP / METHOD / MQ / CACHE）、是否命中、环境、实例、Trace ID、Header、规则 ID、路径等筛选；默认保留 90 天。
+- 导出 CSV 复用当前过滤条件（无分页），最多导出最近 10000 行，响应头 `X-Export-Count` / `X-Export-Truncated` 说明是否截断：
+
+  ```bash
+  curl -fL "http://localhost:8081/api/projects/${PROJECT_ID}/logs/export?type=HTTP&environment=default" \
+    -o logs.csv
+  ```
+
+- 日志请求体预览上限 4KB 且会脱敏；详情接口为 `GET /api/projects/{projectId}/logs/{logId}`。
+- 「调试台」可以手工填 method/path/query/header/body 或选择已有规则回填（旧版 matchHeaders/matchQuery/bodyMatchType 会回填），发真实请求到 `/mock/{projectCode}{path}`，自动补当前环境的 `X-Mock-Env`，填写 body 时会补 JSON `Content-Type`。对使用新版 `matchConditions` 的规则，需要在调试台手工补上对应 Header / Query / Body。
+- 调试台会区分“未命中返回的 404”和“规则故意返回的 404”：以后者要检查是否带 `X-Mock-Result: HIT`。
+
+---
+
+## 6. 代理录制 / 回放
+
+录制用于把业务应用真实发出的出站 HTTP 调用抓下来，再一键生成一条停用的 HTTP Mock 草稿规则。
+
+### 6.1 开启录制的“两把钥匙”
+
+录制必须同时满足两个开关，缺一不可：
+
+1. **探针本地 opt-in**：启动业务应用时设置 `recordEnabled=true`（配置文件、启动参数或 `MOCK_AGENT_RECORD_ENABLED=true` 环境变量），重启业务 JVM 生效。默认 `false`，关闭时零抓取、零上传。
+2. **平台环境开关**：在管理台「流量录制」页面右上角打开录制开关，或调接口：
+
+   ```bash
+   curl -sS -X PUT "http://localhost:8081/api/projects/${PROJECT_ID}/recording-settings?environment=dev" \
+     -H 'Content-Type: application/json' \
+     -d '{"enabled":true}'
+   ```
+
+开启后，探针会在下一次心跳（默认约 10 秒）收到配置并开始上传录制。平台只能暂停/恢复已经 opt-in 的探针，**无法远程开启 `recordEnabled=false` 的探针**；生产环境不允许开启录制。
+
+查看当前录制设置与录制列表：
+
+```bash
+curl -sS "http://localhost:8081/api/projects/${PROJECT_ID}/recording-settings?environment=dev"
+curl -sS "http://localhost:8081/api/projects/${PROJECT_ID}/recordings?environment=dev"
+```
+
+### 6.2 能录到什么
+
+- 开启后，探针通过支持的 HTTP 客户端发出的**成功真实出站调用**会被采集；已被 Mock 命中改写的调用不会覆盖录制列表。
+- 记录内容包括方法、路径、query、目标主机、请求/响应头、请求/响应体（受大小上限与脱敏限制）、状态码、耗时。
+- 支持的客户端与 3.3 第 3 点一致；JDK 自带 `java.net.http.HttpClient` 不支持，也不会被录制。
+
+### 6.3 脱敏范围与限制
+
+探针侧和平台侧都会做脱敏（掩码为 `***`）：
+
+- **敏感请求/响应头**：`authorization`、`proxy-authorization`、`cookie`、`set-cookie`、`x-api-key`、`apikey`、`x-auth-token`、`x-access-token`、`x-csrf-token`、`x-xsrf-token`、`x-amz-security-token`，以及名称中包含 `token` 或 `apikey` 的任意 Header。
+- **JSON / 表单 / Query 中的敏感字段**：`password`、`passwd`、`pwd`、`secret`、`clientSecret`、`token`、`access_token`、`refresh_token`、`id_token`、`auth_token`、`security_token`、`authorization`、`cookie`、`set_cookie`、`apikey`、`x-api-key`、`credential` / `credentials`、`private_key`，以及名称以 `password` / `secret` / `token` / `apikey` 结尾的字段。
+- **纯文本 body 不做字段脱敏**；二进制或已知二进制类型（图片、音视频、文件流、multipart 等）会标记跳过；超过大小上限的 body 会截断并标记。
+- 平台保存前会再次脱敏，并移除响应头中的 `content-length`、`transfer-encoding`、`connection`、`keep-alive`、`content-encoding`、`set-cookie`。
+
+上限默认值：
+
+| 项 | 默认 | 可调范围 / 配置 |
+| --- | --- | --- |
+| 探针单请求/响应体上限 | 256KB | 1KB–1MB，`recordMaxBodyBytes` / `MOCK_AGENT_RECORD_MAX_BODY_BYTES` |
+| 探针本地队列条数 | 200 | 1–5000，`recordMaxEntries` / `MOCK_AGENT_RECORD_MAX_ENTRIES`；超限丢最旧 |
+| 平台单请求/响应体上限 | 262144 字节 | 1024–1048576，`MOCK_RECORDING_MAX_BODY_BYTES` |
+| 平台每环境保留条数 | 200 | 1–5000，`MOCK_RECORDING_MAX_ENTRIES`；超限裁剪最旧 |
+| 平台保留时间 | 3600 秒 | 最小 60 秒，`MOCK_RECORDING_RETENTION_SECONDS`；后台每 5 分钟清理一次 |
+| 路径 / Query 长度 | — | 路径最多 1024 字符，Query 最多 2048 字符 |
+
+探针采纳心跳返回的平台上限时会取较小值，平台上限只能收紧不能放大探针配置；探针每批最多上传 20 条，上传失败会重新排队；正常退出时最多再 flush 3 批。
+
+### 6.4 生成草稿规则与清理
+
+- 在「流量录制」列表选择一条录制，点击“生成规则”：
+
+  ```bash
+  curl -sS -X POST "http://localhost:8081/api/recordings/${RECORDING_ID}/generate-rule"
+  ```
+
+- 生成的规则名称为 `录制 {METHOD} {path}`，默认 **停用**（草稿）；会拷贝录制的响应状态码、Content-Type、响应体、响应头和 `targetHost`，并归属当前环境。
+- **不会拷贝录制请求的匹配条件**，生成后请到「HTTP Mock」检查规则、补上需要的 Query/Header/Body 条件，再手动启用。
+- 若同环境已存在相同 method + path + targetHost 的规则，接口返回重复提示；页面确认“仍然生成草稿”后调用 `?allowDuplicate=true` 强制生成。
+- 删除单条：`DELETE /api/recordings/{recordingId}`；清空某环境全部录制：`DELETE /api/projects/{projectId}/recordings?environment=dev`。
+
+---
+
+## 7. 常见问题与限制
+
+**生产环境为什么什么都做不了？**
+生产环境（显式标记，或编码为 `prod` / `production`）禁止一切 Mock：平台写入接口拒绝，`/mock/**` 返回 403，探针拉不到方法/出站规则且停止拦截，录制永远关闭且无法开启。需要联调请切到 `dev` / `test` 等非生产环境。
+
+**`/mock` 未命中会转发真实后端吗？**
+不会。`/mock/**` 是独立的 Mock 入口，未命中直接返回 404 JSON；停用或过期规则同样是 404。只有探针拦截业务出站请求时，平台未命中/超时/错误才会让业务调用回退到真实目标。
+
+**探针没启动会影响 HTTP Mock 吗？**
+不会。HTTP Mock、调用日志、调试台都不依赖探针；探针只负责方法 Mock、出站 HTTP 拦截、心跳/在线状态和流量录制。探针离线期间方法 Mock 不会生效，业务走真实方法。
+
+**探针支持哪些客户端？**
+Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制）、OkHttp、Apache HttpClient 4、Apache HttpClient 5、Feign、Spring WebClient。**不支持 JDK `java.net.http.HttpClient`**。探针通过反射织入，无需业务编译依赖。
+
+**JSONPath 支持到什么程度？**
+`matchConditions` 的 BODY 来源只支持 `$`、点号字段、`[0]` 下标、引号字段（`$['a.b']`）；不支持 `..`、`[*]`、通配符。非法正则/路径在保存或导入时校验并返回可读错误。更复杂的旧式 JSON 字段条件可用 `matchBody`（支持 `equals` / `notEquals` / `gt` / `gte` / `lt` / `lte` / `regex` / `exists`）。
+
+**请求体匹配有大小限制吗？**
+有。HTTP body 匹配最多读取 1MiB；超过后 body 条件不命中并记录 `BODY_TOO_LARGE`，不带 body 条件的规则仍可命中。请求体日志和 `{{request.body}}` 只保留脱敏后约 4KB 预览。HTTP 规则响应体上限 10MB。
+
+**响应序列为什么重启后从第一步开始？**
+序列计数保存在后端内存中，按“环境 + 规则”保存，默认空闲 24 小时回收，最多 10000 个计数器；后端重启或多实例部署时不会共享，重启后会从第一步重新开始。可用 `POST /api/http-rules/{ruleId}/sequence/reset` 手动重置。`{{seq}}` 同样是进程级计数，后端重启归零。
+
+**方法 Mock 改了规则多久生效？为什么新增类不生效？**
+探针默认每 3 秒刷新规则，保存后稍等几秒即可；验证失败原因会在刷新后回填。探针只能织入启动时规则涉及的类，新增要拦截的类需要重启业务 JVM；`@Mock` 注解也只在业务启动时扫描一次。返回 JSON 转成真实返回类型失败时会回退调用真实方法。
+
+**默认有效期到底是多久？**
+管理台页面新建 HTTP 规则和方法规则默认“永久”；直接调用后端 API 新建且不传 `expiresAt` / `permanent` 时默认 24 小时。更新时省略这两个字段会保持原有效期。
+
+**录制为什么开了平台开关还是没数据？**
+先确认探针启动时设置了 `recordEnabled=true` 并已重启业务 JVM，且「探针接入」页能看到实例在线；平台开关只在探针心跳（约 10 秒）后生效。再看业务调用是否走了支持的客户端且为成功调用；纯文本 body 不会做字段脱敏，请避免在录制期间发送敏感明文。
+
+**部署与网络注意事项（使用侧可见部分）**
+- 默认后端只监听 `127.0.0.1:8081`，管理台开发服务为 `5173`；跨机器访问或多人共用必须先启用认证并配置 `MOCK_CORS_ALLOWED_ORIGINS` 白名单，不能使用 `*`。
+- 如果前面加了反向代理/网关，必须原样保留 `X-Mock-Env`；本机免登录模式会拒绝带 `X-Forwarded-For` 的请求，Host 也必须是 loopback。
+- `/mock/**` 与 `/api/agent/**` 不校验登录凭证，完全依赖环境隔离、生产门禁和内网边界；不要直接暴露到公网。
+- 本机免登录模式下所有项目对所有能访问 8081 的人可见可改，没有跨用户隔离；只适合本机单人使用。
+
+更多限制细节（MQ/缓存单实例、导入导出包格式、审计与回收站等）见 README §11.11。
+
+---
+
+## 8. 一页速查表
+
+| 项 | 值 / 命令 |
+| --- | --- |
+| 管理台 | `http://localhost:5173` |
+| 健康检查 | `curl -sS http://127.0.0.1:8081/api/health` |
+| Swagger UI | `http://localhost:8081/swagger-ui.html` |
+| Mock 入口 | `http://localhost:8081/mock/{projectCode}{path}` |
+| 必填环境头 | `X-Mock-Env: <envCode>`（默认环境也必须带） |
+| 演示规则 | `curl -i 'http://localhost:8081/mock/DEMO/api/users/1' -H 'X-Mock-Env: default'` |
+| JSON 请求示例 | `curl -i -X POST 'http://localhost:8081/mock/PAY/api/pay/orders' -H 'X-Mock-Env: dev' -H 'Content-Type: application/json' --data-raw '{"order":{"amount":1000}}'` |
+| 命中/未命中响应头 | `X-Mock-Result: HIT` / `MISS` |
+| 规则定位响应头 | `X-Mock-Rule-Id`、`X-Mock-Delay-Ms`、`X-Mock-Match-Mode`（`exact` / `fallback`）、`X-Mock-Trace-Id` |
+| 序列响应头 | `X-Mock-Sequence-Step`、`X-Mock-Sequence-Total`、`X-Mock-Sequence-Calls`、`X-Mock-Sequence-Mode` |
+| 探针启动 | `java -javaagent:/path/to/mock-agent.jar=server=http://localhost:8081,projectCode=PAY,environment=dev -jar app.jar` |
+| 探针 jar 下载 | `GET /api/projects/{projectId}/agent/download` |
+| 序列查看 / 重置 | `GET /api/http-rules/{ruleId}/sequence`、`POST /api/http-rules/{ruleId}/sequence/reset` |
+| 导出 OpenAPI / Postman | `GET /api/projects/{projectId}/http-rules/export/openapi?environment=dev`、`GET /api/projects/{projectId}/http-rules/export/postman?environment=dev` |
+| 规则体检 | `GET /api/projects/{projectId}/http-rules/diagnostics?environment=dev` |
+| 覆盖率 / 契约校验 | `POST /api/projects/{projectId}/http-rules/coverage/openapi`、`POST /api/projects/{projectId}/http-rules/contract/openapi`（multipart：`file`、`environmentId`） |
+| 日志查询 / 导出 | `GET /api/projects/{projectId}/logs?type=HTTP&environment=dev&page=0&size=20`、`GET /api/projects/{projectId}/logs/export?...` |
+| 录制设置 / 列表 | `GET/PUT /api/projects/{projectId}/recording-settings?environment=dev`、`GET /api/projects/{projectId}/recordings?environment=dev` |
+| 生成录制规则 | `POST /api/recordings/{recordingId}/generate-rule`（重复时加 `?allowDuplicate=true`） |
+| 生产环境 | 禁止 Mock：`/mock` 返回 403 `PRODUCTION_ENVIRONMENT`，探针不下发规则，录制不可开启 |
