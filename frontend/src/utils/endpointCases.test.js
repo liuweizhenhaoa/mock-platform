@@ -86,6 +86,20 @@ test('a Case is just a rule: the marker decides whether a person can click it', 
   assert.equal(markerConditionOf(equalsStar).wildcard, true)
   assert.equal(caseKindOf(equalsStar), 'any')
   assert.equal(caseNameOf(equalsStar), 'pay-default')
+  // Both spellings at once: the named read wins, which is what the runtime echoes and what the SDK
+  // payload marks switchable, so the workbench cannot be the only view calling it something else.
+  const both = rule({
+    id: 8,
+    matchHeaders: { 'X-Mock-Case': '*' },
+    matchConditions: [{ source: 'HEADER', field: 'X-Mock-Case', operator: 'equals', value: 'ready' }]
+  })
+  assert.equal(markerConditionOf(both).wildcard, false)
+  assert.equal(caseKindOf(both), 'switch')
+  assert.equal(caseNameOf(both), 'ready')
+  // An empty legacy value names nothing either, so it is not offered as a Case.
+  const blank = rule({ id: 9, matchHeaders: { 'X-Mock-Case': '   ' } })
+  assert.equal(caseKindOf(blank), 'any')
+  assert.equal(isSwitchableCase(blank), false)
 })
 
 test('a Case keyed on business fields is readable, never clickable', () => {

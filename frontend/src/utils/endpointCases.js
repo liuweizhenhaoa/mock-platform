@@ -55,22 +55,34 @@ function parseJson(text) {
   }
 }
 
-/** The rule's own `X-Mock-Case` declaration, from either the legacy map or a structured condition. */
+/**
+ * The rule's own `X-Mock-Case` declaration, from either the legacy map or a structured condition.
+ *
+ * A read that names nothing — the legacy `*`, an empty value, or any operator other than equals — is
+ * flagged `wildcard`, because no browser sends `X-Mock-Case: *` on purpose. When a rule carries both a
+ * wildcard read and a named one, the named one wins: that is the order the platform's runtime echo and
+ * the SDK's Case catalogue use, so the three views of one rule cannot disagree about what it is called.
+ */
 export function markerConditionOf(rule) {
   if (!rule) return null
+  const readings = []
   const legacy = headerEntry(headerMapOf(rule.matchHeaders), CASE_MARKER_HEADER)
-  if (legacy) return { value: String(legacy.value == null ? '' : legacy.value), wildcard: legacy.value === '*' }
+  if (legacy) {
+    const value = String(legacy.value == null ? '' : legacy.value).trim()
+    readings.push({ value, wildcard: !value || value === '*' })
+  }
   const structured = conditionListOf(rule.matchConditions).find((condition) => condition
     && String(condition.source || 'HEADER').toUpperCase() === 'HEADER'
     && String(condition.field || '').toLowerCase() === CASE_MARKER_HEADER.toLowerCase())
   if (structured) {
     const operator = String(structured.operator || 'equals').toLowerCase()
-    const value = structured.value && typeof structured.value === 'object'
+    const raw = structured.value && typeof structured.value === 'object'
       ? String(structured.value.text ? structured.value.text : structured.value.value ?? '')
       : String(structured.value ?? '')
-    return { value, wildcard: value === '*' || (operator !== 'equals' && operator !== '') }
+    const value = raw.trim()
+    readings.push({ value, wildcard: operator !== 'equals' || !value || value === '*' })
   }
-  return null
+  return readings.find((reading) => !reading.wildcard) || readings[0] || null
 }
 
 /** What makes a business Case answer, excluding the marker itself (it *is* the Case). */
