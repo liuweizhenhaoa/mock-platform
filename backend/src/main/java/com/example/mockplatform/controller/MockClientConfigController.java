@@ -74,7 +74,9 @@ public class MockClientConfigController {
     private ResponseEntity<Map<String, Object>> checkAccess(String providedToken,
                                                             Authentication authentication) {
         if (!clientToken.isEmpty()) {
-            if (matches(providedToken)) {
+            // The token is for the browser/SDK; a person who is actually logged in (admin console,
+            // mockctl with a session cookie) must keep working without being handed the token.
+            if (matches(providedToken) || isAuthenticated(authentication)) {
                 return null;
             }
             return error(HttpStatus.UNAUTHORIZED, INVALID_TOKEN_CODE,
