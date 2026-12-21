@@ -41,6 +41,7 @@ import {
   matchOrderPreview,
   shadowPreview
 } from '../utils/rulePrecedence'
+import { ipSpecError, sequenceStepsError } from '../utils/ruleFields'
 import { envSwitchTarget } from '../utils/envRoute'
 import {
   httpRuleFilterQuery,
@@ -68,6 +69,7 @@ import EditableTitle from '../components/ui/EditableTitle.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
+import EndpointCasesWorkbench from '../components/EndpointCasesWorkbench.vue'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -207,31 +209,7 @@ const sequenceSteps = computed(() => form.responseSequence?.steps || [])
 const sequenceEnabled = computed(() => sequenceSteps.value.length > 0)
 const sequenceModeLabel = computed(() =>
   form.responseSequence?.mode === 'loop' ? '循环' : '固定最后一步')
-const sequenceError = computed(() => {
-  if (!form.responseSequence) return ''
-  const steps = form.responseSequence.steps || []
-  if (!steps.length) return '响应序列至少需要 1 步'
-  if (steps.length > 20) return '响应序列最多 20 步'
-  for (let index = 0; index < steps.length; index++) {
-    const step = steps[index] || {}
-    if (step.statusCode != null && (step.statusCode < 100 || step.statusCode > 599)) {
-      return `第 ${index + 1} 步状态码需在 100-599 之间`
-    }
-    if (step.delayMs != null && (step.delayMs < 0 || step.delayMs > 60000)) {
-      return `第 ${index + 1} 步延迟需在 0-60000 ms 之间`
-    }
-    const text = (step.responseBody || '').trim()
-    const contentType = step.contentType || form.contentType || ''
-    if (text && contentType.includes('json') && !text.includes('{{')) {
-      try {
-        JSON.parse(text)
-      } catch (error) {
-        return `第 ${index + 1} 步响应体 JSON 非法：${error.message}`
-      }
-    }
-  }
-  return ''
-})
+const sequenceError = computed(() => sequenceStepsError(form.responseSequence, form.contentType))
 const sequenceRuntimeLabel = computed(() => {
   const state = sequenceState.value
   if (!state?.configured) return '尚未产生调用计数'
@@ -402,6 +380,30 @@ const previewHeaders = computed(() => {
 const previewCurl = computed(() => buildCurlForForm())
 const previewCollapsed = ref(false)
 const listDrawerOpen = ref(false)
+/**
+ * 「按接口」shows the Case workbench, 「按规则」keeps the original rule list. The choice is a habit, not
+ * data, so it is remembered per browser. A deep link that names a rule overrides it for that visit
+ * only — the stored preference stays whatever the person picked.
+ */
+const RULES_VIEW_KEY = 'mock.httpRules.view'
+const rulesView = ref(readStoredRulesView())
+
+function readStoredRulesView() {
+  try {
+    return localStorage.getItem(RULES_VIEW_KEY) === 'rule' ? 'rule' : 'endpoint'
+  } catch (error) {
+    return 'endpoint'
+  }
+}
+
+function setRulesView(view) {
+  rulesView.value = view
+  try {
+    localStorage.setItem(RULES_VIEW_KEY, view)
+  } catch (error) {
+    /* storage unavailable */
+  }
+}
 const selectionDismissed = ref(false)
 const recentLogs = ref([])
 const recentLoading = ref(false)
@@ -725,6 +727,11 @@ watch(
     }
     await loadRules()
     await loadRecentLogs()
+    // Any link that points at one rule (or at a create/curl/import flow) belongs to the rule editor.
+    const query = route.query
+    if (query.id || query.editRuleId || query.new || query.curl || query.import || query.fromLogId) {
+      rulesView.value = 'rule'
+    }
     const fromLogId = Number(route.query.fromLogId)
     if (fromLogId) {
       await openFromLog(fromLogId)
@@ -1415,6 +1422,8 @@ const testBodyError = computed(() => {
 })
 
 async function openCreate(skipGuard = false) {
+  // The editor only renders in the rule view, so opening it from the Case workbench has to move there.
+  rulesView.value = 'rule'
   if (isProduction.value) {
     ElMessage.warning('生产环境禁止创建 Mock 规则')
     return false
@@ -1918,6 +1927,7 @@ async function removeTemplate(template) {
 }
 
 function openEdit(rule, options = {}) {
+  rulesView.value = 'rule'
   editorMode.value = 'edit'
   saveFailure.value = ''
   showConditionErrors.value = false
@@ -1978,6 +1988,13 @@ function openEdit(rule, options = {}) {
   listDrawerOpen.value = false
   clearErrors()
   markClean()
+}
+
+/** The Case workbench asks to see one rule; jump to the rule view first or the click looks dead. */
+async function openRuleFromCases(rule) {
+  if (!rule) return
+  rulesView.value = 'rule'
+  await selectRule(rule)
 }
 
 async function selectRule(rule) {
@@ -2082,32 +2099,6 @@ function targetHostError(value) {
     return '目标服务只支持主机名、IP 或 *.suffix，不要带 http://、路径或端口以外的字符'
   }
   return ''
-}
-
-function ipSpecError(value) {
-  const text = (value || '').trim()
-  if (!text) return ''
-  for (const token of text.split(/[,\s;]+/).filter(Boolean)) {
-    if (!ipTokenValid(token)) {
-      return `来源 IP 条件不合法：${token}（支持单个 IP 或 CIDR，多个用逗号分隔）`
-    }
-  }
-  return ''
-}
-
-function ipTokenValid(token) {
-  const parts = token.split('/')
-  if (parts.length > 2) return false
-  const address = parts[0]
-  const prefix = parts[1]
-  if (prefix !== undefined && !/^\d+$/.test(prefix)) return false
-  if (address.includes(':')) {
-    return /^[0-9a-fA-F:.]+$/.test(address) && (prefix === undefined || Number(prefix) <= 128)
-  }
-  const octets = address.split('.')
-  return octets.length === 4
-    && octets.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
-    && (prefix === undefined || Number(prefix) <= 32)
 }
 
 function isExpired(rule) {
@@ -3030,6 +3021,17 @@ function testStatusType(code) {
         : '为 HTTP 请求配置 Mock 响应'"
     >
       <template #actions>
+        <el-radio-group
+          :model-value="rulesView"
+          size="small"
+          class="rules-view-switch"
+          data-testid="rules-view-switch"
+          title="「按接口」把同一 method + path 的规则收成 Case；「按规则」是原来的规则列表"
+          @change="setRulesView"
+        >
+          <el-radio-button value="endpoint">按接口</el-radio-button>
+          <el-radio-button value="rule">按规则</el-radio-button>
+        </el-radio-group>
         <el-button v-if="returnTo" @click="router.push(returnTo)">返回来源</el-button>
         <el-button title="打开调用日志，并选中一条记录带入规则编辑器" @click="goLogs">从调用日志生成规则</el-button>
         <el-button
@@ -3116,6 +3118,20 @@ function testStatusType(code) {
         <el-button type="primary" @click="router.push('/projects')">前往项目与成员</el-button>
       </template>
     </EmptyState>
+
+    <EndpointCasesWorkbench
+      v-else-if="rulesView === 'endpoint'"
+      :rules="rules"
+      :project-id="store.currentId"
+      :project-code="project?.code"
+      :environment="currentEnvironment"
+      :is-production="isProduction"
+      :loading="loading"
+      @changed="loadRules"
+      @refresh="loadRules"
+      @open-rule="openRuleFromCases"
+      @edit-rule="(rule) => openEdit(rule, { editing: true })"
+    />
 
     <div v-else class="rules-layout">
       <div v-if="listDrawerOpen" class="list-scrim" aria-hidden="true" @click="listDrawerOpen = false" />
@@ -4869,6 +4885,16 @@ function testStatusType(code) {
 </template>
 
 <style scoped>
+.rules-view-switch {
+  flex: none;
+  margin-right: var(--pt-space-2);
+}
+
+.rules-view-switch :deep(.el-radio-button__inner) {
+  font-size: var(--pt-font-sm);
+  padding: 5px 12px;
+}
+
 .rules-layout {
   display: grid;
   grid-template-columns: clamp(340px, 27vw, 420px) minmax(0, 1fr);

@@ -1,0 +1,2095 @@
+<script setup>
+/**
+ * The interface (Case) view of HTTP rules: cards on the left, the Cases of one interface in the
+ * middle, and "what happens if I pick this / who does it affect" on the right.
+ *
+ * It never invents a platform concept — every card and every switch is an ordinary rule read through
+ * `utils/endpointCases.js`, so the workbench, the browser SDK and the mock server all describe the
+ * same thing. Writing here is deliberately narrow: the marker header, the Case name, the business
+ * conditions people actually reason about, and the response. Anything the workbench cannot show
+ * faithfully (structured conditions, target host, per-step headers) is left untouched and the full
+ * editor is one click away.
+ */
+import { computed, reactive, ref, watch } from 'vue'
+import { ElMessage } from '../element'
+import {
+  createHttpRule,
+  deleteHttpRule,
+  getHttpRuleSequenceState,
+  resetHttpRuleSequence,
+  updateHttpRule
+} from '../api/httpRules'
+import {
+  CASE_MARKER_HEADER,
+  caseDraftFromRule,
+  caseImpact,
+  conditionListOf,
+  describeCase,
+  filterEndpoints,
+  groupByEndpoint,
+  headerMapOf,
+  isSwitchableCase,
+  markerConditionOf,
+  recommendedPriority,
+  suggestCaseName,
+  withCaseMarker,
+  withoutCaseMarker
+} from '../utils/endpointCases'
+import { isTemplateRule } from '../utils/rulePrecedence'
+import { ipSpecError, sequenceStepsError } from '../utils/ruleFields'
+import { confirmAction } from '../utils/confirm'
+import { exampleMockUrl } from '../utils/endpoint'
+import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload } from '../utils/expiry'
+import { formatDateTime } from '../utils/time'
+import { formatJsonText } from '../utils/jsonFormat'
+import EmptyState from './ui/EmptyState.vue'
+import PtBadge from './ui/PtBadge.vue'
+import PtIcon from './ui/PtIcon.vue'
+
+const props = defineProps({
+  rules: { type: Array, default: () => [] },
+  projectId: { type: [Number, String], default: null },
+  projectCode: { type: String, default: '' },
+  environment: { type: Object, default: null },
+  isProduction: { type: Boolean, default: false },
+  loading: { type: Boolean, default: false }
+})
+const emit = defineEmits(['changed', 'open-rule', 'edit-rule', 'refresh'])
+
+const keyword = ref('')
+const onlyIssues = ref(false)
+const openKey = ref('')
+const activeCaseId = ref(null)
+const pickedKeys = ref([])
+const busyId = ref('')
+const sequenceState = ref(null)
+const sequenceLoading = ref(false)
+
+const environmentId = computed(() => props.environment?.id ?? null)
+const environmentCode = computed(() => props.environment?.code || '')
+
+/**
+ * The rules the workbench may compare a Case against. Same scope the cards use, so the impact panel
+ * never counts a rule the interface list hides.
+ */
+const scopedRules = computed(() => props.rules.filter((rule) => {
+  if (!rule || !rule.path) return false
+  if (isTemplateRule(rule)) return false
+  return environmentId.value == null
+    || rule.environmentId == null
+    || rule.environmentId === environmentId.value
+}))
+const endpoints = computed(() => groupByEndpoint(scopedRules.value, { environmentId: environmentId.value }))
+const visibleEndpoints = computed(() => {
+  const list = filterEndpoints(endpoints.value, keyword.value)
+  if (!onlyIssues.value) return list
+  return list.filter((entry) => entry.issues.some((issue) => issue.level === 'warning'))
+})
+const concreteEndpoints = computed(() => visibleEndpoints.value.filter((entry) => !entry.wildcard))
+const wildcardEndpoints = computed(() => visibleEndpoints.value.filter((entry) => entry.wildcard))
+const activeEndpoint = computed(() => visibleEndpoints.value.find((entry) => entry.key === openKey.value)
+  || visibleEndpoints.value[0]
+  || null)
+const activeCase = computed(() => {
+  const cases = activeEndpoint.value?.cases || []
+  return cases.find((entry) => entry.id === activeCaseId.value) || cases[0] || null
+})
+const activeFallback = computed(() => (activeEndpoint.value?.cases || [])
+  .find((entry) => entry.kind === 'fallback' || entry.kind === 'any') || null)
+const impact = computed(() => {
+  if (!activeCase.value) return { shades: [], order: [], nextIfDisabled: null, usage: null }
+  return caseImpact(activeCase.value, scopedRules.value, { environmentId: environmentId.value })
+})
+const stats = computed(() => endpoints.value.reduce((acc, entry) => {
+  acc.interfaces += 1
+  acc.cases += entry.cases.length
+  acc.switchable += entry.switchableCount
+  if (entry.issues.some((issue) => issue.level === 'warning')) acc.issues += 1
+  return acc
+}, { interfaces: 0, cases: 0, switchable: 0, issues: 0 }))
+const pickedRules = computed(() => endpoints.value
+  .filter((entry) => pickedKeys.value.includes(entry.key))
+  .flatMap((entry) => entry.rules))
+
+const KIND_LABEL = {
+  switch: '可手动切',
+  business: '按业务字段',
+  fallback: '默认兜底',
+  any: '任意 Case'
+}
+const KIND_TONE = { switch: 'accent', business: 'purple', fallback: 'ok', any: 'warn' }
+const CONDITION_LABEL = { query: 'query', body: 'body', header: 'header', ip: '来源 IP' }
+const MODES = [
+  {
+    value: 'fallback',
+    label: '默认兜底',
+    hint: '不带业务条件。没选 Case 的请求都落在这里'
+  },
+  {
+    value: 'business',
+    label: '按业务字段',
+    hint: '用 Query / Header 里的真实字段命中，最常用'
+  },
+  {
+    value: 'ip',
+    label: '按来源 IP',
+    hint: '只有指定 IP / CIDR 的调用方命中，适合单人联调'
+  }
+]
+const SEQUENCE_LIMITS = [
+  '最多 20 步，模式只有「固定最后一步」和「循环」',
+  '步骤计数只在内存里：平台重启后从第 1 步重新开始',
+  '多实例部署时游标不共享，同一个 Case 在不同机器上可能不同步',
+  '游标按规则共享，不区分环境和调用方（每人独立游标本期没有）',
+  '规则默认 24 小时过期；顺序场景通常要留久一点，可在有效期里选',
+  '生产环境禁止启用带顺序序列的规则'
+]
+const STEP_BODY = '{\n  "step": 1\n}'
+
+function pickEndpoint(entry) {
+  openKey.value = entry.key
+  activeCaseId.value = entry.cases[0]?.id ?? null
+}
+
+function selectCase(entry) {
+  activeCaseId.value = entry.id
+}
+
+function toggleEndpoint(entry) {
+  pickedKeys.value = pickedKeys.value.includes(entry.key)
+    ? pickedKeys.value.filter((key) => key !== entry.key)
+    : [...pickedKeys.value, entry.key]
+}
+
+function hasAdvancedConditions(rule) {
+  return Boolean(conditionListOf(rule?.matchConditions).length
+    || String(rule?.bodyMatchType || 'NONE').toUpperCase() !== 'NONE'
+    || rule?.targetHost)
+}
+
+function relTime(value) {
+  const stamp = Date.parse(value || '')
+  if (!stamp) return '未记录'
+  const minutes = Math.max(0, Math.round((Date.now() - stamp) / 60000))
+  if (minutes < 60) return `${minutes} 分钟前`
+  if (minutes < 60 * 24) return `${Math.round(minutes / 60)} 小时前`
+  return formatDateTime(value)
+}
+
+function caseTitle(entry) {
+  return entry.name || entry.rule?.name || `规则 #${entry.id}`
+}
+
+/** The command a colleague pastes into the console — the same handle the debug panel calls. */
+function switchCommand(endpoint, entry) {
+  return `window.__mock.case(${JSON.stringify(endpoint.key)}, ${JSON.stringify(entry.name)})`
+}
+
+function caseCurl(endpoint, entry) {
+  const url = exampleMockUrl(props.projectCode, endpoint.path) || `http://<平台地址>/mock/${props.projectCode}${endpoint.path}`
+  const method = endpoint.method === 'ANY' ? 'GET' : endpoint.method
+  const headers = [`-H 'X-Mock-Env: ${environmentCode.value || '<env>'}'`]
+  if (entry.name) headers.push(`-H '${CASE_MARKER_HEADER}: ${entry.name}'`)
+  const body = method === 'GET' || method === 'HEAD' ? '' : ` -H 'Content-Type: application/json' -d '{}'`
+  return `curl -i -X ${method} '${url}' ${headers.join(' ')}${body}`
+}
+
+async function copyText(text, label = '内容') {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success(`${label}已复制`)
+  } catch (error) {
+    ElMessage.error('浏览器拒绝了剪贴板写入，请手动选中复制')
+  }
+}
+
+// ---------------------------------------------------------------- Case 编辑弹窗（S2）
+
+const dialogVisible = ref(false)
+const dialogSaving = ref(false)
+const dialogError = ref('')
+const advancedPanels = ref([])
+const draft = reactive(blankDraft())
+
+function blankDraft() {
+  return {
+    id: null,
+    original: null,
+    method: 'GET',
+    path: '',
+    name: '',
+    caseName: '',
+    switchable: true,
+    mode: 'fallback',
+    statusCode: 200,
+    contentType: 'application/json',
+    responseBody: '{\n  "ok": true\n}',
+    delayMs: 0,
+    priority: 10,
+    enabled: true,
+    queryRows: [],
+    headerRows: [],
+    sourceIps: '',
+    sequenceOn: false,
+    sequence: null,
+    expiry: '24h',
+    environmentId: null
+  }
+}
+
+function resetDraft() {
+  Object.assign(draft, blankDraft())
+  dialogError.value = ''
+  advancedPanels.value = []
+}
+
+function openCreateCase(endpoint = null) {
+  if (props.isProduction) {
+    ElMessage.warning('生产环境禁止创建 Mock 规则')
+    return
+  }
+  resetDraft()
+  if (endpoint) {
+    draft.method = endpoint.method
+    draft.path = endpoint.path
+    const fallback = endpoint.cases.find((entry) => entry.kind === 'fallback' || entry.kind === 'any')
+    // A new Case starts out hand-switchable, so it has to outrank the fallback or the switch
+    // looks broken: the platform would still answer with the fallback.
+    draft.priority = recommendedPriority(draft.switchable ? 'new-case' : '', fallback?.priority ?? 0)
+  }
+  draft.environmentId = environmentId.value
+  dialogVisible.value = true
+}
+
+function openEditCase(entry, { edit = true } = {}) {
+  const rule = entry.rule
+  if (edit && props.isProduction) {
+    ElMessage.warning('生产环境禁止修改 Mock 规则')
+    return
+  }
+  resetDraft()
+  const original = JSON.parse(JSON.stringify(rule || {}))
+  const marker = markerConditionOf(original)
+  // Both fields arrive as JSON text from the API, so they are read through the same helpers the
+  // grouping uses; spreading a string would produce numbered rows.
+  const queryRows = Object.entries(headerMapOf(original.matchQuery)).map(([name, value]) => ({ name, value: String(value ?? '') }))
+  const headerRows = Object.entries(headerMapOf(original.matchHeaders))
+    .filter(([name]) => name.toLowerCase() !== CASE_MARKER_HEADER.toLowerCase())
+    .map(([name, value]) => ({ name, value: value === '*' ? '' : String(value ?? ''), exists: value === '*' }))
+  const ipCondition = (entry.conditions || []).find((cond) => cond.kind === 'ip')
+  Object.assign(draft, {
+    id: original.id ?? null,
+    original,
+    method: String(original.method || 'GET').toUpperCase(),
+    path: original.path || '',
+    name: original.name || '',
+    caseName: marker && !marker.wildcard ? String(marker.value) : '',
+    switchable: isSwitchableCase(original),
+    mode: ipCondition ? 'ip' : (queryRows.length || headerRows.length ? 'business' : 'fallback'),
+    statusCode: Number(original.statusCode || 200),
+    contentType: original.contentType || 'application/json',
+    responseBody: original.responseBody || '',
+    delayMs: Number(original.delayMs || 0),
+    priority: Number(original.priority || 0),
+    enabled: original.enabled !== false,
+    queryRows,
+    headerRows,
+    sourceIps: original.sourceIps || ipCondition?.value || '',
+    sequenceOn: Boolean(original.responseSequence?.steps?.length),
+    sequence: original.responseSequence ? JSON.parse(JSON.stringify(original.responseSequence)) : null,
+    expiry: 'keep',
+    environmentId: original.environmentId ?? environmentId.value
+  })
+  if (headerRows.length) advancedPanels.value = ['headers']
+  dialogVisible.value = true
+}
+
+/** 「再做一个一样的 Case」：条件复制过来，名字必须换，否则会撞名。 */
+function cloneCase(entry) {
+  openEditCase(entry)
+  const base = caseDraftFromRule(entry.rule)
+  draft.id = null
+  draft.original = null
+  draft.name = base.name
+  draft.expiry = '24h'
+  if (draft.switchable) {
+    draft.caseName = suggestCaseName(`${draft.caseName || entry.name || 'case'}-2`)
+  }
+}
+
+function currentStepAsSequence() {
+  return {
+    statusCode: Number(draft.statusCode) || 200,
+    contentType: draft.contentType || 'application/json',
+    responseBody: draft.responseBody || STEP_BODY,
+    delayMs: Number(draft.delayMs) || 0
+  }
+}
+
+function toggleSequence(on) {
+  draft.sequenceOn = on
+  if (on && !draft.sequence?.steps?.length) {
+    draft.sequence = { mode: 'last', steps: [currentStepAsSequence()] }
+  }
+}
+
+function addSequenceStep() {
+  if (!draft.sequence) {
+    draft.sequence = { mode: 'last', steps: [currentStepAsSequence()] }
+  }
+  const last = draft.sequence.steps.at(-1) || currentStepAsSequence()
+  draft.sequence.steps.push({
+    statusCode: last.statusCode ?? 200,
+    contentType: last.contentType || draft.contentType,
+    responseBody: last.responseBody || STEP_BODY,
+    delayMs: last.delayMs ?? 0
+  })
+}
+
+function removeSequenceStep(index) {
+  const steps = draft.sequence?.steps || []
+  if (steps.length <= 1) {
+    toggleSequence(false)
+    return
+  }
+  steps.splice(index, 1)
+}
+
+function pickMode(mode) {
+  draft.mode = mode
+}
+
+function rowsToJson(rows) {
+  const out = {}
+  for (const row of rows || []) {
+    const name = String(row?.name || '').trim()
+    if (!name) continue
+    const value = String(row?.value ?? '').trim()
+    out[name] = row?.exists && !value ? '*' : value
+  }
+  return Object.keys(out).length ? out : null
+}
+
+function autoCaseName() {
+  const segment = String(draft.path || '/').split('/').filter(Boolean).pop() || 'case'
+  return draft.caseName ? `${segment}-${draft.caseName}` : `${segment}-case`
+}
+
+/** The rule the platform would store. Fields the workbench does not show are preserved verbatim. */
+function buildDraftPayload() {
+  const payload = { ...(draft.original || {}) }
+  // The API hands the structured conditions back as JSON text, but the request wants a list, so the
+  // untouched-through field is converted rather than echoed as a string. null stays null.
+  if (payload.matchConditions != null) payload.matchConditions = conditionListOf(payload.matchConditions)
+  const steps = draft.sequenceOn ? (draft.sequence?.steps || []) : []
+  Object.assign(payload, {
+    name: draft.name.trim() || autoCaseName(),
+    path: draft.path.trim(),
+    method: draft.method,
+    statusCode: Number(draft.statusCode) || 200,
+    contentType: draft.contentType || 'application/json',
+    responseBody: steps.length ? '' : draft.responseBody,
+    delayMs: Number(draft.delayMs) || 0,
+    priority: Number(draft.priority) || 0,
+    enabled: draft.enabled !== false,
+    environmentId: draft.environmentId ?? environmentId.value,
+    matchQuery: draft.mode === 'business' ? rowsToJson(draft.queryRows) : null,
+    matchHeaders: draft.mode === 'business' || draft.mode === 'fallback' || draft.mode === 'ip'
+      ? rowsToJson(draft.headerRows)
+      : null,
+    sourceIps: draft.mode === 'ip' ? (draft.sourceIps.trim() || null) : null,
+    responseSequence: steps.length ? draft.sequence : null
+  })
+  Object.assign(payload, expiryPayload(draft.expiry))
+  return draft.switchable ? withCaseMarker(payload, draft.caseName) : withoutCaseMarker(payload)
+}
+
+const draftProblems = computed(() => {
+  const out = []
+  const path = String(draft.path || '').trim()
+  if (!path) out.push({ field: 'path', text: '请填写接口路径' })
+  else if (!path.startsWith('/')) out.push({ field: 'path', text: '路径需以 / 开头，例如 /api/pay' })
+  if (draft.switchable && !suggestCaseName(draft.caseName)) {
+    out.push({
+      field: 'caseName',
+      text: `Case 名要作为 ${CASE_MARKER_HEADER} 的头值发送：需用 ASCII 字母数字开头，可含 . _ : -，最长 64 个字符`
+    })
+  }
+  const duplicated = (activeEndpoint.value?.cases || []).filter((entry) => entry.id !== draft.id
+    && entry.switchable
+    && entry.name
+    && entry.name.toLowerCase() === String(draft.caseName || '').trim().toLowerCase())
+  if (draft.switchable && duplicated.length) {
+    out.push({
+      field: 'caseName',
+      text: `Case 名 ${draft.caseName} 已被 #${duplicated[0].id} 使用：同名只会按优先级命中一条`
+    })
+  }
+  if (draft.mode === 'business' && !rowsToJson(draft.queryRows) && !rowsToJson(draft.headerRows)) {
+    out.push({ field: 'mode', text: '「按业务字段」至少要有一个 Query 或 Header 条件，否则它就变成了兜底' })
+  }
+  if (draft.mode === 'ip' && !draft.sourceIps.trim()) {
+    out.push({ field: 'sourceIps', text: '请填写来源 IP 或 CIDR，例如 10.0.0.0/8' })
+  }
+  if (draft.mode === 'ip') {
+    const ipError = ipSpecError(draft.sourceIps)
+    if (ipError) out.push({ field: 'sourceIps', text: ipError })
+  }
+  const sequenceError = sequenceStepsError(draft.sequenceOn ? draft.sequence : null, draft.contentType)
+  if (sequenceError) out.push({ field: 'sequence', text: sequenceError })
+  if (!draft.sequenceOn && draft.responseBody && String(draft.contentType || '').includes('json')
+    && !draft.responseBody.includes('{{')) {
+    try {
+      JSON.parse(draft.responseBody)
+    } catch (error) {
+      out.push({ field: 'responseBody', text: `响应体不是合法 JSON：${error.message}` })
+    }
+  }
+  if (draft.switchable && activeFallback.value && activeFallback.value.id !== draft.id
+    && Number(draft.priority) <= Number(activeFallback.value.priority)) {
+    out.push({
+      field: 'priority',
+      text: `优先级需高于默认兜底（#${activeFallback.value.id} 是 ${activeFallback.value.priority}），否则前端点了没反应`
+    })
+  }
+  if (!draft.switchable && draft.mode === 'fallback' && activeFallback.value && activeFallback.value.id !== draft.id) {
+    out.push({
+      field: 'mode',
+      level: 'warn',
+      text: `这个接口已有默认兜底 #${activeFallback.value.id}：两条无条件规则只会按优先级命中一条`
+    })
+  }
+  return out
+})
+const draftBlocking = computed(() => draftProblems.value.some((problem) => problem.level !== 'warn'))
+const draftProblem = (field) => draftProblems.value.find((problem) => problem.field === field && problem.level !== 'warn')
+const draftWarning = (field) => draftProblems.value.find((problem) => problem.field === field && problem.level === 'warn')
+
+/** 右栏「命中自检」：把弹窗里的表单读成平台会怎么答。 */
+const draftPreview = computed(() => {
+  const payload = buildDraftPayload()
+  const probe = { ...payload, id: draft.id ?? -1 }
+  const entry = describeCase(probe)
+  const siblings = [...scopedRules.value.filter((rule) => rule.id !== draft.id), probe]
+  const imp = caseImpact(entry, siblings, { environmentId: environmentId.value })
+  return {
+    entry,
+    impact: imp,
+    position: imp.order.findIndex((row) => row.id === probe.id) + 1,
+    header: draft.switchable ? `${CASE_MARKER_HEADER}: ${suggestCaseName(draft.caseName) || '<Case 名>'}` : '',
+    command: switchCommand({ key: `${probe.method} ${probe.path}`, method: probe.method, path: probe.path }, entry),
+    curl: caseCurl({ method: probe.method, path: probe.path }, entry)
+  }
+})
+
+/** The switch is on but the header value is missing, so the preview must not call it a fallback. */
+const draftKindLabel = computed(() => {
+  if (draft.switchable && !suggestCaseName(draft.caseName)) return '还没起 Case 名'
+  return KIND_LABEL[draftPreview.value.entry.kind]
+})
+
+/** The dialog cannot show everything the platform supports; hand over to the full editor instead. */
+function goFullEditor(rule) {
+  if (!rule) return
+  dialogVisible.value = false
+  emit('edit-rule', rule)
+}
+
+function applyDefaultResponseStep() {
+  if (!draft.sequence) return
+  draft.sequence.steps.unshift({
+    statusCode: Number(draft.statusCode) || 200,
+    contentType: draft.contentType,
+    responseBody: draft.responseBody || STEP_BODY,
+    delayMs: 0
+  })
+}
+
+function formatDraftBody() {
+  const result = formatJsonText(draft.responseBody)
+  draft.responseBody = result.text
+  if (result.reason === 'invalid') ElMessage.warning('响应体不是合法 JSON，已保持原样')
+  else if (result.reason === 'template') ElMessage.info('响应体含 {{模板变量}}，不做格式化')
+  else if (!result.changed) ElMessage.info('响应体已经是格式化后的 JSON')
+}
+
+async function saveDraft(force = false) {
+  if (draftBlocking.value) {
+    dialogError.value = draftProblems.value.find((problem) => problem.level !== 'warn')?.text || '请先修正表单'
+    ElMessage.warning(dialogError.value)
+    return
+  }
+  if (props.isProduction) {
+    ElMessage.warning('生产环境禁止修改 Mock 规则')
+    return
+  }
+  dialogSaving.value = true
+  dialogError.value = ''
+  const payload = buildDraftPayload()
+  try {
+    if (draft.id) await updateHttpRule(draft.id, payload, force)
+    else await createHttpRule(props.projectId, payload, force)
+    emit('changed')
+    ElMessage.success(draft.switchable
+      ? `已保存。前端切它：${switchCommand({ key: `${payload.method} ${payload.path}` }, { name: suggestCaseName(draft.caseName) })}`
+      : '已保存')
+    dialogVisible.value = false
+  } catch (error) {
+    if (error.response?.status === 409) {
+      const conflicts = error.response.data?.conflicts || []
+      const detail = conflicts.length
+        ? conflicts.map((item) => `#${item.ruleId} ${item.name || ''}（${item.reason || '冲突'}）`).join('、')
+        : error.response.data?.message || '平台提示规则冲突'
+      const confirmed = await confirmAction(
+        `平台认为这条规则会和已有规则冲突：${detail}。仍然保存会覆盖这层保护。`,
+        '规则冲突',
+        { type: 'warning', confirmButtonText: '仍然保存' }
+      )
+      if (confirmed) await saveDraft(true)
+      return
+    }
+    dialogError.value = error.response?.data?.message || error.message || '保存失败'
+  } finally {
+    dialogSaving.value = false
+  }
+}
+
+async function toggleCaseEnabled(entry) {
+  if (props.isProduction) {
+    ElMessage.warning('生产环境禁止启用 Mock 规则')
+    return
+  }
+  busyId.value = `toggle:${entry.id}`
+  try {
+    await updateHttpRule(entry.id, { ...entry.rule, enabled: !entry.enabled })
+    emit('changed')
+    ElMessage.success(entry.enabled ? `已停用 ${caseTitle(entry)}` : `已启用 ${caseTitle(entry)}`)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '状态更新失败')
+  } finally {
+    busyId.value = ''
+  }
+}
+
+async function removeCase(entry) {
+  const ok = await confirmAction(
+    `删除 Case「${caseTitle(entry)}」？它就是规则 #${entry.id}，删除后进回收站保留 30 天。`,
+    '删除 Case',
+    { type: 'warning' }
+  )
+  if (!ok) return
+  busyId.value = `delete:${entry.id}`
+  try {
+    await deleteHttpRule(entry.id)
+    if (activeCaseId.value === entry.id) activeCaseId.value = null
+    emit('changed')
+    ElMessage.success('已删除，可在回收站恢复')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '删除失败')
+  } finally {
+    busyId.value = ''
+  }
+}
+
+async function batchSetEnabled(enabled) {
+  const targets = pickedRules.value.filter((rule) => rule.enabled !== enabled)
+  if (!targets.length) {
+    ElMessage.info(`选中的规则已经是${enabled ? '启用' : '停用'}状态`)
+    return
+  }
+  const ok = await confirmAction(
+    `${enabled ? '启用' : '停用'} ${pickedKeys.value.length} 个接口下的 ${targets.length} 条规则？`,
+    '按接口批量操作',
+    { type: 'warning' }
+  )
+  if (!ok) return
+  busyId.value = 'batch'
+  try {
+    for (const rule of targets) {
+      await updateHttpRule(rule.id, { ...rule, enabled })
+    }
+    emit('changed')
+    ElMessage.success('批量操作完成')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '批量操作中断，请刷新后核对')
+  } finally {
+    busyId.value = ''
+  }
+}
+
+async function batchDelete() {
+  const ok = await confirmAction(
+    `删除 ${pickedKeys.value.length} 个接口下的 ${pickedRules.value.length} 条规则？批量删除不支持一键撤销。`,
+    '按接口批量删除',
+    { type: 'warning' }
+  )
+  if (!ok) return
+  busyId.value = 'batch'
+  try {
+    for (const rule of pickedRules.value) {
+      await deleteHttpRule(rule.id)
+    }
+    pickedKeys.value = []
+    activeCaseId.value = null
+    emit('changed')
+    ElMessage.success('已删除')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '批量删除中断，请刷新后核对')
+  } finally {
+    busyId.value = ''
+  }
+}
+
+async function resetSequence() {
+  if (!activeCase.value?.sequence) return
+  if (props.isProduction) {
+    ElMessage.warning('生产环境禁止操作响应序列')
+    return
+  }
+  const state = sequenceState.value
+  const detail = state?.configured
+    ? `当前已调用 ${state.calls} 次，下一步第 ${state.nextStep} / ${state.steps} 步。`
+    : '平台还没有这条规则的调用计数。'
+  const ok = await confirmAction(
+    `${detail}清零后下一次请求从第 1 步开始；计数只在内存里，多实例部署时只清当前实例。`,
+    '重置顺序序列计数',
+    { type: 'warning', confirmButtonText: '清零' }
+  )
+  if (!ok) return
+  sequenceLoading.value = true
+  try {
+    const { data } = await resetHttpRuleSequence(activeCase.value.id)
+    sequenceState.value = data
+    ElMessage.success('调用计数已清零')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '重置失败')
+  } finally {
+    sequenceLoading.value = false
+  }
+}
+
+const sequenceRuleId = computed(() => (activeCase.value?.sequence ? activeCase.value.id : null))
+watch(sequenceRuleId, async (id) => {
+  sequenceState.value = null
+  if (!id) return
+  sequenceLoading.value = true
+  try {
+    const { data } = await getHttpRuleSequenceState(id)
+    sequenceState.value = data
+  } catch (error) {
+    sequenceState.value = null
+  } finally {
+    sequenceLoading.value = false
+  }
+}, { immediate: true })
+
+watch(() => props.environment?.id, () => {
+  openKey.value = ''
+  activeCaseId.value = null
+  pickedKeys.value = []
+})
+</script>
+
+<template>
+  <div class="ecw" data-testid="ecw-root">
+    <div class="ecw-bar">
+      <el-input
+        v-model="keyword"
+        size="small"
+        clearable
+        placeholder="搜索接口 / 规则名 / Case 名"
+        class="ecw-search"
+      >
+        <template #prefix><PtIcon name="search" :size="14" /></template>
+      </el-input>
+      <el-checkbox v-model="onlyIssues" size="small">只看有提示的接口</el-checkbox>
+      <div class="ecw-stats">
+        <span>{{ stats.interfaces }} 个接口</span>
+        <span class="ecw-dot" aria-hidden="true">·</span>
+        <span>{{ stats.cases }} 个 Case</span>
+        <span class="ecw-dot" aria-hidden="true">·</span>
+        <span>{{ stats.switchable }} 个前端可切</span>
+        <button
+          v-if="stats.issues"
+          type="button"
+          class="ecw-issue-link"
+          @click="onlyIssues = true"
+        >
+          {{ stats.issues }} 个接口有注意项
+        </button>
+      </div>
+      <div class="ecw-bar-actions">
+        <el-button size="small" :loading="loading" @click="emit('refresh')">刷新</el-button>
+        <el-button size="small" data-testid="ecw-add-case" :disabled="!activeEndpoint || isProduction" @click="openCreateCase(activeEndpoint)">
+          新建 Case
+        </el-button>
+      </div>
+    </div>
+
+    <p class="ecw-lead">
+      一个接口（method + path）下的多条规则就是它的多个 Case。业务代码不写任何 header：切 Case 由
+      <code class="mono">mock.config.json</code> 或浏览器里的调试浮窗决定，平台用现有的 header 条件 + 优先级认领。
+    </p>
+
+    <p v-if="isProduction" class="ecw-lead ecw-prod-note">
+      生产环境只读：新建 Case、切换、启停、删除都不可用。Case 在联调环境配好，再走发布流程带过来。
+    </p>
+
+    <div v-if="!endpoints.length" class="ecw-empty">
+      <EmptyState
+        title="当前环境还没有接口规则"
+        description="建一条规则即有一个 Case；同一接口再建带条件的规则，就是可切换的第二个 Case。"
+      >
+        <template #actions>
+          <el-button type="primary" :disabled="isProduction" @click="openCreateCase(null)">新建第一条 Case</el-button>
+        </template>
+      </EmptyState>
+    </div>
+
+    <div v-else class="ecw-grid" :class="{ 'has-side': Boolean(activeCase) }">
+      <section class="ecw-col ecw-col-endpoints" aria-label="接口列表">
+        <div class="ecw-col-head">
+          <b>接口</b>
+          <span class="muted">{{ visibleEndpoints.length }} / {{ endpoints.length }}</span>
+          <label v-if="pickedKeys.length" class="ecw-pick-all">
+            <el-checkbox
+              :model-value="pickedKeys.length === visibleEndpoints.length"
+              size="small"
+              @change="pickedKeys = pickedKeys.length === visibleEndpoints.length ? [] : visibleEndpoints.map((entry) => entry.key)"
+            >
+              全选
+            </el-checkbox>
+          </label>
+        </div>
+
+        <div v-if="!visibleEndpoints.length" class="ecw-none">没有匹配的接口，换个关键词试试。</div>
+
+        <button
+          v-for="entry in concreteEndpoints"
+          :key="entry.key"
+          type="button"
+          class="ep-card"
+          data-testid="ecw-card"
+          :class="{ 'is-active': activeEndpoint?.key === entry.key }"
+          @click="pickEndpoint(entry)"
+        >
+          <span class="ep-card-top">
+            <el-checkbox
+              :model-value="pickedKeys.includes(entry.key)"
+              size="small"
+              class="ep-pick"
+              @click.stop
+              @change="toggleEndpoint(entry)"
+            />
+            <span class="ep-method" :class="`ep-method-${entry.method.toLowerCase()}`">{{ entry.method }}</span>
+            <span class="ep-path mono">{{ entry.path }}</span>
+          </span>
+          <span class="ep-capsules">
+            <PtBadge tone="neutral">{{ entry.cases.length }} Case</PtBadge>
+            <PtBadge v-if="entry.switchableCount" tone="accent">{{ entry.switchableCount }} 可切</PtBadge>
+            <PtBadge v-if="entry.hasFallback" tone="ok">有兜底</PtBadge>
+            <PtBadge v-else tone="warn">无兜底</PtBadge>
+            <PtBadge v-if="entry.liveCount < entry.cases.length" tone="neutral">
+              {{ entry.cases.length - entry.liveCount }} 停用/过期
+            </PtBadge>
+          </span>
+          <span v-if="entry.issues.length" class="ep-issue" :class="`ep-issue-${entry.issues[0].level}`">
+            {{ entry.issues[0].text }}
+          </span>
+          <span class="ep-foot">
+            <span>{{ entry.lastEditor || '未记录' }} · {{ relTime(entry.lastTouched) }}</span>
+          </span>
+        </button>
+
+        <div v-if="wildcardEndpoints.length" class="ep-group">
+          <div class="ep-group-head">
+            <PtIcon name="alert" :size="13" />
+            <span>通配接口 · 单独成卡</span>
+            <small>路径含 <code class="mono">*</code> / <code class="mono">**</code> / <code class="mono">{id}</code>，一张卡覆盖多个真实 URL</small>
+          </div>
+          <button
+            v-for="entry in wildcardEndpoints"
+            :key="entry.key"
+            type="button"
+            class="ep-card is-wildcard"
+            data-testid="ecw-card"
+            :class="{ 'is-active': activeEndpoint?.key === entry.key }"
+            @click="pickEndpoint(entry)"
+          >
+            <span class="ep-card-top">
+              <el-checkbox
+                :model-value="pickedKeys.includes(entry.key)"
+                size="small"
+                class="ep-pick"
+                @click.stop
+                @change="toggleEndpoint(entry)"
+              />
+              <span class="ep-method" :class="`ep-method-${entry.method.toLowerCase()}`">{{ entry.method }}</span>
+              <span class="ep-path mono">{{ entry.path }}</span>
+              <PtBadge tone="warn">通配</PtBadge>
+            </span>
+            <span class="ep-capsules">
+              <PtBadge tone="neutral">{{ entry.cases.length }} Case</PtBadge>
+              <PtBadge v-if="entry.switchableCount" tone="accent">{{ entry.switchableCount }} 可切</PtBadge>
+            </span>
+            <span class="ep-issue ep-issue-info">
+              具体请求命中哪条要看实际 path；改名或删规则前先确认没有真实路径依赖它
+            </span>
+          </button>
+        </div>
+
+        <div v-if="pickedKeys.length" class="ecw-batch">
+          <span>已选 {{ pickedKeys.length }} 个接口 · {{ pickedRules.length }} 条规则</span>
+          <el-button size="small" :disabled="isProduction" @click="batchSetEnabled(true)">全部启用</el-button>
+          <el-button size="small" :disabled="isProduction" @click="batchSetEnabled(false)">全部停用</el-button>
+          <el-button size="small" type="danger" plain :disabled="isProduction" :loading="busyId === 'batch'" @click="batchDelete">
+            全部删除
+          </el-button>
+          <el-button size="small" text @click="pickedKeys = []">取消选择</el-button>
+        </div>
+      </section>
+
+      <section v-if="activeEndpoint" class="ecw-col ecw-col-cases" aria-label="Case 明细">
+        <div class="ecw-col-head">
+          <span class="ep-method" :class="`ep-method-${activeEndpoint.method.toLowerCase()}`">{{ activeEndpoint.method }}</span>
+          <b class="mono ecw-head-path">{{ activeEndpoint.path }}</b>
+          <el-button size="small" text @click="copyText(`${activeEndpoint.method} ${activeEndpoint.path}`, '接口')">复制</el-button>
+        </div>
+
+        <ul v-if="activeEndpoint.issues.length" class="ecw-issues">
+          <li v-for="(issue, index) in activeEndpoint.issues" :key="index" :class="`ecw-issue-${issue.level}`">
+            {{ issue.text }}
+          </li>
+        </ul>
+
+        <div class="ecw-case-head">
+          <span>Case（按平台命中顺序）</span>
+          <el-button
+            size="small"
+            text
+            type="primary"
+            :disabled="isProduction"
+            @click="openCreateCase(activeEndpoint)"
+          >
+            <PtIcon name="plus" :size="13" /> 加一个 Case
+          </el-button>
+        </div>
+
+        <article
+          v-for="entry in activeEndpoint.cases"
+          :key="entry.id"
+          class="case-row"
+          data-testid="ecw-case-row"
+          :class="{ 'is-active': activeCase?.id === entry.id, 'is-off': !entry.live }"
+          @click="selectCase(entry)"
+        >
+          <div class="case-row-top">
+            <span class="case-name">{{ caseTitle(entry) }}</span>
+            <PtBadge :tone="KIND_TONE[entry.kind]">{{ KIND_LABEL[entry.kind] }}</PtBadge>
+            <PtBadge v-if="!entry.enabled" tone="neutral">已停用</PtBadge>
+            <PtBadge v-else-if="entry.expired" tone="danger">已过期</PtBadge>
+            <PtBadge v-if="entry.sequence" tone="purple">{{ entry.sequence.steps }} 步序列</PtBadge>
+            <PtBadge v-if="hasAdvancedConditions(entry.rule)" tone="neutral">含高级条件</PtBadge>
+            <span class="case-row-meta mono">#{{ entry.id }} · pri {{ entry.priority }} · {{ entry.statusCode }}</span>
+          </div>
+
+          <div v-if="entry.conditions.length" class="case-conds">
+            <span v-for="(cond, index) in entry.conditions.slice(0, 4)" :key="index" class="case-cond">
+              <i>{{ CONDITION_LABEL[cond.kind] || cond.kind }}</i>
+              <code class="mono">{{ cond.field }} {{ cond.operator }} {{ cond.value }}</code>
+            </span>
+            <span v-if="entry.conditions.length > 4" class="case-cond">+{{ entry.conditions.length - 4 }}</span>
+          </div>
+          <div v-else-if="entry.kind === 'fallback'" class="case-conds">
+            <span class="case-cond"><i>无条件</i><code class="mono">任何未选中其它 Case 的请求</code></span>
+          </div>
+
+          <div class="case-actions" @click.stop>
+            <el-button
+              v-if="entry.switchable"
+              size="small"
+              text
+              type="primary"
+              @click="copyText(switchCommand(activeEndpoint, entry), '切换命令')"
+            >
+              复制切换命令
+            </el-button>
+            <el-button
+              size="small"
+              text
+              :disabled="isProduction && entry.enabled"
+              @click="toggleCaseEnabled(entry)"
+            >
+              {{ entry.enabled ? '停用' : '启用' }}
+            </el-button>
+            <el-button size="small" text @click="openEditCase(entry)">编辑</el-button>
+            <el-button size="small" text @click="cloneCase(entry)">复制为新 Case</el-button>
+            <el-button size="small" text @click="emit('edit-rule', entry.rule)">完整编辑器</el-button>
+            <el-button size="small" text type="danger" :disabled="isProduction" @click="removeCase(entry)">删除</el-button>
+          </div>
+        </article>
+      </section>
+
+      <section v-if="activeCase" class="ecw-col ecw-col-side" aria-label="自检与影响面" data-testid="ecw-side">
+        <div class="ecw-col-head"><b>{{ caseTitle(activeCase) }}</b></div>
+
+        <div class="side-block">
+          <div class="side-title">选它会怎样</div>
+          <p v-if="activeCase.switchable" class="side-text">
+            SDK 会带上 <code class="mono">{{ CASE_MARKER_HEADER }}: {{ activeCase.name }}</code>，
+            平台按优先级先匹配这条规则。
+          </p>
+          <p v-else-if="activeCase.kind === 'business'" class="side-text">
+            它按调用方真实请求的业务字段命中，<b>前端点不了</b>；要让某人手动切，请编辑它并打开
+            「前端可手动切到该 Case」。
+          </p>
+          <p v-else-if="activeCase.kind === 'any'" class="side-text">
+            它匹配 <code class="mono">{{ CASE_MARKER_HEADER }}</code> 的任意值（<code class="mono">*</code>），
+            所以无法给出固定 Case 名，前端也点不到它。
+          </p>
+          <p v-else class="side-text">
+            这是没选 Case 时的答案。若它是停用的，未命中的请求会返回 404 <code class="mono">NO_RULE</code>，
+            不会自动透传真实后端。
+          </p>
+          <button
+            v-if="activeCase.switchable"
+            type="button"
+            class="side-command"
+            data-testid="ecw-switch-command"
+            title="点击复制，粘到浏览器控制台；只影响当前标签页"
+            @click="copyText(switchCommand(activeEndpoint, activeCase), '切换命令')"
+          >
+            <code class="mono">{{ switchCommand(activeEndpoint, activeCase) }}</code>
+            <small>点击复制 · 只影响当前标签页</small>
+          </button>
+          <div class="side-actions">
+            <el-button size="small" @click="copyText(caseCurl(activeEndpoint, activeCase), 'curl')">curl</el-button>
+            <el-button size="small" @click="emit('open-rule', activeCase.rule)">查看规则</el-button>
+          </div>
+        </div>
+
+        <div class="side-block">
+          <div class="side-title">改这个 Case 会影响谁</div>
+          <ol class="impact-order">
+            <li
+              v-for="row in impact.order"
+              :key="`${row.id}-${row.order}`"
+              :class="{ 'is-self': row.id === activeCase.id }"
+            >
+              <span class="impact-no">{{ row.order }}</span>
+              <span class="impact-name">{{ row.name || `#${row.id}` }}</span>
+              <span class="impact-pri mono">pri {{ row.priority }}</span>
+            </li>
+          </ol>
+          <p v-if="impact.shades.length" class="side-text">
+            它当前盖住 {{ impact.shades.length }} 条更低优先级的规则：
+            <b>{{ impact.shades.map((row) => row.name || `#${row.id}`).join('、') }}</b>。
+            这些规则仍会响应只满足自身条件的请求。
+          </p>
+          <p v-else class="side-text">它没有遮蔽其它规则。</p>
+          <p v-if="impact.nextIfDisabled" class="side-text">
+            停用后由 <b>{{ impact.nextIfDisabled.name || `#${impact.nextIfDisabled.id}` }}</b>
+            （pri {{ impact.nextIfDisabled.priority }}）接手；没有兜底时未命中的请求会 404。
+          </p>
+          <p v-else class="side-text">停用后这个接口可能没有可用答案（404 <code class="mono">NO_RULE</code>）。</p>
+          <p class="side-text side-usage">
+            近 24h 命中：
+            <b>{{ impact.usage === null ? '暂无数据' : `${impact.usage} 次` }}</b>
+            <small v-if="impact.usage === null">平台当前没有按规则聚合的命中统计接口，这里不编造数字；
+              可在调用日志里按规则查看。</small>
+          </p>
+        </div>
+
+        <div v-if="activeCase.sequence" class="side-block">
+          <div class="side-title">顺序序列</div>
+          <p class="side-text">
+            {{ sequenceState?.configured
+              ? `已调用 ${sequenceState.calls} 次 · 下一步第 ${sequenceState.nextStep} / ${sequenceState.steps} 步`
+              : (sequenceLoading ? '正在读取调用计数…' : '尚未产生调用计数') }}
+          </p>
+          <ul class="side-limits">
+            <li v-for="(limit, index) in SEQUENCE_LIMITS" :key="index">{{ limit }}</li>
+          </ul>
+          <div class="side-actions">
+            <el-button size="small" :loading="sequenceLoading" :disabled="isProduction" @click="resetSequence">
+              计数清零
+            </el-button>
+            <el-button size="small" @click="emit('edit-rule', activeCase.rule)">编辑步骤</el-button>
+          </div>
+        </div>
+
+        <div class="side-block">
+          <div class="side-title">SDK 侧还差什么</div>
+          <p class="side-text">
+            前端项目要 <code class="mono">enabled: true</code> 且在开发许可内；路径要落在
+            <code class="mono">mock.config.json</code> 的 <code class="mono">paths</code> 白名单里；
+            平台规则的环境 code 必须是 <code class="mono">{{ environmentCode || '<env>' }}</code>。
+          </p>
+          <el-button size="small" @click="emit('open-rule', activeCase.rule)">前端接入自检</el-button>
+        </div>
+      </section>
+    </div>
+
+    <el-dialog
+      v-model="dialogVisible"
+      data-testid="ecw-dialog"
+      :title="draft.id ? `编辑 Case · ${draft.caseName || draft.name || `#${draft.id}`}` : '新建 Case'"
+      width="920px"
+      top="6vh"
+      append-to-body
+      class="ecw-dialog"
+    >
+      <div class="dlg-grid">
+        <div class="dlg-form">
+          <div class="dlg-field">
+            <label>接口</label>
+            <div class="dlg-inline">
+              <el-select v-model="draft.method" size="small" class="dlg-method">
+                <el-option v-for="m in ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS', 'ANY']" :key="m" :label="m" :value="m" />
+              </el-select>
+              <el-input v-model="draft.path" size="small" class="mono" placeholder="/api/pay" :disabled="Boolean(draft.id)" />
+            </div>
+            <small v-if="draftProblem('path')" class="dlg-err">{{ draftProblem('path').text }}</small>
+            <small v-else-if="draft.id" class="dlg-hint">路径是接口的身份，改路径等于换一个接口；需要改请走完整编辑器。</small>
+          </div>
+
+          <div class="dlg-field">
+            <label>Case 怎么命中</label>
+            <div class="dlg-modes">
+              <button
+                v-for="mode in MODES"
+                :key="mode.value"
+                type="button"
+                class="dlg-mode"
+                :class="{ 'is-on': draft.mode === mode.value }"
+                @click="pickMode(mode.value)"
+              >
+                <b>{{ mode.label }}</b>
+                <span>{{ mode.hint }}</span>
+              </button>
+            </div>
+            <small v-if="draftProblem('mode')" class="dlg-err">{{ draftProblem('mode').text }}</small>
+            <small v-else-if="draftWarning('mode')" class="dlg-warn">{{ draftWarning('mode').text }}</small>
+          </div>
+
+          <div v-if="draft.mode === 'business'" class="dlg-field">
+            <label>业务字段条件（Query）</label>
+            <div v-for="(row, index) in draft.queryRows" :key="index" class="dlg-row">
+              <el-input v-model="row.name" size="small" placeholder="字段名，如 tier" />
+              <el-input v-model="row.value" size="small" placeholder="值，如 vip" />
+              <el-button size="small" text @click="draft.queryRows.splice(index, 1)">删除</el-button>
+            </div>
+            <el-button size="small" text type="primary" @click="draft.queryRows.push({ name: '', value: '' })">
+              <PtIcon name="plus" :size="13" /> 加一个字段
+            </el-button>
+          </div>
+
+          <div v-if="draft.mode === 'ip'" class="dlg-field">
+            <label>来源 IP / CIDR</label>
+            <el-input v-model="draft.sourceIps" size="small" class="mono" placeholder="10.0.0.0/8, 192.168.1.5" />
+            <small v-if="draftProblem('sourceIps')" class="dlg-err">{{ draftProblem('sourceIps').text }}</small>
+            <small v-else class="dlg-hint">多个用逗号分隔。调用方身份由平台从连接里取，比业务字段更难伪造。</small>
+          </div>
+
+          <div class="dlg-field">
+            <label class="dlg-switch-line">
+              <el-switch v-model="draft.switchable" size="small" :disabled="isProduction" />
+              <span>前端可手动切到该 Case</span>
+            </label>
+            <div v-if="draft.switchable" class="dlg-inline">
+              <el-input v-model="draft.caseName" size="small" class="mono" placeholder="card-declined" data-testid="ecw-case-name" />
+              <code class="mono dlg-preview">{{ CASE_MARKER_HEADER }}: {{ suggestCaseName(draft.caseName) || '<Case 名>' }}</code>
+            </div>
+            <small v-if="draftProblem('caseName')" class="dlg-err">{{ draftProblem('caseName').text }}</small>
+            <small v-else-if="draftWarning('caseName')" class="dlg-warn">{{ draftWarning('caseName').text }}</small>
+            <small v-else class="dlg-hint">
+              {{ draft.switchable
+                ? '打开后 SDK 的调试浮窗才会把它列成可点选项；关闭时它只是普通条件规则。'
+                : '关闭后前端看不到这个 Case，只能靠业务字段命中。' }}
+            </small>
+          </div>
+
+          <div class="dlg-field">
+            <label>响应</label>
+            <div class="dlg-inline">
+              <el-input-number v-model="draft.statusCode" size="small" :min="100" :max="599" controls-position="right" />
+              <el-select v-model="draft.contentType" size="small" class="dlg-ct">
+                <el-option label="application/json" value="application/json" />
+                <el-option label="text/plain" value="text/plain" />
+                <el-option label="text/html" value="text/html" />
+                <el-option label="application/xml" value="application/xml" />
+              </el-select>
+              <el-input-number v-model="draft.delayMs" size="small" :min="0" :max="60000" :step="100" controls-position="right" />
+              <span class="dlg-unit">ms 延迟</span>
+            </div>
+            <el-input
+              v-model="draft.responseBody"
+              type="textarea"
+              :rows="6"
+              size="small"
+              class="mono dlg-body"
+              :disabled="draft.sequenceOn"
+              placeholder='{"ok": true}'
+            />
+            <div class="dlg-inline-tail">
+              <el-button size="small" text :disabled="draft.sequenceOn" @click="formatDraftBody">格式化 JSON</el-button>
+              <small v-if="draftProblem('responseBody')" class="dlg-err">{{ draftProblem('responseBody').text }}</small>
+            </div>
+          </div>
+
+          <div class="dlg-field">
+            <label class="dlg-switch-line">
+              <el-switch
+                :model-value="draft.sequenceOn"
+                size="small"
+                :disabled="isProduction"
+                @change="toggleSequence"
+              />
+              <span>按顺序序列（同一 Case 依次返回不同响应）</span>
+            </label>
+            <div v-if="draft.sequenceOn" class="dlg-seq">
+              <el-radio-group v-model="draft.sequence.mode" size="small">
+                <el-radio-button value="last">走完停在最后一步</el-radio-button>
+                <el-radio-button value="loop">循环</el-radio-button>
+              </el-radio-group>
+              <div v-for="(step, index) in draft.sequence.steps" :key="index" class="dlg-seq-step">
+                <span class="dlg-seq-no">{{ index + 1 }}</span>
+                <el-input-number v-model="step.statusCode" size="small" :min="100" :max="599" controls-position="right" />
+                <el-input v-model="step.responseBody" size="small" class="mono" placeholder='{"step": 1}' />
+                <el-button size="small" text @click="removeSequenceStep(index)">删除</el-button>
+              </div>
+              <div class="dlg-inline-tail">
+                <el-button size="small" text type="primary" :disabled="draft.sequence.steps.length >= 20" @click="addSequenceStep">
+                  <PtIcon name="plus" :size="13" /> 加一步
+                </el-button>
+                <el-button
+                  v-if="draft.responseBody.trim()"
+                  size="small"
+                  text
+                  title="把上面填写的单个响应插到序列最前面"
+                  @click="applyDefaultResponseStep"
+                >
+                  用当前响应作为第 1 步
+                </el-button>
+              </div>
+              <small v-if="draftProblem('sequence')" class="dlg-err">{{ draftProblem('sequence').text }}</small>
+              <ul class="dlg-limits">
+                <li v-for="(limit, index) in SEQUENCE_LIMITS" :key="index">{{ limit }}</li>
+              </ul>
+            </div>
+            <small v-else class="dlg-hint">
+              顺序场景不是 Case：一次调用依次返回多个响应，继续用平台的 responseSequence，不需要切 Case。
+            </small>
+          </div>
+
+          <el-collapse v-model="advancedPanels" class="dlg-adv">
+            <el-collapse-item title="高级：Header 条件、优先级、有效期" name="headers">
+              <div class="dlg-field">
+                <label>额外的 Header 条件（不含 Case 标记）</label>
+                <div v-for="(row, index) in draft.headerRows" :key="index" class="dlg-row">
+                  <el-input v-model="row.name" size="small" class="mono" placeholder="X-Tenant" />
+                  <el-input v-model="row.value" size="small" class="mono" placeholder="值；留空表示只要存在该头" />
+                  <el-button size="small" text @click="draft.headerRows.splice(index, 1)">删除</el-button>
+                </div>
+                <el-button size="small" text type="primary" @click="draft.headerRows.push({ name: '', value: '', exists: false })">
+                  <PtIcon name="plus" :size="13" /> 加一个头
+                </el-button>
+              </div>
+              <div class="dlg-field">
+                <label>优先级 / 有效期 / 启用</label>
+                <div class="dlg-inline">
+                  <el-input-number v-model="draft.priority" size="small" :min="0" :max="9999" controls-position="right" />
+                  <span class="dlg-unit">越大越先命中</span>
+                  <el-select v-model="draft.expiry" size="small" class="dlg-expiry">
+                    <el-option
+                      v-for="option in draft.id ? EXPIRY_OPTIONS_WITH_KEEP : EXPIRY_OPTIONS"
+                      :key="option.value"
+                      :label="option.label"
+                      :value="option.value"
+                    />
+                  </el-select>
+                  <el-switch v-model="draft.enabled" size="small" :disabled="isProduction" />
+                  <span class="dlg-unit">启用</span>
+                </div>
+                <small v-if="draftProblem('priority')" class="dlg-err">{{ draftProblem('priority').text }}</small>
+              </div>
+              <div class="dlg-field">
+                <label>规则名</label>
+                <el-input v-model="draft.name" size="small" :placeholder="autoCaseName()" />
+              </div>
+            </el-collapse-item>
+            <el-collapse-item title="本期不做：权重 / 概率、路径参数条件" name="later">
+              <el-input size="small" placeholder="按权重随机分流" disabled />
+              <el-input size="small" placeholder="路径参数 {id} = 1 时命中" disabled />
+              <small class="dlg-hint">
+                这两项目前只到「待核对」：平台没有对应的命中实现，界面不承诺一个后端做不到的能力。
+                需要请按接口提需求，不要在这里填。
+              </small>
+            </el-collapse-item>
+          </el-collapse>
+
+          <p v-if="dialogError" class="dlg-err dlg-error">{{ dialogError }}</p>
+        </div>
+
+        <aside class="dlg-check" data-testid="ecw-self-check">
+          <div class="side-title">命中自检</div>
+          <p class="side-text">
+            保存后它会成为
+            <b>{{ draftKindLabel }}</b>
+            <span v-if="draftPreview.position"> · 在本接口命中顺序第 {{ draftPreview.position }} 位</span>
+          </p>
+          <p v-if="draftPreview.header" class="mono dlg-marker">{{ draftPreview.header }}</p>
+          <ol class="impact-order">
+            <li
+              v-for="row in draftPreview.impact.order"
+              :key="`${row.id}-${row.order}`"
+              :class="{ 'is-self': row.id === (draft.id ?? -1) }"
+            >
+              <span class="impact-no">{{ row.order }}</span>
+              <span class="impact-name">{{ row.name || `#${row.id}` }}</span>
+              <span class="impact-pri mono">{{ row.priority }}</span>
+            </li>
+          </ol>
+          <p v-if="draftPreview.impact.shades.length" class="side-text">
+            会盖住 {{ draftPreview.impact.shades.length }} 条更低优先级规则（条件重叠时）。
+          </p>
+          <div v-if="draftProblems.length" class="dlg-problems">
+            <div
+              v-for="(problem, index) in draftProblems"
+              :key="index"
+              class="dlg-problem"
+              :class="problem.level === 'warn' ? 'is-warn' : 'is-err'"
+            >
+              {{ problem.text }}
+            </div>
+          </div>
+          <p v-else class="side-text dlg-ok">
+            <PtIcon name="check" :size="13" /> 没有发现问题。前端切它：
+          </p>
+          <pre v-if="!draftBlocking" class="dlg-code">{{ draftPreview.command }}</pre>
+          <el-button v-if="!draftBlocking" size="small" text @click="copyText(draftPreview.command, '切换命令')">复制命令</el-button>
+          <el-button v-if="draft.original" size="small" text @click="goFullEditor(draft.original)">
+            需要 Body 匹配 / 结构化条件 / 目标服务？去完整编辑器
+          </el-button>
+        </aside>
+      </div>
+
+      <template #footer>
+        <span class="dlg-foot-hint">
+          写入的是普通规则：{{ CASE_MARKER_HEADER }} 头条件 + 优先级，平台侧阶段 1 零改动。
+        </span>
+        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          data-testid="ecw-save"
+          :loading="dialogSaving"
+          :disabled="draftBlocking || !projectId || isProduction"
+          @click="saveDraft(false)"
+        >
+          {{ draft.id ? '保存 Case' : '创建 Case' }}
+        </el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.ecw {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-3);
+}
+
+.ecw-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-3);
+  flex-wrap: wrap;
+}
+
+.ecw-search {
+  width: 260px;
+}
+
+.ecw-stats {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-2);
+  color: var(--pt-muted);
+  font-size: var(--pt-font-xs);
+}
+
+.ecw-dot {
+  color: var(--pt-text-disabled);
+}
+
+.ecw-issue-link {
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  color: var(--pt-warn-text);
+  font-size: var(--pt-font-xs);
+  text-decoration: underline;
+}
+
+.ecw-bar-actions {
+  margin-left: auto;
+  display: flex;
+  gap: var(--pt-space-2);
+}
+
+.ecw-lead {
+  margin: 0;
+  color: var(--pt-muted);
+  font-size: var(--pt-font-sm);
+  line-height: var(--pt-lh-sm);
+}
+
+.ecw-prod-note {
+  color: var(--pt-warn-text);
+}
+
+.ecw-empty {
+  padding: var(--pt-space-6) 0;
+}
+
+.ecw-grid {
+  display: grid;
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+  gap: var(--pt-space-4);
+  align-items: start;
+}
+
+.ecw-grid.has-side {
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr) minmax(240px, 320px);
+}
+
+.ecw-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-2);
+}
+
+.ecw-col-endpoints,
+.ecw-col-cases,
+.ecw-col-side {
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-panel);
+  background: var(--pt-panel);
+  padding: var(--pt-space-3);
+  max-height: calc(100vh - 250px);
+  overflow: auto;
+}
+
+.ecw-col-head {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-2);
+  font-size: var(--pt-font-sm);
+  color: var(--pt-muted);
+  min-width: 0;
+}
+
+.ecw-col-head b {
+  color: var(--pt-text);
+}
+
+.ecw-head-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.ecw-pick-all {
+  margin-left: auto;
+}
+
+.ecw-none {
+  color: var(--pt-faint);
+  font-size: var(--pt-font-sm);
+  padding: var(--pt-space-3) 0;
+}
+
+.ep-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  text-align: left;
+  padding: var(--pt-space-2) var(--pt-space-3);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel);
+  cursor: pointer;
+  font: inherit;
+  color: var(--pt-text);
+}
+
+.ep-card:hover {
+  border-color: var(--pt-line-hover);
+  background: var(--pt-row-hover);
+}
+
+.ep-card.is-active {
+  border-color: var(--pt-accent-line);
+  box-shadow: inset 0 0 0 1px var(--pt-accent-soft);
+  background: var(--pt-accent-soft);
+}
+
+.ep-card.is-wildcard {
+  border-style: dashed;
+}
+
+.ep-card-top {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-2);
+  min-width: 0;
+}
+
+.ep-pick {
+  flex: none;
+}
+
+.ep-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--pt-font-sm);
+  font-weight: 600;
+}
+
+.ep-method {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  border: 1px solid var(--pt-line);
+  border-radius: 4px;
+  background: var(--pt-panel-2);
+  font-family: var(--pt-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--pt-muted);
+}
+
+.ep-method-get,
+.ep-method-head,
+.ep-method-options {
+  color: var(--pt-ok-text);
+  border-color: var(--pt-ok-line);
+  background: var(--pt-ok-soft);
+}
+
+.ep-method-post {
+  color: var(--pt-accent-text);
+  border-color: var(--pt-accent-line);
+  background: var(--pt-accent-soft);
+}
+
+.ep-method-put,
+.ep-method-patch {
+  color: var(--pt-warn-text);
+  border-color: var(--pt-warn-line);
+  background: var(--pt-warn-soft);
+}
+
+.ep-method-delete {
+  color: var(--pt-p0-text);
+  border-color: var(--pt-p0-line);
+  background: var(--pt-p0-soft);
+}
+
+.ep-capsules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ep-issue {
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-muted);
+}
+
+.ep-issue-warning {
+  color: var(--pt-warn-text);
+}
+
+.ep-issue-info {
+  color: var(--pt-faint);
+}
+
+.ep-foot {
+  font-size: 10.5px;
+  color: var(--pt-faint);
+}
+
+.ep-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-2);
+  margin-top: var(--pt-space-2);
+  padding-top: var(--pt-space-2);
+  border-top: 1px dashed var(--pt-line);
+}
+
+.ep-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-1);
+  font-size: var(--pt-font-xs);
+  color: var(--pt-warn-text);
+}
+
+.ep-group-head small {
+  flex: 1;
+  min-width: 0;
+  color: var(--pt-faint);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.ecw-batch {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-2);
+  flex-wrap: wrap;
+  margin-top: var(--pt-space-2);
+  padding: var(--pt-space-2);
+  border: 1px solid var(--pt-accent-line);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-accent-soft);
+  font-size: var(--pt-font-xs);
+  color: var(--pt-text);
+}
+
+.ecw-issues {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+}
+
+.ecw-issue-warning {
+  color: var(--pt-warn-text);
+}
+
+.ecw-issue-info {
+  color: var(--pt-faint);
+}
+
+.ecw-case-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pt-space-2);
+  margin-top: var(--pt-space-1);
+  padding-top: var(--pt-space-2);
+  border-top: 1px solid var(--pt-line-soft);
+  font-size: var(--pt-font-xs);
+  color: var(--pt-muted);
+}
+
+.case-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--pt-space-2) var(--pt-space-3);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel);
+  cursor: pointer;
+}
+
+.case-row:hover {
+  background: var(--pt-row-hover);
+}
+
+.case-row.is-active {
+  border-color: var(--pt-accent-line);
+}
+
+.case-row.is-off {
+  opacity: 0.62;
+}
+
+.case-row-top {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-2);
+  flex-wrap: wrap;
+}
+
+.case-name {
+  font-size: var(--pt-font-base);
+  font-weight: 650;
+  color: var(--pt-text);
+}
+
+.case-row-meta {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--pt-faint);
+}
+
+.case-conds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pt-space-2);
+}
+
+.case-cond {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--pt-muted);
+}
+
+.case-cond i {
+  font-style: normal;
+  color: var(--pt-faint);
+}
+
+.case-cond code {
+  background: var(--pt-panel-2);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+.case-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.side-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-2);
+  padding: var(--pt-space-2) 0;
+  border-top: 1px solid var(--pt-line-soft);
+}
+
+.side-block:first-of-type {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.side-title {
+  font-size: var(--pt-font-xs);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--pt-muted);
+}
+
+.side-text {
+  margin: 0;
+  font-size: var(--pt-font-sm);
+  line-height: var(--pt-lh-sm);
+  color: var(--pt-text);
+}
+
+.side-text small {
+  display: block;
+  margin-top: 2px;
+  color: var(--pt-faint);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.side-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pt-space-2);
+}
+
+/* The command is shown, not only copied: a person reading the panel should see what they would paste. */
+.side-command {
+  display: block;
+  width: 100%;
+  padding: var(--pt-space-2);
+  border: 1px dashed var(--pt-line);
+  border-radius: var(--pt-r-sm);
+  background: var(--pt-panel-2);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.side-command:hover {
+  border-color: var(--pt-line-active);
+  background: var(--pt-row-hover);
+}
+
+.side-command code {
+  display: block;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--pt-text);
+  word-break: break-all;
+}
+
+.side-command small {
+  display: block;
+  margin-top: 3px;
+  color: var(--pt-faint);
+  font-size: 10.5px;
+}
+
+.side-limits {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-muted);
+}
+
+.side-usage {
+  color: var(--pt-muted);
+}
+
+.impact-order {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.impact-order li {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-2);
+  padding: 3px var(--pt-space-2);
+  border-radius: var(--pt-r-xs);
+  background: var(--pt-panel-2);
+  font-size: var(--pt-font-xs);
+}
+
+.impact-order li.is-self {
+  background: var(--pt-accent-soft);
+  box-shadow: inset 0 0 0 1px var(--pt-accent-line);
+  font-weight: 650;
+}
+
+.impact-no {
+  flex: none;
+  width: 16px;
+  color: var(--pt-faint);
+  font-family: var(--pt-mono);
+}
+
+.impact-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--pt-text);
+}
+
+.impact-pri {
+  margin-left: auto;
+  color: var(--pt-faint);
+  font-size: 10.5px;
+}
+
+.dlg-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 300px);
+  gap: var(--pt-space-4);
+  align-items: start;
+}
+
+.dlg-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-3);
+  min-width: 0;
+}
+
+.dlg-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-1);
+}
+
+.dlg-field > label {
+  font-size: var(--pt-font-xs);
+  font-weight: 700;
+  color: var(--pt-muted);
+}
+
+.dlg-inline {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-2);
+  flex-wrap: wrap;
+}
+
+.dlg-inline-tail {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-2);
+  flex-wrap: wrap;
+}
+
+.dlg-method {
+  width: 108px;
+  flex: none;
+}
+
+.dlg-ct {
+  width: 168px;
+}
+
+.dlg-expiry {
+  width: 132px;
+}
+
+.dlg-unit {
+  font-size: var(--pt-font-xs);
+  color: var(--pt-faint);
+}
+
+.dlg-body :deep(textarea) {
+  font-family: var(--pt-mono);
+  font-size: var(--pt-font-sm);
+}
+
+.dlg-preview {
+  padding: 1px 6px;
+  border: 1px solid var(--pt-accent-line);
+  border-radius: var(--pt-r-xs);
+  background: var(--pt-accent-soft);
+  color: var(--pt-accent-text);
+  font-size: var(--pt-font-xs);
+}
+
+.dlg-modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--pt-space-2);
+}
+
+.dlg-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--pt-space-2);
+  border: 1px solid var(--pt-line);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  color: var(--pt-text);
+}
+
+.dlg-mode:hover {
+  border-color: var(--pt-line-hover);
+}
+
+.dlg-mode.is-on {
+  border-color: var(--pt-accent-line);
+  background: var(--pt-accent-soft);
+}
+
+.dlg-mode b {
+  font-size: var(--pt-font-sm);
+}
+
+.dlg-mode span {
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--pt-muted);
+}
+
+.dlg-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  gap: var(--pt-space-2);
+  align-items: center;
+}
+
+.dlg-switch-line {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-2);
+  font-size: var(--pt-font-sm);
+  color: var(--pt-text);
+}
+
+.dlg-seq {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-2);
+  padding: var(--pt-space-2);
+  border: 1px dashed var(--pt-line);
+  border-radius: var(--pt-r-md);
+}
+
+.dlg-seq-step {
+  display: grid;
+  grid-template-columns: 20px 108px minmax(0, 1fr) auto;
+  gap: var(--pt-space-2);
+  align-items: center;
+}
+
+.dlg-seq-no {
+  font-family: var(--pt-mono);
+  font-size: var(--pt-font-xs);
+  color: var(--pt-faint);
+}
+
+.dlg-limits {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--pt-faint);
+}
+
+.dlg-adv {
+  border-top: 1px solid var(--pt-line-soft);
+}
+
+.dlg-hint {
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--pt-faint);
+}
+
+.dlg-err {
+  font-size: var(--pt-font-xs);
+  line-height: 1.5;
+  color: var(--pt-p0-text);
+}
+
+.dlg-warn {
+  font-size: var(--pt-font-xs);
+  line-height: 1.5;
+  color: var(--pt-warn-text);
+}
+
+.dlg-error {
+  padding: var(--pt-space-2);
+  border: 1px solid var(--pt-alert-danger-line);
+  border-radius: var(--pt-r-xs);
+  background: var(--pt-danger-pill-bg);
+}
+
+.dlg-check {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-2);
+  padding: var(--pt-space-3);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel-2);
+  position: sticky;
+  top: 0;
+}
+
+.dlg-marker {
+  align-self: flex-start;
+  padding: 2px 6px;
+  border-radius: var(--pt-r-xs);
+  background: var(--pt-accent-soft);
+  color: var(--pt-accent-text);
+  font-size: var(--pt-font-xs);
+}
+
+.dlg-problems {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-1);
+}
+
+.dlg-problem {
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+  padding: var(--pt-space-1) var(--pt-space-2);
+  border-radius: var(--pt-r-xs);
+}
+
+.dlg-problem.is-err {
+  color: var(--pt-p0-text);
+  background: var(--pt-danger-pill-bg);
+}
+
+.dlg-problem.is-warn {
+  color: var(--pt-warn-text);
+  background: var(--pt-warn-soft);
+}
+
+.dlg-ok {
+  color: var(--pt-ok-text);
+}
+
+.dlg-code {
+  margin: 0;
+  padding: var(--pt-space-2);
+  border-radius: var(--pt-r-xs);
+  background: var(--pt-code-bg);
+  color: var(--pt-code-text);
+  font-family: var(--pt-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.dlg-foot-hint {
+  float: left;
+  font-size: 10.5px;
+  color: var(--pt-faint);
+  line-height: 1.7;
+}
+
+@media (max-width: 1240px) {
+  .ecw-grid.has-side {
+    grid-template-columns: minmax(220px, 268px) minmax(0, 1fr);
+  }
+
+  .ecw-col-side {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 980px) {
+  .ecw-grid,
+  .ecw-grid.has-side {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ecw-col-endpoints,
+  .ecw-col-cases,
+  .ecw-col-side {
+    max-height: none;
+  }
+
+  .dlg-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>
