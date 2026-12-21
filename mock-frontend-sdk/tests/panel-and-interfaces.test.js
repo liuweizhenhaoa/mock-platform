@@ -132,17 +132,24 @@ test('platform catalogue data is never trusted: bad entries drop, nothing throws
   assert.equal(only.path, '/api/pay');
   assert.equal(only.displayName, 'GET /api/pay');
   assert.deepEqual(only.cases, []);
-  // A switchable flag without a legal name cannot be clicked.
+  // A switchable flag without a legal name cannot be clicked — including the "*" an older platform
+  // used to advertise for a rule that merely requires the marker header.
   const [weird] = normalizeInterfaces([
-    { path: '/api/x', cases: [{ name: '超时', switchable: true }, { name: 'ok', switchable: true }] }
+    {
+      path: '/api/x',
+      cases: [{ name: '超时', switchable: true }, { name: 'ok', switchable: true },
+        { name: '*', switchable: true, conditions: [{ kind: 'header', field: 'X-Mock-Case', operator: 'exists', value: '*' }] }]
+    }
   ]);
-  assert.deepEqual(weird.cases.map((entry) => entry.switchable), [false, true]);
+  assert.deepEqual(weird.cases.map((entry) => entry.switchable), [false, true, false]);
+  assert.equal(weird.cases[2].name, '');
   // Oversized payloads are truncated rather than rendered forever.
   assert.equal(normalizeInterfaces([{ path: '/a' }].concat(Array(300).fill({ path: '/b' }))).length, 200);
   assert.equal(normalizeInterfaces([{ path: '/a', cases: Array(40).fill({ name: 'c' }) }])[0].cases.length, 20);
   assert.equal(isSafeCaseName('timeout-500'), true);
   assert.equal(isSafeCaseName('超时'), false);
   assert.equal(isSafeCaseName(''), false);
+  assert.equal(isSafeCaseName('*'), false);
 });
 
 test('handle.getInterfaces waits for the platform and forgets it when mock is disabled', async () => {
@@ -352,6 +359,42 @@ test('the panel renders the catalogue and routes clicks to the SDK handle only',
 
     panel.unmount();
     assert.equal(document.body.children.length, 0);
+  });
+});
+
+test('a rule that reads the marker without naming a Case is described instead of offered', async () => {
+  const markerOnly = [{
+    method: 'POST',
+    path: '/api/any',
+    displayName: 'POST /api/any',
+    cases: [
+      {
+        name: 'legacy-wild', ruleId: 51, priority: 5, enabled: true, fallback: false, switchable: false,
+        statusCode: 200, delayMs: 0,
+        conditions: [{ kind: 'header', field: 'X-Mock-Case', operator: 'exists', value: '*' }]
+      },
+      {
+        name: 'cond-exists', ruleId: 52, priority: 4, enabled: true, fallback: false, switchable: false,
+        statusCode: 201, delayMs: 0,
+        conditions: [{ kind: 'header', field: 'X-Mock-Case', operator: 'exists', value: '' }]
+      }
+    ]
+  }];
+  await withFakeDom(async (document) => {
+    const handle = fakeHandle({ interfaces: markerOnly });
+    const panel = mountPanel(handle, { config: { projectCode: 'PAY' } });
+    const root = document.body.children[0];
+    const options = selectNodes(root)[1].children;
+    // Neither row is clickable, and neither is presented as the default answer.
+    assert.deepEqual(options.map((option) => option.disabled), [false, true, true]);
+    assert.equal(options.filter((option) => /默认兜底/.test(option.textContent)).length, 0);
+    // The wildcard is named as what it is, not silently reduced to "按业务字段命中".
+    assert.match(options[1].textContent, /legacy-wild（按 X-Mock-Case 任意值 命中，点不了）/);
+    assert.match(options[2].textContent, /cond-exists（按 X-Mock-Case exists 命中，点不了）/);
+    const flat = collect(root);
+    assert.equal(flat.some((node) => /本身不是一个 Case · 回 200/.test(node.text)), true);
+    assert.equal(handle.calls.length, 0);
+    panel.unmount();
   });
 });
 
