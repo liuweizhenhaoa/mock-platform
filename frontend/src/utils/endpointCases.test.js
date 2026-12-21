@@ -71,6 +71,21 @@ test('a Case is just a rule: the marker decides whether a person can click it', 
   assert.equal(markerConditionOf(wildcard).wildcard, true)
   assert.equal(caseKindOf(wildcard), 'any')
   assert.equal(isSwitchableCase(wildcard), false)
+  // The same verdict for the structured spellings, which is what the SDK payload now lists as conditions
+  // instead of advertising a Case named "*" or calling the rule the interface's default.
+  const existsCondition = rule({
+    id: 6,
+    matchConditions: [{ source: 'HEADER', field: 'X-Mock-Case', operator: 'exists' }]
+  })
+  assert.equal(caseKindOf(existsCondition), 'any')
+  assert.equal(isSwitchableCase(existsCondition), false)
+  const equalsStar = rule({
+    id: 7,
+    matchConditions: [{ source: 'HEADER', field: 'X-Mock-Case', operator: 'equals', value: '*' }]
+  })
+  assert.equal(markerConditionOf(equalsStar).wildcard, true)
+  assert.equal(caseKindOf(equalsStar), 'any')
+  assert.equal(caseNameOf(equalsStar), 'pay-default')
 })
 
 test('a Case keyed on business fields is readable, never clickable', () => {
