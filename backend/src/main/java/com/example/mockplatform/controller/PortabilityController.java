@@ -47,7 +47,9 @@ public class PortabilityController {
         CurrentUser.requireAdmin();
         projectGuard.requireProject(id);
         ExportBundle bundle = portabilityService.export(id);
-        String filename = "mock-config-" + bundle.project().code() + "-"
+        // "mock-project-…": an importable project bundle, deliberately not named like the SDK's
+        // mock.config.json, which is a frontend bootstrap file and cannot be imported.
+        String filename = "mock-project-" + bundle.project().code() + "-"
                 + LocalDateTime.now().format(FILE_TIME) + ".json";
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
