@@ -509,7 +509,7 @@ test('the console and the SDK panel speak one vocabulary for a condition', async
   const sdk = await import('../../../mock-frontend-sdk/src/marker-labels.js')
   assert.deepEqual(MARKER_OPERATOR_LABEL, sdk.MARKER_OPERATOR_LABEL,
     'a label renamed on one side must fail here, not quietly read differently in the two surfaces')
-  const operators = ['equals', 'notEquals', 'contains', 'regex', 'exists', 'notExists', 'in', 'gt', '']
+  const operators = ['equals', 'notEquals', 'contains', 'regex', 'exists', 'notExists', 'in', 'exact', 'json', 'gt', '']
   const values = ['declined', '', '*', '  spaced  ']
   operators.forEach((operator) => {
     values.forEach((value) => {
@@ -541,9 +541,14 @@ test('a Case row reads as the matcher\'s sentence, never as an operator literal'
       { source: 'BODY', field: '$.amount', operator: 'contains', value: '100' },
       { source: 'HEADER', field: 'X-Plan', operator: 'equals', value: 'pro' }
     ]),
+    // The legacy body types are not markers, yet they read through the same table: JSON keeps fields the
+    // rule never mentioned, so a row that called it 完全相等 would overstate the match.
+    bodyMatchType: 'JSON',
+    bodyMatchValue: '{"status":"paid"}',
     sourceIps: '10.1.2.3'
   })
   const spoken = rows.map((cond) => `${cond.field} ${markerConditionText(cond)}`).join(' · ')
-  assert.equal(spoken, 'page 完全相等 2 · $.amount 包含 100 · X-Plan 完全相等 pro · sourceIp 属于列表 10.1.2.3')
-  assert.ok(!/equals|contains|notExists/.test(spoken), spoken)
+  assert.equal(spoken,
+    'page 完全相等 2 · $.amount 包含 100 · X-Plan 完全相等 pro · $ 包含这些字段 {"status":"paid"} · sourceIp 属于列表 10.1.2.3')
+  assert.ok(!/equals|contains|notExists|json/.test(spoken), spoken)
 })

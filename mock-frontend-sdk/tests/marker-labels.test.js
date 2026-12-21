@@ -4,7 +4,7 @@ import { MARKER_OPERATOR_LABEL, markerConditionText, markerReadingText } from '.
 
 test('the marker vocabulary is one table, keyed by the lower-cased operator the platform sends', () => {
   assert.deepEqual(Object.keys(MARKER_OPERATOR_LABEL).sort(),
-    ['contains', 'equals', 'in', 'notequals', 'notexists', 'exists', 'regex'].sort());
+    ['contains', 'equals', 'exact', 'in', 'json', 'notequals', 'notexists', 'exists', 'regex'].sort());
   // Every key is already lower case, because lookups lower the incoming operator.
   Object.keys(MARKER_OPERATOR_LABEL).forEach((key) => assert.equal(key, key.toLowerCase()));
 });
@@ -22,6 +22,13 @@ test('each read sounds like the matcher that produced it', () => {
   assert.equal(markerConditionText({ operator: 'gt', value: '3' }), '完全相等 3');
   assert.equal(markerConditionText({ operator: 'gt', value: '' }), '完全相等');
   assert.equal(markerConditionText(null), '完全相等');
+});
+
+test('the legacy body reads the console shares this table with say what the matcher does', () => {
+  assert.equal(markerConditionText({ operator: 'EXACT', value: '{"a":1}' }), '完全相等 {"a":1}');
+  assert.equal(markerConditionText({ operator: 'CONTAINS', value: 'paid' }), '包含 paid');
+  // A JSON body read tolerates fields the rule never mentioned, so calling it 完全相等 overstates it.
+  assert.equal(markerConditionText({ operator: 'JSON', value: '{"a":1}' }), '包含这些字段 {"a":1}');
 });
 
 test('a rule with several marker reads joins them the way the runtime ANDs them', () => {
