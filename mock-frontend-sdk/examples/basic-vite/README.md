@@ -21,6 +21,41 @@ npm run dev            # 终端 B：Vite，端口 5399 → http://127.0.0.1:5399
 平台没起也能跑：配置拉取失败时 `lastError` 会写明，并按本地 `paths` 继续；但如果平台先前答过
 `enabled:false`，SDK 会保持关闭（`platformDisabled=true`）——这是生产护栏，不是故障。
 
+## 切 Case（同一接口配多个响应）
+
+页面上的「切 Case」按钮演示阶段 1 的能力：业务代码依旧只写 `fetch('/api/users/1')`，
+选中 Case 后 SDK 自己带内部标记头，平台用**现有的 header 条件 + priority** 认领——后端零改动。
+
+先给 `DEMO/dev` 加一条 Case 规则（只对带标记的请求生效，别人不带标记就完全不受影响）：
+
+```bash
+cat > /tmp/users-declined.json <<'JSON'
+{
+  "name": "users-case-declined", "path": "/api/users/1", "method": "GET",
+  "statusCode": 200, "contentType": "application/json",
+  "responseBody": "{\"id\":\"1\",\"name\":\"Declined by Case\",\"case\":\"declined\"}",
+  "matchHeaders": {"X-Mock-Case": "declined"},
+  "priority": 20, "enabled": true
+}
+JSON
+<repo>/mock-platform/bin/mockctl rule-create DEMO --env dev --file /tmp/users-declined.json
+```
+
+> 关键约定：Case 规则用 `matchHeaders` 匹配内部标记头，且 `priority` 要高于默认兜底（DEMO 里
+> `/api/users/1` 的兜底是 `priority: 10`，所以示例用 20），否则先命中的仍是兜底。管理台 HTTP Mock
+> 页面上它就是「同一张接口卡片下的另一个 Case」。`rule-create` 默认给 24h TTL，演示完自动消失。
+
+然后（下面的结论都是本机 8081 实测）：
+
+- 点 `declined` → 响应变成 `{"case":"declined"}`，`status` 面板里 `caseSelection.source=session`；
+- 点 `一个平台没配的 Case` → 平台没有匹配的规则，落回默认兜底 `Mocked Alice`（不是 404，也不会
+  因此判定为 MISS：兜底规则仍然是 HIT）；
+- 刷新页面 → 选择还在（sessionStorage）；关掉标签页重开 → 回到 `mock.config.json` 的取值；
+- 想团队共享 / 固定自己 local 的默认：把 `mock.config.json` 的 `caseName` 改成 `"declined"`，
+  或按接口写 `"cases": {"GET /api/users/1": "declined"}`——插件路线改完也不用重启 dev server；
+- Case 名只能是 ASCII（`[A-Za-z0-9][A-Za-z0-9._:-]`，≤64）：它要作为 HTTP 头值发送，写中文会在加载配置时
+  直接报错，而不是在 `fetch()` 里抛 `Invalid header value`。
+
 ## 换成自己的项目
 
 ```bash

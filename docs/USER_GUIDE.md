@@ -12,6 +12,7 @@
 | --- | --- |
 | **项目** | 一组 Mock 规则和环境，有唯一编码 `projectCode`；Mock 请求路径以 `/mock/{projectCode}` 开头。 |
 | **环境** | 项目下的隔离空间，有唯一编码（如 `default`、`dev`）；每个请求必须用 `X-Mock-Env` 明确指定环境。生产环境禁止 Mock。 |
+| **Case** | 同一接口（method + path）下的多个响应。默认兜底 Case 无条件命中，条件 Case 按 Query/Body 业务字段（或 Header、来源 IP）分流；前端切 Case 由 SDK 注入 `X-Mock-Case`，业务代码不写任何 header（见 [3.2 的 4）](#4接口多-case同一接口配多个响应业务代码零-header)）。 |
 | **HTTP 规则** | 按方法、路径、Header、Query、JSON Body 条件匹配请求，返回指定状态码、响应体、响应头或延迟；可配置多步响应序列。 |
 | **方法规则** | 让业务 JVM 里的探针拦截指定 Java 类/方法，直接返回配置好的 JSON；不需要改业务代码。 |
 | **探针** | 挂在业务应用启动命令上的 `mock-agent.jar`（`-javaagent`）：负责方法 Mock、出站 HTTP 拦截、在线心跳和流量录制。 |
@@ -187,6 +188,8 @@ curl -i -X POST 'http://localhost:8081/mock/PAY/api/pay/orders' \
 | `enabled` | `false` | 总开关。为 `false` 时插件不注入代理、SDK 不拦截；为 `true` 时必填 `projectCode` 和 `envCode`，且仍需通过下面的开发许可 |
 | `projectCode` | 无 | 平台项目编码，请求改写到 `/mock/{projectCode}{path}` |
 | `envCode` | 无 | 环境编码，命中请求带 `X-Mock-Env: {envCode}`；`handle.setEnv()` 或改文件（插件会热更新）都能不重启切换 |
+| `caseName` | `""` | 本地选中的 Case（同一接口的第几个响应）。非空时 SDK/插件给命中 `paths` 的请求加 `X-Mock-Case: {caseName}`，平台用普通「Header 条件 + 更高 priority」的规则认领，后端不需要新实体；留空即不带头、走平台默认兜底。`handle.setCase()` 或页面浮层能只切当前标签页 |
+| `cases` | `{}` | 按接口指定 Case：`{"POST /api/pay": "card-declined"}`，优先于 `caseName`。键支持 `METHOD /path`、`ANY /path` 和与 `paths` 相同的通配，越具体越优先；值同样必须是 ASCII Case 名 |
 | `paths` | `[]` | 本地兜底白名单，支持精确路径和通配符 `*`（单段）、`**`（任意段，含零段）、`{var}`（单段变量），匹配语义与平台规则路径一致。根级通配（`/**`、`/*`、`/{env}/**`）一律拒绝：那会把 dev server 自身的 HMR 与模块请求也代理走 |
 | `excludePaths` | `[]` | 排除路径，优先级高于白名单和平台下发的 patterns；也兼容旧写法 `exclude`。排除项只取本地配置 |
 | `platformBase` | `""`（同源） | 平台地址。留空即同源，配合 Vite 插件的支持代理最省事（浏览器不跨域）；插件的 dev 代理目标在留空时回退 `http://127.0.0.1:8081`，SDK 不会默认指向本机 |
@@ -276,7 +279,50 @@ const mockClient = installMockClient({
 - SDK 改写后的 mock 请求是**同源相对路径** `/mock/...`，因此需要同源 `/mock` 代理（上面的 Vite 插件已自动添加）；如果不用 Vite 插件，请自行把 `/mock` 配到平台，或在页面与平台同源部署时直接使用。`platformBase` 只决定配置接口的请求地址。
 - 匹配粒度：平台先按 **path + method** 选规则，命中后才比 headers/query/body 条件；条件不满足是 `MISS`（`missReason: QUERY_MISMATCH`），不代表这条 path 不该 mock。所以同 path 上并存条件规则时，保留 `fallbackOn404: true` 才不会把普通请求打成 404。
 
-#### 4）平台下发配置接口
+#### 4）接口多 Case（同一接口配多个响应，业务代码零 header）
+
+一个接口（method + path）常要配好几个响应：成功、余额不足、风控拒绝……如果让业务代码手写
+`headers: {'X-Case': 'declined'}`，mock 就渗进了被测系统，还留下删不掉的分支。这里的约定是
+**业务代码永远只写真实路径**，选哪个 Case 由本地配置/调试入口决定：
+
+```bash
+# 1) 平台侧：给同一接口加一条「条件 Case」规则，条件就用现有 header 能力
+cat > /tmp/declined.json <<'JSON'
+{
+  "name": "pay-declined", "path": "/api/pay", "method": "POST",
+  "statusCode": 200, "contentType": "application/json",
+  "responseBody": "{\"code\":\"CARD_DECLINED\"}",
+  "matchHeaders": {"X-Mock-Case": "declined"},
+  "priority": 20, "enabled": true
+}
+JSON
+bin/mockctl rule-create PAY --env dev --file /tmp/declined.json
+
+# 2) 前端侧：只改一行配置，或只在浏览器里点一下
+#    mock.config.json → "caseName": "declined"
+#    或控制台 → window.__mock.case('declined')
+```
+
+要点（都已由 `scripts/verify-frontend-cases.sh` 对本机平台实测）：
+
+- **后端零改动**：Case 只是平台已有条件模型的一次用法——`matchHeaders` 匹配 SDK 注入的
+  `X-Mock-Case`，`priority` 决定它排在默认兜底前面（示例里兜底是 10，Case 规则给 20）。
+- **不带头就是兜底**：`caseName` 留空、页面不在开发许可内、或 Case 名平台没配，都不会 404——
+  请求仍然命中那条无条件兜底规则（`X-Mock-Result: HIT`）。所以别人不受你本地选择影响。
+- **三层优先级**：本标签页接口级 > 本标签页全局 > `cases` > `caseName` > 平台兜底。
+- **隔离**：`handle.setCase()` 只写 `sessionStorage`（不用 localStorage），刷新还在、换标签页就没了；
+  要团队共享或固定自己的默认值就改 `mock.config.json`，插件会 watch 该文件，dev server 不用重启。
+- **Case 名只能是 ASCII**（`[A-Za-z0-9][A-Za-z0-9._:-]`，≤64）：它要作为 HTTP 头值发送，写中文或带换行
+  会在 `installMockClient()` 加载配置时直接报错，而不是在某个 `fetch()` 里抛 `Invalid header value`。
+- **生产不会带**：`productionStrategy: 'strip'`（默认）下拦截代码整段剔除；即使 `guard` 保留了 SDK，
+  开发许可不通过就一个头都不注入，`setCase()` 也绕不过这道闸门。
+
+SDK 侧的入口：`handle.setCase('declined')`（全局）、`handle.setCase('POST /api/pay', 'declined')`
+（只钉一个接口）、`handle.getCase()`、`handle.clearCases()`，以及浏览器控制台里的
+`window.__mock.case()` / `window.__mock.case('declined')` / `window.__mock.clear()`。
+`getStatus().caseSelection` 会说明当前选择来自哪里（`session` / `file` / `none`）。
+
+#### 5）平台下发配置接口
 
 ```http
 GET /api/mock-client/config?projectCode=PAY&envCode=dev
@@ -313,7 +359,7 @@ GET /api/mock-client/config?projectCode=PAY&envCode=dev
 - 接入期所有 code / missReason / `blockedReason` 的现象、原因、处置与验证集中在
   [docs/mock-client-errors.md](mock-client-errors.md)；403 响应体里的 `remediation` 就是该页对应条目的摘要。
 
-#### 5）兜底：不使用 SDK/插件时的手写方式
+#### 6）兜底：不使用 SDK/插件时的手写方式
 
 如果暂时不接入 `mock-frontend-sdk/`，原来的手写请求白名单或 Vite proxy 分流仍然可用。
 

@@ -16,6 +16,7 @@ import {
   mergeRulePaths,
   onboardingChecklist,
   selfCheckCommand,
+  statusSnippet,
   viteSnippet
 } from './frontendOnboard.js'
 
@@ -108,6 +109,10 @@ test('every documented field exists in the SDK with the same default', () => {
     const documented = field.default === "''" ? '' : field.default
     if (Array.isArray(sdkDefault)) {
       assert.equal(documented, '[]', field.name)
+    } else if (sdkDefault && typeof sdkDefault === 'object') {
+      // Object maps (e.g. `cases`) are documented as the empty map the generator leaves them at.
+      assert.equal(documented, '{}', field.name)
+      assert.deepEqual(sdkDefault, {}, field.name)
     } else {
       assert.equal(documented, sdkDefault, field.name)
     }
@@ -128,6 +133,18 @@ test('the field table shows what this page generated, not just the SDK default',
   assert.equal(byName.configToken.generated, '已填写（该文件别提交）')
   assert.match(byName.platformBase.note, /127\.0\.0\.1:8081/)
   assert.equal(rows.length, CONFIG_FIELDS.length)
+  // Case switching is a local-only choice: the page generates an empty one and says who owns it.
+  assert.equal(config.caseName, '')
+  assert.equal(byName.caseName.generated, '""（想固定本地 Case 改这一行）')
+  assert.match(byName.caseName.note, /第几个响应/)
+  assert.equal(byName.cases.generated, '未生成（按接口覆盖时手加）')
+})
+
+test('the self-check snippet teaches the in-browser Case switch', () => {
+  const snippet = statusSnippet()
+  assert.match(snippet, /window\.__mock\.case\(\)/)
+  assert.match(snippet, /window\.__mock\.case\('POST \/api\/pay', 'declined'\)/)
+  assert.match(snippet, /window\.__mock\.clear\(\)/)
 })
 
 test('the SDK route keeps the plugin out of business paths', () => {

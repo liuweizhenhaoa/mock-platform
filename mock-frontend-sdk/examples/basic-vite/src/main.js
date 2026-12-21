@@ -59,8 +59,29 @@ document.getElementById('env-test').addEventListener('click', async () => {
   render();
 });
 
+const caseEl = document.getElementById('case');
+function renderCase() {
+  const selection = handle.getCase();
+  caseEl.textContent = [
+    `本标签页选中的 Case: ${selection.global || '(未指定，走平台默认兜底)'}`,
+    `来源: ${selection.source}${selection.source === 'session' ? '（sessionStorage，刷新仍在）' : ''}`,
+    `mock.config.json 里的取值: ${JSON.stringify(selection.file)}`,
+    `接口级覆盖: ${JSON.stringify(selection.byEndpoint)}`
+  ].join('\n');
+}
+
+// 切 Case：业务代码不写任何 header，也不发平台 API；选中后下一条命中 paths 的请求自动带标记。
+document.querySelectorAll('button[data-case]').forEach((button) => {
+  button.addEventListener('click', async () => {
+    handle.setCase(button.dataset.case || null);
+    renderCase();
+    await call('mocked', '/api/users/1');
+  });
+});
+
 // 首屏等平台答案到齐再放开请求，避免 ready 之前的调用绕过 mock。
 render();
+renderCase();
 void handle.ready.then(() => {
   render();
   void call('mocked', '/api/search?q=mock');

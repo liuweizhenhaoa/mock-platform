@@ -89,6 +89,7 @@ export function buildMockConfig({
     enabled: true,
     projectCode: cleanText(projectCode),
     envCode: cleanText(envCode),
+    caseName: '',
     platformBase: '',
     paths: merged.accepted,
     excludePaths: [],
@@ -161,6 +162,12 @@ export function statusSnippet() {
 await window.__mockHandle.ready
 window.__mockHandle.getStatus()
 // 期望：enabled=true、source=platform、paths 与本页一致；异常看 blockedReason / devReason / lastError
+
+// 切 Case（只影响当前标签页，业务代码不用写任何 header）
+window.__mock.case()                              // 看当前选择与来源
+window.__mock.case('declined')                    // 全局切
+window.__mock.case('POST /api/pay', 'declined')   // 只钉一个接口
+window.__mock.clear()                             // 回到 ${CONFIG_FILE_NAME} 的取值
 `
 }
 
@@ -180,6 +187,8 @@ export const CONFIG_FIELDS = Object.freeze([
   { name: 'enabled', default: false, note: '总开关。页面生成 true，但仍受 dev 守卫约束：生产构建与非开发域名不会拦截。' },
   { name: 'projectCode', default: "''", note: '项目编码，与本页选中的项目一致；拼错时平台统一回「项目或环境不存在」。' },
   { name: 'envCode', default: "''", note: '环境编码。换环境只改这里，dev server 不用重启。' },
+  { name: 'caseName', default: "''", note: '本地选中的 Case（同一接口的第几个响应）。留空＝平台默认兜底；改这一行只影响你自己。' },
+  { name: 'cases', default: '{}', note: '按接口指定 Case：{"POST /api/pay": "card-declined"}，优先于 caseName。生成页面不写，按需手加。' },
   { name: 'platformBase', default: "''", note: '留空＝同源，由 Vite 插件代理配置接口与 /mock，浏览器不跨域、不受 CORS 影响。' },
   { name: 'paths', default: '[]', note: '本地兜底白名单，页面按平台真实规则填；不支持根级通配 * / ** / {var}。' },
   { name: 'excludePaths', default: '[]', note: '白名单里的例外，命中即直通真实后端。' },
@@ -203,6 +212,8 @@ export function fieldRows({ config = {}, platformOrigin = DEFAULT_PLATFORM_ORIGI
     enabled: 'true',
     projectCode: `"${config.projectCode ?? ''}"`,
     envCode: `"${config.envCode ?? ''}"`,
+    caseName: `"${config.caseName ?? ''}"（想固定本地 Case 改这一行）`,
+    cases: '未生成（按接口覆盖时手加）',
     platformBase: "'' 同源（由插件代理）",
     paths: `${(config.paths || []).length} 条`,
     excludePaths: '[]',

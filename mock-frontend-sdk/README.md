@@ -57,9 +57,11 @@
    console.table(handle.getStatus());
    await handle.ready;                    // 平台首屏答案到齐（超时后按本地 paths 继续）
    handle.getStatus().enabled === true;   // false 时看 blockedReason / lastError
+   window.__mock.case();                  // 当前 Case 选择（source: session / config / none）
    ```
 
-   浏览器 Network 里被 mock 的请求路径是 `/mock/<projectCode>/...`，响应头带 `X-Mock-Result: HIT`。
+   浏览器 Network 里被 mock 的请求路径是 `/mock/<projectCode>/...`，响应头带 `X-Mock-Result: HIT`；
+   选中 Case 时请求头带 `X-Mock-Case`，业务代码不需要知道它。
 
 ## 两条路线（选一，别叠）
 
@@ -80,6 +82,8 @@
 | `enabled` | `false` | 总开关。`false` 时其余字段只做校验，不安装任何拦截。 |
 | `projectCode` | `''` | 平台项目 code，决定改写后的 `/mock/{code}/...` 前缀。 |
 | `envCode` | `''` | 环境 code，随请求带 `X-Mock-Env`；`handle.setEnv()` 可热切。 |
+| `caseName` | `''` | 本地选中的 Case，随请求带 `X-Mock-Case`；留空即平台默认兜底。每人改自己这一行。 |
+| `cases` | `{}` | 按接口指定 Case：`{"POST /api/pay": "card-declined"}`，优先于 `caseName`。 |
 | `paths` | `[]` | 精确路径与通配（`/api/pay/**`、`/api/orders/{id}`）混写即可，SDK 会分组。 |
 | `excludePaths` | `[]` | 优先级最高，命中即透传真实后端。 |
 | `platformBase` | `''`（同源） | 留空即同源；配 Vite 插件时同源最省事（浏览器不跨域）。 |
@@ -92,6 +96,53 @@
 | `configToken` | `''` | 平台 `MOCK_CLIENT_CONFIG_TOKEN` 的只读 token，走 `X-Mock-Client-Token`。 |
 | `waitForPlatform` | `true` | 首屏等平台答案，避免 ready 之前的请求绕过 mock。 |
 | `readyTimeoutMs` | `1500` | 上者的等待上限（硬顶 10000ms），超时后按本地 `paths` 起。 |
+
+## 接口多 Case（切 Case 不改业务代码）
+
+同一个接口（method + path）在平台上配多条规则 = 多个 Case：一条**默认兜底**（无额外条件），若干条**条件 Case**
+（优先按 Query/Body 里的业务字段，也可按来源 IP）。业务代码永远只调真实接口，一个 header 都不写——
+切 Case 是「调试环境」的事，不该进代码。
+
+SDK 只负责把「你选了哪个 Case」变成内部请求头 `X-Mock-Case`，平台用现有的 header 条件 + priority 认领它
+（约定：带 Case 条件的规则 `priority` 高于兜底，默认兜底 `priority: 0`、Case 规则 `10`）。因此阶段 1
+**后端零改动**，`mockctl` 与后台的规则模型照旧。
+
+三种切法，按「影响半径」从小到大：
+
+```jsonc
+// 1) 只影响你自己：mock.config.json 改一行，同事的文件不动
+{ "projectCode": "PAY", "envCode": "dev", "caseName": "card-declined", "paths": ["/api/pay/**"] }
+```
+
+```js
+// 2) 只影响当前浏览器标签页：控制台点一下，写 sessionStorage，刷新仍在
+window.__mock.case('card-declined');                 // 全局切
+window.__mock.case('POST /api/pay', 'risk-hold');    // 只钉这一个接口
+window.__mock.case();                                // 看当前选择（global / byEndpoint / file / source）
+window.__mock.clear();                               // 回到 mock.config.json 的取值
+handle.setCase('timeout-500');                       // 同一个 API 的编程入口（别名）
+handle.getStatus().caseSelection;                    // source: 'session' | 'config' | 'none'
+```
+
+```text
+3) 顺序场景（一次调用依次返回不同响应）继续用平台的 responseSequence，不需要 Case。
+```
+
+优先级：**本标签页的接口级覆盖 > 本标签页的全局覆盖 > `mock.config.json` 的 `cases` > `caseName` > 平台兜底**。
+接口键写 `METHOD PATH`（`POST /api/pay`）或只写路径（`/api/pay/**`，任意方法），路径支持 `*`、`**`、`{id}`，
+与平台规则同一套语法；显式方法的键比 `ANY`/纯路径键优先，长的比短的优先。
+
+硬约束（都有单测和 `scripts/verify-frontend-cases.sh` 兜底）：
+
+- 两条路线都带得上：SDK 路线由浏览器加头；插件路线由 dev server 代理按请求实时加头，
+  所以改 `mock.config.json` 的 `caseName` / `cases` **不用重启**，下一条请求就生效（`/mock/**` 入口不会被
+  代理覆写，浏览器里的 `window.__mock.case()` 优先）。
+- Case 名必须是 ASCII 的 `[A-Za-z0-9][A-Za-z0-9._:-]{0,63}`，因为它要作为 HTTP 头值发送；写 `超时` 会在
+  加载配置时就报可操作的错误，而不是在 `fetch()` 里抛 `Invalid header value`。含换行的值直接拒绝（防头注入）。
+- 选择只存 `sessionStorage`（`mock-frontend-sdk:case`），**不进 localStorage**：新标签页、同事的机器、
+  CI 都拿不到你的覆盖，`mock.config.json` 才是团队共享的那份。
+- 没选中 Case 就完全不发 `X-Mock-Case`，平台按兜底规则回答；开发许可不通过时既不改写也不发头，
+  `setCase()` 无法绕过守卫；`vite build` 默认剔除后产物里既没有 `X-Mock-Case` 也没有 `window.__mock`。
 
 ## 为什么会 / 不会拦截
 
@@ -112,7 +163,7 @@ alias 到 no-op 模块（`productionStrategy: 'strip'`）；即使 SDK 仍在包
 
 | 通道 | SDK 拦截 | Vite 插件代理 | 说明 |
 | --- | --- | --- | --- |
-| `fetch` / `XMLHttpRequest`（含 axios、superagent、axios-retry） | ✅ | ✅ | 改写为 `/mock/{code}{path}` 并带 `X-Mock-Env`。 |
+| `fetch` / `XMLHttpRequest`（含 axios、superagent、axios-retry） | ✅ | ✅ | 改写为 `/mock/{code}{path}` 并带 `X-Mock-Env`；选中 Case 时再带 `X-Mock-Case`。 |
 | `sendBeacon`、`<img>`/`<script>`、表单提交 | ❌ | ✅（同源且命中 `paths`） | SDK 不接管这些入口，需要时走代理。 |
 | SSE / `EventSource` | ❌ | ✅（同源命中 `paths`） | 长连接请确认代理未缓冲响应。 |
 | `WebSocket`、`ws://` | ❌ | 需 `server.proxy` 加 `ws: true` | 平台侧当前也没有 WS mock。 |
@@ -127,8 +178,8 @@ alias 到 no-op 模块（`productionStrategy: 'strip'`）；即使 SDK 仍在包
 403 响应体里的 `remediation` 数组是同一份结论的摘要。最小可跑示例见 [`examples/basic-vite/`](examples/basic-vite/)。
 
 `handle.getStatus()` 返回 `enabled / requestedEnabled / blockedReason / devReason / source /
-paths / patterns / platformDisabled / pendingFirstRefresh / lastError / lastRefreshAt / stats`。
-`stats` 里是 `rewritten`、`fallbacks`、`crossOriginSkipped`、`sensitiveHeadersStripped`。
+paths / patterns / platformDisabled / pendingFirstRefresh / lastError / lastRefreshAt / caseSelection / stats`。
+`stats` 里是 `rewritten`、`fallbacks`、`crossOriginSkipped`、`sensitiveHeadersStripped`、`caseHeaders`。
 
 - 控制台只有一批 `warnOnce` 提示，不刷屏：平台关闭、拉取失败回退、跨域跳过、host 被拦。
 - 拉配置失败：本地 `paths` 继续可用并记 `lastError`；但若此前已收到 `enabled: false`，SDK 会**保持关闭**，

@@ -36,6 +36,18 @@
         <button id="env-test">切到 test</button>
         <pre id="status">等待 installMockClient…</pre>
       </section>
+      <section>
+        <h2>切 Case（只影响这个标签页，业务代码零 header）</h2>
+        <button data-case="">默认兜底</button>
+        <button data-case="declined">declined</button>
+        <button data-case="nope">一个平台没配的 Case</button>
+        <p class="lede">
+          切换后重放 <code>GET /api/users/1</code>。SDK 会给命中 <code>paths</code> 的请求自动加内部标记头，
+          平台用普通 header 条件 + 更高 priority 认领它，所以后端不需要新实体。选择写入 sessionStorage：
+          刷新仍在，换标签页/换同事都不受影响；要团队共享就改 <code>mock.config.json</code>。
+        </p>
+        <pre id="case">尚未切换</pre>
+      </section>
       <div class="row">
         <section>
           <h2>命中 mock（平台规则里的路径）</h2>

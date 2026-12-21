@@ -2,6 +2,7 @@
   "enabled": true,
   "projectCode": "DEMO",
   "envCode": "dev",
+  "caseName": "",
   "platformBase": "",
   "paths": ["/api/search", "/api/users/1", "/pay"],
   "excludePaths": ["/api/real-only"],

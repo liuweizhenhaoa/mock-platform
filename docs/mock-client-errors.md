@@ -16,6 +16,7 @@ bin/mockctl frontend check <projectCode> --env <envCode>
 
 # 3) 浏览器里 SDK 实际状态
 #    console: window.__mockHandle?.getStatus()  → enabled / blockedReason / lastError / stats
+#    当前选了哪个 Case：window.__mock?.case()
 
 # 4) 直接打 mock 入口，看命中与原因
 bin/mockctl probe <projectCode> --env <envCode> --path /api/pay/orders --method POST
@@ -217,6 +218,8 @@ curl -s -D - -o /dev/null -H 'Origin: http://localhost:3000' \
 | `Authorization` / `Cookie` / `X-API-Key` 等未发往平台 | `stats.sensitiveHeadersStripped` | `forwardSensitiveHeaders:false`（默认）时剥掉；需要透传就显式开启，注意规则会读到真实凭据 |
 | 首屏等待平台答案 | `pendingFirstRefresh` | `waitForPlatform:true` + `readyTimeoutMs:1500`（硬顶 10000ms）；`await handle.ready` 后必有结论 |
 | 路径未命中 | 请求直接走真实后端 | `paths`/`patterns` 与 `excludePaths` 判定；根级通配被拒（见 M） |
+| 切了 Case 但响应没变 | `getStatus().caseSelection` | 先看 `source`：`none` 说明选择没落地（`setCase` 抛错或 sessionStorage 不可写）；`session`/`file` 说明头已注入，那就是平台侧问题——Case 规则的 `priority` 没压过兜底，或 `matchHeaders` 拼错了 Case 名（见 N） |
+| 给命中请求加了标记头 | `stats.caseHeaders` | 只统计实际注入 `X-Mock-Case` 的次数；一直是 0 说明没选 Case，或请求没进 mock 白名单 |
 
 ## M. Vite 插件 / 配置文件层面的错误
 
@@ -230,12 +233,32 @@ curl -s -D - -o /dev/null -H 'Origin: http://localhost:3000' \
 | MISS 后又被代理回平台（等于没回退） | 插件路线与 SDK 路线叠用 | 二选一：SDK 路线传 `mockPlatformPlugin({ proxyRulePaths: false })` |
 | TypeScript 提示找不到 `virtual:mock-platform/config` | 未引入类型声明 | `tsconfig.json` 的 `include` 加 `"node_modules/mock-frontend-sdk/types/virtual-config.d.ts"` |
 
-## N. 相关实现与验证入口
+## N. 接口多 Case（`X-Mock-Case`）
+
+Case 不是新的后端实体：它就是一条带 `matchHeaders {"X-Mock-Case": "<name>"}` 且 `priority` 更高的普通规则。
+所以「切了没反应」基本都是这两种情况之一。
+
+| 现象 | 原因 | 处置 |
+| --- | --- | --- |
+| `installMockClient()` 直接抛 `不是合法的 Case 名` | Case 名要作为 HTTP 头值发送，只能 ASCII（`[A-Za-z0-9][A-Za-z0-9._:-]`，≤64），含中文/换行/空格都会让头非法 | 改成 ASCII 名；报错发生在加载配置时而不是某个 `fetch()` 里，就是为了避免 `Invalid header value` 这种无法定位的运行时异常 |
+| 带了 `X-Mock-Case` 但响应仍是默认兜底（`X-Mock-Rule-Id` 没变） | 平台侧 Case 规则的 `priority` 低于/等于兜底规则，先命中的还是兜底 | 把 Case 规则的 priority 抬到兜底之上（例：兜底 10 → Case 20）。管理台 HTTP Mock 页同一张接口卡片下就是这两条规则 |
+| 平台没配这个 Case 名 → 拿到默认兜底响应（不是 404） | 条件不匹配的规则不会占用该 path，无条件兜底规则仍然 HIT | 这是预期行为：别人的请求不受你本地选择影响。真要区分「没配 Case」和「配了但没命中」，看 `X-Mock-Result`（两者都是 HIT）+ `X-Mock-Rule-Id` |
+| `handle.setCase()` 之后刷新页面选择没了 | 选择写在 `sessionStorage`（按标签页隔离），不是 `localStorage` | 想固定自己的默认值就改 `mock.config.json` 的 `caseName`/`cases`；要团队共享同样改文件（插件 watch 该文件，dev server 不用重启） |
+| 非开发域名上 `setCase()` 无效 | 开发许可没通过时 SDK 一个头都不注入，`setCase` 也不能绕过这道闸门 | 属生产护栏，不是故障；见 K 的 `blockedReason` |
+| curl 手工带 `X-Mock-Case` 命中了 Case，页面却没命中 | 页面没选 Case（`caseSelection.source=none`），或插件路线下 dev server 早于配置改动启动且没开 watch | 控制台 `window.__mock.case('declined')` 试一次；再看插件日志里的 `case=` 行 |
+
+验证：`scripts/verify-frontend-cases.sh`（对本机平台建两条临时规则做「默认/指定/未知 Case」三向断言 +
+真实 SDK 注入 + 生产构建剔除，跑完自动删规则）。
+
+## O. 相关实现与验证入口
 
 - 平台判定：`MockCorsConfigurationSource`、`JsonCorsProcessor`、`LocalModeGuardFilter`、
   `MockClientConfigController.checkAccess`、`MockClientConfigService`、`ProductionGuard`、`HttpMockService`。
 - SDK 判定：`mock-frontend-sdk/src/config.js`（`validateConfig`、`resolveDevPermission`）、
-  `src/index.js`（锁存、跨域、敏感头、`getStatus`）、`src/vite-plugin.js`（代理与虚拟模块）。
+  `src/index.js`（锁存、跨域、敏感头、Case 注入、`getStatus`）、`src/vite-plugin.js`（代理与虚拟模块）。
+- Case 判定：`mock-frontend-sdk/src/config.js`（`normalizeCaseName` / `normalizeCaseMap` / `pickCaseForRequest`）、
+  `src/index.js`（`caseNameFor`、`setCase`、`window.__mock`）、`src/no-op.js`（构建剔除后的空实现）。
 - 回归脚本：`scripts/verify-frontend-sdk-build.sh`（生产构建剔除）、
+  `scripts/verify-frontend-cases.sh`（多 Case 切换 + 生产剔除）、
   `scripts/verify-frontend-onboarding.sh`（本地/认证两种模式、CORS、token、会话、锁存、真实 vite 链路）。
 - 示例工程：`mock-frontend-sdk/examples/basic-vite/`（最小可跑，`npm run dev` 即接上平台）。
