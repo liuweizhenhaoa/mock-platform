@@ -20,6 +20,7 @@
     },
     "./config-file": "./src/config-file.js",
     "./matcher": "./src/matcher.js",
+    "./marker-labels": "./src/marker-labels.js",
     "./no-op": "./src/no-op.js",
     "./package.json": "./package.json"
   },

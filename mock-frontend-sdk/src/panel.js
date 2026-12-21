@@ -10,6 +10,8 @@
  * server, or writing a header in business code. Every change it makes lives in this browser tab.
  */
 
+import { markerReadingText } from './marker-labels.js';
+
 const ROOT_CLASS = 'mock-panel-root';
 const STYLE_ID = 'mock-platform-panel-style';
 const MAX_LISTED_INTERFACES = 60;
@@ -86,31 +88,11 @@ function markerOnlyCase(mockCase) {
 }
 
 /**
- * The words the hit path really uses for one marker read. Legacy `matchHeaders` values and a `contains`
- * condition accept any marker that holds them, `equals` compares the whole value, `regex` is a pattern, and
- * an existence read only wants the header present. The operator names come from `MockCaseMarker.markerReadings`,
- * so the panel can describe a rule's marker test without inventing a second one.
+ * How the rule reads the marker, e.g. `任意值` or `包含 del`, so the row can say why it is not a Case.
+ * The words themselves come from `marker-labels.js`, the same table the admin console pins against.
  */
-const MARKER_OPERATOR_LABEL = {
-  contains: '包含',
-  equals: '完全相等',
-  regex: '正则匹配',
-  exists: '只要头存在',
-  notexists: '不带该头'
-};
-
-function markerConditionText(condition) {
-  const value = String((condition && condition.value) || '');
-  // "*" is how a legacy existence read is stored: any marker at all reaches that rule.
-  if (value === '*') return '任意值';
-  const label = MARKER_OPERATOR_LABEL[String(condition && condition.operator).toLowerCase()]
-    || MARKER_OPERATOR_LABEL.equals;
-  return value ? `${label} ${value}` : label;
-}
-
-/** How the rule reads the marker, e.g. `任意值` or `包含 del`, so the row can say why it is not a Case. */
 function markerReading(mockCase) {
-  return (((mockCase && mockCase.conditions) || [])).map(markerConditionText).filter(Boolean).join(' + ');
+  return markerReadingText((mockCase && mockCase.conditions) || []);
 }
 
 /**
