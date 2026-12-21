@@ -75,7 +75,7 @@ public class SecurityConfig {
                 // Mock execution evidence must be readable by the browser test runner, otherwise
                 // the UI cannot show which rule answered or how long the injected delay was.
                 "X-Mock-Rule-Id", "X-Mock-Delay-Ms", "X-Mock-Result", "X-Mock-Match-Mode",
-                "X-Mock-Trace-Id", "X-Mock-Rule-Version"));
+                "X-Mock-Trace-Id", "X-Mock-Rule-Version", "X-Mock-Case"));
         template.setMaxAge(3600L);
         MockCorsConfigurationSource source = new MockCorsConfigurationSource(
                 template, origins, authMode.isLocalMode());

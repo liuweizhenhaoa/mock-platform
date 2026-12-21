@@ -106,6 +106,45 @@ else
   bad "no X-Mock-Rule-Id evidence header: $(head -3 <<< "$headers" | tr -d '\r')"
 fi
 
+echo "== The platform hands the SDK a per-interface Case catalogue =="
+catalogue="$(api "$BASE/api/mock-client/config?projectCode=$PROJECT_CODE&envCode=$env_code")"
+iface_count="$(echo "$catalogue" | jq --arg path "$path" \
+  '[.interfaces[] | select(.path==$path)] | length')"
+check_eq "the throwaway interface is grouped once by method+path" "$iface_count" "1"
+check_eq "the switchable Case is advertised by name" \
+  "$(echo "$catalogue" | jq -r --arg path "$path" \
+    '[.interfaces[] | select(.path==$path) | .cases[] | select(.switchable==true) | .name] | first')" "declined"
+check_eq "hit order is priority first, so the panel lists what answers first" \
+  "$(echo "$catalogue" | jq -r --arg path "$path" \
+    '.interfaces[] | select(.path==$path) | .cases[0].ruleId')" "$case_id"
+check_eq "the unconditional rule is marked as the fallback, not as clickable" \
+  "$(echo "$catalogue" | jq -r --arg path "$path" \
+    '.interfaces[] | select(.path==$path) | .cases[-1] | "\(.fallback)/\(.switchable)"')" "true/false"
+check_eq "old clients still get paths untouched" \
+  "$(echo "$catalogue" | jq -r --arg path "$path" 'if (.paths | index($path)) then "yes" else "no" end')" "yes"
+
+echo "== The answer names the Case it used, and never the one merely asked for =="
+declined_headers="$(api -D - -o /dev/null -H "X-Mock-Env: $env_code" -H "X-Mock-Case: declined" \
+  "$BASE/mock/$PROJECT_CODE$path")"
+if grep -qi '^x-mock-case: declined' <<< "$declined_headers"; then
+  ok "answering the marker rule echoes X-Mock-Case: declined"
+else
+  bad "no X-Mock-Case echo: $(head -5 <<< "$declined_headers" | tr -d '\r' | tr '\n' ' ')"
+fi
+plain_headers="$(api -D - -o /dev/null -H "X-Mock-Env: $env_code" "$BASE/mock/$PROJECT_CODE$path")"
+if grep -qi '^x-mock-case:' <<< "$plain_headers"; then
+  bad "the fallback Case claimed a name it does not have"
+else
+  ok "the fallback answer stays silent about Cases"
+fi
+stale_headers="$(api -D - -o /dev/null -H "X-Mock-Env: $env_code" -H "X-Mock-Case: nope-$suffix" \
+  "$BASE/mock/$PROJECT_CODE$path")"
+if grep -qi "^x-mock-case: nope-$suffix" <<< "$stale_headers"; then
+  bad "the platform claimed a Case that did not answer"
+else
+  ok "an unknown Case name falls back without pretending otherwise"
+fi
+
 echo "== SDK sends exactly that header, and switching changes the answer =="
 mkdir -p "$WORK/node_modules"
 ln -s "$SDK" "$WORK/node_modules/mock-frontend-sdk"
@@ -122,7 +161,9 @@ const results = [];
 const note = (name, ok, detail = '') => results.push([name, ok ? 'PASS' : 'FAIL', detail]);
 
 // A page context that behaves like the browser but lets us read the outgoing headers.
-function page({ caseName, cases, href = 'http://localhost:5173/app/' } = {}) {
+const EVIDENCE = ['x-mock-result', 'x-mock-rule-id', 'x-mock-case', 'x-mock-match-mode', 'x-mock-trace-id'];
+
+function page({ caseName, cases, href = 'http://localhost:5173/app/', refresh = 0 } = {}) {
   const captured = [];
   const target = createFakeTarget({
     storage: true,
@@ -135,12 +176,18 @@ function page({ caseName, cases, href = 'http://localhost:5173/app/' } = {}) {
       const res = await fetch(BASE + (typeof input === 'string' ? input : input.url), {
         method: init?.method || 'GET', headers: plain
       });
-      return new Response(await res.text(), { status: res.status });
+      // Keep the evidence headers: the panel reads the answer back from them, not from the body.
+      const proof = {};
+      for (const name of EVIDENCE) {
+        const value = res.headers.get(name);
+        if (value) proof[name] = value;
+      }
+      return new Response(await res.text(), { status: res.status, headers: proof });
     }
   });
   const handle = installMockClient({
     enabled: true, projectCode: PROJECT, envCode: ENV, paths: ['/verify/**'],
-    caseName, cases, refreshIntervalMs: 0
+    caseName, cases, refreshIntervalMs: refresh
   }, { target });
   return { target, handle, captured };
 }
@@ -182,6 +229,30 @@ prod.handle.setCase('declined');
 note('the debug switch cannot bypass the guard', prod.handle.getStatus().enabled === false);
 prod.handle.uninstall();
 note('uninstall removes window.__mock', prod.target.__mock === undefined);
+
+// 阶段 2: what the debug panel shows must come from the platform, and must be provable.
+const live = page({ caseName: 'declined', refresh: 30000 });
+await live.handle.ready;
+const listed = live.handle.getInterfaces().find((iface) => iface.path === PATH);
+note('the platform tells the SDK which Cases an interface has',
+  Boolean(listed) && listed.cases.some((entry) => entry.name === 'declined' && entry.switchable),
+  listed ? JSON.stringify(listed.cases.map((entry) => entry.name)) : 'none');
+note('the fallback Case is listed for reading, not clicking',
+  Boolean(listed) && listed.cases.some((entry) => entry.fallback && !entry.switchable));
+note('a Case switch that really answered is visible in the hit log',
+  (await (await live.target.fetch(PATH)).json()).case === 'declined'
+    && live.handle.recentHits()[0].mockCase === 'declined'
+    && live.handle.recentHits()[0].result === 'HIT',
+  JSON.stringify(live.handle.recentHits()[0] || {}));
+live.handle.setCase('nope-' + Date.now());
+await live.target.fetch(PATH);
+const staleHit = live.handle.recentHits()[0];
+note('a Case the platform ignored shows as asked-but-not-used',
+  staleHit.mockCase === '' && staleHit.selectedCase.startsWith('nope-') && staleHit.result === 'HIT',
+  JSON.stringify({ asked: staleHit.selectedCase, used: staleHit.mockCase }));
+live.handle.uninstall();
+note('uninstall takes the hit log and the panel with it',
+  live.target.__mock === undefined && live.handle.recentHits().length === 0);
 
 // An illegal Case name must be a clear config error, not a browser TypeError.
 let threw = '';
@@ -247,7 +318,7 @@ JS
     leaked=''
     # Markers that only exist inside the SDK/plugin config, never in the app's own call sites
     # (the app legitimately calls handle.setCase, so that string proves nothing).
-    for marker in 'X-Mock-Case' '__mock' 'card-declined' '$PROJECT_CODE' 'virtual:mock-platform'; do
+    for marker in 'X-Mock-Case' '__mock' 'card-declined' '$PROJECT_CODE' 'virtual:mock-platform' 'mock-panel-root' 'Mock 调试台'; do
       [[ "$out" == *"$marker"* ]] && leaked="$leaked $marker"
     done
     if [[ -n "$leaked" ]]; then

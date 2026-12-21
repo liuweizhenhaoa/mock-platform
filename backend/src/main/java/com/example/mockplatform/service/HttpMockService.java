@@ -414,6 +414,48 @@ public class HttpMockService {
                 && headersMatch(rule, request) && queryMatch(rule, request);
     }
 
+    /**
+     * The Case a rule is keyed on, i.e. the value it demands in the SDK's internal marker header.
+     * Null means the rule is not a hand-switchable Case (it is the interface's default answer, or it is
+     * selected by business fields instead). A wildcard/existence condition is deliberately not a Case
+     * name either: echoing {@code *} would advertise a marker the browser cannot send.
+     */
+    private String caseNameOf(HttpMockRule rule) {
+        try {
+            for (Map.Entry<String, String> entry
+                    : jsonSupport.readStringMap(rule.getMatchHeaders()).entrySet()) {
+                if (MockClientConfigService.CASE_HEADER.equalsIgnoreCase(entry.getKey())
+                        && isCaseValue(entry.getValue())) {
+                    return entry.getValue().trim();
+                }
+            }
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        List<MatchCondition> conditions = storedMatchConditions(rule);
+        if (conditions == null) {
+            return null;
+        }
+        for (MatchCondition condition : conditions) {
+            if (!"header".equalsIgnoreCase(condition.source())
+                    || !MockClientConfigService.CASE_HEADER.equalsIgnoreCase(condition.field())) {
+                continue;
+            }
+            if (condition.operator() != null && !"equals".equalsIgnoreCase(condition.operator())) {
+                continue;
+            }
+            JsonNode value = condition.value();
+            if (value != null && value.isTextual() && isCaseValue(value.asText())) {
+                return value.asText().trim();
+            }
+        }
+        return null;
+    }
+
+    private static boolean isCaseValue(String value) {
+        return value != null && !value.isBlank() && !"*".equals(value.trim());
+    }
+
     private ResponseEntity<byte[]> respond(Project project, String environmentCode, HttpMockRule rule,
                                            HttpServletRequest request,
                                            String method, String path, String queryString,
@@ -476,6 +518,13 @@ public class HttpMockService {
         // so the agent cannot infer "rewritten" from the status code alone.
         responseHeaders.set("X-Mock-Result", "HIT");
         responseHeaders.set(MATCH_MODE_HEADER, matchMode);
+        // Which Case answered. Only the rule's own marker value is echoed: a fallback rule that never
+        // read the header must not claim the Case the browser asked for, so the SDK panel can tell
+        // "this Case exists" apart from "my selection was ignored" by comparing the two.
+        String answeredCase = caseNameOf(rule);
+        if (answeredCase != null) {
+            responseHeaders.set(MockClientConfigService.CASE_HEADER, answeredCase);
+        }
         if (sequence != null) {
             responseHeaders.set(ResponseSequenceService.STEP_HEADER,
                     String.valueOf(sequence.stepNumber()));

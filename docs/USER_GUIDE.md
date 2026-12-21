@@ -621,7 +621,7 @@ HTTP 规则支持两套条件字段，可同时存在，所有条件按 **AND** 
 | `{{request.pathvar.<name>}}` | 路径变量，例如规则 `/users/{id}` 可用 `{{request.pathvar.id}}` |
 | `{{request.body}}` | 平台捕获并脱敏、截断后的请求体文本（日志预览上限 4KB），不要依赖它还原大报文或敏感原文 |
 
-`request.*` 的名称不区分大小写；请求里不存在的值会展开为空字符串；无法识别的变量会原样保留。命中响应中会带 `X-Mock-Result: HIT`、`X-Mock-Rule-Id`、`X-Mock-Delay-Ms`，有规则版本时带 `X-Mock-Rule-Version`，并带 `X-Mock-Trace-Id`。
+`request.*` 的名称不区分大小写；请求里不存在的值会展开为空字符串；无法识别的变量会原样保留。命中响应中会带 `X-Mock-Result: HIT`、`X-Mock-Rule-Id`、`X-Mock-Delay-Ms`，有规则版本时带 `X-Mock-Rule-Version`，并带 `X-Mock-Trace-Id`。规则用 `X-Mock-Case` 头条件表达 Case 时，响应还会回显 `X-Mock-Case: <name>`（只有真的按该 Case 命中才回显），前端浮窗据此区分「切到了」和「被兜底忽略了」。
 
 ### 4.3 有状态响应序列
 

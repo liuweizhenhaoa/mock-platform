@@ -185,7 +185,7 @@ X-Trade-Batch: <逻辑批次>                   # 透传落日志
 X-Trace-Id: <trace>
 X-Mock-Scenario: <场景键>                   # 可选，触发场景规则（§3.4）
 
-→ 命中：200/规则配置状态码；响应头 X-Mock-Trace-Id / X-Mock-Rule-Id / X-Mock-Rule-Version / X-Mock-Match-Mode(exact|fallback) / X-Mock-Delay-Ms
+→ 命中：200/规则配置状态码；响应头 X-Mock-Trace-Id / X-Mock-Rule-Id / X-Mock-Rule-Version / X-Mock-Match-Mode(exact|fallback) / X-Mock-Delay-Ms；规则带 X-Mock-Case 头条件时另回显 X-Mock-Case
 → 未命中：404，body {"matched":false,"missReason":"NO_RULE|ENV_NOT_FOUND|PROJECT_NOT_FOUND|HEADERS_MISMATCH|QUERY_MISMATCH|BODY_MISMATCH|BODY_INVALID|BODY_TOO_LARGE","traceId":…}
 → production 环境：403（安全边界）
 → opt-in 请求级幂等：带 Idempotency-Key 时同键重放（X-Mock-Idempotent-Replay:true），同键不同指纹 409（v0.3 §7.5）

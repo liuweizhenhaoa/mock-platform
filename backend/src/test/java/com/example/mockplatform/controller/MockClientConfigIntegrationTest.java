@@ -186,6 +186,96 @@ class MockClientConfigIntegrationTest {
                 .contains("envCode");
     }
 
+    /**
+     * The additive {@code interfaces[].cases[]} view groups the same rules by method+path in hit order,
+     * names the marker-driven Cases the browser can switch to, and flags the ones it cannot. Old clients
+     * keep reading paths/patterns untouched.
+     */
+    @Test
+    void interfacesGroupCasesByMethodAndPathInHitOrder() throws Exception {
+        httpRuleService.create(project.getId(), rule("pay-default", "/api/pay", "POST", true,
+                devEnv.getId(), null, true));
+        httpRuleService.create(project.getId(), markerRule("pay-declined", "/api/pay", "POST", "declined", 20));
+        httpRuleService.create(project.getId(), markerRule("pay-timeout", "/api/pay", "POST", "timeout", 30));
+        httpRuleService.create(project.getId(), rule("orders-get", "/api/pay", "GET", true,
+                devEnv.getId(), null, true));
+        httpRuleService.create(project.getId(), rule("gone", "/api/pay/gone", "POST", false,
+                devEnv.getId(), null, true));
+
+        mockMvc.perform(get("/api/mock-client/config")
+                        .param("projectCode", PROJECT)
+                        .param("envCode", "dev"))
+                .andExpect(status().isOk())
+                // old fields unchanged
+                .andExpect(jsonPath("$.paths", contains("/api/pay")))
+                .andExpect(jsonPath("$.patterns", empty()))
+                // new view
+                .andExpect(jsonPath("$.interfaces.length()").value(2))
+                .andExpect(jsonPath("$.interfaces[0].displayName").value("POST /api/pay"))
+                .andExpect(jsonPath("$.interfaces[0].cases.length()").value(3))
+                .andExpect(jsonPath("$.interfaces[0].cases[0].name").value("timeout"))
+                .andExpect(jsonPath("$.interfaces[0].cases[0].switchable").value(true))
+                .andExpect(jsonPath("$.interfaces[0].cases[0].fallback").value(false))
+                .andExpect(jsonPath("$.interfaces[0].cases[0].conditions.length()").value(0))
+                .andExpect(jsonPath("$.interfaces[0].cases[2].fallback").value(true))
+                .andExpect(jsonPath("$.interfaces[0].cases[2].switchable").value(false))
+                .andExpect(jsonPath("$.interfaces[1].displayName").value("GET /api/pay"))
+                .andExpect(jsonPath("$.interfaces[1].cases.length()").value(1));
+    }
+
+    /**
+     * A Case keyed on business fields is answered by the caller's real request, not by a click, so it is
+     * listed for reading only. Reporting it as switchable would let the panel promise a Case that the
+     * platform then ignores.
+     */
+    @Test
+    void businessFieldCasesAreListedButNotSwitchable() throws Exception {
+        HttpRuleRequest conditional = rule("pay-risk", "/api/risk", "POST", true, devEnv.getId(), null, true);
+        httpRuleService.create(project.getId(), new HttpRuleRequest(conditional.name(), conditional.path(),
+                conditional.method(), null, java.util.Map.of("channel", "blue"), "NONE", null, 200,
+                "application/json", "{}", null, 120, 5, true, devEnv.getId(), null, true, null, null));
+
+        mockMvc.perform(get("/api/mock-client/config")
+                        .param("projectCode", PROJECT)
+                        .param("envCode", "dev"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.interfaces[0].cases[0].switchable").value(false))
+                .andExpect(jsonPath("$.interfaces[0].cases[0].fallback").value(false))
+                .andExpect(jsonPath("$.interfaces[0].cases[0].conditions[0].kind").value("query"))
+                .andExpect(jsonPath("$.interfaces[0].cases[0].conditions[0].field").value("channel"))
+                .andExpect(jsonPath("$.interfaces[0].cases[0].delayMs").value(120));
+    }
+
+    /** A non-ASCII rule name cannot become a header value, so it must not be advertised as a Case name. */
+    @Test
+    void nonAsciiRuleNamesAreNotAdvertisedAsCaseNames() throws Exception {
+        httpRuleService.create(project.getId(), rule("余额不足", "/api/pay", "POST", true,
+                devEnv.getId(), null, true));
+
+        mockMvc.perform(get("/api/mock-client/config")
+                        .param("projectCode", PROJECT)
+                        .param("envCode", "dev"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.interfaces[0].cases[0].name").doesNotExist())
+                .andExpect(jsonPath("$.interfaces[0].cases[0].fallback").value(true));
+    }
+
+    /** Disabled answers must keep the same shape: an empty list, never a missing field. */
+    @Test
+    void disabledAnswersStillCarryAnEmptyInterfaceList() throws Exception {
+        mockMvc.perform(get("/api/mock-client/config")
+                        .param("projectCode", "NO-SUCH-PROJECT"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.enabled").value(false))
+                .andExpect(jsonPath("$.interfaces", empty()));
+    }
+
+    private HttpRuleRequest markerRule(String name, String path, String method, String caseName, int priority) {
+        return new HttpRuleRequest(name, path, method, java.util.Map.of("X-Mock-Case", caseName), null,
+                "NONE", null, 200, "application/json", "{\"case\":\"" + caseName + "\"}",
+                null, 0, priority, true, devEnv.getId(), null, true, null, null);
+    }
+
     private String messageFor(String projectCode, String envCode) throws Exception {
         String body = mockMvc.perform(get("/api/mock-client/config")
                         .param("projectCode", projectCode)
