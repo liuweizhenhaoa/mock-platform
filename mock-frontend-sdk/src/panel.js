@@ -14,6 +14,8 @@ const ROOT_CLASS = 'mock-panel-root';
 const STYLE_ID = 'mock-platform-panel-style';
 const MAX_LISTED_INTERFACES = 60;
 const REFRESH_INTERVAL_MS = 5000;
+/** The internal marker the platform keys a hand-switchable Case on. */
+const CASE_MARKER_HEADER = 'X-Mock-Case';
 /** Only a suggestion list: the environment input accepts anything the platform knows. */
 const COMMON_ENVS = ['dev', 'test', 'staging', 'default', 'local', 'sandbox'];
 
@@ -69,6 +71,27 @@ function ensureStyle(doc) {
 function caseLabel(mockCase) {
   if (mockCase.fallback) return '(默认兜底)';
   return mockCase.name || `规则 ${mockCase.ruleId}`;
+}
+
+/**
+ * Whether the only thing holding this rule back is the marker header itself — a wildcard or an
+ * exists/contains read that names no Case. Such a rule is not clickable, and it is not the interface's
+ * default answer either: a request that sends no marker never reaches it.
+ */
+function markerOnlyCase(mockCase) {
+  const conditions = (mockCase && mockCase.conditions) || [];
+  return conditions.length > 0 && conditions.every((condition) => condition
+    && condition.kind === 'header'
+    && String(condition.field || '').toLowerCase() === CASE_MARKER_HEADER.toLowerCase());
+}
+
+/** How the rule reads the marker, e.g. `任意值` or `regex ^del`, so the row can say why it is not a Case. */
+function markerReading(mockCase) {
+  return (((mockCase && mockCase.conditions) || [])).map((condition) => {
+    const value = String((condition && condition.value) || '');
+    if (value === '*') return '任意值';
+    return `${(condition && condition.operator) || 'equals'} ${value}`.trim();
+  }).filter(Boolean).join(' + ');
 }
 
 /**
@@ -161,7 +184,10 @@ export function mountPanel(handle, state) {
       option.value = mockCase.name || '';
       if (!mockCase.switchable && !mockCase.fallback) {
         option.disabled = true;
-        option.textContent = `${caseLabel(mockCase)}（按业务字段命中，点不了）`;
+        const why = markerOnlyCase(mockCase)
+          ? `按 ${CASE_MARKER_HEADER} ${markerReading(mockCase)} 命中`
+          : '按业务字段命中';
+        option.textContent = `${caseLabel(mockCase)}（${why}，点不了）`;
       }
       select.appendChild(option);
     }
@@ -223,10 +249,16 @@ export function mountPanel(handle, state) {
             `可切换 · priority ${mockCase.priority} · 回 ${mockCase.statusCode}`));
         } else {
           chip(meta, '不可手动切', true);
-          const kinds = [...new Set((mockCase.conditions || []).map((condition) => condition.kind))]
-            .filter(Boolean);
-          meta.appendChild(el('span', undefined,
-            `${kinds.length ? `按 ${kinds.join('/')} 命中` : '按条件命中'} · 回 ${mockCase.statusCode}`));
+          if (markerOnlyCase(mockCase)) {
+            const reading = `${CASE_MARKER_HEADER} ${markerReading(mockCase)}`;
+            meta.appendChild(el('span', undefined,
+              `它按 ${reading} 命中，本身不是一个 Case · 回 ${mockCase.statusCode}`));
+          } else {
+            const kinds = [...new Set((mockCase.conditions || []).map((condition) => condition.kind))]
+              .filter(Boolean);
+            meta.appendChild(el('span', undefined,
+              `${kinds.length ? `按 ${kinds.join('/')} 命中` : '按条件命中'} · 回 ${mockCase.statusCode}`));
+          }
         }
         if (mockCase.sequence) {
           chip(meta, `顺序 ${mockCase.sequence.steps}·${mockCase.sequence.mode}`);

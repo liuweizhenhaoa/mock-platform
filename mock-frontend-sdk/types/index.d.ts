@@ -26,8 +26,10 @@ export interface PlatformMockSequence {
 
 /**
  * One Mock answer for an interface. `switchable` means the rule is keyed on the SDK's internal
- * `X-Mock-Case` marker, so a human can pick it; a Case driven by business query/body fields is listed
- * for reading only. `fallback` is the unconditional rule that answers when no Case is selected.
+ * `X-Mock-Case` marker with a name a browser can actually send, so a human can pick it; a Case driven by
+ * business query/body fields is listed for reading only. `fallback` is the unconditional rule that answers
+ * when no Case is selected. A rule that only requires the marker to exist (`*`, exists/contains/regex) is
+ * neither: it lists the marker in `conditions` so the panel can say why it cannot be clicked.
  */
 export interface PlatformMockCase {
   /** Header-safe Case name; empty when the rule name cannot be carried in a header. */
