@@ -85,13 +85,32 @@ function markerOnlyCase(mockCase) {
     && String(condition.field || '').toLowerCase() === CASE_MARKER_HEADER.toLowerCase());
 }
 
-/** How the rule reads the marker, e.g. `任意值` or `regex ^del`, so the row can say why it is not a Case. */
+/**
+ * The words the hit path really uses for one marker read. Legacy `matchHeaders` values and a `contains`
+ * condition accept any marker that holds them, `equals` compares the whole value, `regex` is a pattern, and
+ * an existence read only wants the header present. The operator names come from `MockCaseMarker.markerReadings`,
+ * so the panel can describe a rule's marker test without inventing a second one.
+ */
+const MARKER_OPERATOR_LABEL = {
+  contains: '包含',
+  equals: '完全相等',
+  regex: '正则匹配',
+  exists: '只要头存在',
+  notexists: '不带该头'
+};
+
+function markerConditionText(condition) {
+  const value = String((condition && condition.value) || '');
+  // "*" is how a legacy existence read is stored: any marker at all reaches that rule.
+  if (value === '*') return '任意值';
+  const label = MARKER_OPERATOR_LABEL[String(condition && condition.operator).toLowerCase()]
+    || MARKER_OPERATOR_LABEL.equals;
+  return value ? `${label} ${value}` : label;
+}
+
+/** How the rule reads the marker, e.g. `任意值` or `包含 del`, so the row can say why it is not a Case. */
 function markerReading(mockCase) {
-  return (((mockCase && mockCase.conditions) || [])).map((condition) => {
-    const value = String((condition && condition.value) || '');
-    if (value === '*') return '任意值';
-    return `${(condition && condition.operator) || 'equals'} ${value}`.trim();
-  }).filter(Boolean).join(' + ');
+  return (((mockCase && mockCase.conditions) || [])).map(markerConditionText).filter(Boolean).join(' + ');
 }
 
 /**
@@ -285,8 +304,15 @@ export function mountPanel(handle, state) {
     for (const hit of hits) {
       const parts = [`${hit.result || '?'} ${hit.method} ${hit.path} → ${hit.status}`];
       if (hit.ruleId) parts.push(`rule ${hit.ruleId}`);
-      if (hit.mockCase) parts.push(`case ${hit.mockCase}`);
-      else if (hit.selectedCase) parts.push(`你选了 ${hit.selectedCase}（没生效）`);
+      if (hit.mockCase) {
+        parts.push(`case ${hit.mockCase}`);
+        // An equals claim echoes the same name it was given, so a name that is merely inside what we sent
+        // can only be a legacy/contains rule taking it — the Case did answer, just under its own spelling.
+        if (hit.selectedCase && hit.mockCase.toLowerCase() !== hit.selectedCase.toLowerCase()
+          && hit.selectedCase.toLowerCase().includes(hit.mockCase.toLowerCase())) {
+          parts.push(`你选的 ${hit.selectedCase} 按包含命中`);
+        }
+      } else if (hit.selectedCase) parts.push(`你选了 ${hit.selectedCase}（没生效）`);
       if (hit.matchMode && hit.matchMode !== 'exact') parts.push(hit.matchMode);
       const line = el('div', 'recent', parts.join(' · '));
       if (hit.traceId) line.title = `X-Mock-Trace-Id: ${hit.traceId}（管理台「调用日志」可按此检索）`;
