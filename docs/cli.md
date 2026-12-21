@@ -40,6 +40,8 @@
 | `frontend init <project>` | 生成前端 `mock.config.json`（路径取自平台真实规则）+ 打印可复制的接入片段；只读平台，不写业务数据 | `--env CODE`（缺省默认环境）、`--out DIR`、`--force`、`--print-only`、`--sdk-path P`、`--config-token T` |
 | `frontend check <project>` | 原样打印 SDK 会看到的配置答案（含 `code`/`hint`/`message`），用于接入排障；`enabled=true` 退出 0 | `--env CODE`、`--config-token T` |
 
+命令行之外，管理台左侧「前端接入」页（「探针接入」下方）用同一份平台答案生成 `mock.config.json`、Vite/入口片段与 5 步清单，可直接粘贴；接入报错的处置见 [docs/mock-client-errors.md](mock-client-errors.md)。
+
 ## 示例
 
 ```bash

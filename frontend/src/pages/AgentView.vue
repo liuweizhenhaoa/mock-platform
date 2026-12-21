@@ -112,6 +112,13 @@ function sectionPath(section) {
     : `/agent`
 }
 
+// 探针是方法级、前端 SDK 是接口级；两页解决的是同一个「接入」动作的不同半边，互相指路。
+function goFrontendOnboard() {
+  router.push(route.meta.scoped
+    ? `/p/${route.params.projectCode}/e/${route.params.envCode}/frontend-onboard`
+    : '/frontend-onboard')
+}
+
 const command = computed(() => {
   return `java ${agentCommand({
     projectCode: project.value?.code,
@@ -268,6 +275,18 @@ function formatTime(value) {
       description="规则不会显示为永久“待验证”，可点击“重新校验规则”在探针恢复后重试。"
       style="margin-bottom: 16px"
     />
+    <el-alert
+      type="info"
+      :closable="false"
+      show-icon
+      title="要在浏览器里 mock 接口？去「前端接入」页"
+      description="探针负责 Java 方法级 mock；业务前端的 fetch/XHR 改写由 mock-frontend-sdk + Vite 插件负责，选项目/环境后可直接复制 mock.config.json 与接入片段。"
+      style="margin-bottom: 16px"
+    >
+      <el-button size="small" type="primary" plain style="margin-top: 6px" @click="goFrontendOnboard">
+        打开前端接入
+      </el-button>
+    </el-alert>
 
     <el-row :gutter="16">
       <el-col :xs="24" :md="14">

@@ -140,7 +140,7 @@ mock-platform/
 | 规则体检 | 汇总过期、即将到期、停用、重复、从未命中、长期未使用规则，给出问题类型与规则 ID | [规则体检 §5.4](docs/USER_GUIDE.md#54-规则体检) |
 | 契约校验 | 按 OpenAPI 响应 schema 校验规则响应体配置（type/required/enum/nullable/items 及常见格式） | [契约校验 §5.5](docs/USER_GUIDE.md#55-响应契约校验) |
 | 录制回放 | 探针 `recordEnabled=true` + 平台环境开关两把钥匙开启；脱敏后保存真实出站调用，可一键生成禁用草稿规则 | [录制回放 §6](docs/USER_GUIDE.md#61-开启录制的两把钥匙) |
-| 前端配置化接入 | `mock-frontend-sdk/`：一份 `mock.config.json` + Vite 插件（dev 代理/生产剔除）+ 浏览器 SDK（fetch/XHR 改写、平台下发、MISS 回退），默认不拦截 | [SDK README](mock-frontend-sdk/README.md) · [指南 §3.2](docs/USER_GUIDE.md#32-前端本地按需-mock配置化接入推荐) |
+| 前端配置化接入 | `mock-frontend-sdk/`：一份 `mock.config.json` + Vite 插件（dev 代理/生产剔除）+ 浏览器 SDK（fetch/XHR 改写、平台下发、MISS 回退），默认不拦截；管理台「前端接入」页按项目/环境生成可复制片段 | [SDK README](mock-frontend-sdk/README.md) · [最小示例](mock-frontend-sdk/examples/basic-vite/README.md) · [指南 §3.2](docs/USER_GUIDE.md#32-前端本地按需-mock配置化接入推荐) |
 | 按 IP 定向 | HTTP 规则 `sourceIps`、方法规则 `targetIps` 按服务端 TCP 来源匹配；方法规则另支持 `targetAgentIds` 定向 | [按 IP 定向 §4.5](docs/USER_GUIDE.md#45-按-ip-定向) |
 
 ## 5. 配置项
@@ -225,6 +225,8 @@ cd frontend && npm ci && npm test && npm run build
 | --- | --- |
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 面向使用者的接入/使用指南与一页速查表 |
 | [mock-frontend-sdk/README.md](mock-frontend-sdk/README.md) | 业务前端接入：字段表、开发许可/生产剔除、拦截矩阵、排障 |
+| [mock-frontend-sdk/examples/basic-vite/README.md](mock-frontend-sdk/examples/basic-vite/README.md) | 最小可跑示例工程：直接 `npm i && npm run dev` 验证接入链路 |
+| [docs/mock-client-errors.md](docs/mock-client-errors.md) | 接入错误码索引：401/403/`CORS_ORIGIN_NOT_ALLOWED`/404 等现象 → 原因 → 处置 |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 运行部署、详细规则语义、探针/录制/MQ/缓存细节、验收脚本与限制归档 |
 | [docs/porting.md](docs/porting.md) | 内网/离线构建、数据库 profile、配置与迁移 |
 | [docs/token-removal-migration.md](docs/token-removal-migration.md) | Token 子系统移除与存量列清理说明 |

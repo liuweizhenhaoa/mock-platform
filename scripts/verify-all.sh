@@ -256,6 +256,16 @@ else
   tail -40 "$sdk_build_log"
 fi
 
+echo "== Admin console 前端接入 page =="
+# Best-effort: the harness prints SKIP and exits 0 when no Chrome binary is available.
+onboard_ui_log="$ROOT/logs/verify-frontend-onboard-ui.log"
+if bash "$ROOT/scripts/ui_frontend_onboard_smoke.sh" > "$onboard_ui_log" 2>&1; then
+  ok "前端接入 page renders, generates and copies the real config (CDP)"
+else
+  bad "前端接入 page renders, generates and copies the real config (CDP)"
+  tail -30 "$onboard_ui_log"
+fi
+
 echo "== Shipped SDK example project =="
 # The example is what a first-time integrator copies, so it has to run from the files in git.
 example_log="$ROOT/logs/verify-frontend-example.log"

@@ -8,6 +8,7 @@ import LogsView from '../pages/LogsView.vue'
 import DebugView from '../pages/DebugView.vue'
 import OverviewView from '../pages/OverviewView.vue'
 import AgentView from '../pages/AgentView.vue'
+import FrontendOnboardView from '../pages/FrontendOnboardView.vue'
 import RecordingsView from '../pages/RecordingsView.vue'
 import ActiveRulesView from '../pages/ActiveRulesView.vue'
 import ActivityView from '../pages/ActivityView.vue'
@@ -40,6 +41,7 @@ const router = createRouter({
     { path: '/logs', name: 'logs', component: LogsView },
     { path: '/debug', name: 'debug', component: DebugView },
     { path: '/agent', name: 'agent-legacy', component: AgentView },
+    { path: '/frontend-onboard', name: 'frontend-onboard-legacy', component: FrontendOnboardView },
     { path: '/recordings', name: 'recordings-legacy', component: RecordingsView },
     { path: '/active-rules', name: 'active-rules', component: ActiveRulesView },
     { path: '/activity', name: 'activity', component: ActivityView },
@@ -55,6 +57,7 @@ const router = createRouter({
     { path: '/p/:projectCode/e/:envCode/logs', name: 'scoped-logs', component: LogsView, meta: { scoped: true, section: 'logs' } },
     { path: '/p/:projectCode/e/:envCode/debug', name: 'scoped-debug', component: DebugView, meta: { scoped: true, section: 'debug' } },
     { path: '/p/:projectCode/e/:envCode/agent', name: 'scoped-agent', component: AgentView, meta: { scoped: true, section: 'agent' } },
+    { path: '/p/:projectCode/e/:envCode/frontend-onboard', name: 'scoped-frontend-onboard', component: FrontendOnboardView, meta: { scoped: true, section: 'frontend-onboard' } },
     { path: '/p/:projectCode/e/:envCode/recordings', name: 'scoped-recordings', component: RecordingsView, meta: { scoped: true, section: 'recordings' } },
     { path: '/p/:projectCode/e/:envCode/active-rules', name: 'scoped-active-rules', component: ActiveRulesView, meta: { scoped: true, section: 'active-rules' } },
     { path: '/p/:projectCode/e/:envCode/activity', name: 'scoped-activity', component: ActivityView, meta: { scoped: true, section: 'activity' } },

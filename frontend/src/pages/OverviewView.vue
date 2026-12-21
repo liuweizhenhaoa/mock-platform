@@ -988,10 +988,18 @@ async function copyAccessSnippet(kind) {
           <div class="panel-head compact">
             <div>
               <h2>下一步</h2>
-              <p>接入探针或在变更后核对生效</p>
+              <p>接入前端或探针，或在变更后核对生效</p>
             </div>
           </div>
           <div class="next-links">
+            <button type="button" class="next-link" data-testid="overview-next-frontend-onboard" @click="go('frontend-onboard')">
+              <span class="next-icon"><PtIcon name="link" :size="14" /></span>
+              <span class="next-copy">
+                <span class="next-title">前端接入</span>
+                <span class="next-desc">按当前项目/环境生成 mock.config.json 与 Vite 片段</span>
+              </span>
+              <PtIcon name="chev" :size="13" class="next-arrow" />
+            </button>
             <button type="button" class="next-link" @click="go('agent')">
               <span class="next-icon"><PtIcon name="terminal" :size="14" /></span>
               <span class="next-copy">

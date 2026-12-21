@@ -59,6 +59,7 @@ const LEGACY_PATHS = {
   logs: '/logs',
   debug: '/debug',
   agent: '/agent',
+  'frontend-onboard': '/frontend-onboard',
   recordings: '/recordings',
   'active-rules': '/active-rules',
   activity: '/activity',
@@ -80,6 +81,7 @@ const SECTION_LABELS = {
   logs: '调用日志',
   debug: '调试台',
   agent: '探针接入',
+  'frontend-onboard': '前端接入',
   recordings: '流量录制',
   'active-rules': '生效中的 Mock',
   activity: '活动流',
@@ -139,6 +141,7 @@ const menuGroups = computed(() => [
     items: [
       { key: 'templates', label: '规则模板', icon: 'layers' },
       { key: 'agent', label: '探针接入', icon: 'target', badgeText: agentOffline.value ? '离线' : '' },
+      { key: 'frontend-onboard', label: '前端接入', icon: 'link' },
       { key: 'recordings', label: '流量录制', icon: 'play' }
     ]
   },
