@@ -153,10 +153,10 @@ function hitPill(entry) {
 /** The interface roll-up: this card's Cases together, plus the requests that answered nothing. */
 function trafficText(entry) {
   const usage = cardUsage(entry)
-  if (!usageReady.value) return `${windowLabel.value}未统计`
+  if (!usageReady.value) return `${windowLabel.value} 未统计`
   const hits = usage?.hits || 0
   const misses = usage?.misses || 0
-  if (!hits && !misses) return `${windowLabel.value}无流量`
+  if (!hits && !misses) return `${windowLabel.value} 无流量`
   const parts = [`${hits} 次命中`]
   if (misses) parts.push(`${misses} 次没命中`)
   return `${windowLabel.value} ${parts.join(' · ')}`
@@ -178,11 +178,11 @@ function missReasonText(entry) {
 
 /** The bar-level answer to "is this environment being used at all right now". */
 const trafficTotals = computed(() => {
-  if (usagePhase.value === 'loading') return `${windowLabel.value}流量统计中…`
+  if (usagePhase.value === 'loading') return `${windowLabel.value} 流量统计中…`
   if (usagePhase.value === 'error') return '流量统计未读到'
   if (usagePhase.value === 'idle') return '流量统计未读取'
   const { hits, misses } = usageIndex.value.totals
-  if (!Number(hits) && !Number(misses)) return `${windowLabel.value}无流量`
+  if (!Number(hits) && !Number(misses)) return `${windowLabel.value} 无流量`
   return `${windowLabel.value} ${hits} 次命中${Number(misses) ? ` · ${misses} 次没命中` : ''}`
 })
 
@@ -1068,7 +1068,7 @@ function refreshAll() {
               type="button"
               class="case-hit-evidence mono"
               data-testid="ecw-case-evidence"
-              :title="`${windowLabel}最近一次请求，点开看日志详情`"
+              :title="`${windowLabel} 最近一次请求，点开看日志详情`"
               @click.stop="openCaseLogs(entry)"
             >
               {{ hitEvidence(entry) }}
@@ -1175,7 +1175,7 @@ function refreshAll() {
           <div class="side-usage" data-testid="ecw-usage">
             <div class="side-usage-head">
               <span class="side-text">
-                {{ windowLabel }}命中：
+                {{ windowLabel }} 命中：
                 <b v-if="usagePhase === 'loading'">正在统计…</b>
                 <b v-else-if="usagePhase !== 'ready' && usagePhase !== 'empty'">未统计</b>
                 <b v-else-if="impact.usage">{{ impact.usage.hits }} 次</b>
@@ -1223,7 +1223,7 @@ function refreshAll() {
               </div>
             </template>
             <p v-else class="side-text">
-              {{ windowLabel }}无命中。
+              {{ windowLabel }} 无命中。
               <small>没命中不代表这个 Case 坏了，多半是近期没人调；接口整体的流量与未命中看下面。</small>
             </p>
           </div>
