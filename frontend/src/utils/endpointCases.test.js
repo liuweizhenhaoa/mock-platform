@@ -9,12 +9,18 @@ import {
   conditionListOf,
   describeCase,
   endpointIssues,
+  endpointUsage,
+  evidenceSummary,
   filterEndpoints,
   groupByEndpoint,
   headerMapOf,
+  hitStatsPhase,
+  indexHitStats,
   isSwitchableCase,
   markerConditionOf,
+  pathMatchesPattern,
   recommendedPriority,
+  ruleUsage,
   sequenceInfoOf,
   suggestCaseName,
   withCaseMarker,
@@ -257,4 +263,136 @@ test('rules read back from the API carry JSON text instead of objects', () => {
   assert.deepEqual(headerMapOf('not json'), {})
   assert.deepEqual(conditionListOf('{'), [])
   assert.equal(markerConditionOf(rule({ matchHeaders: 'garbage' })), null)
+})
+
+/** Shaped like the real payload: Jackson omits nulls, so rows arrive with missing keys. */
+function stats(overrides = {}) {
+  return {
+    generatedAt: '2026-12-21T00:00:00Z',
+    since: '2026-12-20T00:00:00Z',
+    windowHours: 24,
+    environment: 'default',
+    totals: { hits: 4, misses: 3, rulesWithHits: 2, pathsWithMisses: 2 },
+    rules: [
+      {
+        ruleId: 32,
+        ruleName: 'pay-declined',
+        endpointKey: 'POST /api/pay',
+        hits: 3,
+        lastHitAt: '2026-12-20T23:59:00Z',
+        lastLogId: 900,
+        lastTraceId: 'tr-b',
+        lastRequestMethod: 'POST',
+        lastRequestPath: '/api/pay',
+        lastRequestQuery: 'tenant=acme',
+        lastCaseHeader: 'declined',
+        lastStatus: 200,
+        lastDurationMs: 14
+      },
+      { ruleId: 31, hits: 1, lastHitAt: '2026-12-20T22:00:00Z', lastLogId: 800, lastRuleName: 'pay-default' }
+    ],
+    endpoints: [
+      {
+        key: 'POST /api/pay',
+        method: 'POST',
+        path: '/api/pay',
+        hits: 4,
+        lastRuleId: 32,
+        lastLogId: 900,
+        lastTraceId: 'tr-b'
+      }
+    ],
+    paths: [
+      {
+        method: 'POST',
+        path: '/api/pay',
+        misses: 2,
+        reasons: { NO_RULE: 2 },
+        lastMissAt: '2026-12-20T23:30:00Z',
+        lastLogId: 901,
+        lastStatus: 404
+      },
+      {
+        method: 'GET',
+        path: '/api/orders/77',
+        misses: 1,
+        reasons: { MISSING_ENV: 1 },
+        lastMissAt: '2026-12-20T23:40:00Z',
+        lastLogId: 902
+      }
+    ],
+    pathGroupsTruncated: false,
+    ...overrides
+  }
+}
+
+test('the 24h rows become the card and Case numbers without inventing any', () => {
+  const index = indexHitStats(stats())
+  assert.equal(index.windowHours, 24)
+  assert.equal(hitStatsPhase({ index }), 'ready')
+
+  const declined = ruleUsage(index, 32)
+  assert.equal(declined.hits, 3)
+  assert.equal(ruleUsage(index, 999), null, 'no row means no number, never a fabricated zero')
+  assert.equal(ruleUsage(index, 31).lastCaseHeader, undefined, 'the fallback answered an unnamed request')
+  assert.equal(evidenceSummary(declined), 'POST /api/pay?tenant=acme · X-Mock-Case: declined · 200 · 14ms')
+  assert.equal(evidenceSummary(ruleUsage(index, 31)), '', 'no evidence columns means no evidence line')
+
+  const pay = groupByEndpoint([
+    rule({ id: 31, name: 'pay-default', priority: 0 }),
+    rule({ id: 32, name: 'pay-declined', priority: 20, matchHeaders: { 'X-Mock-Case': 'declined' } })
+  ], { environmentId: 7, now: NOW })[0]
+  const usage = endpointUsage(index, pay)
+  assert.equal(usage.key, 'POST /api/pay')
+  assert.equal(usage.hits, 4, 'the card counts every Case under it')
+  assert.equal(usage.lastRuleId, 32, 'and points at the Case that answered last')
+  assert.equal(usage.misses, 2)
+  assert.deepEqual(usage.reasons, { NO_RULE: 2 })
+  assert.equal(usage.hasTraffic, true)
+
+  // Rows and totals have to reconcile, or the panel contradicts itself between refreshes.
+  assert.equal(Object.values(index.byRule).reduce((sum, row) => sum + row.hits, 0), index.totals.hits)
+})
+
+test('an interface with traffic elsewhere still reads its own quiet Case honestly', () => {
+  const index = indexHitStats(stats())
+  const refunds = groupByEndpoint([rule({ id: 40, method: 'GET', path: '/api/refunds' })],
+    { environmentId: 7, now: NOW })[0]
+  const usage = endpointUsage(index, refunds)
+  assert.equal(usage.hits, 0)
+  assert.equal(usage.misses, 0)
+  assert.equal(usage.hasTraffic, false)
+  assert.equal(ruleUsage(index, 40), null)
+})
+
+test('a wildcard card counts the misses of the concrete URLs it covers', () => {
+  const index = indexHitStats(stats())
+  assert.equal(pathMatchesPattern('/api/orders/{id}', '/api/orders/77'), true)
+  assert.equal(pathMatchesPattern('/api/orders/*', '/api/orders/77'), true)
+  assert.equal(pathMatchesPattern('/api/orders/*', '/api/orders/77/items'), false, '* stops at the slash')
+  assert.equal(pathMatchesPattern('/api/orders/**', '/api/orders/77/items'), true)
+  assert.equal(pathMatchesPattern('/api/pay', '/api/pay'), true)
+  assert.equal(pathMatchesPattern('/api/pay', '/api/payments'), false)
+  assert.equal(pathMatchesPattern('', '/api/pay'), false)
+
+  const card = groupByEndpoint([rule({ id: 41, method: 'GET', path: '/api/orders/{id}' })],
+    { environmentId: 7, now: NOW })[0]
+  assert.equal(card.wildcard, true)
+  const usage = endpointUsage(index, card)
+  assert.equal(usage.misses, 1, 'only the URL this pattern covers')
+  assert.deepEqual(usage.reasons, { MISSING_ENV: 1 })
+  assert.equal(usage.missRows[0].path, '/api/orders/77')
+  assert.equal(usage.hits, 0, 'no rule row, so the card says 无命中 rather than 0 from thin air')
+})
+
+test('the phases behind an empty panel stay four different things', () => {
+  assert.equal(hitStatsPhase({ loading: true }), 'loading')
+  assert.equal(hitStatsPhase({ error: 'boom', index: indexHitStats(stats()) }), 'error')
+  assert.equal(hitStatsPhase({}), 'idle')
+  assert.equal(hitStatsPhase({ index: indexHitStats(null) }), 'idle', 'a failed read is not an empty window')
+  assert.equal(hitStatsPhase({ index: indexHitStats(stats({
+    totals: { hits: 0, misses: 0, rulesWithHits: 0, pathsWithMisses: 0 },
+    rules: [], endpoints: [], paths: []
+  })) }), 'empty')
+  assert.equal(hitStatsPhase({ index: indexHitStats() }), 'idle')
 })
