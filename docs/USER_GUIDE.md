@@ -322,6 +322,14 @@ SDK 侧的入口：`handle.setCase('declined')`（全局）、`handle.setCase('P
 `window.__mock.case()` / `window.__mock.case('declined')` / `window.__mock.clear()`。
 `getStatus().caseSelection` 会说明当前选择来自哪里（`session` / `file` / `none`）。
 
+管理台侧不用手拼 JSON：**HTTP Mock 页默认按接口聚合**（右上角可切回「按规则」，选择会记住），一个接口
+一张卡，卡里列出它的 Case 并标出「可手动切 / 按业务字段 / 默认兜底」。点「新建 Case」只回答三件事：
+叫什么、按什么命中、返回什么。写进去的仍是普通规则（`X-Mock-Case` 头条件 + 更高 priority），界面没覆盖
+的字段（Body 匹配、结构化条件、目标服务）原样保留，不会被保存洗掉。右栏「命中自检」当场给出前端切换
+命令和 curl，以及停用这个 Case 后下一个会答的是谁；顺序序列在弹窗里单独开关，限制逐条写明（≤20 步、
+计数只在内存、多实例不共享、默认 24h 过期、生产禁用）。权重/概率与路径参数条件本期不做，界面置灰并标
+「待核对」，不承诺后端没有的能力。
+
 #### 5）平台下发配置接口
 
 ```http
