@@ -333,6 +333,16 @@ SDK 侧的入口：`handle.setCase('declined')`（全局）、`handle.setCase('P
 计数只在内存、多实例不共享、默认 24h 过期、生产禁用）。权重/概率与路径参数条件本期不做，界面置灰并标
 「待核对」，不承诺后端没有的能力。
 
+工作台还说得出「这条 Case 最近真的答过」：顶栏合计、接口卡角标、Case 行和右栏读的是同一次
+`GET /api/projects/{projectId}/http-rules/hit-stats?environment=dev&hours=24`（`hours` 取 1–720，权限与规则
+列表同为该环境的 VIEW）。它按规则 / 接口 / 具体 URL 折叠近 24h 的命中次数、最近命中时间、最后一次真正
+应答的规则，以及撑住「看证据」的请求快照：method、路径、query、`X-Mock-Case` 头、状态码、耗时、
+trace / 日志 id。口径全部沿用调用日志表，不新增表也不新增字段，并且只统计 `type=HTTP` 的记录，所以方法
+规则即使 id 相同也不会串进来；未命中按具体 URL 记账，通配卡只认领自己被覆盖到的那些路径。没数据就说没
+数据——未加载、加载失败、窗口内确实无命中是三套不同文案，不会把「没查到」写成「0 次」。点 Case 行的
+「看证据」跳到调用日志并带上 `ruleId`，日志页的「返回来源」再原路带回工作台；打开工作台或切换环境时自动
+统计，也可以手动「重新统计」。
+
 #### 5）平台下发配置接口
 
 ```http
@@ -980,6 +990,7 @@ Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制�
 | 规则体检 | `GET /api/projects/{projectId}/http-rules/diagnostics?environment=dev` |
 | 覆盖率 / 契约校验 | `POST /api/projects/{projectId}/http-rules/coverage/openapi`、`POST /api/projects/{projectId}/http-rules/contract/openapi`（multipart：`file`、`environmentId`） |
 | 日志查询 / 导出 | `GET /api/projects/{projectId}/logs?type=HTTP&environment=dev&page=0&size=20`、`GET /api/projects/{projectId}/logs/export?...` |
+| 近 24h 命中聚合 | `GET /api/projects/{projectId}/http-rules/hit-stats?environment=dev&hours=24`（`hours` 1–720；返回 `totals` + 按规则的 `rules[]`、按接口的 `endpoints[]`、按具体 URL 的 `paths[]`，只算 `type=HTTP` 的调用日志） |
 | 录制设置 / 列表 | `GET/PUT /api/projects/{projectId}/recording-settings?environment=dev`、`GET /api/projects/{projectId}/recordings?environment=dev` |
 | 生成录制规则 | `POST /api/recordings/{recordingId}/generate-rule`（重复时加 `?allowDuplicate=true`） |
 | 批量 Mock | `POST /api/projects/{projectId}/http-rules/batch/preview`、`POST .../batch`（原子创建）、`POST .../batch/conditions`、`POST .../batch/response`；根级 `/**` 与生产环境都会被拒绝 |
