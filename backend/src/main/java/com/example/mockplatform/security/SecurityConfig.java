@@ -24,9 +24,8 @@ import org.springframework.security.web.context.HttpSessionSecurityContextReposi
 import org.springframework.security.web.context.RequestAttributeSecurityContextRepository;
 import org.springframework.security.web.context.SecurityContextHolderFilter;
 import org.springframework.security.web.context.SecurityContextRepository;
+import org.springframework.security.web.csrf.CsrfFilter;
 import org.springframework.web.cors.CorsConfiguration;
-import org.springframework.web.cors.CorsConfigurationSource;
-import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.web.filter.CorsFilter;
 
 import java.util.Arrays;
@@ -68,24 +67,29 @@ public class SecurityConfig {
     }
 
     @Bean
-    public CorsConfigurationSource corsConfigurationSource(List<String> origins) {
-        CorsConfiguration config = new CorsConfiguration();
-        config.setAllowedOrigins(origins);
-        config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"));
-        config.setAllowedHeaders(List.of("*"));
-        config.setExposedHeaders(List.of("Content-Disposition", "X-Export-Count", "X-Export-Truncated",
+    public MockCorsConfigurationSource corsConfigurationSource(List<String> origins, AuthMode authMode) {
+        CorsConfiguration template = new CorsConfiguration();
+        template.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"));
+        template.setAllowedHeaders(List.of("*"));
+        template.setExposedHeaders(List.of("Content-Disposition", "X-Export-Count", "X-Export-Truncated",
                 // Mock execution evidence must be readable by the browser test runner, otherwise
                 // the UI cannot show which rule answered or how long the injected delay was.
                 "X-Mock-Rule-Id", "X-Mock-Delay-Ms", "X-Mock-Result", "X-Mock-Match-Mode",
                 "X-Mock-Trace-Id", "X-Mock-Rule-Version"));
-        config.setAllowCredentials(true);
-        config.setMaxAge(3600L);
-
-        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
-        source.registerCorsConfiguration("/api/**", config);
-        source.registerCorsConfiguration("/mock/**", config);
-        log.info("CORS allowed origins: {}", origins);
+        template.setMaxAge(3600L);
+        MockCorsConfigurationSource source = new MockCorsConfigurationSource(
+                template, origins, authMode.isLocalMode());
+        log.info("CORS allowed origins: {}{}", origins,
+                authMode.isLocalMode() ? " + any loopback port (local single-user mode)" : "");
         return source;
+    }
+
+    @Bean
+    public CorsFilter corsFilter(MockCorsConfigurationSource corsConfigurationSource,
+                                 ObjectMapper objectMapper) {
+        CorsFilter filter = new CorsFilter(corsConfigurationSource);
+        filter.setCorsProcessor(new JsonCorsProcessor(objectMapper, () -> corsConfigurationSource));
+        return filter;
     }
 
     @Bean
@@ -94,6 +98,7 @@ public class SecurityConfig {
                                                    AccountService accountService,
                                                    AuthMode authMode,
                                                    List<String> allowedCorsOrigins,
+                                                   CorsFilter corsFilter,
                                                    ObjectMapper objectMapper) throws Exception {
         http
                 // Local mode rejects proxy/forwarded traffic before anything else can run.
@@ -103,10 +108,12 @@ public class SecurityConfig {
                 // Run before CORS so rejected cross-site writes get the structured error code.
                 .addFilterBefore(new SameOriginFilter(allowedCorsOrigins, objectMapper),
                         CorsFilter.class)
+                // Own CorsFilter (instead of http.cors()) so a rejection answers with a readable
+                // JSON payload rather than the container's bare "Invalid CORS request".
+                .addFilterBefore(corsFilter, CsrfFilter.class)
                 .addFilterAfter(new LocalIdentityFilter(authMode), SecurityContextHolderFilter.class)
                 .csrf(AbstractHttpConfigurer::disable)
-                .cors(cors -> {
-                })
+                .cors(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .logout(AbstractHttpConfigurer::disable);
