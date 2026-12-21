@@ -97,6 +97,65 @@ test('fetch only rewrites same-origin URLs unless allowedOrigins says otherwise'
   assert.equal(handle.getStatus().stats.crossOriginSkipped, 1, 'whitelisted origin is not a skip');
 });
 
+test('interception is opt-in: no explicit enabled=true means no wrapper and no mock headers', async () => {
+  const calls = [];
+  const target = createFakeTarget({
+    fetchImpl: async (input, init) => {
+      calls.push({ input, init });
+      return new Response('real', { status: 200 });
+    }
+  });
+  const originalFetch = target.fetch;
+  const handle = installMockClient({
+    projectCode: 'PAY',
+    envCode: 'dev',
+    caseName: 'declined',
+    paths: ['/api/pay/**'],
+    refreshIntervalMs: 0
+  }, { target });
+
+  assert.equal(handle.getStatus().requestedEnabled, false);
+  assert.equal(handle.getStatus().enabled, false);
+  assert.equal(handle.getStatus().installed, false);
+  assert.equal(target.fetch, originalFetch, 'fetch must stay native without explicit enabled:true');
+
+  await target.fetch('/api/pay/orders', { headers: { 'X-Test': 'keep' } });
+  assert.equal(calls[0].input, '/api/pay/orders');
+  assert.deepEqual(calls[0].init, { headers: { 'X-Test': 'keep' } });
+
+  // Explicitly opting in wraps fetch, but cross-origin traffic is still a no-op pass-through...
+  handle.updateConfig({
+    enabled: true,
+    projectCode: 'PAY',
+    envCode: 'dev',
+    caseName: 'declined',
+    paths: ['/api/pay/**'],
+    refreshIntervalMs: 0
+  });
+  assert.notEqual(target.fetch, originalFetch);
+  const crossInit = { headers: { 'X-Test': 'cross' } };
+  await target.fetch('https://thirdparty.example/api/pay/orders', crossInit);
+  assert.equal(calls[1].input, 'https://thirdparty.example/api/pay/orders');
+  assert.equal(calls[1].init, crossInit);
+  assert.equal(calls[1].init.headers['X-Mock-Env'], undefined);
+  assert.equal(calls[1].init.headers['X-Mock-Case'], undefined);
+
+  // ...and turning enabled off again restores the native fetch with the same pass-through result.
+  handle.updateConfig({
+    enabled: false,
+    projectCode: 'PAY',
+    envCode: 'dev',
+    caseName: 'declined',
+    paths: ['/api/pay/**'],
+    refreshIntervalMs: 0
+  });
+  assert.equal(target.fetch, originalFetch);
+  await target.fetch('/api/pay/orders');
+  assert.equal(calls[2].input, '/api/pay/orders');
+  assert.equal(calls[2].init, undefined);
+  assert.equal(handle.getStatus().enabled, false);
+});
+
 test('fetch strips credential headers on mock traffic unless opted in', async () => {
   const calls = [];
   const target = createFakeTarget({
