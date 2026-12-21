@@ -101,4 +101,41 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
     List<Object[]> lastHitByRule(@Param("projectId") Long projectId,
                                  @Param("type") String type,
                                  @Param("environment") String environment);
+
+    /**
+     * Per-rule hit counts inside a window, for the Case workbench's 「近 24h 命中」. The fourth column
+     * is {@code max(l.id)}: ids are identity-generated, so it points at that rule's newest row and the
+     * evidence can be loaded in one batch instead of a database-specific "latest per group" query.
+     */
+    @Query("select l.ruleId, count(l.id), max(l.createdAt), max(l.id) from InvocationLog l "
+            + "where l.projectId = :projectId and l.type = :type and l.matched = true "
+            + "and l.ruleId is not null and l.environment = :environment and l.createdAt >= :since "
+            + "group by l.ruleId")
+    List<Object[]> hitCountsByRule(@Param("projectId") Long projectId,
+                                   @Param("type") String type,
+                                   @Param("environment") String environment,
+                                   @Param("since") Instant since);
+
+    /**
+     * Unmatched requests grouped by the concrete method+path and the machine reason, so an interface
+     * can say "近 24h 2 次没命中（NO_RULE）" instead of hiding the 404s behind the rule list.
+     */
+    @Query("select l.httpMethod, l.requestPath, l.missReason, count(l.id), max(l.createdAt), max(l.id) "
+            + "from InvocationLog l "
+            + "where l.projectId = :projectId and l.type = :type and l.matched = false "
+            + "and l.environment = :environment and l.createdAt >= :since "
+            + "group by l.httpMethod, l.requestPath, l.missReason")
+    List<Object[]> missCountsByPath(@Param("projectId") Long projectId,
+                                    @Param("type") String type,
+                                    @Param("environment") String environment,
+                                    @Param("since") Instant since);
+
+    /**
+     * The columns the evidence panel needs, without the request/response bodies and the candidate-rule
+     * diagnostics that make a full entity read expensive on a busy project.
+     */
+    @Query("select l.id, l.traceId, l.ruleId, l.ruleName, l.httpMethod, l.requestPath, l.requestQuery, "
+            + "l.requestHeaders, l.responseSummary, l.durationMs, l.createdAt, l.missReason "
+            + "from InvocationLog l where l.id in :ids")
+    List<Object[]> evidenceByIds(@Param("ids") List<Long> ids);
 }
