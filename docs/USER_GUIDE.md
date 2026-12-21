@@ -671,6 +671,82 @@ HTTP 规则的 `sourceIps` 使用方法见 3.3 第 5 点。补充：
 - 过期规则在运行时立即不参与匹配，且后台定时任务会停用并记入活动流。
 - 单条 HTTP 规则响应体上限 10MB，超过会被保存校验拒绝。
 
+### 4.7 批量 Mock 向导与批量修改
+
+「HTTP Mock」页面右上角「批量 Mock」（空态时为主按钮）打开 3 步向导：**选范围 → 设条件与返回 → 确认并生成**，成功后进入结果页。它复用现有规则校验、冲突判定与优先级排序语义，不新增匹配语义，也不新增数据表。
+
+**第 1 步：选范围**
+
+- 先选目标环境和请求方法（默认 `ANY（所有方法）`）。调用 `/mock/{projectCode}{path}` 时仍必须显式带 `X-Mock-Env: <env>`；没带会返回 `400 MISSING_ENV`，规则未命中或条件不满足返回 `404`（不会透传真实后端），页面统一提示「404 NO_RULE」。
+- **按路径前缀**（默认）：填一个前缀生成 1 条通配规则。输入会做规范化：去空白、补/去前导 `/`、合并重复 `/`、去尾 `/`、剥离尾部 `/**` / `/*` / `**`，例如 `/api/pay/` → `/api/pay`，最终规则路径为 `/api/pay/**`；有变化时页面显示「已规范化」。只接受字面路径段，不能带 `?query`、`#hash`、空白、通配符或 `{id}` 占位符，最长 200 字符。
+- **根级通配拦截**：`/**`、`/*`、`/{id}`、`/` 以及等价的全路径吞并写法会吞掉整站接口，前后端都会以 `400` 可读错误拒绝（`不支持根级通配，会吞掉整站所有接口`），并给出 `/api/**`、`/api/pay/**` 改写建议；单条规则编辑/接口同样拦截根级通配。想覆盖整份文档请用「从文档导入」。像 `/api` 这样的单段前缀允许保存但会提示「比较宽」。
+- **选接口清单**：来源可选 `OpenAPI 文档`（复用现有导入解析，选择文件后按文档里的 method+path 列出接口）或 `最近调用（24h）`（来自当前环境最近 24 小时 HTTP 调用日志）；支持按路径/名称/标签搜索、按标签分组、全选当前结果，按 method+path 去重，至少勾选 1 个接口。选中的接口生成 N 条精确规则。
+- 已有启用规则与新范围重叠时会出现 info 提示，可点「查看这些规则」。
+- 生产环境在入口置灰；即使绕过界面调用接口，服务端也会拒绝。
+
+**第 2 步：设条件与返回**
+
+- **统一条件**（可选）：支持 Header / Query / Body 三种来源，多条条件按 **AND** 组合；Header/Query 需要 key 与 value，Body 的字段需为合法 JSONPath 或 JSON，key 重复、算子不支持、正则非法等会内联报错并禁用下一步。`来源 IP（需后端支持）` 本期置灰不可选，不做按域名 Host 匹配。
+- **返回策略**三选一：
+  - `统一响应体`（默认）：状态码 200、`Content-Type: application/json`、默认响应体 `{"code":0,"message":"ok","data":{}}`，可格式化或插入示例；非法 JSON 会阻止进入下一步或生成。
+  - `按 OpenAPI 文档批量生成`：每接口按文档示例生成一条精确规则（需在「选接口清单」勾选了 OpenAPI 接口）。
+  - `从最近请求录制生成`：使用最近 24 小时调用日志生成精确规则。**限制**：调用日志只保留 `responseSummary`，不保存完整响应体；若摘要本身是合法 JSON 则直接作为响应体，否则包装成 `{"recordedSummary":"..."}`，不是真实响应回放。没有最近记录时页面会提示并可直接「改用统一响应体」。
+- **生效期**：默认永久有效（对应 `permanent: true`），也可指定未来时间。**规则名称**留空时按 `/api/pay 前缀 Mock`（或各接口名称）自动生成。
+
+**第 3 步：确认并生成**
+
+- 核对 8 项摘要（环境、范围、方法、匹配条件、响应策略、生效期、规则名称、预计生成条数）与规则预览。进入本步会调用预检接口；若预检结果与首次不同，会提示摘要已刷新。
+- **立即启用**默认勾选，生成后直接生效；取消勾选则保存为停用草稿，提交按钮变为 `生成并保存为草稿（N 条）`，草稿不会响应任何流量，可在规则列表启用。
+- **重复规则不静默覆盖**：如果已有「方法+路径+条件」完全相同的规则（或同批次内完全重复），预检/创建会报冲突。页面弹「已存在相同路径的规则」确认框，默认主按钮为 `打开已有规则`，也可显式选 `仍然新建重复规则`（`force=true`）新建副本，原规则不会被修改或覆盖。
+- **原子回滚与重试**：一次批量创建的所有规则在同一个事务里写入，任何一条校验或冲突失败都会整体回滚，不会留下半成品；页面会保留已填配置并显示 `生成失败，未创建任何规则`，主按钮变为 `重试`，重试沿用同一个幂等键。
+- **幂等键**：请求体 `idempotencyKey` 或查询参数/请求头 `Idempotency-Key` 均可。同一项目、同一动作、同一键在内存中缓存 10 分钟，重放会返回原结果（`replayed: true`）且不重复写入；同键不同载荷返回 `400`。缓存不落库，**后端重启后失效**，最多保留 512 条。
+
+**成功后**
+
+- 结果页展示状态 `已生成，立即生效`（草稿显示 `已保存为草稿`）、入口 URL、`X-Mock-Env` 与条件 chip、可直接复制的 curl（已包含 `X-Mock-Env` 和 Header/Query/Body 条件）。
+- `试试调用` 会从页面带条件真实请求 `/mock/...` 并展示状态码、耗时、命中规则与响应体；草稿态不提供调用与结果卡，可 `去规则列表启用`。也可 `再加一个前缀` 继续生成。
+- 退出向导时若已有改动会二次确认（`退出批量 Mock？`），退出不会保存未提交配置，也不影响已生成规则。
+
+**列表页配套能力**
+
+- 通配规则（路径含 `**` / `*` / `{var}`）在列表中带紫色 `通配` 标识，悬停说明覆盖该前缀下所有接口。
+- 通配规则行菜单首项为 `加精确例外`：打开新建规则右栏并预填前缀下带尾斜杠的路径（如 `/api/pay/**` 预填 `/api/pay/`），编辑时会展示遮蔽预览「原命中 /api/pay/** → 保存后命中 /api/pay/settlements」；保存一条精确路径即可覆盖该接口。新建规则的路径下方也提供 `想一次覆盖整个前缀？用「批量 Mock」` 快捷入口。
+- 列表多选 ≥1 条后，批量栏新增 `加条件`、`改响应` 和 `清空选择`：
+  - **加条件**（约 660px 弹窗）：默认一行 Header 条件，可追加 Header/Query/Body；先自动预检并显示将影响条数与遮蔽告警（例如某条规则可能被更精确规则遮蔽）；确认后把新条件 **AND 追加**到每条规则原有条件上，原条件不丢失。提交按钮为 `确认修改 N 条`。
+  - **改响应**（约 620px 弹窗）：统一设置状态码（100–599 的整数）与 JSON 响应体，`Content-Type` 固定 `application/json`；预检会提示所选规则当前响应一致或「不一致」——不一致时明确警告继续保存会统一覆盖；**匹配条件保持不变**。
+  - 这两个批量修改同样要求非生产环境（生产环境按钮置灰，服务端也拒绝）且整批原子提交：任一条失败整体回滚，页面提示未修改任何规则并可重试。提交中锁定按钮与关闭。
+
+**对应接口**
+
+```bash
+export PROJECT_ID=1
+# 预检（dry-run）：prefix 示例；也支持 range.type=interfaces + interfaces[...]
+curl -sS -X POST "http://localhost:8081/api/projects/${PROJECT_ID}/http-rules/batch/preview" \
+  -H 'Content-Type: application/json' \
+  -d '{"environmentId":2,"method":"ANY","range":{"type":"prefix","pathPrefix":"/api/pay/"},
+       "conditions":[{"source":"HEADER","field":"X-Mock-Case","operator":"equals","value":"v1"}],
+       "response":{"statusCode":200,"contentType":"application/json","responseBody":"{\"ok\":true}"},
+       "priority":0,"enabled":true,"permanent":true}'
+
+# 原子批量创建：把预检返回的 rules 原样提交；冲突时返回 409（force=false）
+curl -sS -X POST "http://localhost:8081/api/projects/${PROJECT_ID}/http-rules/batch?force=false" \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: my-batch-001' \
+  -d '{"rules":[...]}'
+
+# 批量加条件（AND 追加）与批量改响应（覆盖响应、条件不变）
+curl -sS -X POST "http://localhost:8081/api/projects/${PROJECT_ID}/http-rules/batch/conditions" \
+  -H 'Content-Type: application/json' \
+  -d '{"ruleIds":[10,11],"conditions":[{"source":"HEADER","field":"X-Mock-Case","operator":"equals","value":"v1"}],"dryRun":true}'
+
+curl -sS -X POST "http://localhost:8081/api/projects/${PROJECT_ID}/http-rules/batch/response" \
+  -H 'Content-Type: application/json' \
+  -d '{"ruleIds":[10,11],"statusCode":503,"contentType":"application/json","responseBody":"{\"down\":true}","dryRun":true}'
+```
+
+- 批量创建一次最多 200 条规则；预检与创建共用同一套校验与冲突判定。
+- 生产环境：预检、创建、批量加条件、批量改响应（含 dry-run、停用规则）一律 `400` 拒绝，不产生任何写入。
+- `dryRun: true` 的加条件/改响应只返回 `affected`、`shadowed` 或 `mixedResponses`，不写库；提交时可带 `idempotencyKey`。
+
 ---
 
 ## 5. 导入导出与工具
@@ -903,4 +979,5 @@ Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制�
 | 日志查询 / 导出 | `GET /api/projects/{projectId}/logs?type=HTTP&environment=dev&page=0&size=20`、`GET /api/projects/{projectId}/logs/export?...` |
 | 录制设置 / 列表 | `GET/PUT /api/projects/{projectId}/recording-settings?environment=dev`、`GET /api/projects/{projectId}/recordings?environment=dev` |
 | 生成录制规则 | `POST /api/recordings/{recordingId}/generate-rule`（重复时加 `?allowDuplicate=true`） |
+| 批量 Mock | `POST /api/projects/{projectId}/http-rules/batch/preview`、`POST .../batch`（原子创建）、`POST .../batch/conditions`、`POST .../batch/response`；根级 `/**` 与生产环境都会被拒绝 |
 | 生产环境 | 禁止 Mock：`/mock` 返回 403 `PRODUCTION_ENVIRONMENT`，探针不下发规则，录制不可开启 |
