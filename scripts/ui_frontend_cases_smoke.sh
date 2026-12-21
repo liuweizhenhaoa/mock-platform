@@ -206,9 +206,10 @@ wait_http "http://127.0.0.1:$CDP_PORT/json/version" "Chrome CDP" 120 || {
 log "run CDP assertions (screenshots: $SHOT_DIR)"
 if UI_APP="$APP" UI_CDP="http://127.0.0.1:$CDP_PORT" UI_BASE="$BASE" \
    UI_PROJECT="$PROJECT_CODE" UI_PROJECT_ID="$project_id" UI_CASE_PATH="$CASE_PATH" \
+   UI_FALLBACK_ID="$fallback_id" UI_DECLINED_ID="$declined_id" \
    UI_SHOT_DIR="$SHOT_DIR" node "$NODE_SCRIPT" >"$TMP_DIR/ui-smoke.json" 2>"$TMP_DIR/ui-smoke.log"; then
   jq -c '{failures}' "$TMP_DIR/ui-smoke.json" 2>/dev/null || tail -5 "$TMP_DIR/ui-smoke.json"
-  log "PASS: cards aggregate by method+path, the dialog writes a plain marker rule, /mock/ answers it, the SDK catalogue lists it, 按规则 shows the same rule and the choice persists"
+  log "PASS: cards aggregate by method+path, the dialog writes a plain marker rule, /mock/ answers it, the 24h hit aggregation and the console evidence link agree, the SDK catalogue lists it, 按规则 shows the same rule and the choice persists"
 else
   tail -40 "$TMP_DIR/ui-smoke.log" >&2 || true
   [[ "${KEEP_TEMP:-0}" == "1" ]] && log "screenshots kept in $SHOT_DIR"

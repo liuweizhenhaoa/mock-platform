@@ -6,15 +6,20 @@ import fs from 'node:fs'
 // This module only talks to the page.
 //
 // What it proves, in order: the cards really aggregate by method+path, the switch is a plain rule
-// the platform accepts, the created Case is answerable over /mock/, the SDK catalogue advertises it,
-// and 按规则 still shows the same rule (so nothing new was invented).
+// the platform accepts, the created Case is answerable over /mock/, the traffic that request just
+// made shows up as 24h hit counts and evidence in the workbench (and links to the log row behind it),
+// the SDK catalogue advertises it, and 按规则 still shows the same rule (so nothing new was invented).
 //
 // Required environment:
-//   UI_APP        preview origin, e.g. http://127.0.0.1:4173
-//   UI_CDP        Chrome DevTools endpoint
-//   UI_PROJECT    seeded project code
-//   UI_BASE       platform origin (for the API assertions)
+//   UI_APP         preview origin, e.g. http://127.0.0.1:4173
+//   UI_CDP         Chrome DevTools endpoint
+//   UI_PROJECT     seeded project code
+//   UI_PROJECT_ID  seeded project id (the console lists rules by id)
+//   UI_BASE        platform origin (for the API assertions)
 // Optional:
+//   UI_CASE_PATH          the interface the fixture seeds, default /api/cases/pay
+//   UI_FALLBACK_ID        id of the unconditional fallback rule, for the hit-stats rows
+//   UI_DECLINED_ID        id of the switchable Case nobody calls, which must have no stats row
 //   UI_SHOT_DIR   screenshot directory
 const app = process.env.UI_APP
 const cdp = process.env.UI_CDP
@@ -246,6 +251,147 @@ const ignored = await evaluate(`(async () => {
 })()`)
 check('without the header the fallback still answers, so nobody else changes',
   ignored.status === 200 && !ignored.echo, ignored)
+
+// 4b) The traffic a person just made has to be visible in the workbench, per Case and per interface,
+// and a Case nobody hit must say so instead of showing a zero. Reload first: the panel reads the
+// aggregation when the environment opens, which is the documented refresh contract.
+const stats = await evaluate(`(async () => {
+  const res = await fetch(${JSON.stringify(`/api/projects/${projectId}/http-rules/hit-stats?environment=dev`)})
+  if (!res.ok) return { status: res.status }
+  const body = await res.json()
+  const row = (id) => (body.rules || []).find((entry) => String(entry.ruleId) === String(id)) || null
+  return {
+    status: res.status,
+    windowHours: body.windowHours,
+    totals: body.totals,
+    endpoint: (body.endpoints || []).find((entry) => entry.key === ${JSON.stringify(`POST ${PATH}`)}) || null,
+    hitCase: row(${JSON.stringify(String(created.hit?.id || 0))}),
+    fallback: row(${JSON.stringify(process.env.UI_FALLBACK_ID || '')}),
+    // The seeded Case that nobody switched must be missing from the rows, not shown as 0.
+    neverHit: row(${JSON.stringify(process.env.UI_DECLINED_ID || '')})
+  }
+})()`)
+check('the aggregation answers for the environment that was just hit',
+  stats.status === 200 && stats.windowHours === 24, { status: stats.status, windowHours: stats.windowHours })
+check('the two real requests are counted, per Case and per interface',
+  Number(stats.hitCase?.hits) === 1 && Number(stats.fallback?.hits) === 1
+    && Number(stats.endpoint?.hits) === 2 && Number(stats.totals?.hits) === 2,
+  { hitCase: stats.hitCase?.hits, fallback: stats.fallback?.hits, endpoint: stats.endpoint?.hits, totals: stats.totals })
+check('the newest evidence names the Case header the caller sent',
+  stats.hitCase?.lastCaseHeader === 'ui-timeout' && String(stats.hitCase?.lastTraceId || '').startsWith('tr-')
+    && Number(stats.hitCase?.lastStatus) === 200,
+  stats.hitCase && { case: stats.hitCase.lastCaseHeader, trace: stats.hitCase.lastTraceId, status: stats.hitCase.lastStatus })
+check('the fallback hit carries no Case claim, because nobody sent one',
+  Number(stats.fallback?.hits) === 1 && !stats.fallback?.lastCaseHeader,
+  stats.fallback && { hits: stats.fallback.hits, case: stats.fallback.lastCaseHeader })
+check('a switchable Case nobody hit has no row at all, so the panel cannot invent a zero',
+  Boolean(process.env.UI_DECLINED_ID) && stats.neverHit === null,
+  { declinedId: process.env.UI_DECLINED_ID || null, neverHit: stats.neverHit })
+
+await goto(scope)
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-root"]'))`, 20000, 'workbench reloads')
+await waitFor(`document.querySelectorAll('[data-testid="ecw-card"]').length >= 2`, 12000, 'cards reload')
+const payCard = `(() => {
+  const card = [...document.querySelectorAll('[data-testid="ecw-card"]')]
+    .find((node) => node.innerText.includes(${JSON.stringify(PATH)}))
+  if (!card) return 'missing'
+  card.click()
+  return card.innerText.replace(/\\s+/g, ' ').trim()
+})()`
+const hitCard = await evaluate(payCard)
+check('the interface card states its own recent traffic',
+  /近 24h 2 次命中/.test(String(hitCard)), String(hitCard).slice(0, 160))
+const bar = await evaluate(`document.querySelector('[data-testid="ecw-traffic-totals"]')?.innerText || ''`)
+check('the bar counts the environment traffic, not just this interface',
+  /近 24h 2 次命中/.test(bar), bar)
+await waitFor(`document.querySelectorAll('[data-testid="ecw-case-row"]').length >= 2`, 10000, 'case rows again')
+const hitRows = await evaluate(`(() => {
+  const nodes = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
+  return nodes.map((node) => ({
+    text: node.innerText.replace(/\\s+/g, ' ').trim(),
+    hit: node.querySelector('[data-testid="ecw-case-hit"]')?.innerText.replace(/\\s+/g, ' ').trim() || '',
+    evidence: node.querySelector('[data-testid="ecw-case-evidence"]')?.innerText.replace(/\\s+/g, ' ').trim() || ''
+  }))
+})()`)
+check('the hit Case shows its count, its last request and the status it answered',
+  hitRows.some((row) => /近 24h 1 次 · 最近/.test(row.hit)
+    && row.evidence.includes('X-Mock-Case: ui-timeout') && /200/.test(row.evidence)), hitRows)
+check('the Case that was hit is not confused with the one that answered by default',
+  hitRows.filter((row) => /近 24h 1 次/.test(row.hit)).length === 2
+    && hitRows.every((row) => row.hit.includes('近 24h')), hitRows.map((row) => row.hit))
+const trafficLine = await evaluate(`document.querySelector('[data-testid="ecw-traffic"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
+check('the interface line reads as a traffic statement, not a placeholder',
+  /近 24h 2 次命中/.test(trafficLine), trafficLine)
+const sideUsage = await evaluate(`document.querySelector('[data-testid="ecw-usage"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
+check('the sidebar talks about the window instead of the old 暂无数据 placeholder',
+  /近 24h/.test(sideUsage) && !sideUsage.includes('暂无数据'), sideUsage.slice(0, 220))
+// The sidebar follows the selected Case: an un-switched Case must read as 无, and the Case that actually
+// answered has to show the request behind the number.
+await evaluate(`(() => {
+  const row = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
+    .find((node) => node.innerText.includes('ui-timeout'))
+  if (!row) return 'missing'
+  row.click()
+  return 'selected'
+})()`)
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-usage-evidence"]'))`, 10000, 'usage evidence block')
+const usageEvidence = await evaluate(`document.querySelector('[data-testid="ecw-usage-evidence"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
+check('the side panel keeps the evidence for the Case that answered',
+  /X-Mock-Case:\s*ui-timeout/.test(usageEvidence) && /tr-/.test(usageEvidence) && /200/.test(usageEvidence),
+  usageEvidence.slice(0, 200))
+await shot('06-hit-stats')
+
+// An interface nobody called must read as 「无命中」 rather than as broken or as a zero.
+const quietCard = `(() => {
+  const card = [...document.querySelectorAll('[data-testid="ecw-card"]')]
+    .find((node) => node.innerText.includes('/api/cases/orders'))
+  if (!card) return 'missing'
+  card.click()
+  return card.innerText.replace(/\\s+/g, ' ').trim()
+})()`
+const quiet = await evaluate(quietCard)
+await waitFor(`document.querySelectorAll('[data-testid="ecw-case-row"]').length >= 1`, 10000, 'quiet case rows')
+const quietHit = await evaluate(`document.querySelector('[data-testid="ecw-case-hit"]')?.innerText.replace(/\\s+/g, ' ').trim() || ''`)
+check('an interface without traffic says 无命中, never 暂无数据',
+  quietHit === '近 24h 无命中', { quietHit, quiet: String(quiet).slice(0, 120) })
+const quietSide = await evaluate(`document.querySelector('[data-testid="ecw-usage"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
+check('the empty state explains what 无命中 does and does not mean',
+  /无命中/.test(quietSide) && !/暂无数据/.test(quietSide), quietSide.slice(0, 200))
+await shot('07-no-traffic')
+
+// 4c) 「看证据」 hands the person to the log row that proves the number, with the filters in the URL.
+await evaluate(payCard)
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-case-evidence"]'))`, 10000, 'evidence button')
+await evaluate(`(() => {
+  // Several Cases can carry evidence; the proof has to be the one that was actually hit.
+  const row = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
+    .find((node) => node.innerText.includes('ui-timeout'))
+  const button = row?.querySelector('[data-testid="ecw-case-evidence"]')
+  if (!button) return 'missing'
+  button.click()
+  return 'clicked'
+})()`)
+await waitFor(`location.pathname.endsWith('/logs')`, 15000, 'logs page opens from the Case row')
+const logsUrl = await evaluate('location.pathname + location.search')
+check('the evidence link keeps the rule filter and a way back',
+  /ruleId=/.test(logsUrl) && /returnTo=/.test(logsUrl) && /type=HTTP/.test(logsUrl), logsUrl)
+await waitFor(`(() => {
+  // The log list is a master-detail list: one .md-item per row, not a table.
+  const rows = document.querySelectorAll('.md-list-panel .md-item')
+  return rows.length >= 1
+})()`, 15000, 'log rows load')
+const evidenceListText = await evaluate(`document.querySelector('.md-list-panel')?.innerText.replace(/\\s+/g, ' ') || ''`)
+check('the list stays filtered to the rule the workbench counted',
+  evidenceListText.includes(PATH) && /命中/.test(evidenceListText), evidenceListText.slice(0, 240))
+// The Case header itself only appears in the request detail, which is the point of 「看证据」.
+await evaluate(clickScript('.md-list-panel .md-item'))
+await waitFor(`Boolean(document.querySelector('.md-detail-panel'))`, 15000, 'log detail opens')
+const detailText = await evaluate(`document.querySelector('.md-detail-panel')?.innerText.replace(/\\s+/g, ' ') || ''`)
+check('the detail carries the X-Mock-Case header that produced the number',
+  /X-Mock-Case/i.test(detailText) && /ui-timeout/.test(detailText), detailText.slice(0, 260))
+await shot('08-evidence-logs')
+await goto(scope)
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-root"]'))`, 20000, 'back to the workbench')
 
 // 5) The SDK catalogue the console wrote into is the same list the debug panel shows.
 const catalogue = await evaluate(`(async () => {
