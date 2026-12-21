@@ -26,10 +26,17 @@ import java.util.regex.Pattern;
  * numbers stay true on a busy project, and only the newest row per group is read back — that is what
  * lets the workbench answer "谁在用这个 Case、上一次请求长什么样" without shipping request bodies.</p>
  *
- * <p>Two honest limits. The newest row of a group is picked by id, not by timestamp, because ids are
- * identity-generated and the log list already sorts by them; and a miss carries only the concrete URL it
- * arrived on, because the platform never stored which rule <em>would</em> have answered. So misses are
- * listed per path and never invented per rule.</p>
+ * <p>Three honest limits. The newest row of a group is picked by id, not by timestamp, because ids are
+ * identity-generated and the log list already sorts by them; a miss carries only the concrete URL it
+ * arrived on, because the platform never stored which rule <em>would</em> have answered, so misses are
+ * listed per path and never invented per rule; and whether an asked-for Case was actually answered by the
+ * Case it names is decided by {@link MockCaseMarker} — the same reading the runtime uses to echo the
+ * marker — so the console can say "the fallback answered this" without guessing from a name.</p>
+ *
+ * <p>The totals have one more rule: a Case can be deleted while its log rows survive retention, and those
+ * hits belong to no card the console can show. Counting them in {@code totals.hits} would make the bar
+ * disagree with the cards underneath it, so the aggregation reads existing rules only and reports the
+ * rest as {@code totals.orphanRules} / {@code totals.orphanHits}, which the console labels as such.</p>
  */
 @Service
 public class HttpRuleHitStatsService {
@@ -49,11 +56,14 @@ public class HttpRuleHitStatsService {
 
     private final InvocationLogRepository logRepository;
     private final HttpMockRuleRepository ruleRepository;
+    private final JsonSupport jsonSupport;
 
     public HttpRuleHitStatsService(InvocationLogRepository logRepository,
-                                   HttpMockRuleRepository ruleRepository) {
+                                   HttpMockRuleRepository ruleRepository,
+                                   JsonSupport jsonSupport) {
         this.logRepository = logRepository;
         this.ruleRepository = ruleRepository;
+        this.jsonSupport = jsonSupport;
     }
 
     /**
@@ -65,15 +75,24 @@ public class HttpRuleHitStatsService {
     public Map<String, Object> stats(Long projectId, String environmentCode, Integer windowHours) {
         int hours = windowHours == null ? DEFAULT_WINDOW_HOURS : windowHours;
         Instant since = Instant.now().minus(hours, ChronoUnit.HOURS);
-        List<RuleAggregate> rules = readRules(projectId, environmentCode, since);
+        List<RuleAggregate> counted = readRules(projectId, environmentCode, since);
         MissGroups misses = readPaths(projectId, environmentCode, since);
         List<PathAggregate> paths = misses.entries();
+        Map<Long, HttpMockRule> knownRules = findRules(counted);
+
+        // A hit whose rule was deleted since belongs to no card, so it cannot be part of a total the
+        // reader is supposed to reconcile with the cards below it. It stays visible as its own metric.
+        List<RuleAggregate> rules = new ArrayList<>();
+        List<RuleAggregate> orphans = new ArrayList<>();
+        for (RuleAggregate rule : counted) {
+            (knownRules.containsKey(rule.ruleId) ? rules : orphans).add(rule);
+        }
+        long orphanHits = orphans.stream().mapToLong(RuleAggregate::hits).sum();
 
         List<Long> evidenceIds = new ArrayList<>();
         rules.forEach(rule -> evidenceIds.add(rule.lastLogId));
         paths.forEach(path -> evidenceIds.add(path.lastLogId));
         Map<Long, Map<String, Object>> evidence = readEvidence(evidenceIds);
-        Map<Long, HttpMockRule> knownRules = findRules(rules);
 
         long totalHits = rules.stream().mapToLong(RuleAggregate::hits).sum();
 
@@ -87,6 +106,8 @@ public class HttpRuleHitStatsService {
         totals.put("misses", misses.total());
         totals.put("rulesWithHits", rules.size());
         totals.put("pathsWithMisses", paths.size());
+        totals.put("orphanRules", orphans.size());
+        totals.put("orphanHits", orphanHits);
         result.put("totals", totals);
         result.put("rules", ruleViews(rules, evidence, knownRules));
         result.put("endpoints", endpointViews(rules, evidence, knownRules));
@@ -153,15 +174,19 @@ public class HttpRuleHitStatsService {
         List<Map<String, Object>> views = new ArrayList<>();
         for (RuleAggregate rule : rules) {
             HttpMockRule entity = knownRules.get(rule.ruleId);
+            if (entity == null) {
+                // stats() already routed deleted rules out of this list.
+                continue;
+            }
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("ruleId", rule.ruleId);
             // The card the row belongs to is the rule's own method+path, not the URL of one request
             // (a wildcard rule answers many URLs from one card).
-            entry.put("endpointKey", entity == null ? null : endpointKey(entity));
-            entry.put("ruleName", entity == null ? null : entity.getName());
+            entry.put("endpointKey", endpointKey(entity));
+            entry.put("ruleName", entity.getName());
             entry.put("hits", rule.hits);
             entry.put("lastHitAt", text(rule.lastHitAt));
-            entry.putAll(evidenceView(rule.lastLogId, evidence));
+            entry.putAll(evidenceView(rule.lastLogId, evidence, entity));
             views.add(entry);
         }
         return views;
@@ -178,8 +203,8 @@ public class HttpRuleHitStatsService {
         for (RuleAggregate rule : rules) {
             HttpMockRule entity = knownRules.get(rule.ruleId);
             if (entity == null) {
-                // Deleted rule: the count still reads on its log rows, but no interface owns it any
-                // more, and guessing one from a single request path would put traffic on the wrong card.
+                // Deleted rule: its hits are counted under totals.orphanHits instead, and guessing an
+                // interface from one request path would put traffic on the wrong card.
                 continue;
             }
             String key = endpointKey(entity);
@@ -202,7 +227,7 @@ public class HttpRuleHitStatsService {
             view.put("lastHitAt", text(entry.lastHitAt));
             view.put("lastRuleId", entry.lastRuleId);
             // The interface's newest hit is that rule's newest row, so one id serves both views.
-            view.putAll(evidenceView(entry.lastLogId, evidence));
+            view.putAll(evidenceView(entry.lastLogId, evidence, knownRules.get(entry.lastRuleId)));
             views.add(view);
         }
         views.sort(Comparator.comparingLong((Map<String, Object> view) -> number(view.get("hits")))
@@ -221,25 +246,40 @@ public class HttpRuleHitStatsService {
             entry.put("misses", path.misses);
             entry.put("reasons", path.reasons);
             entry.put("lastMissAt", text(path.lastMissAt));
-            entry.putAll(evidenceView(path.lastLogId, evidence));
+            // A miss has no answering rule, so it reports no Case owner and no claim verdict; the
+            // request's own marker still shows as lastCaseHeader for the "nobody took this Case" hint.
+            entry.putAll(evidenceView(path.lastLogId, evidence, null));
             views.add(entry);
         }
         return views;
     }
 
-    /** The newest row of a group, flattened onto its owner; absent when the row aged out of retention. */
-    private Map<String, Object> evidenceView(Long logId, Map<Long, Map<String, Object>> evidence) {
+    /**
+     * The newest row of a group, flattened onto its owner; absent when the row aged out of retention.
+     *
+     * <p>{@code answerer} is the rule that produced that row. Its own Case is reported beside the marker
+     * the caller sent, and {@code lastCaseClaimed} says whether the two are the same Case — the one fact
+     * the console needs to point out "a Case was asked for, the fallback answered" without reading rule
+     * JSON in the browser. Null {@code answerer} (a miss) leaves both out.</p>
+     */
+    private Map<String, Object> evidenceView(Long logId, Map<Long, Map<String, Object>> evidence,
+                                             HttpMockRule answerer) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("lastLogId", logId);
         Map<String, Object> row = logId == null ? null : evidence.get(logId);
+        String askedCase = row == null ? null : (String) row.get("caseHeader");
         out.put("lastTraceId", row == null ? null : row.get("traceId"));
         out.put("lastRuleName", row == null ? null : row.get("ruleName"));
         out.put("lastRequestMethod", row == null ? null : row.get("method"));
         out.put("lastRequestPath", row == null ? null : row.get("path"));
         out.put("lastRequestQuery", row == null ? null : row.get("query"));
-        out.put("lastCaseHeader", row == null ? null : row.get("caseHeader"));
+        out.put("lastCaseHeader", askedCase);
         out.put("lastStatus", row == null ? null : row.get("status"));
         out.put("lastDurationMs", row == null ? null : row.get("durationMs"));
+        String answeredCase = answerer == null ? null : MockCaseMarker.caseNameOf(answerer, jsonSupport);
+        out.put("lastCaseName", answeredCase);
+        out.put("lastCaseClaimed",
+                answerer == null ? null : MockCaseMarker.claimedBy(answeredCase, askedCase));
         return out;
     }
 
