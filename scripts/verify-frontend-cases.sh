@@ -123,6 +123,37 @@ check_eq "the unconditional rule is marked as the fallback, not as clickable" \
 check_eq "old clients still get paths untouched" \
   "$(echo "$catalogue" | jq -r --arg path "$path" 'if (.paths | index($path)) then "yes" else "no" end')" "yes"
 
+echo "== A marker rule that names no Case is neither a Case nor a fallback =="
+# Only a wildcard rule lives on this path: a request without the marker misses it entirely, so calling it
+# the interface's default answer would be a lie and advertising "*" as a Case name is unsendable.
+wild_path="/verify/wild-$suffix"
+wild_body='{"case":"wild"}'
+wild_id="$(api -X POST "$BASE/api/projects/$project_id/http-rules" -H 'Content-Type: application/json' \
+  -d "$(jq -n --arg name "cases-wild-$suffix" --arg path "$wild_path" --argjson env "$env_id" \
+        '{name:$name,path:$path,method:"GET",statusCode:200,contentType:"application/json",
+          responseBody:"{\"case\":\"wild\"}",matchHeaders:{"X-Mock-Case":"*"},
+          delayMs:0,priority:10,enabled:true,environmentId:$env}')" \
+  | jq -r '.id')"
+CREATED+=("$wild_id")
+check_eq "a bare request misses the wildcard-only interface instead of being answered" \
+  "$(api -o /dev/null -w '%{http_code}' -H "X-Mock-Env: $env_code" "$BASE/mock/$PROJECT_CODE$wild_path")" "404"
+check_eq "any marker value does reach it" \
+  "$(api -H "X-Mock-Env: $env_code" -H "X-Mock-Case: whatever" "$BASE/mock/$PROJECT_CODE$wild_path" | jq -r '.case')" "wild"
+catalogue="$(api "$BASE/api/mock-client/config?projectCode=$PROJECT_CODE&envCode=$env_code")"
+wild_row="$(echo "$catalogue" | jq -c --arg path "$wild_path" \
+  '[.interfaces[] | select(.path==$path) | .cases[0]] | first')"
+check_eq "the wildcard is not advertised as a clickable Case" \
+  "$(echo "$wild_row" | jq -r '.switchable')" "false"
+check_eq "and it is not marked as the unconditional default either" \
+  "$(echo "$wild_row" | jq -r '.fallback')" "false"
+check_eq "it keeps its own rule name so the panel has something to show" \
+  "$(echo "$wild_row" | jq -r '.name')" "cases-wild-$suffix"
+check_eq "the marker read is listed as the condition it really is" \
+  "$(echo "$wild_row" | jq -r '.conditions[0] | "\(.kind)/\(.field)/\(.operator)/\(.value)"')" \
+  "header/X-Mock-Case/exists/*"
+check_eq "no Case called * reaches the SDK anywhere" \
+  "$(echo "$catalogue" | jq '[.interfaces[]?.cases[]? | select(.name=="*")] | length')" "0"
+
 echo "== The answer names the Case it used, and never the one merely asked for =="
 declined_headers="$(api -D - -o /dev/null -H "X-Mock-Env: $env_code" -H "X-Mock-Case: declined" \
   "$BASE/mock/$PROJECT_CODE$path")"
