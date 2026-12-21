@@ -320,6 +320,17 @@ else
   tail -40 "$sdk_build_log"
 fi
 
+echo "== Frontend SDK production guard (docs integration + CDP) =="
+# Isolated backend + minimal Vite app built straight from the docs + headless Chrome: dev hit,
+# production build capture (no /mock rewrite, no X-Mock-* headers), and the runtime env guard.
+sdk_guard_log="$ROOT/logs/verify-sdk-prod-guard.log"
+if bash "$ROOT/scripts/verify-frontend-sdk-prod-guard.sh" > "$sdk_guard_log" 2>&1; then
+  ok "SDK docs integration, dev hit, production build non-interception and runtime environment guard (CDP)"
+else
+  bad "SDK docs integration, dev hit, production build non-interception and runtime environment guard (CDP)"
+  tail -40 "$sdk_guard_log"
+fi
+
 echo "== Admin console 前端接入 page =="
 # Best-effort: the harness prints SKIP and exits 0 when no Chrome binary is available.
 onboard_ui_log="$ROOT/logs/verify-frontend-onboard-ui.log"
