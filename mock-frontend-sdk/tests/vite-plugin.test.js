@@ -268,3 +268,146 @@ test('mockPlatformPlugin reads mock.config.json from root and supports disabled 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('the virtual config module hands the browser the file the proxies were built from', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mock-sdk-virtual-'));
+  try {
+    writeFileSync(path.join(dir, 'mock.config.json'), JSON.stringify({
+      enabled: true,
+      projectCode: 'PAY',
+      envCode: 'dev',
+      paths: ['/api/pay/orders']
+    }));
+    const plugin = mockPlatformPlugin({ root: dir });
+    plugin.config({ root: dir, server: {} }, { command: 'serve' });
+    const resolved = plugin.resolveId('virtual:mock-platform/config');
+    assert.equal(resolved, '\0virtual:mock-platform/config');
+    assert.equal(plugin.resolveId('./mock.config.json'), null);
+    assert.equal(plugin.load('something-else'), undefined);
+    const module = plugin.load(resolved);
+    assert.match(module, /^export default /);
+    const exported = JSON.parse(module.replace(/^export default /, '').replace(/;$/, ''));
+    assert.equal(exported.projectCode, 'PAY');
+    assert.equal(exported.envCode, 'dev');
+    assert.deepEqual(exported.paths, ['/api/pay/orders']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a production build hands the virtual module a disabled object instead of the whitelist', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mock-sdk-virtual-build-'));
+  try {
+    writeFileSync(path.join(dir, 'mock.config.json'), JSON.stringify({
+      enabled: true,
+      projectCode: 'PAY',
+      envCode: 'dev',
+      configToken: 'secret-token',
+      paths: ['/api/pay/orders']
+    }));
+    const plugin = mockPlatformPlugin({ root: dir });
+    plugin.config({ root: dir, server: {} }, { command: 'build' });
+    const stripped = plugin.load(plugin.resolveId('virtual:mock-platform/config'));
+    assert.equal(stripped, 'export default { enabled: false };');
+    assert.doesNotMatch(stripped, /PAY|api\/pay\/orders|secret-token/);
+
+    const allowed = mockPlatformPlugin({ root: dir, productionStrategy: 'allow' });
+    allowed.config({ root: dir, server: {} }, { command: 'build' });
+    assert.match(allowed.load(allowed.resolveId('virtual:mock-platform/config')), /"projectCode": "PAY"/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('proxy entries send the live env so an envCode edit needs no restart', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mock-sdk-liveenv-'));
+  try {
+    const write = (envCode) => writeFileSync(path.join(dir, 'mock.config.json'), JSON.stringify({
+      enabled: true, projectCode: 'PAY', envCode, paths: ['/api/pay/orders']
+    }));
+    write('dev');
+    const plugin = mockPlatformPlugin({ root: dir });
+    const proxy = plugin.config({ root: dir, server: {} }, { command: 'serve' }).server.proxy;
+    const rule = Object.values(proxy).find((entry) => entry.rewrite);
+    assert.equal(typeof rule.configure, 'function');
+
+    const sent = [];
+    rule.configure({ on: (event, handler) => { if (event === 'proxyReq') sent.push(handler); } });
+    const headers = {};
+    for (const handler of sent) {
+      handler({ setHeader: (name, value) => { headers[name] = value; } });
+    }
+    assert.equal(headers['X-Mock-Env'], 'dev');
+
+    // Simulate the file watcher firing after the developer switches environment.
+    const events = new Map();
+    const reloaded = [];
+    const invalidated = [];
+    plugin.configureServer({
+      watcher: { on: (name, handler) => events.set(name, handler) },
+      ws: { send: (message) => reloaded.push(message) },
+      moduleGraph: { getModuleById: () => ({}), invalidateModule: (mod) => invalidated.push(mod) },
+      config: { logger: { info() {}, warn() {} } }
+    });
+    write('stage');
+    (events.get('change'))(path.join(dir, 'mock.config.json'));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(reloaded[0].type, 'full-reload');
+    assert.equal(invalidated.length, 1);
+    assert.equal(plugin.load(plugin.resolveId('virtual:mock-platform/config')).includes('stage'), true);
+    const after = {};
+    for (const handler of sent) {
+      handler({ setHeader: (name, value) => { after[name] = value; } });
+    }
+    assert.equal(after['X-Mock-Env'], 'stage');
+
+    // An invalid edit must not take the dev server down.
+    writeFileSync(path.join(dir, 'mock.config.json'), '{ not json');
+    const warns = [];
+    plugin.configureServer({
+      watcher: { on: (name, handler) => events.set(name, handler) },
+      ws: { send: () => { throw new Error('should not reload'); } },
+      moduleGraph: { getModuleById: () => ({}) },
+      config: { logger: { info() {}, warn: (text) => warns.push(text) } }
+    });
+    (events.get('change'))(path.join(dir, 'mock.config.json'));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(warns.length, 1);
+    assert.match(warns[0], /修改未生效/);
+    assert.equal((events.get('change'))(path.join(dir, 'other.json')), undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('proxyRulePaths:false leaves the business paths to the SDK and the real backend', () => {
+  const config = {
+    enabled: true,
+    projectCode: 'PAY',
+    envCode: 'dev',
+    platformBase: 'http://platform.test',
+    paths: ['/api/pay/orders']
+  };
+  const full = resolveProxyEntries(config);
+  const sdkRoute = resolveProxyEntries(config, { proxyRulePaths: false });
+  assert.equal(Object.keys(sdkRoute).length, 2);
+  assert.deepEqual(Object.keys(sdkRoute).sort(), [
+    '^/api/mock-client/config(?:\\?.*)?$',
+    '^/mock(?:/|\\?|$)'
+  ].sort());
+  assert.ok(Object.keys(full).length > Object.keys(sdkRoute).length);
+
+  const plugin = mockPlatformPlugin({ config, proxyRulePaths: false });
+  const logs = [];
+  const out = plugin.config({ server: { proxy: { '/api': { target: 'http://real' } } } }, { command: 'serve' });
+  plugin.configResolved({ command: 'serve', logger: { info: (line) => logs.push(line) } });
+  assert.equal(Object.keys(out.server.proxy).length, 3);   // two support proxies + the user's /api
+  assert.equal(out.define.__MOCK_FE_SDK_DEV__, 'true');
+  assert.ok(logs.some((line) => line.includes('SDK 路线')), logs.join('\n'));
+
+  const pluginRouteLogs = [];
+  const strict = mockPlatformPlugin({ config });
+  strict.config({ server: {} }, { command: 'serve' });
+  strict.configResolved({ command: 'serve', logger: { info: (line) => pluginRouteLogs.push(line) } });
+  assert.ok(pluginRouteLogs.some((line) => line.includes('插件路线')), pluginRouteLogs.join('\n'));
+});

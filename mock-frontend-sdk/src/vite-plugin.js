@@ -13,6 +13,16 @@ const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const NO_OP_ENTRY = path.join(moduleDir, 'no-op.js');
 
 /**
+ * `import mockConfig from 'virtual:mock-platform/config'` hands the browser the *same* object the
+ * proxy was built from, so mock.config.json stays the only file anyone edits. On a production build
+ * the module answers `{enabled: false}` instead: a shipped bundle must not disclose the project code,
+ * the environment or the mock path whitelist, and it must not be able to switch interception on.
+ */
+export const VIRTUAL_CONFIG_ID = 'virtual:mock-platform/config';
+const RESOLVED_VIRTUAL_CONFIG_ID = `\0${VIRTUAL_CONFIG_ID}`;
+const DISABLED_MODULE = 'export default { enabled: false };';
+
+/**
  * Vite's own dev-server traffic must never be captured by a mock proxy, otherwise a broad pattern
  * such as `/src/**` breaks HMR, module resolution and static assets.
  */
@@ -147,6 +157,12 @@ export function resolveProxyEntries(rawConfig, options = {}) {
       'X-Mock-Client-Token': config.configToken
     };
   }
+  if (options.proxyRulePaths === false) {
+    // SDK route: the browser rewrites matched requests to /mock itself. Proxying the business paths
+    // as well would send a MISS fallback straight back to the platform, so the real backend must
+    // keep owning those paths.
+    return proxy;
+  }
 
   const ordered = config.paths
     .map((entry, index) => ({
@@ -220,26 +236,128 @@ function productionOverrides(config, strategy) {
 }
 
 /**
- * Vite plugin: reads mock.config.json and injects ordered server.proxy entries in dev, and removes
- * (or guards) the SDK in production builds so a mistaken deploy cannot hijack live traffic.
+ * Vite plugin: reads mock.config.json and injects ordered server.proxy entries in dev, hands the
+ * browser the same config through `virtual:mock-platform/config`, and removes (or guards) the SDK in
+ * production builds so a mistaken deploy cannot hijack live traffic.
  */
 export function mockPlatformPlugin(options = {}) {
   const productionStrategy = options.productionStrategy || 'strip';
+  const configFile = options.configFile || CONFIG_FILE_NAME;
   let summary = null;
+  let command = 'serve';
+  let root = options.root || process.cwd();
+  /**
+   * Environment the proxies actually send. Kept live so editing envCode (or calling
+   * handle.setEnv) does not need a dev-server restart: the proxy entries themselves are computed
+   * once at startup, but the header is applied per request from this value.
+   */
+  let liveEnvCode = '';
+
+  function currentConfig() {
+    return readConfig(options, { root });
+  }
+
+  /**
+   * The browser must never carry a second copy of the config. On a production build the module
+   * answers a disabled object so a shipped bundle cannot expose the project code, the environment or
+   * the mock path whitelist, and cannot switch interception on even if the SDK were still imported.
+   */
+  function configModule() {
+    if (command === 'build' && productionStrategy !== 'allow') {
+      return DISABLED_MODULE;
+    }
+    return `export default ${JSON.stringify(currentConfig(), null, 2)};`;
+  }
+
+  /**
+   * Watches mock.config.json in dev: an invalid edit is reported and ignored (the dev server keeps
+   * running with the last known-good config), a valid one refreshes the virtual module and reloads
+   * the page, and a changed envCode takes effect on the next request without a restart.
+   */
+  function watchConfig(server) {
+    if (options.config !== undefined || options.watchConfig === false) {
+      return;
+    }
+    const resolved = path.isAbsolute(configFile) ? configFile : path.resolve(root, configFile);
+    const log = (server && server.config && server.config.logger) || console;
+    let timer = null;
+    const onChange = (file) => {
+      if (!file || path.resolve(file) !== resolved) {
+        return;
+      }
+      if (timer) {
+        clearTimeout(timer);
+      }
+      timer = setTimeout(() => {
+        timer = null;
+        let next;
+        try {
+          next = validateConfig(loadConfigFile(configFile, root).config);
+        } catch (error) {
+          log.warn(`[mock-frontend-sdk] ${configFile} 修改未生效，仍用原配置：${error.message}`);
+          return;
+        }
+        const changedEnv = Boolean(liveEnvCode) && liveEnvCode !== next.envCode;
+        liveEnvCode = next.envCode;
+        const module = server.moduleGraph && server.moduleGraph.getModuleById
+          ? server.moduleGraph.getModuleById(RESOLVED_VIRTUAL_CONFIG_ID)
+          : null;
+        if (module && server.moduleGraph.invalidateModule) {
+          server.moduleGraph.invalidateModule(module);
+        }
+        if (server.ws && server.ws.send) {
+          server.ws.send({ type: 'full-reload' });
+        }
+        log.info(`[mock-frontend-sdk] ${configFile} 已更新：project=${next.projectCode} `
+          + `env=${next.envCode}${changedEnv ? '（切换环境已生效，无需重启）' : ''}`);
+      }, 60);
+    };
+    if (server.watcher && server.watcher.on) {
+      server.watcher.on('change', onChange);
+      server.watcher.on('add', onChange);
+    }
+  }
+
+  /** Per-request env header so a live envCode change reaches the platform immediately. */
+  function attachLiveEnvHeader(entries) {
+    for (const rule of Object.values(entries)) {
+      if (!rule || !rule.headers || !Object.prototype.hasOwnProperty.call(rule.headers, 'X-Mock-Env')) {
+        continue;
+      }
+      rule.configure = (proxyServer) => {
+        proxyServer.on('proxyReq', (proxyRequest) => {
+          if (liveEnvCode) {
+            proxyRequest.setHeader('X-Mock-Env', liveEnvCode);
+          }
+        });
+      };
+    }
+    return entries;
+  }
+
   return {
     name: 'mock-frontend-sdk',
     apply() {
       return true;
     },
+    resolveId(id) {
+      return id === VIRTUAL_CONFIG_ID ? RESOLVED_VIRTUAL_CONFIG_ID : null;
+    },
+    load(id) {
+      return id === RESOLVED_VIRTUAL_CONFIG_ID ? configModule() : undefined;
+    },
     config(userConfig, env = { command: 'serve' }) {
+      command = env.command || 'serve';
+      root = options.root || (userConfig && userConfig.root) || process.cwd();
       const config = readConfig(options, userConfig);
+      liveEnvCode = config.envCode;
       if (env.command === 'build') {
         return productionOverrides(config, productionStrategy);
       }
       if (!config.enabled) {
         return undefined;
       }
-      const ourProxy = resolveProxyEntries(config, options);
+      const ourProxy = attachLiveEnvHeader(resolveProxyEntries(config, options));
       const existingProxy = userConfig
         && userConfig.server
         && typeof userConfig.server.proxy === 'object'
@@ -258,12 +376,16 @@ export function mockPlatformPlugin(options = {}) {
         projectCode: config.projectCode,
         envCode: config.envCode,
         paths: config.paths.length,
+        rulePathsProxied: options.proxyRulePaths !== false,
         target: options.target || config.platformBase || DEFAULT_PLATFORM_BASE
       };
       return {
         server: { proxy: merged },
         define: { __MOCK_FE_SDK_DEV__: 'true' }
       };
+    },
+    configureServer(server) {
+      watchConfig(server);
     },
     configResolved(resolvedConfig) {
       if (resolvedConfig.command !== 'serve' || !summary) {
@@ -272,8 +394,15 @@ export function mockPlatformPlugin(options = {}) {
       const log = resolvedConfig.logger || console;
       log.info(`[mock-frontend-sdk] dev mock 生效: project=${summary.projectCode} `
         + `env=${summary.envCode} paths=${summary.paths} -> ${summary.target}`);
-      log.info('[mock-frontend-sdk] 生产构建默认会移除 SDK（productionStrategy: strip）；'
-        + '跨环境切换可用 handle.setEnv()，无需重启 dev server');
+      if (summary.rulePathsProxied) {
+        log.info('[mock-frontend-sdk] 插件路线：业务路径由代理转发到平台（覆盖 SSE/beacon/worker），'
+          + '但 mock MISS 不会再回到真实后端代理；同时安装 SDK 时请设 proxyRulePaths: false');
+      } else {
+        log.info('[mock-frontend-sdk] SDK 路线：仅代理 /mock 与配置接口，业务路径留给真实后端代理，'
+          + '这样 mock MISS 才能回退（拦截由浏览器里的 installMockClient 完成）');
+      }
+      log.info('[mock-frontend-sdk] 入口用 import cfg from "virtual:mock-platform/config" 读同一份配置；'
+        + '改 mock.config.json 会自动重载，生产构建默认移除 SDK（productionStrategy: strip）');
     }
   };
 }
