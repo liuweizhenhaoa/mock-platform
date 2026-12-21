@@ -417,43 +417,11 @@ public class HttpMockService {
     /**
      * The Case a rule is keyed on, i.e. the value it demands in the SDK's internal marker header.
      * Null means the rule is not a hand-switchable Case (it is the interface's default answer, or it is
-     * selected by business fields instead). A wildcard/existence condition is deliberately not a Case
-     * name either: echoing {@code *} would advertise a marker the browser cannot send.
+     * selected by business fields instead). Delegated to {@link MockCaseMarker} so the runtime echo and
+     * the console's reading of a hit can never disagree about which rule owns which Case.
      */
     private String caseNameOf(HttpMockRule rule) {
-        try {
-            for (Map.Entry<String, String> entry
-                    : jsonSupport.readStringMap(rule.getMatchHeaders()).entrySet()) {
-                if (MockClientConfigService.CASE_HEADER.equalsIgnoreCase(entry.getKey())
-                        && isCaseValue(entry.getValue())) {
-                    return entry.getValue().trim();
-                }
-            }
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
-        List<MatchCondition> conditions = storedMatchConditions(rule);
-        if (conditions == null) {
-            return null;
-        }
-        for (MatchCondition condition : conditions) {
-            if (!"header".equalsIgnoreCase(condition.source())
-                    || !MockClientConfigService.CASE_HEADER.equalsIgnoreCase(condition.field())) {
-                continue;
-            }
-            if (condition.operator() != null && !"equals".equalsIgnoreCase(condition.operator())) {
-                continue;
-            }
-            JsonNode value = condition.value();
-            if (value != null && value.isTextual() && isCaseValue(value.asText())) {
-                return value.asText().trim();
-            }
-        }
-        return null;
-    }
-
-    private static boolean isCaseValue(String value) {
-        return value != null && !value.isBlank() && !"*".equals(value.trim());
+        return MockCaseMarker.caseNameOf(rule, jsonSupport);
     }
 
     private ResponseEntity<byte[]> respond(Project project, String environmentCode, HttpMockRule rule,
@@ -605,7 +573,8 @@ public class HttpMockService {
     }
 
     /** Captures {@code {name}} segments from a matched path; wildcard segments capture nothing. */
-    static Map<String, String> pathVariables(String pattern, String path) {        Map<String, String> variables = new LinkedHashMap<>();
+    static Map<String, String> pathVariables(String pattern, String path) {
+        Map<String, String> variables = new LinkedHashMap<>();
         if (pattern == null || path == null) {
             return variables;
         }
