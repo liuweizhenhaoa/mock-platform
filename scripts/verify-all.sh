@@ -239,6 +239,23 @@ else
   tail -40 logs/verify-frontend-tests.log
 fi
 
+echo "== Frontend SDK unit tests =="
+if (cd "$ROOT/mock-frontend-sdk" && npm test > "../logs/verify-sdk-tests.log" 2>&1); then
+  ok "mock-frontend-sdk node --test suite"
+else
+  bad "mock-frontend-sdk node --test suite"
+  tail -40 logs/verify-sdk-tests.log
+fi
+
+echo "== Frontend SDK production build smoke =="
+sdk_build_log="$ROOT/logs/verify-sdk-build-smoke.log"
+if bash "$ROOT/scripts/verify-frontend-sdk-build.sh" > "$sdk_build_log" 2>&1; then
+  ok "SDK stripped from a real vite build"
+else
+  bad "SDK stripped from a real vite build"
+  tail -40 "$sdk_build_log"
+fi
+
 echo
 echo "RESULT: PASS=$PASS FAIL=$FAIL"
 if [[ "$FAIL" -ne 0 ]]; then
