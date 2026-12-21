@@ -368,6 +368,15 @@ Case 规则，由兜底规则回答」，而不是只显示一个看起来成功
 `equals ready` 条件）时，三处都按**命名读法**优先，叫法不会各说各话。
 浮窗里的读法用中文写清楚是哪一种：`任意值`、`只要头存在`、`包含 del`、`完全相等 declined`、
 `正则匹配 ^dec`——「包含」与「完全相等」不是一回事，前者会让一个更长的标记值也算命中同一个 Case。
+工作台 Case 行的条件 chip 说同一套话（`page 完全相等 2`、`$.amount 包含 100`、`X-Plan 完全相等 pro`、
+`sourceIp 属于列表 10.1.2.3`、legacy body 则写 `完全相等` / `包含` / `包含这些字段`），不再打印
+`equals` / `contains` 这类算子字面量；`*` 一律读作 `任意值`，存在性读法不附带值（写了值就像在比较）。
+词表只有一处真值：`mock-frontend-sdk/src/marker-labels.js`（导出为 `mock-frontend-sdk/marker-labels`）。
+管理台在 `frontend/src/utils/endpointCases.js` 里保留一张同名镜像表——跨包 import 会把管理台 dev server
+的文件白名单放宽到仓库根，代价大于收益——`endpointCases.test.js` 逐键比对两张表并把整张「算子 × 值」矩阵
+在两边各渲染一次，所以任何一边改了说法，另一边的构建就会红。legacy 包含与结构化 equals 这两种读法都进了
+隔离 CDP 门的真实请求（`/api/cases/pay` 走包含、`/api/cases/strict` 走 equals），卡片、合计、单条 Case 行
+的命中数由门自己的流量台账算出而不是写死，两种读法的证据/认领文案因此在门里都实际渲染过一遍。
 
 #### 5）平台下发配置接口
 

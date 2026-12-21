@@ -159,6 +159,9 @@ SDK 真正拦截时会懒加载 `src/panel.js`，在页面右下角挂一个 `Mo
   读法按匹配器的说法写成中文：`任意值`（存了 `*`）、`只要头存在`、`包含 del`、`完全相等 declined`、
   `正则匹配 ^dec`——**包含与完全相等不是一回事**，legacy 头条件是包含，所以一个更长的标记值也算同一个
   Case 命中，结构化 `equals` 则必须整值相等。
+- **这套中文词表只有一个来源**：`src/marker-labels.js`（`mock-frontend-sdk/marker-labels`）。浮窗只消费
+  `markerReadingText()`，管理台 Case 行的条件 chip 用一张同名镜像表，`frontend/src/utils/endpointCases.test.js`
+  逐键比对并在两侧各渲染一遍算子矩阵——在这里改一个词，管理台的构建会红，两个界面不会各说各话。
 - **复制按钮**：把 `window.__mock.case("POST /api/pay", "declined")` 粘进同事控制台，复现你现在的选择。
 - **最近命中**：读平台回的证据头（`X-Mock-Result` / `X-Mock-Rule-Id` / `X-Mock-Case` /
   `X-Mock-Match-Mode` / `X-Mock-Trace-Id`），显示「谁答的」。你选了 `declined` 而平台按兜底回答时，
