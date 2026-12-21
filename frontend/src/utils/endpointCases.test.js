@@ -452,6 +452,20 @@ test('a marker that was sent but never claimed is said out loud', () => {
   assert.equal(crossed.state, 'other')
   assert.equal(crossed.text, '携带 X-Mock-Case: declined，实际由 Case「risk-hold」回答')
 
+  // A legacy header rule accepts any marker containing its value, so the backend claims it and the row has to
+  // say which Case answered rather than pretending the two strings are the same.
+  const contained = caseClaimOf({
+    lastCaseHeader: 'my-declined-2', lastCaseName: 'declined', lastCaseClaimed: true
+  })
+  assert.equal(contained.state, 'claimed')
+  assert.equal(contained.warning, false)
+  assert.equal(contained.text, 'X-Mock-Case: my-declined-2 已生效（由 Case「declined」按包含命中）')
+  // Same Case, only the spelling differs: no explanation needed, and a claimed row never warns.
+  assert.equal(
+    caseClaimOf({ lastCaseHeader: 'DECLINED', lastCaseName: 'declined', lastCaseClaimed: true }).text,
+    'X-Mock-Case: DECLINED 已生效'
+  )
+
   // A miss carries the marker but no answering rule, so the panel must not imply the fallback took it.
   const unanswered = caseClaimOf({ lastCaseHeader: 'typo', lastStatus: 404 })
   assert.equal(unanswered.state, 'unanswered')
