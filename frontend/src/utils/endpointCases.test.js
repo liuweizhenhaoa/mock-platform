@@ -400,6 +400,26 @@ test('the 24h rows become the card and Case numbers without inventing any', () =
   assert.equal(Object.values(index.byRule).reduce((sum, row) => sum + row.hits, 0), index.totals.hits)
 })
 
+test('the card names whoever answered its newest hit, and only calls it 兜底 when it is', () => {
+  const card = groupByEndpoint([
+    rule({ id: 31, name: 'pay-default', priority: 0 }),
+    rule({ id: 33, name: 'page-2-only', priority: 10, matchQuery: { page: '2' } })
+  ], { environmentId: 7, now: NOW })[0]
+  const endpointRow = (lastRuleId, ruleName) => stats({
+    endpoints: [{
+      key: 'POST /api/pay', method: 'POST', path: '/api/pay', hits: 4, lastRuleId, lastLogId: 910,
+      lastRuleName: ruleName, lastCaseHeader: 'nope-xyz', lastCaseClaimed: false, lastStatus: 200
+    }]
+  })
+  const onBusiness = endpointUsage(indexHitStats(endpointRow(33, 'page-2-only')), card)
+  assert.equal(onBusiness.claim.state, 'other')
+  assert.equal(onBusiness.claim.text,
+    '携带 X-Mock-Case: nope-xyz，未匹配任何 Case 规则，由规则「page-2-only」回答')
+  const onDefault = endpointUsage(indexHitStats(endpointRow(31, 'pay-default')), card)
+  assert.equal(onDefault.claim.state, 'fallback')
+  assert.equal(onDefault.claim.text, '携带 X-Mock-Case: nope-xyz，未匹配任何 Case 规则，由兜底规则回答')
+})
+
 test('an interface with traffic elsewhere still reads its own quiet Case honestly', () => {
   const index = indexHitStats(stats())
   const refunds = groupByEndpoint([rule({ id: 40, method: 'GET', path: '/api/refunds' })],
@@ -445,10 +465,22 @@ test('a marker that was sent but never claimed is said out loud', () => {
     lastCaseHeader: 'nope-xyz',
     lastCaseClaimed: false,
     lastStatus: 200
-  })
+  }, { fallback: true })
   assert.equal(fallback.state, 'fallback')
   assert.equal(fallback.warning, true)
   assert.equal(fallback.text, '携带 X-Mock-Case: nope-xyz，未匹配任何 Case 规则，由兜底规则回答')
+
+  // The same verdict with no proof that the default answer took it must not blame the fallback: a rule
+  // matched on business fields, or one reading the marker without naming a Case, lands here too.
+  const business = caseClaimOf({
+    lastCaseHeader: 'nope-xyz', lastCaseClaimed: false, lastStatus: 200, lastRuleName: 'page-2-only'
+  }, { fallback: false })
+  assert.equal(business.state, 'other')
+  assert.equal(business.warning, true)
+  assert.equal(business.text, '携带 X-Mock-Case: nope-xyz，未匹配任何 Case 规则，由规则「page-2-only」回答')
+  // And when the evidence has aged out of the name, it still declines to invent a fallback.
+  assert.equal(caseClaimOf({ lastCaseHeader: 'nope', lastCaseClaimed: false }).text,
+    '携带 X-Mock-Case: nope，未匹配任何 Case 规则，由一条不认领 Case 的规则回答')
 
   const crossed = caseClaimOf({ lastCaseHeader: 'declined', lastCaseName: 'risk-hold', lastCaseClaimed: false })
   assert.equal(crossed.state, 'other')
