@@ -2,6 +2,7 @@ package com.example.mockplatform.controller;
 
 import com.example.mockplatform.dto.EnvironmentRequest;
 import com.example.mockplatform.dto.HttpRuleRequest;
+import com.example.mockplatform.dto.MatchCondition;
 import com.example.mockplatform.dto.ProjectRequest;
 import com.example.mockplatform.entity.InvocationLog;
 import com.example.mockplatform.entity.Project;
@@ -133,6 +134,56 @@ class HttpRuleHitStatsIntegrationTest {
                 .param("environment", "staging")).path("totals").path("hits").asInt()).isZero();
     }
 
+    /**
+     * Whether a marker was claimed is the answering rule's own test on the value, not a comparison of two
+     * names. The legacy header matcher lets any marker that <em>contains</em> its value through, so such a
+     * hit is the named Case answering; a structured {@code equals} stays strict and lets the fallback take
+     * the request; a rule that only requires the header to exist owns no Case at all.
+     */
+    @Test
+    void claimsByTheMarkerTestTheAnsweringRulePutOnTheRequest() throws Exception {
+        Project project = newProject("HITCLAIM");
+        long declinedRule = ruleId(project, "pay-declined");
+        create(project, "strict-default", "/api/strict", "POST", null, 0);
+        long strictFallback = ruleId(project, "strict-default");
+        conditionRule(project, "strict-timeout", "/api/strict",
+                new MatchCondition("HEADER", "X-Mock-Case", "equals",
+                        objectMapper.getNodeFactory().textNode("timeout")), 20);
+        long strictRule = ruleId(project, "strict-timeout");
+        create(project, "any-marker", "/api/any", "GET", Map.of("X-Mock-Case", "*"), 5);
+        long anyRule = ruleId(project, "any-marker");
+
+        // The marker only contains the legacy value, and that is exactly what let the request through.
+        hit(project, "POST", "/api/pay", "my-declined-2");
+        // The same shape against an equals condition is not that Case, so the fallback answers instead.
+        hit(project, "POST", "/api/strict", "my-timeout-2");
+        // An existence read names no Case, so nothing was claimed even though this rule answered.
+        hit(project, "GET", "/api/any", "whatever");
+
+        JsonNode body = json(get("/api/projects/{id}/http-rules/hit-stats", project.getId())
+                .param("environment", "default"));
+
+        JsonNode declined = ruleNode(body, declinedRule);
+        assertThat(declined.path("lastCaseHeader").asText()).isEqualTo("my-declined-2");
+        assertThat(declined.path("lastCaseName").asText()).isEqualTo("declined");
+        assertThat(declined.path("lastCaseClaimed").asBoolean()).isTrue();
+
+        assertThat(rows(body.path("rules"))).extracting(node -> node.path("ruleId").asLong())
+                .as("the strict equals rule never saw this request")
+                .doesNotContain(strictRule);
+        JsonNode strict = ruleNode(body, strictFallback);
+        assertThat(strict.path("lastCaseHeader").asText()).isEqualTo("my-timeout-2");
+        assertThat(strict.path("lastCaseName").isMissingNode()
+                || strict.path("lastCaseName").isNull()).isTrue();
+        assertThat(strict.path("lastCaseClaimed").asBoolean()).isFalse();
+
+        JsonNode wildcard = ruleNode(body, anyRule);
+        assertThat(wildcard.path("lastCaseHeader").asText()).isEqualTo("whatever");
+        assertThat(wildcard.path("lastCaseName").isMissingNode()
+                || wildcard.path("lastCaseName").isNull()).isTrue();
+        assertThat(wildcard.path("lastCaseClaimed").asBoolean()).isFalse();
+    }
+
     @Test
     void totalsCoverExistingRulesOnlyAndReportDeletedRuleHitsSeparately() throws Exception {
         Project project = newProject("HITORPHAN");
@@ -238,6 +289,15 @@ class HttpRuleHitStatsIntegrationTest {
         ruleService.create(project.getId(), new HttpRuleRequest(name, path, method, matchHeaders, null,
                 "NONE", null, 200, "application/json", "{\"source\":\"" + name + "\"}",
                 null, 0, priority, true, null, null, true, null, null));
+    }
+
+    /** A Case rule expressed with the new-style conditions rather than legacy matchHeaders. */
+    private void conditionRule(Project project, String name, String path,
+                               MatchCondition condition, int priority) {
+        ruleService.create(project.getId(), new HttpRuleRequest(name, path, "POST", null, null,
+                "NONE", null, 200, "application/json", "{\"source\":\"" + name + "\"}",
+                null, 0, priority, true, null, null, true, null, null, null, null,
+                List.of(condition)));
     }
 
     private long ruleId(Project project, String name) {

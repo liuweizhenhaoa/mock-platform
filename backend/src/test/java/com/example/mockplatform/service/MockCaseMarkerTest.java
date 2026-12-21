@@ -60,18 +60,82 @@ class MockCaseMarkerTest {
         assertThat(MockCaseMarker.caseNameOf(null, jsonSupport)).isNull();
     }
 
+    /**
+     * Claiming is the answering rule's own marker test, not a comparison of two names. Legacy values are
+     * case-insensitive substrings (that is what let the request through), so a marker that merely contains
+     * the rule's value was taken by that rule; a structured {@code equals} stays strict.
+     */
     @Test
-    void claimsOnlyWhenTheAnsweringRuleOwnsTheAskedCase() {
-        assertThat(MockCaseMarker.claimedBy("declined", "declined")).isTrue();
-        // Names are compared the way the matcher compares them: case-insensitively, padding ignored.
-        assertThat(MockCaseMarker.claimedBy(" Declined ", "DECLINED")).isTrue();
-        // The fallback answered a request that asked for a Case: the console must be able to say this.
-        assertThat(MockCaseMarker.claimedBy(null, "nope-xyz")).isFalse();
-        assertThat(MockCaseMarker.claimedBy("", "nope-xyz")).isFalse();
-        assertThat(MockCaseMarker.claimedBy("risk-hold", "declined")).isFalse();
-        // Nobody asked for a Case, so there is no verdict to show.
-        assertThat(MockCaseMarker.claimedBy("declined", null)).isNull();
-        assertThat(MockCaseMarker.claimedBy("declined", "  ")).isNull();
+    void claimsFollowTheMarkerTestTheAnsweringRulePutOnTheRequest() {
+        HttpMockRule legacy = rule(null, "{\"X-Mock-Case\":\"declined\"}");
+        assertThat(MockCaseMarker.claimedBy(legacy, "declined", jsonSupport)).isTrue();
+        assertThat(MockCaseMarker.claimedBy(legacy, "DECLINED", jsonSupport)).isTrue();
+        assertThat(MockCaseMarker.claimedBy(legacy, "my-declined-2", jsonSupport)).isTrue();
+        assertThat(MockCaseMarker.claimedBy(legacy, "MY-DECLINED-2", jsonSupport)).isTrue();
+        // A marker that only shares a prefix is not a substring of the rule's value, so the rule never saw it.
+        assertThat(MockCaseMarker.claimedBy(legacy, "my-decl-2", jsonSupport)).isFalse();
+        // Padding on the stored value is trimmed, exactly like the echoed Case name is.
+        assertThat(MockCaseMarker.claimedBy(rule(null, "{\"x-mock-case\":\" risk-hold \"}"),
+                "x-risk-hold", jsonSupport)).isTrue();
+        // A different Case's name is not a substring of this one, so the asked Case went unanswered.
+        assertThat(MockCaseMarker.claimedBy(rule(null, "{\"X-Mock-Case\":\"risk-hold\"}"),
+                "declined", jsonSupport)).isFalse();
+
+        HttpMockRule strict = rule(
+                "[{\"source\":\"header\",\"field\":\"X-Mock-Case\",\"operator\":\"equals\",\"value\":\"timeout\"}]",
+                null);
+        assertThat(MockCaseMarker.claimedBy(strict, "timeout", jsonSupport)).isTrue();
+        assertThat(MockCaseMarker.claimedBy(strict, "TIMEOUT", jsonSupport)).isTrue();
+        assertThat(MockCaseMarker.claimedBy(strict, "my-timeout-2", jsonSupport)).isFalse();
+
+        // The interface's default answer, or a rule picked by business fields, claims nobody's Case.
+        assertThat(MockCaseMarker.claimedBy(rule(null, null), "nope-xyz", jsonSupport)).isFalse();
+        assertThat(MockCaseMarker.claimedBy(rule(
+                "[{\"source\":\"query\",\"field\":\"tenant\",\"operator\":\"equals\",\"value\":\"acme\"}]",
+                null), "nope-xyz", jsonSupport)).isFalse();
+        // An existence read is not a named Case, however the marker is spelled — same verdict as the echo.
+        assertThat(MockCaseMarker.claimedBy(rule(null, "{\"X-Mock-Case\":\"*\"}"), "whatever", jsonSupport))
+                .isFalse();
+        assertThat(MockCaseMarker.claimedBy(rule(
+                "[{\"source\":\"header\",\"field\":\"X-Mock-Case\",\"operator\":\"exists\"}]", null),
+                "whatever", jsonSupport)).isFalse();
+
+        // Nobody asked for a Case, or nothing answered: there is no verdict to show.
+        assertThat(MockCaseMarker.claimedBy(legacy, null, jsonSupport)).isNull();
+        assertThat(MockCaseMarker.claimedBy(legacy, "  ", jsonSupport)).isNull();
+        assertThat(MockCaseMarker.claimedBy(null, "declined", jsonSupport)).isNull();
+    }
+
+    /** Each reading is accepted the way the hit path compares it, including the broken-pattern edge. */
+    @Test
+    void acceptsEachMarkerReadingTheWayTheMatcherDoes() {
+        assertThat(MockCaseMarker.accepts(new MockCaseMarker.MarkerReading("contains", "decl"), "MY-DECL-2"))
+                .isTrue();
+        assertThat(MockCaseMarker.accepts(new MockCaseMarker.MarkerReading("contains", "del"), "MY-DECL-2"))
+                .isFalse();
+        assertThat(MockCaseMarker.accepts(new MockCaseMarker.MarkerReading("contains", "del"), "ready"))
+                .isFalse();
+        assertThat(MockCaseMarker.accepts(new MockCaseMarker.MarkerReading("equals", " declined "), "DECLINED"))
+                .isTrue();
+        assertThat(MockCaseMarker.accepts(new MockCaseMarker.MarkerReading("equals", "declined"), "declined-2"))
+                .isFalse();
+        assertThat(MockCaseMarker.accepts(new MockCaseMarker.MarkerReading("regex", "^dec"), "declined"))
+                .isTrue();
+        assertThat(MockCaseMarker.accepts(new MockCaseMarker.MarkerReading("regex", "^del"), "declined"))
+                .isFalse();
+        assertThat(MockCaseMarker.accepts(new MockCaseMarker.MarkerReading("regex", "^z"), "declined"))
+                .isFalse();
+        assertThat(MockCaseMarker.accepts(new MockCaseMarker.MarkerReading("regex", "["), "declined"))
+                .isFalse();
+        // An existence read accepts whatever was sent; its opposite accepts nothing that arrived.
+        assertThat(MockCaseMarker.accepts(new MockCaseMarker.MarkerReading("exists", ""), "anything")).isTrue();
+        assertThat(MockCaseMarker.accepts(new MockCaseMarker.MarkerReading("notExists", ""), "anything"))
+                .isFalse();
+        // No value to judge, or a reading with no value to match against, is never a claim.
+        assertThat(MockCaseMarker.accepts(new MockCaseMarker.MarkerReading("equals", "declined"), "  ")).isFalse();
+        assertThat(MockCaseMarker.accepts(new MockCaseMarker.MarkerReading("equals", "declined"), null)).isFalse();
+        assertThat(MockCaseMarker.accepts(new MockCaseMarker.MarkerReading("equals", ""), "declined")).isFalse();
+        assertThat(MockCaseMarker.accepts(null, "declined")).isFalse();
     }
 
     /**
