@@ -234,15 +234,18 @@ check('the saved Case is an ordinary rule with the marker header',
     && Number(created.hit.priority) > 0 && created.hit.path === PATH,
   { status: created.status, hit: created.hit && { id: created.hit.id, priority: created.hit.priority } })
 
-// 4) The platform answers with that Case, and says so in the evidence header.
+// 4) The platform answers with that Case, and says so in the evidence header. The marker asks with a
+// value that *contains* the Case name because that is how a legacy header matches: a longer string still
+// lands on the same rule, so the evidence has to credit the Case rather than treat it as a failed switch.
+const ANSWERED_MARKER = 'my-ui-timeout-2'
 const answered = await evaluate(`(async () => {
   const res = await fetch(${JSON.stringify(`/mock/${projectCode}${PATH}`)}, {
     method: 'POST',
-    headers: { 'X-Mock-Env': 'dev', 'X-Mock-Case': 'ui-timeout' }
+    headers: { 'X-Mock-Env': 'dev', 'X-Mock-Case': ${JSON.stringify(ANSWERED_MARKER)} }
   })
   return { status: res.status, echo: res.headers.get('x-mock-case'), ruleId: res.headers.get('x-mock-rule-id') }
 })()`)
-check('the created Case answers a request that asks for it',
+check('a marker that contains the Case name still gets that Case as an answer',
   answered.status === 200 && answered.echo === 'ui-timeout'
     && String(answered.ruleId) === String(created.hit?.id), answered)
 const ignored = await evaluate(`(async () => {
@@ -331,12 +334,19 @@ check('the deleted Case is kept out of the totals and named on its own line',
     && Number(stats.endpoint?.hits) === Number(stats.totals?.hits),
   stats.totals)
 check('the newest evidence names the Case header the caller sent',
-  stats.hitCase?.lastCaseHeader === 'ui-timeout' && String(stats.hitCase?.lastTraceId || '').startsWith('tr-')
+  stats.hitCase?.lastCaseHeader === ANSWERED_MARKER && String(stats.hitCase?.lastTraceId || '').startsWith('tr-')
     && Number(stats.hitCase?.lastStatus) === 200,
   stats.hitCase && { case: stats.hitCase.lastCaseHeader, trace: stats.hitCase.lastTraceId, status: stats.hitCase.lastStatus })
 check('the platform itself says the Case was claimed when the marker named the answering rule',
   stats.hitCase?.lastCaseName === 'ui-timeout' && stats.hitCase?.lastCaseClaimed === true,
   stats.hitCase && { name: stats.hitCase.lastCaseName, claimed: stats.hitCase.lastCaseClaimed })
+// The claim follows the answering rule's own read, so a longer marker that still contains the Case name
+// is credited to it instead of looking like a switch that silently failed.
+check('a containing marker is claimed by the Case it matched, not compared name for name',
+  stats.hitCase?.lastCaseHeader === ANSWERED_MARKER
+    && stats.hitCase?.lastCaseName === 'ui-timeout' && stats.hitCase?.lastCaseClaimed === true,
+  stats.hitCase && { header: stats.hitCase.lastCaseHeader, name: stats.hitCase.lastCaseName,
+    claimed: stats.hitCase.lastCaseClaimed })
 check('the fallback row states that the marker it answered belongs to no Case',
   Number(stats.fallback?.hits) === 2 && stats.fallback?.lastCaseHeader === 'ui-nope'
     && !stats.fallback?.lastCaseName && stats.fallback?.lastCaseClaimed === false,
@@ -377,7 +387,7 @@ const hitRows = await evaluate(`(() => {
 })()`)
 check('the hit Case shows its count, its last request and the status it answered',
   hitRows.some((row) => /近 24h 1 次 · 最近/.test(row.hit)
-    && row.evidence.includes('X-Mock-Case: ui-timeout') && /200/.test(row.evidence)
+    && row.evidence.includes(`X-Mock-Case: ${ANSWERED_MARKER}`) && /200/.test(row.evidence)
     && row.claim === ''), hitRows)
 check('the Case that was hit is not confused with the one that answered by default',
   hitRows.filter((row) => /近 24h 1 次/.test(row.hit)).length === 1
@@ -408,11 +418,16 @@ await evaluate(`(() => {
 await waitFor(`Boolean(document.querySelector('[data-testid="ecw-usage-evidence"]'))`, 10000, 'usage evidence block')
 const usageEvidence = await evaluate(`document.querySelector('[data-testid="ecw-usage-evidence"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
 check('the side panel keeps the evidence for the Case that answered',
-  /X-Mock-Case:\s*ui-timeout/.test(usageEvidence) && /tr-/.test(usageEvidence) && /200/.test(usageEvidence),
+  /X-Mock-Case:\s*my-ui-timeout-2/.test(usageEvidence) && /tr-/.test(usageEvidence) && /200/.test(usageEvidence),
   usageEvidence.slice(0, 200))
-const timeoutClaim = await evaluate(`document.querySelector('[data-testid="ecw-usage-claim"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
+const timeoutClaim = await evaluate(`(() => {
+  const node = document.querySelector('[data-testid="ecw-usage-claim"]')
+  return { text: (node?.innerText || '').replace(/\\s+/g, ' ').trim(), warn: Boolean(node?.classList.contains('is-warn')) }
+})()`)
 check('a claimed marker reads as生效, not as a warning',
-  timeoutClaim === 'X-Mock-Case: ui-timeout 已生效', timeoutClaim)
+  timeoutClaim.warn === false, timeoutClaim)
+check('a marker that only contains the Case name says which Case answered and how',
+  timeoutClaim.text === 'X-Mock-Case: my-ui-timeout-2 已生效（由 Case「ui-timeout」按包含命中）', timeoutClaim)
 
 // The same panel on the fallback has to say the uncomfortable part: something asked for a Case and this
 // rule answered instead.
