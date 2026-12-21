@@ -156,10 +156,15 @@ SDK 真正拦截时会懒加载 `src/panel.js`，在页面右下角挂一个 `Mo
   并按它真实的读法写成「按 X-Mock-Case 任意值 命中，点不了」——它既不是一个可点的 Case，也**不是**
   「没选 Case 时就是它」的默认兜底（不带 Case 头的请求根本到不了它）。判定与平台运行时回显 `X-Mock-Case`
   用的是同一处实现，所以 `*` 不会作为 Case 名下发；旧平台仍下发 `name:"*"` 时这里也会被当作不可点处理。
+  读法按匹配器的说法写成中文：`任意值`（存了 `*`）、`只要头存在`、`包含 del`、`完全相等 declined`、
+  `正则匹配 ^dec`——**包含与完全相等不是一回事**，legacy 头条件是包含，所以一个更长的标记值也算同一个
+  Case 命中，结构化 `equals` 则必须整值相等。
 - **复制按钮**：把 `window.__mock.case("POST /api/pay", "declined")` 粘进同事控制台，复现你现在的选择。
 - **最近命中**：读平台回的证据头（`X-Mock-Result` / `X-Mock-Rule-Id` / `X-Mock-Case` /
   `X-Mock-Match-Mode` / `X-Mock-Trace-Id`），显示「谁答的」。你选了 `declined` 而平台按兜底回答时，
-  这里会写「你选了 declined（没生效）」——切没切过去，不用靠肉眼看 body。
+  这里会写「你选了 declined（没生效）」——切没切过去，不用靠肉眼看 body。反过来，legacy 头规则是按
+  「包含」匹配的：你选 `my-declined-2`、平台回显 `declined`，那是同一个 Case 在答，这里写
+  「case declined · 你选的 my-declined-2 按包含命中」，不会当成切换失败。
 
 浮窗只在「SDK 实际拦截」时出现：`productionStrategy: 'strip'`（默认）的产物里没有这段代码，
 `guard` 保留代码但运行时不挂载，非本机 host 也不会挂（`scripts/verify-frontend-sdk-build.sh` 有断言）。

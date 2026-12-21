@@ -185,7 +185,7 @@ X-Trade-Batch: <逻辑批次>                   # 透传落日志
 X-Trace-Id: <trace>
 X-Mock-Scenario: <场景键>                   # 可选，触发场景规则（§3.4）
 
-→ 命中：200/规则配置状态码；响应头 X-Mock-Trace-Id / X-Mock-Rule-Id / X-Mock-Rule-Version / X-Mock-Match-Mode(exact|fallback) / X-Mock-Delay-Ms；规则用 X-Mock-Case 头条件**命名**了 Case 时另回显 X-Mock-Case（只要求该头存在、或写成 `*` 的规则不回显，配置下发与工作台判定同一处实现）
+→ 命中：200/规则配置状态码；响应头 X-Mock-Trace-Id / X-Mock-Rule-Id / X-Mock-Rule-Version / X-Mock-Match-Mode(exact|fallback) / X-Mock-Delay-Ms；规则用 X-Mock-Case 头条件**命名**了 Case 时另回显 X-Mock-Case（只要求该头存在、或写成 `*` 的规则不回显，配置下发与工作台判定同一处实现）；命中快照的 `lastCaseClaimed` 按回答规则自己的读法判定——legacy 头条件是大小写不敏感的**包含**，结构化 `equals` 是整值相等，所以 `X-Mock-Case: my-declined-2` 命中 legacy `declined` 规则算已认领
 → 未命中：404，body {"matched":false,"missReason":"NO_RULE|ENV_NOT_FOUND|PROJECT_NOT_FOUND|HEADERS_MISMATCH|QUERY_MISMATCH|BODY_MISMATCH|BODY_INVALID|BODY_TOO_LARGE","traceId":…}
 → production 环境：403（安全边界）
 → opt-in 请求级幂等：带 Idempotency-Key 时同键重放（X-Mock-Idempotent-Replay:true），同键不同指纹 409（v0.3 §7.5）
