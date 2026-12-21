@@ -167,9 +167,10 @@ public class MockClientConfigService {
     }
 
     private MockClientCaseView caseView(HttpMockRule rule) {
-        List<MockClientConditionView> conditions = conditions(rule);
-        String marker = markerCase(rule);
+        // Same source as the runtime echo and the workbench verdict: whatever this rule can name a Case.
+        String marker = MockCaseMarker.caseNameOf(rule, jsonSupport);
         boolean switchable = marker != null;
+        List<MockClientConditionView> conditions = conditions(rule, switchable);
         // A rule with no condition at all is the interface's default answer; a rule keyed only on the
         // internal marker is a hand-switchable Case; anything else is picked by the caller's real request.
         String name = switchable ? marker : caseLabel(rule.getName());
@@ -178,46 +179,12 @@ public class MockClientConfigService {
                 conditions, sequenceView(rule));
     }
 
-    /** The Case name this rule answers to, or null when it does not read the marker header. */
-    private String markerCase(HttpMockRule rule) {
-        JsonNode headers = jsonSupport.readTreeStrictOrNull(rule.getMatchHeaders());
-        if (headers != null && headers.isObject()) {
-            Iterator<Map.Entry<String, JsonNode>> fields = headers.fields();
-            while (fields.hasNext()) {
-                Map.Entry<String, JsonNode> field = fields.next();
-                if (CASE_HEADER.equalsIgnoreCase(field.getKey()) && field.getValue().isValueNode()) {
-                    String value = field.getValue().asText("").trim();
-                    if (!value.isEmpty()) {
-                        return value;
-                    }
-                }
-            }
-        }
-        JsonNode conditions = jsonSupport.readTreeStrictOrNull(rule.getMatchConditions());
-        if (conditions != null && conditions.isArray()) {
-            for (JsonNode condition : conditions) {
-                String source = text(condition, "source");
-                String field = text(condition, "field");
-                String operator = text(condition, "operator");
-                if (!"header".equalsIgnoreCase(source) || !CASE_HEADER.equalsIgnoreCase(field)) {
-                    continue;
-                }
-                // Only an equality condition can be answered by one marker value; `contains`/`regex`
-                // would advertise a Case name the browser cannot actually send.
-                if (operator != null && !"equals".equalsIgnoreCase(operator)) {
-                    continue;
-                }
-                String value = condition.path("value").asText("").trim();
-                if (!value.isEmpty()) {
-                    return value;
-                }
-            }
-        }
-        return null;
-    }
-
-    /** Display-only condition summary. Never includes response content; header values stay hidden. */
-    private List<MockClientConditionView> conditions(HttpMockRule rule) {
+    /**
+     * Display-only condition summary. Never includes response content; non-marker header values stay
+     * hidden. The marker itself is only listed when the rule does not own a Case name, because then it is
+     * a real condition the reader has to see rather than the Case they are being offered.
+     */
+    private List<MockClientConditionView> conditions(HttpMockRule rule, boolean ownsCaseName) {
         List<MockClientConditionView> out = new ArrayList<>();
         JsonNode query = jsonSupport.readTreeStrictOrNull(rule.getMatchQuery());
         if (query != null && query.isObject()) {
@@ -255,6 +222,12 @@ public class MockClientConfigService {
         }
         if (rule.getSourceIps() != null && !rule.getSourceIps().isBlank()) {
             out.add(new MockClientConditionView("ip", "sourceIp", "in", truncate(rule.getSourceIps())));
+        }
+        if (!ownsCaseName) {
+            for (MockCaseMarker.MarkerReading reading : MockCaseMarker.markerReadings(rule, jsonSupport)) {
+                out.add(new MockClientConditionView("header", CASE_HEADER, reading.operator(),
+                        truncate(reading.value())));
+            }
         }
         return List.copyOf(out);
     }
