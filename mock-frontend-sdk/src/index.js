@@ -1,7 +1,12 @@
 import {
   buildConfigUrl,
   buildMockPath,
+  isRewritableOrigin,
+  isSensitiveHeader,
+  normalizeConfig,
   normalizePathList,
+  pageOrigin,
+  resolveDevPermission,
   validateConfig
 } from './config.js';
 import {
@@ -12,6 +17,7 @@ import {
 } from './matcher.js';
 
 const STATE_KEY = Symbol.for('mock-platform.frontend-sdk.state');
+export const SDK_VERSION = '1.1.0';
 const XHR_EVENT_TYPES = [
   'readystatechange', 'loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend'
 ];
@@ -23,18 +29,31 @@ function locationHref(target) {
     : undefined;
 }
 
+function loggerFor(state) {
+  return (state.target && state.target.console) || (typeof console === 'object' ? console : null);
+}
+
+function warnOnce(state, key, text) {
+  if (state.warned.has(key)) {
+    return;
+  }
+  state.warned.add(key);
+  const logger = loggerFor(state);
+  if (logger && typeof logger.warn === 'function') {
+    logger.warn(`[mock-frontend-sdk] ${text}`);
+  }
+}
+
+/** Local whitelist is only authoritative while the platform has not disabled mock for us. */
 function applyLocalConfig(state) {
   const { paths, patterns } = splitPaths(state.local.paths);
-  state.active = {
-    enabled: state.local.enabled,
-    paths,
-    patterns
-  };
-  state.lastSource = 'local';
+  const enabled = state.local.enabled && !state.platformDisabled && state.devPermission.allowed;
+  state.active = { enabled, paths, patterns };
+  state.lastSource = state.platformDisabled ? 'platform-disabled' : 'local';
 }
 
 function shouldMockPath(state, pathname) {
-  if (state.uninstalled || !state.active.enabled) {
+  if (state.uninstalled || !state.installed || !state.active.enabled) {
     return false;
   }
   return isMockedPath(pathname, {
@@ -48,11 +67,90 @@ function errorMessage(error) {
   return error && error.message ? error.message : String(error);
 }
 
+function requestOrigin(info) {
+  if (!info || !info.url || typeof info.url.origin !== 'string') {
+    return '';
+  }
+  return info.url.origin;
+}
+
+function isMockMissResponse(response) {
+  if (!response) {
+    return false;
+  }
+  if (response.status === 404) {
+    return true;
+  }
+  const headers = response.headers;
+  if (!headers || typeof headers.get !== 'function') {
+    return false;
+  }
+  try {
+    return String(headers.get('X-Mock-Result') || '').toUpperCase() === 'MISS';
+  } catch {
+    return false;
+  }
+}
+
+function isMockMissXhr(xhr) {
+  if (!xhr) {
+    return false;
+  }
+  if (xhr.status === 404) {
+    return true;
+  }
+  if (typeof xhr.getResponseHeader !== 'function') {
+    return false;
+  }
+  try {
+    return String(xhr.getResponseHeader('X-Mock-Result') || '').toUpperCase() === 'MISS';
+  } catch {
+    return false;
+  }
+}
+
+/** Waits (bounded) for the first platform config so first-screen traffic is not misrouted. */
+function whenConfigSettled(state) {
+  if (!state.firstRefreshPending || !state.local.waitForPlatform) {
+    return Promise.resolve();
+  }
+  const timeoutMs = state.local.readyTimeoutMs;
+  if (!timeoutMs) {
+    return state.readyPromise || Promise.resolve();
+  }
+  const setTimeoutFn = state.setTimeoutFn || (typeof setTimeout === 'function' ? setTimeout : null);
+  if (!setTimeoutFn) {
+    return state.readyPromise || Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) {
+        return;
+      }
+      done = true;
+      resolve();
+    };
+    const timer = setTimeoutFn(finish, timeoutMs);
+    if (timer && typeof timer.unref === 'function') {
+      timer.unref();
+    }
+    (state.readyPromise || Promise.resolve()).then(() => {
+      finish();
+      const clearTimeoutFn = state.clearTimeoutFn || (typeof clearTimeout === 'function' ? clearTimeout : null);
+      if (clearTimeoutFn) {
+        clearTimeoutFn(timer);
+      }
+    }, finish);
+  });
+}
+
 async function refreshConfig(state) {
   if (state.uninstalled) {
     return null;
   }
-  if (!state.local.enabled) {
+  if (!state.local.enabled || !state.devPermission.allowed) {
+    state.platformDisabled = false;
     applyLocalConfig(state);
     return null;
   }
@@ -61,10 +159,14 @@ async function refreshConfig(state) {
     return null;
   }
   const url = buildConfigUrl(state.local);
+  const headers = { Accept: 'application/json' };
+  if (state.local.configToken) {
+    headers['X-Mock-Client-Token'] = state.local.configToken;
+  }
   try {
     const response = await state.nativeFetch.call(state.target, url, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers,
       cache: 'no-store'
     });
     if (!response || !response.ok) {
@@ -74,20 +176,42 @@ async function refreshConfig(state) {
     if (!data || typeof data !== 'object' || typeof data.enabled !== 'boolean') {
       throw new Error('平台下发配置缺少 enabled 字段');
     }
-    state.active = {
-      enabled: state.local.enabled && data.enabled === true,
-      paths: normalizePathList(data.paths),
-      patterns: normalizePathList(data.patterns)
-    };
-    state.lastSource = 'platform';
+    state.platformDisabled = data.enabled !== true;
+    if (state.platformDisabled) {
+      // A disabled answer is authoritative: never resurrect the local whitelist afterwards.
+      state.active = { enabled: false, paths: [], patterns: [] };
+      state.lastSource = 'platform-disabled';
+      warnOnce(state, 'disabled',
+        '平台返回 enabled=false（生产环境或已停用），SDK 已锁定关闭且不会回退本地 paths');
+    } else {
+      state.active = {
+        enabled: true,
+        paths: normalizePathList(data.paths),
+        patterns: normalizePathList(data.patterns)
+      };
+      state.lastSource = 'platform';
+    }
     state.lastError = null;
+    state.lastRefreshAt = new Date().toISOString();
     return data;
   } catch (error) {
-    // The local whitelist is the explicit offline fallback when the platform is unreachable.
-    applyLocalConfig(state);
-    state.lastSource = 'local';
     state.lastError = errorMessage(error);
+    state.lastRefreshAt = new Date().toISOString();
+    if (state.platformDisabled) {
+      state.active = { enabled: false, paths: [], patterns: [] };
+      state.lastSource = 'platform-disabled';
+      warnOnce(state, 'disabled-fallback',
+        `平台配置拉取失败（${state.lastError}），但此前已收到 enabled=false：保持关闭，不使用本地 paths`);
+    } else {
+      // Offline platform: the local whitelist is the documented dev-time fallback.
+      applyLocalConfig(state);
+      state.lastSource = 'local';
+      warnOnce(state, `refresh:${state.lastError}`,
+        `平台配置拉取失败（${state.lastError}），已回退本地 paths；平台恢复后自动重来`);
+    }
     return null;
+  } finally {
+    state.firstRefreshPending = false;
   }
 }
 
@@ -101,13 +225,20 @@ function clearRefreshTimer(state) {
 
 function scheduleRefresh(state) {
   clearRefreshTimer(state);
-  if (state.uninstalled || !state.local.enabled || state.local.refreshIntervalMs <= 0
-      || typeof state.nativeFetch !== 'function') {
+  state.platformDisabled = false;
+  state.warned.delete('disabled');
+  state.warned.delete('disabled-fallback');
+  const canRefresh = !state.uninstalled && state.installed && state.local.enabled
+    && state.local.refreshIntervalMs > 0 && typeof state.nativeFetch === 'function'
+    && state.devPermission.allowed;
+  if (!canRefresh) {
+    state.firstRefreshPending = false;
     applyLocalConfig(state);
-    state.ready = Promise.resolve(null);
+    state.readyPromise = Promise.resolve(null);
     return;
   }
-  state.ready = refreshConfig(state);
+  state.firstRefreshPending = true;
+  state.readyPromise = refreshConfig(state);
   const setIntervalFn = state.setIntervalFn || globalThis.setInterval;
   state.timer = setIntervalFn.call(state.target, () => {
     refreshConfig(state);
@@ -127,61 +258,146 @@ function extractRawUrl(input) {
   return String(input);
 }
 
+function resolveInfo(state, rawUrl) {
+  try {
+    return resolveRequestUrl(String(rawUrl), locationHref(state.target));
+  } catch {
+    return null;
+  }
+}
+
+/** Same-origin rule + whitelist/pattern match + not already rewritten. */
+function matchesMockRequest(state, info) {
+  if (!info || !info.pathname) {
+    return false;
+  }
+  if (isAlreadyMockedPath(info.pathname)) {
+    return false;
+  }
+  if (!shouldMockPath(state, info.pathname)) {
+    return false;
+  }
+  if (!isRewritableOrigin(state.local, state.pageOrigin, requestOrigin(info))) {
+    state.stats.crossOriginSkipped += 1;
+    warnOnce(state, 'cross-origin',
+      `跨域绝对地址不会被改写（${requestOrigin(info)}）：只拦截同源请求，`
+      + '确有需要请把 origin 加进 allowedOrigins');
+    return false;
+  }
+  return true;
+}
+
+function allowOutgoingHeader(state, name) {
+  if (state.local.forwardSensitiveHeaders) {
+    return true;
+  }
+  if (!isSensitiveHeader(name)) {
+    return true;
+  }
+  state.stats.sensitiveHeadersStripped += 1;
+  return false;
+}
+
 function createFetchWrapper(state) {
   const nativeFetch = state.nativeFetch;
   return async function mockClientFetch(input, init) {
-    if (state.uninstalled || !state.active.enabled) {
+    if (state.uninstalled || !state.installed) {
       return nativeFetch.apply(this, arguments);
     }
-    let info;
-    try {
-      info = resolveRequestUrl(extractRawUrl(input), locationHref(state.target));
-    } catch {
+    const info = resolveInfo(state, extractRawUrl(input));
+    if (!info) {
       return nativeFetch.apply(this, arguments);
     }
-    if (isAlreadyMockedPath(info.pathname) || !shouldMockPath(state, info.pathname)) {
+    await whenConfigSettled(state);
+    if (!matchesMockRequest(state, info)) {
       return nativeFetch.apply(this, arguments);
     }
 
     const mockUrl = buildMockPath(state.local.projectCode, info.pathname, info.search);
-    const fallbackOn404 = state.local.fallbackOn404;
+    const fallbackEnabled = state.local.fallbackOn404;
     const RequestCtor = state.target.Request
       || (typeof Request === 'function' ? Request : null);
     const HeadersCtor = state.target.Headers
       || (typeof Headers === 'function' ? Headers : null);
     const isRequestInput = input && typeof input === 'object' && typeof input.url === 'string';
+    state.stats.rewritten += 1;
 
     if (!isRequestInput || !RequestCtor || !HeadersCtor) {
       const headers = new HeadersCtor(init && init.headers ? init.headers : undefined);
+      if (typeof headers.delete === 'function') {
+        for (const name of headerNamesFromInit(init && init.headers)) {
+          if (!allowOutgoingHeader(state, name)) {
+            headers.delete(name);
+          }
+        }
+      }
       headers.set('X-Mock-Env', state.local.envCode);
       const mockInit = { ...(init || {}), headers };
       const response = await nativeFetch.call(this, mockUrl, mockInit);
-      if (fallbackOn404 && response && response.status === 404) {
+      if (fallbackEnabled && isMockMissResponse(response)) {
+        state.stats.fallbacks += 1;
         return nativeFetch.call(this, input, init);
       }
       return response;
     }
 
     const source = init ? new RequestCtor(input, init) : input;
-    const fallbackRequest = fallbackOn404 && typeof source.clone === 'function'
+    const fallbackRequest = fallbackEnabled && typeof source.clone === 'function'
       ? source.clone()
       : null;
     const mockBase = locationHref(state.target) || 'http://localhost/';
     const mockRequest = new RequestCtor(new URL(mockUrl, mockBase).href, source);
+    if (mockRequest.headers && typeof mockRequest.headers.delete === 'function') {
+      for (const name of headerNamesFromRequest(mockRequest)) {
+        if (!allowOutgoingHeader(state, name)) {
+          mockRequest.headers.delete(name);
+        }
+      }
+    }
     mockRequest.headers.set('X-Mock-Env', state.local.envCode);
     const response = await nativeFetch.call(this, mockRequest);
-    if (fallbackOn404 && response && response.status === 404) {
+    if (fallbackEnabled && isMockMissResponse(response)) {
       if (fallbackRequest) {
+        state.stats.fallbacks += 1;
         return nativeFetch.call(this, fallbackRequest);
       }
+      state.stats.fallbacks += 1;
       return nativeFetch.call(this, input, init);
     }
-    if (fallbackRequest && response && response.status !== 404
+    if (fallbackRequest && !isMockMissResponse(response)
         && fallbackRequest.body && typeof fallbackRequest.body.cancel === 'function') {
       fallbackRequest.body.cancel().catch(() => {});
     }
     return response;
   };
+}
+
+function headerNamesFromInit(headers) {
+  if (!headers) {
+    return [];
+  }
+  if (headers instanceof globalThis.Headers || typeof headers.forEach === 'function') {
+    const names = [];
+    try {
+      headers.forEach((_value, name) => names.push(name));
+    } catch {
+      // Non-iterable header container; nothing to strip.
+    }
+    return names;
+  }
+  return Object.keys(headers);
+}
+
+function headerNamesFromRequest(request) {
+  const names = [];
+  if (request.headers && typeof request.headers.forEach === 'function') {
+    try {
+      request.headers.forEach((_value, name) => names.push(name));
+    } catch {
+      return [];
+    }
+  }
+  return names;
 }
 
 function createXhrWrapper(state, NativeXHR) {
@@ -270,29 +486,50 @@ function createXhrWrapper(state, NativeXHR) {
     _handleMockNativeEvent(type, event) {
       const meta = this._mockMeta;
       if (meta && meta.matched && meta.fallback && !meta.retried && meta.asyncFlag !== false) {
-        if (this.readyState >= 2 && this.status === 404) {
+        if (this.readyState >= 2 && isMockMissXhr(this)) {
           this._retryRealRequest(meta);
           return;
         }
         if (this.readyState >= 2) {
           meta.decisionMade = true;
         } else if (!meta.decisionMade) {
-          // Hide early mock lifecycle events until we know whether this response is a 404.
+          // Hide early mock lifecycle events until we know whether this response is a miss.
           return;
         }
       }
       this._dispatchMockEvent(type, event);
     }
 
-    _retryRealRequest(meta) {
-      if (meta.retried) {
-        return;
+    _applyNativeHeaders(meta) {
+      for (const [name, value] of meta.headers) {
+        if (allowOutgoingHeader(state, name)) {
+          nativeSetRequestHeader.call(this, name, value);
+        }
       }
-      meta.retried = true;
-      meta.decisionMade = true;
-      const responseType = this.responseType;
-      const timeout = this.timeout;
-      const withCredentials = this.withCredentials;
+    }
+
+    _openMockRequest(meta) {
+      const args = [
+        meta.method,
+        buildMockPath(state.local.projectCode, meta.info.pathname, meta.info.search),
+        meta.asyncFlag
+      ];
+      if (meta.user !== undefined) {
+        args.push(meta.user);
+      }
+      if (meta.password !== undefined) {
+        args.push(meta.password);
+      }
+      nativeOpen.apply(this, args);
+      if (meta.mimeType && nativeOverrideMimeType) {
+        nativeOverrideMimeType.call(this, meta.mimeType);
+      }
+      this._applyNativeHeaders(meta);
+      nativeSetRequestHeader.call(this, 'X-Mock-Env', state.local.envCode);
+      meta.matched = true;
+    }
+
+    _openRealRequest(meta) {
       const args = [meta.method, meta.originalUrl, meta.asyncFlag];
       if (meta.user !== undefined) {
         args.push(meta.user);
@@ -304,6 +541,22 @@ function createXhrWrapper(state, NativeXHR) {
       if (meta.mimeType && nativeOverrideMimeType) {
         nativeOverrideMimeType.call(this, meta.mimeType);
       }
+      for (const [name, value] of meta.headers) {
+        nativeSetRequestHeader.call(this, name, value);
+      }
+      meta.matched = false;
+    }
+
+    _retryRealRequest(meta) {
+      if (meta.retried) {
+        return;
+      }
+      meta.retried = true;
+      meta.decisionMade = true;
+      const responseType = this.responseType;
+      const timeout = this.timeout;
+      const withCredentials = this.withCredentials;
+      this._openRealRequest(meta);
       try {
         this.responseType = responseType;
         this.timeout = timeout;
@@ -311,18 +564,15 @@ function createXhrWrapper(state, NativeXHR) {
       } catch {
         // Some engines reject setting responseType on reopened sync requests; status still works.
       }
-      for (const [name, value] of meta.headers) {
-        nativeSetRequestHeader.call(this, name, value);
-      }
+      state.stats.fallbacks += 1;
       nativeSend.call(this, meta.body);
     }
 
     open(method, url, async = true, user, password) {
-      const info = resolveRequestUrl(String(url), locationHref(state.target));
-      const matched = shouldMockPath(state, info.pathname)
-        && !isAlreadyMockedPath(info.pathname);
+      const info = resolveInfo(state, url);
       this._mockMeta = {
-        matched,
+        info,
+        matched: false,
         method,
         originalUrl: url,
         asyncFlag: arguments.length >= 3 ? async !== false : true,
@@ -335,25 +585,24 @@ function createXhrWrapper(state, NativeXHR) {
         retried: false,
         decisionMade: false
       };
-      if (!matched) {
-        return nativeOpen.apply(this, arguments);
-      }
-      const args = Array.from(arguments);
-      args[1] = buildMockPath(state.local.projectCode, info.pathname, info.search);
-      return nativeOpen.apply(this, args);
+      // Open natively with the original URL first; send() reopens with the mock URL when the
+      // whitelist (possibly just refreshed from the platform) says so.
+      return nativeOpen.apply(this, arguments);
     }
 
     setRequestHeader(name, value) {
       const meta = this._mockMeta;
-      if (meta && meta.matched) {
+      if (meta) {
         meta.headers.push([name, value]);
       }
+      // Apply immediately so pass-through traffic behaves exactly like the native XHR. When the
+      // request turns out to be mocked, send() reopens it and replays only the allowed headers.
       return nativeSetRequestHeader.call(this, name, value);
     }
 
     overrideMimeType(mime) {
       const meta = this._mockMeta;
-      if (meta && meta.matched) {
+      if (meta) {
         meta.mimeType = mime;
       }
       if (nativeOverrideMimeType) {
@@ -363,32 +612,96 @@ function createXhrWrapper(state, NativeXHR) {
 
     send(body) {
       const meta = this._mockMeta;
-      if (!meta || !meta.matched) {
+      if (!meta || !meta.info) {
         return nativeSend.call(this, body);
       }
       meta.body = body;
+      const shouldRewrite = state.installed && !state.uninstalled
+        && matchesMockRequest(state, meta.info);
+      if (!shouldRewrite) {
+        nativeSend.call(this, body);
+        return undefined;
+      }
       meta.fallback = Boolean(state.local.fallbackOn404);
-      nativeSetRequestHeader.call(this, 'X-Mock-Env', state.local.envCode);
+      if (state.firstRefreshPending && meta.asyncFlag !== false
+          && state.local.waitForPlatform && state.local.refreshIntervalMs > 0) {
+        whenConfigSettled(state).then(() => {
+          // The platform whitelist may have arrived while waiting; decide with the fresh config.
+          if (!matchesMockRequest(state, meta.info)) {
+            nativeSend.call(this, meta.body);
+            return;
+          }
+          this._openMockRequest(meta);
+          state.stats.rewritten += 1;
+          nativeSend.call(this, meta.body);
+        });
+        return undefined;
+      }
+      this._openMockRequest(meta);
+      state.stats.rewritten += 1;
       nativeSend.call(this, body);
-      if (meta.fallback && meta.asyncFlag === false && this.status === 404 && !meta.retried) {
+      if (meta.fallback && meta.asyncFlag === false && isMockMissXhr(this) && !meta.retried) {
         this._retryRealRequest(meta);
       }
+      return undefined;
     }
   };
+}
+
+function refreshDevPermission(state) {
+  state.devPermission = resolveDevPermission(state.local, {
+    location: state.target.location,
+    devBuildFlag: state.devBuildFlag
+  });
+  state.pageOrigin = pageOrigin(state.target.location);
+  return state.devPermission;
+}
+
+function detachWrappers(state) {
+  const target = state.target;
+  if (state.fetchWrapper && target.fetch === state.fetchWrapper) {
+    target.fetch = state.originalFetch;
+  }
+  if (state.xhrWrapper && target.XMLHttpRequest === state.xhrWrapper) {
+    target.XMLHttpRequest = state.nativeXhr;
+  }
+  state.fetchWrapper = null;
+  state.xhrWrapper = null;
+  state.installed = false;
+}
+
+function attachWrappers(state) {
+  const target = state.target;
+  if (state.installed) {
+    return;
+  }
+  if (state.nativeFetch) {
+    state.fetchWrapper = createFetchWrapper(state);
+    target.fetch = state.fetchWrapper;
+  }
+  if (state.nativeXhr) {
+    state.xhrWrapper = createXhrWrapper(state, state.nativeXhr);
+    if (state.xhrWrapper) {
+      target.XMLHttpRequest = state.xhrWrapper;
+    }
+  }
+  state.installed = Boolean(state.fetchWrapper || state.xhrWrapper);
 }
 
 function applyConfigToState(state, normalized) {
   state.local = normalized;
   clearRefreshTimer(state);
+  refreshDevPermission(state);
   applyLocalConfig(state);
 }
 
 /**
  * Installs the browser mock client once, as early as possible in app startup.
  *
- * Intercepts fetch and XMLHttpRequest; matched requests are rewritten to
- * `/mock/{projectCode}{path}` with `X-Mock-Env`. Unmatched requests pass through untouched.
- * Platform config is refreshed when refreshIntervalMs > 0 and falls back to local paths on error.
+ * Intercepts fetch and XMLHttpRequest; matched same-origin requests are rewritten to
+ * `/mock/{projectCode}{path}` with `X-Mock-Env`. Unmatched, excluded, cross-origin or blocked
+ * requests pass through untouched. Platform config is refreshed when refreshIntervalMs > 0; a
+ * platform `enabled:false` latches the SDK off and network failures never resurrect local paths.
  * Calling it again updates config and reuses the existing wrappers (no double wrapping).
  */
 export function installMockClient(rawConfig, options = {}) {
@@ -404,39 +717,100 @@ export function installMockClient(rawConfig, options = {}) {
   const state = {
     target,
     local: normalized,
-    active: { enabled: normalized.enabled, paths: [], patterns: [] },
+    active: { enabled: false, paths: [], patterns: [] },
     lastSource: 'local',
     lastError: null,
+    lastRefreshAt: null,
+    platformDisabled: false,
+    firstRefreshPending: false,
+    readyPromise: Promise.resolve(null),
+    devBuildFlag: options.devBuildFlag,
+    devPermission: { allowed: true, reason: 'pending' },
+    pageOrigin: '',
+    installed: false,
     uninstalled: false,
     timer: null,
-    ready: Promise.resolve(null),
+    warned: new Set(),
+    stats: { rewritten: 0, fallbacks: 0, crossOriginSkipped: 0, sensitiveHeadersStripped: 0 },
     originalFetch: rawFetch,
     nativeFetch: rawFetch ? rawFetch.bind(target) : null,
     nativeXhr: typeof target.XMLHttpRequest === 'function' ? target.XMLHttpRequest : null,
     fetchWrapper: null,
     xhrWrapper: null,
     setIntervalFn: typeof target.setInterval === 'function' ? target.setInterval : null,
-    clearIntervalFn: typeof target.clearInterval === 'function' ? target.clearInterval : null
+    clearIntervalFn: typeof target.clearInterval === 'function' ? target.clearInterval : null,
+    setTimeoutFn: typeof target.setTimeout === 'function' ? target.setTimeout : null,
+    clearTimeoutFn: typeof target.clearTimeout === 'function' ? target.clearTimeout : null
   };
+  refreshDevPermission(state);
 
-  if (state.nativeFetch) {
-    state.fetchWrapper = createFetchWrapper(state);
-    target.fetch = state.fetchWrapper;
+  if (normalized.enabled && !state.devPermission.allowed) {
+    warnOnce(state, `blocked:${state.devPermission.reason}`, state.devPermission.reason);
   }
-
-  if (state.nativeXhr) {
-    state.xhrWrapper = createXhrWrapper(state, state.nativeXhr);
-    if (state.xhrWrapper) {
-      target.XMLHttpRequest = state.xhrWrapper;
-    }
+  if (normalized.enabled && state.devPermission.allowed && !normalized.devGuards) {
+    warnOnce(state, 'guards-off',
+      'devGuards=false：已关闭开发环境守卫，SDK 会在任意 origin 拦截，请确认不会打进生产');
+  }
+  if (normalized.enabled && state.devPermission.allowed) {
+    attachWrappers(state);
   }
 
   const handle = {
+    version: SDK_VERSION,
     config: () => ({ ...state.local }),
     refresh: () => refreshConfig(state),
+    /** Switch environment live (no dev server restart): re-pulls platform paths for the new env. */
+    setEnv: (envCode) => {
+      const next = normalizeConfig({ ...state.local, envCode: String(envCode || '').trim() });
+      validateConfig(next);
+      applyConfigToState(state, next);
+      scheduleRefresh(state);
+      return handle.getStatus();
+    },
+    /** Switch project live, mirroring setEnv, for single-SPA multi-project setups. */
+    setProject: (projectCode) => {
+      const next = normalizeConfig({ ...state.local, projectCode: String(projectCode || '').trim() });
+      validateConfig(next);
+      applyConfigToState(state, next);
+      scheduleRefresh(state);
+      return handle.getStatus();
+    },
+    getStatus: () => ({
+      version: SDK_VERSION,
+      installed: state.installed,
+      uninstalled: state.uninstalled,
+      enabled: state.active.enabled,
+      requestedEnabled: state.local.enabled,
+      blockedReason: state.devPermission.allowed ? null : state.devPermission.reason,
+      devReason: state.devPermission.reason,
+      host: state.devPermission.host || null,
+      source: state.lastSource,
+      paths: [...state.active.paths],
+      patterns: [...state.active.patterns],
+      excludePaths: [...state.local.excludePaths],
+      projectCode: state.local.projectCode,
+      envCode: state.local.envCode,
+      platformBase: state.local.platformBase,
+      refreshIntervalMs: state.local.refreshIntervalMs,
+      fallbackOn404: state.local.fallbackOn404,
+      devGuards: state.local.devGuards,
+      platformDisabled: state.platformDisabled,
+      pendingFirstRefresh: state.firstRefreshPending,
+      lastError: state.lastError,
+      lastRefreshAt: state.lastRefreshAt,
+      stats: { ...state.stats }
+    }),
     updateConfig: (nextConfig) => {
       const next = validateConfig(nextConfig);
       applyConfigToState(state, next);
+      if (next.enabled && state.devPermission.allowed) {
+        attachWrappers(state);
+      } else if (!next.enabled || !state.devPermission.allowed) {
+        detachWrappers(state);
+        if (next.enabled && !state.devPermission.allowed) {
+          warnOnce(state, `blocked:${state.devPermission.reason}`, state.devPermission.reason);
+        }
+      }
       scheduleRefresh(state);
       return handle;
     },
@@ -446,12 +820,7 @@ export function installMockClient(rawConfig, options = {}) {
       }
       state.uninstalled = true;
       clearRefreshTimer(state);
-      if (state.fetchWrapper && target.fetch === state.fetchWrapper) {
-        target.fetch = state.originalFetch;
-      }
-      if (state.xhrWrapper && target.XMLHttpRequest === state.xhrWrapper) {
-        target.XMLHttpRequest = state.nativeXhr;
-      }
+      detachWrappers(state);
       try {
         delete target[STATE_KEY];
       } catch {
@@ -460,7 +829,7 @@ export function installMockClient(rawConfig, options = {}) {
       moduleStates.delete(target);
     },
     get ready() {
-      return state.ready;
+      return state.readyPromise;
     }
   };
   state.handle = handle;
@@ -482,3 +851,4 @@ export function installMockClient(rawConfig, options = {}) {
 
 export { normalizeConfig, validateConfig, buildConfigUrl } from './config.js';
 export { isMockedPath, pathMatches, splitPaths } from './matcher.js';
+export default installMockClient;

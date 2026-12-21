@@ -1,20 +1,45 @@
 {
   "name": "mock-frontend-sdk",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Mock 平台前端配置化接入：浏览器 SDK 与 Vite 插件",
   "type": "module",
   "main": "./src/index.js",
+  "types": "./types/index.d.ts",
   "exports": {
-    ".": "./src/index.js",
-    "./vite": "./src/vite-plugin.js",
-    "./config": "./src/config.js",
-    "./config-file": "./src/config-file.js"
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./vite": {
+      "types": "./types/vite-plugin.d.ts",
+      "default": "./src/vite-plugin.js"
+    },
+    "./config": {
+      "types": "./types/config.d.ts",
+      "default": "./src/config.js"
+    },
+    "./config-file": "./src/config-file.js",
+    "./matcher": "./src/matcher.js",
+    "./no-op": "./src/no-op.js",
+    "./package.json": "./package.json"
   },
+  "files": [
+    "src",
+    "types",
+    "README.md"
+  ],
+  "sideEffects": false,
   "scripts": {
     "test": "node --test"
   },
   "engines": {
     "node": ">=18"
   },
+  "keywords": [
+    "mock",
+    "vite",
+    "frontend",
+    "dev-server"
+  ],
   "dependencies": {}
 }

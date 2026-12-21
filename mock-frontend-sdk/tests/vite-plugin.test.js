@@ -128,7 +128,7 @@ test('mockPlatformPlugin prepends proxies before existing broad proxies and muta
       }
     }
   };
-  const result = plugin.config(userConfig);
+  const result = plugin.config(userConfig, { command: 'serve' });
   const merged = result.server.proxy;
   const keys = Object.keys(merged);
   assert.equal(keys[0], '^/api/mock-client/config(?:\\?.*)?$');
@@ -141,7 +141,91 @@ test('mockPlatformPlugin prepends proxies before existing broad proxies and muta
   assert.equal(merged['/auth'], 'http://auth:9001');
   assert.deepEqual(keys, Object.keys(userConfig.server.proxy));
   assert.equal(plugin.name, 'mock-frontend-sdk');
-  assert.equal(plugin.apply, 'serve');
+  assert.equal(plugin.apply({ command: 'serve' }), true);
+  assert.equal(plugin.apply({ command: 'build' }), true);
+  assert.equal(result.define.__MOCK_FE_SDK_DEV__, 'true');
+});
+
+test('plugin proxies never capture Vite/HMR internal traffic', () => {
+  const proxy = resolveProxyEntries({
+    enabled: true,
+    projectCode: 'PAY',
+    envCode: 'dev',
+    paths: ['/api/**', '/test/**']
+  });
+  const ruleKeys = Object.keys(proxy).slice(2);
+  const api = pathPatternToProxyContext('/api/**');
+  const test = pathPatternToProxyContext('/test/**');
+  assert.ok(ruleKeys.includes(api) && ruleKeys.includes(test));
+  assert.equal(matches(api, '/api/orders'), true);
+  assert.equal(matches(api, '/api/orders?x=1'), true);
+  assert.equal(matches(api, '/@vite/client'), false);
+  assert.equal(matches(api, '/@fs/Users/evans/app/src/main.tsx'), false);
+  assert.equal(matches(api, '/@id/__x00__react'), false);
+  assert.equal(matches(api, '/@react-refresh'), false);
+  assert.equal(matches(api, '/src/App.tsx'), false);
+  assert.equal(matches(api, '/node_modules/vite/dist/client/env.mjs'), false);
+  assert.equal(matches(api, '/__vite_ping'), false);
+  assert.equal(matches(test, '/test/a'), true);
+  assert.equal(matches(test, '/assets/logo.svg'), false);
+  assert.equal(matches(test, '/favicon.ico'), false);
+  assert.equal(matches(test, '/public/logo.png'), false);
+});
+
+test('plugin rejects root-level wildcards instead of proxying the dev server away', () => {
+  assert.throws(() => resolveProxyEntries({
+    enabled: true,
+    projectCode: 'PAY',
+    envCode: 'dev',
+    paths: ['/**']
+  }), /不支持根级通配/);
+  assert.throws(() => mockPlatformPlugin({
+    config: { enabled: true, projectCode: 'PAY', envCode: 'dev', paths: ['/'] }
+  }).config({ root: '/tmp/project', server: {} }, { command: 'serve' }), /不支持根级通配/);
+});
+
+test('production build strips or guards the SDK by default', () => {
+  const config = {
+    enabled: true,
+    projectCode: 'PAY',
+    envCode: 'dev',
+    platformBase: 'http://127.0.0.1:8081',
+    paths: ['/api/pay/**']
+  };
+
+  const strip = mockPlatformPlugin({ config });
+  const stripped = strip.config({ root: '/tmp/project' }, { command: 'build' });
+  assert.equal(stripped.define.__MOCK_FE_SDK_DEV__, 'false');
+  assert.equal(stripped.server, undefined);
+  const alias = stripped.resolve.alias;
+  assert.equal(alias[0].find.test('mock-frontend-sdk'), true);
+  assert.equal(alias[1].find.test('mock-frontend-sdk/vite'), true);
+  assert.match(alias[0].replacement, /no-op\.js$/);
+
+  const guard = mockPlatformPlugin({ config, productionStrategy: 'guard' })
+    .config({ root: '/tmp/project' }, { command: 'build' });
+  assert.equal(guard.define.__MOCK_FE_SDK_DEV__, 'false');
+  assert.equal(guard.resolve, undefined);
+
+  const allow = mockPlatformPlugin({ config, productionStrategy: 'allow' })
+    .config({ root: '/tmp/project' }, { command: 'build' });
+  assert.equal(allow.define.__MOCK_FE_SDK_DEV__, 'true');
+
+  // Even a disabled config keeps the build-time guard: an SDK import must never go live.
+  const disabled = mockPlatformPlugin({ config: { enabled: false } })
+    .config({ root: '/tmp/project' }, { command: 'build' });
+  assert.equal(disabled.define.__MOCK_FE_SDK_DEV__, 'false');
+  assert.equal(disabled.server, undefined);
+});
+
+test('the stripped SDK import is inert and keeps the dev call sites working', async () => {
+  const stub = await import('../src/no-op.js');
+  const handle = stub.installMockClient({ enabled: true, projectCode: 'PAY', envCode: 'dev' });
+  assert.equal(handle.getStatus().enabled, false);
+  assert.equal(handle.getStatus().stripped, true);
+  assert.equal(handle.uninstall(), false);
+  await handle.ready;
+  await handle.refresh();
 });
 
 test('mockPlatformPlugin reads mock.config.json from root and supports disabled config', () => {
