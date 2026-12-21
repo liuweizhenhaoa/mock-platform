@@ -209,7 +209,10 @@ test('production build strips or guards the SDK by default', () => {
 
   const allow = mockPlatformPlugin({ config, productionStrategy: 'allow' })
     .config({ root: '/tmp/project' }, { command: 'build' });
-  assert.equal(allow.define.__MOCK_FE_SDK_DEV__, 'true');
+  // `allow` keeps the SDK, but must not mark the build as a dev build: the runtime guard still
+  // blocks a public host unless it is loopback or listed in allowedHosts.
+  assert.equal(allow.define && allow.define.__MOCK_FE_SDK_DEV__, undefined);
+  assert.equal(allow.resolve, undefined);
 
   // Even a disabled config keeps the build-time guard: an SDK import must never go live.
   const disabled = mockPlatformPlugin({ config: { enabled: false } })

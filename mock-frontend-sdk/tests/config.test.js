@@ -214,7 +214,10 @@ test('resolveDevPermission allows loopback hosts and whitelisted hosts only', ()
     ['http://localhost:5199/pay', true],
     ['http://127.0.0.1:5199/pay', true],
     ['http://[::1]:5199/pay', true],
+    ['http://dev.localhost:5199/pay', true],
     ['http://mock.corp.test:5173/pay', true],
+    ['http://evil-mock.corp.test:5173/pay', false],
+    ['http://sub.mock.corp.test:5173/pay', false],
     ['http://192.168.1.20:5173/pay', false],
     ['https://shop.example.com/pay', false]
   ];

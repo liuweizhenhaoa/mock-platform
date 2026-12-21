@@ -1195,19 +1195,6 @@ export function installMockClient(rawConfig, options = {}) {
     })),
     /** Last few mock answers this tab saw, newest first, read from the platform's evidence headers. */
     recentHits: () => (state.recentHits || []).map((hit) => ({ ...hit })),
-    /**
-     * Case catalogue the platform offers for this project/env, grouped by method+path. Empty until the
-     * first successful config refresh — the local file deliberately carries the selection, not the list.
-     */
-    getInterfaces: () => (state.interfaces || []).map((iface) => ({
-      ...iface,
-      cases: (iface.cases || []).map((mockCase) => ({
-        ...mockCase,
-        conditions: (mockCase.conditions || []).map((condition) => ({ ...condition }))
-      }))
-    })),
-    /** Last few mock answers this tab saw, newest first, read from the platform's evidence headers. */
-    recentHits: () => (state.recentHits || []).map((hit) => ({ ...hit })),
     getStatus: () => ({
       version: SDK_VERSION,
       installed: state.installed,

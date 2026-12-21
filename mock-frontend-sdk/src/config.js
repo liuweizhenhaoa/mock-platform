@@ -468,6 +468,10 @@ export function isLoopbackHost(host) {
   if (/^127\./.test(normalized)) {
     return true;
   }
+  // RFC 6761: every `*.localhost` name is loopback too, matching the platform's CORS rule and docs.
+  if (normalized.endsWith('.localhost') && normalized.length > '.localhost'.length) {
+    return true;
+  }
   return /^0*:0*$/.test(normalized);
 }
 
@@ -506,7 +510,8 @@ export function resolveDevPermission(config, { location: locationLike, devBuildF
   }
   const allowedHost = (config.allowedHosts || []).some((entry) => {
     const normalized = entry.trim().toLowerCase().replace(/:\d+$/, '');
-    return normalized && (normalized === host || host.endsWith(normalized));
+    // Exact host match only: `mock.corp.test` must not also allow `evil-mock.corp.test`.
+    return normalized && normalized === host;
   });
   if (allowedHost) {
     return { allowed: true, reason: `allowedHosts 命中 ${host}`, host };

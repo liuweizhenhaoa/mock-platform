@@ -219,13 +219,15 @@ function readConfig(options, userConfig) {
  * Production build strategy, applied when `vite build` runs:
  * - `strip` (default): the SDK import is aliased to a no-op module, so nothing intercepts in prod.
  * - `guard`: the SDK stays bundled but `__MOCK_FE_SDK_DEV__=false` makes installMockClient inert.
- * - `allow`: no protection (explicit opt-out; the runtime devGuard still applies).
+ * - `allow`: keep the code and the real config in the bundle; no dev-build flag is injected, so the
+ *   runtime dev permission (loopback / allowedHosts) still decides whether interception may run.
  */
 function productionOverrides(config, strategy) {
   if (strategy === 'allow') {
-    return config.enabled
-      ? { define: { __MOCK_FE_SDK_DEV__: 'true' } }
-      : {};
+    // Deliberately does NOT define __MOCK_FE_SDK_DEV__=true: allowing the SDK into the bundle is not
+    // the same as certifying every host it may be served from as a dev machine. Without the flag the
+    // runtime guard still only permits loopback / allowedHosts; a public host stays blocked.
+    return {};
   }
   const overrides = { define: { __MOCK_FE_SDK_DEV__: 'false' } };
   if (strategy === 'strip') {
