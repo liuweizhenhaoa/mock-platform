@@ -13,11 +13,15 @@
 /**
  * @type {Record<string, string>} keyed by the lower-cased operator name the platform sends. `in` and
  * `notequals` never read the marker, but the admin console lists them for business conditions and both
- * tables are compared key for key, so the words stay one vocabulary.
+ * tables are compared key for key, so the words stay one vocabulary. The two body-match types the console
+ * also renders here (`exact`, `json`) say what the legacy body matcher really does: `json` keeps extra
+ * fields, so calling it 完全相等 would be a lie.
  */
 export const MARKER_OPERATOR_LABEL = {
   contains: '包含',
   equals: '完全相等',
+  exact: '完全相等',
+  json: '包含这些字段',
   notequals: '不等于',
   regex: '正则匹配',
   exists: '只要头存在',

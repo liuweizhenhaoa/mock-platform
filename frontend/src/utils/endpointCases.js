@@ -93,11 +93,15 @@ export function markerConditionOf(rule) {
  * difference between "my switch worked" and "a longer marker still landed on that Case". The console keeps
  * its own copy instead of importing across packages because that would widen its dev-server file
  * allowance; `endpointCases.test.js` compares the two tables key for key and renders a whole operator
- * matrix through both, so a label changed on one side fails the console suite.
+ * matrix through both, so a label changed on one side fails the console suite. The Case rows also render
+ * the legacy body types through this table: `json` keeps fields the rule never mentioned, so it gets its
+ * own words rather than borrowing 完全相等.
  */
 export const MARKER_OPERATOR_LABEL = {
   contains: '包含',
   equals: '完全相等',
+  exact: '完全相等',
+  json: '包含这些字段',
   notequals: '不等于',
   regex: '正则匹配',
   exists: '只要头存在',
