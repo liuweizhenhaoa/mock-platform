@@ -47,8 +47,8 @@ TradeAgent 的真实业务域是**电商交易：询价/创单/支付/发货/确
 | 实例 | 端口/地址 | 形态 | 健康端点 | 实测 |
 |---|---|---|---|---|
 | TradeAgent 测试克隆 `trade18080` | 宿主 `0.0.0.0:18080` | docker（python:3.12-slim + 挂载 JDK21 + `target/trade-0.1.0.jar` 只读），`SPRING_PROFILES_ACTIVE=dev`，MySQL `trade` 库，Redis/MQ/风控关闭 | `GET /actuator/health` → `{"status":"UP"}` | UP |
-| Mock 隔离克隆 `trade-mock-clone` | docker 网络 `trade-e2e` 内 `192.168.148.3:8081`（**无宿主端口映射**） | docker，jar 副本 `/tmp/mock-clone-data/mock.jar`，H2 数据 `/tmp/mock-clone-data/mockdb.mv.db`，`MOCK_AUTH_ENABLED=false` | `GET /api/ready`、`GET /api/health` | UP |
-| Mock 宿主转发器 | 宿主 `0.0.0.0:8081` | `python3 /tmp/wb_round2/mock-forward.py`（TCP 转发 → 192.168.148.3:8081），**常驻进程，勿动** | 经转发 `/api/health` → `{"status":"UP","service":"mock-platform","projects":2}` | UP |
+| Mock 隔离克隆 `trade-mock-clone` | docker 网络 `trade-e2e` 内 `192.168.148.3:8081`（**无宿主端口映射**） | docker，jar 副本 `~/data/mock-platform-clone/releases/<id>/mock.jar`（`current` 指向当前版本），H2 数据 `~/data/mock-platform-clone/data/mockdb.mv.db`，Linux JRE `~/data/mock-platform-clone/jre/`，`MOCK_AUTH_ENABLED=false` | `GET /api/ready`、`GET /api/health` | UP |
+| Mock 宿主转发器 | 宿主 `127.0.0.1:8081`（实测 `lsof` 只绑回环） | `python3 mock-platform/scripts/mock-forward.py`（TCP 转发 → 192.168.148.3:8081；pid/日志写 `~/data/mock-platform-clone/forward.{pid,log}`），**常驻进程，勿动** | 经转发 `/api/health` → `{"status":"UP","service":"mock-platform","projects":2}` | UP |
 | Check | 宿主 `127.0.0.1:8000` | `python -m app.serve`（cwd=check-platform 仓库） | `GET /healthz` → `{"ok":true}` | UP |
 | Radar standalone | 宿主 `127.0.0.1:8767` → 容器 8765 | docker compose（api+db PostgreSQL） | `GET /api/health` → `{"status":"ok","mode":"standalone","worker":true}` | UP |
 | Radar 演示靶 | `127.0.0.1:8766` | `scripts/demo_target.py`（单测/演示用，与 TradeAgent 闭环无关） | — | UP |
@@ -81,8 +81,8 @@ Check 8000
 
 关键环境文件（脆弱点，已快照到 `reports/round-1/`）：
 - `/tmp/trade-hosts-clone`：trade18080 的 `/etc/hosts` 克隆（localhost/host.docker.internal → 0.250.250.254）。
-- `/tmp/mock-clone-data/`：mock 克隆 jar + H2 数据目录（**数据在 /tmp，重启有丢失风险**，断点 B4）。
-- `/tmp/wb_round2/mock-forward.py`：转发器源码（已复制到 `scripts/reference/mock-forward.py` 保全）。
+- `/tmp/mock-clone-data/`：**已迁出**（2026-12-21）。mock 克隆的 jar、H2 数据与 Linux JRE 现在在 `~/data/mock-platform-clone/`（`releases/`+`current`、`data/`、`jre/`、`backups/`），断点 B4 的「数据在 /tmp，重启有丢失风险」已消除；`deploy-clone-container.sh --migrate-data` 就是当年那次搬迁的入口。
+- `/tmp/wb_round2/mock-forward.py`：转发器源码曾只存在于此目录，目录被清理后进程仍在跑但源码已无法找回；现已在 `mock-platform/scripts/mock-forward.py` 落仓（纯 TCP 转发，保留浏览器 `Origin`），恢复命令见该文件头注释。
 - trade18080 的部署命令**不在任何仓库**（docker inspect 快照见 `reports/round-1/docker-inspect.json`）；mock 克隆重建有 `mock-platform/scripts/deploy-clone-container.sh`。
 
 ---
@@ -555,7 +555,7 @@ PYTHON=.venv/bin/python bash scripts/e2e.sh \
 
 ### 7.3 服务启动（现有，幂等）【现有】
 
-`autotest/scripts/start-all.sh`：按 mock→check→TradeAgent→Radar 顺序，只启动未通过健康检查的服务，不 kill/不重启已运行服务。**注意**：它启动的是宿主 jar 形态（mock start.sh / TradeAgent java -jar 18080），与当前「容器克隆 + 转发器」拓扑不同；**当前容器克隆拓扑的自检与引导已由 §7.8 `closedloop_env.py` 收口（R5，B4）**。mock 克隆重建：`mock-platform/scripts/deploy-clone-container.sh`（copy jar→重建容器→等健康，保留 trade-e2e 网络/静态 IP/H2 数据）。
+`autotest/scripts/start-all.sh`：按 mock→check→TradeAgent→Radar 顺序，只启动未通过健康检查的服务，不 kill/不重启已运行服务。**注意**：它启动的是宿主 jar 形态（mock start.sh / TradeAgent java -jar 18080），与当前「容器克隆 + 转发器」拓扑不同；**当前容器克隆拓扑的自检与引导已由 §7.8 `closedloop_env.py` 收口（R5，B4）**。mock 克隆重建：`mock-platform/scripts/deploy-clone-container.sh`（jar 版本落到 `~/data/mock-platform-clone/releases/`，候选容器先用数据快照过健康门禁、再切换静态 IP 实例，失败自动回退旧容器；保留 trade-e2e 网络/静态 IP/H2 数据）。
 
 ### 7.4 统一编排入口（R5 已实现）【现有，v1.4 落地】
 
@@ -694,7 +694,7 @@ cd /Users/evans/code/ai/autotest
 **--check 审计项**：
 1. 四系统健康：mock `GET /api/ready`（READY）、trade `GET /actuator/health`（UP）、check `GET /healthz`（ok）、radar `GET /api/health`（ok）。
 2. 拓扑事实（只读）：docker 容器 trade18080 / trade-mock-clone / regressradar-api-1 状态；宿主 8081 转发器进程；Check supervisor（launchd_supervisor.sh）进程。
-3. /tmp 脆弱资产存在性：`/tmp/mock-clone-data/{mock.jar,mockdb.mv.db}`、`/tmp/trade-hosts-clone`、转发器工作目录源码。缺失但服务健康 → **degraded**（WARN：重启后不可自动恢复，需按恢复指引重建）。
+3. 资产存在性：mock 克隆已迁到持久目录 `~/data/mock-platform-clone/`（`current/mock.jar`、`data/mockdb.mv.db`、`jre/*/bin/java`、`scripts/mock-forward.py` 源码）；仍在 /tmp 的只有 `/tmp/trade-hosts-clone` 与转发器工作目录里的历史副本。缺失但服务健康 → **degraded**（WARN：重启后不可自动恢复，需按恢复指引重建）。
 
 **三态**：0=ok（四系统健康且资产齐全）；1=degraded（健康但脆弱资产缺失）；2=down（任一系统不健康）。
 
@@ -702,7 +702,7 @@ cd /Users/evans/code/ai/autotest
 - 转发器未监听 8081：从保全源码 `closedloop-iteration/scripts/reference/mock-forward.py` 复制到工作目录，目标 IP **动态解析**（docker inspect trade-mock-clone 的 trade-e2e 网络 IP，不硬编码），nohup 启动+等健康。
 - trade18080 / trade-mock-clone / regressradar-api-1 容器存在但停止：`docker start <name>`+等健康。
 - Check 不健康：supervisor 在跑则等待其自愈（~2s 重启 worker）；supervisor 不在则按 `check-platform/scripts/launchd_supervisor.sh` 形态 nohup 拉起。
-- **容器不存在**（docker rm/宿主重装）：不自动重建（涉及口令/挂载/网络决策），输出恢复指引——trade18080 按 `reports/round-1/docker-inspect.json` 快照+`autotest/docs/closedloop-environment.md` 命令重建；mock 克隆按 `mock-platform/scripts/deploy-clone-container.sh` 重建（H2 数据丢失时规则用 §7.6 规则确保+seed 脚本幂等重造）。
+- **容器不存在**（docker rm/宿主重装）：不自动重建（涉及口令/挂载/网络决策），输出恢复指引——trade18080 按 `reports/round-1/docker-inspect.json` 快照+`autotest/docs/closedloop-environment.md` 命令重建；mock 克隆按 `mock-platform/scripts/deploy-clone-container.sh` 重建（`--status` 看挂载/健康，`--restart` 用 `current` 重建，`--rollback [id]`/`--releases` 换版本；候选容器先过健康门禁才切换，失败自动回退旧容器），转发器丢失时用 `mock-platform/scripts/mock-forward.py` 重新拉起（H2 数据丢失时规则用 §7.6 规则确保+seed 脚本幂等重造，历史快照在 `~/data/mock-platform-clone/backups/`）。
 
 **资产保全与恢复指引**：`autotest/docs/closedloop-environment.md`（拓扑图、各组件启动命令、/tmp 资产清单与保全副本位置、数据丢失恢复路径）。保全副本：`closedloop-iteration/scripts/reference/mock-forward.py`、`reports/round-1/{docker-inspect.json,trade-hosts-clone.txt,环境快照.md}`。**已知限制（如实记录）**：本轮全组件在跑，bootstrap 的恢复分支无法在真实故障下实测，仅实测幂等 no-op 路径与动作干跑逻辑；恢复分支按保全快照成文，留待真实故障时验证。
 

@@ -282,6 +282,42 @@ Token 子系统已整体移除：不再生成、展示、轮换或校验 Token�
 - **存量数据**：数据库中的 `mock_token` / `agent_token` 等列保留但不再读写（`@Deprecated` + `@JsonIgnore`），未做物理删列；旧值不参与任何校验。完整清单与回滚/清理建议见 [token-removal-migration.md](token-removal-migration.md)。
 - **管理台**：Token 页面、导航入口、项目/环境 Token 列与弹窗均已删除；「项目与成员」只保留项目、环境、成员与授权。
 
+### 1.10 常驻容器形态（8081 克隆）：持久目录、部署门禁与自动回滚
+
+本机 8081 有两种形态：`./start.sh` 起的宿主 jar，以及 trade 闭环用的容器克隆 `trade-mock-clone`（只在 docker 网络 `trade-e2e` 内有地址，宿主侧由 `scripts/mock-forward.py` 把 `127.0.0.1:8081` 转发到 `192.168.148.3:8081`）。容器形态的资产一律放在 `MOCK_CLONE_HOME`（默认 `~/data/mock-platform-clone`），**不放 `/tmp`**：macOS 的临时目录清理曾把 jar、H2 数据与 JRE 一起删掉，服务当场失去可重启性。
+
+```
+~/data/mock-platform-clone/
+├── data/                 # H2：mockdb.mv.db（容器内 /app/data，读写）
+├── jre/jdk-21.0.2/       # Linux x64 JDK 21（容器内 /opt/jdk，只读）
+├── releases/<ts>-<sha>/  # 每次部署一份 mock.jar
+├── current -> releases/… # 唯一「该跑哪个版本」的真相
+├── backups/pre-<ts>-<id> # 每次部署前的数据快照（保留最近 3 份）
+└── qa/                   # 失败注入用的坏 jar
+```
+
+部署与回滚都由 `scripts/deploy-clone-container.sh` 完成，顺序是「先验证再起」：
+
+1. `cp` jar 到 `releases/<时间>-<git短 sha>/mock.jar`（先写 `.part` 再改名，运行中的容器不会看到半个文件），`current` 指向它。
+2. 快照 `data/` 到 `backups/pre-…`，用它起 **候选容器**（`trade-mock-clone-candidate`，只绑随机回环端口、不占静态 IP、不碰真实数据目录）。
+3. 候选必须过 `/api/ready` 与 `/api/projects`；否则删掉候选直接失败——**运行中的实例完全没被动过**。
+4. 通过后：停掉旧容器（H2 正常关闭）→ 改名成 `<name>-prev` 留在原地 → 用静态 IP + 真实 `data/` 起新容器。
+5. 新容器健康检查（`/api/health`+`/api/ready`）失败即自动回退：删失败容器、把 `-prev` 改回原名并 `docker start`，`current` 也回指上一个 release；只有成功才清理 `-prev`（`KEEP_PREV=1` 可留）。
+
+常用命令：
+
+```bash
+scripts/deploy-clone-container.sh                 # 部署 backend/target/mock-platform-backend.jar
+scripts/deploy-clone-container.sh --restart       # 同一版本重建（仍走候选门禁）
+scripts/deploy-clone-container.sh --rollback      # 回退到上一个 release（可 --rollback <id>）
+scripts/deploy-clone-container.sh --releases      # 列出版本，* 为 current
+scripts/deploy-clone-container.sh --status        # 挂载、容器状态、健康、版本
+scripts/deploy-clone-container.sh --migrate-data  # 一次性把 /tmp 旧数据目录与 jar 搬进来
+RELEASE_JAR=/path/to.jar scripts/deploy-clone-container.sh   # 部署指定 jar（失败注入/临时验证）
+```
+
+要点：JRE 必须是 **Linux x64** 的 JDK 21（OrbStack 是 linux/amd64，宿主 macOS 的 JDK 会 `exec format error`）；脚本对 `MOCK_CLONE_HOME`/`JDK_DIR`/`DATA_DIR` 落在 `/tmp`、`/var/folders` 时直接报错（`ALLOW_TMP_PATHS=1` 才放行）；重建保持网络、静态 IP、`-w /app`、只读 jar 与 `MOCK_AUTH_ENABLED=false` 不变，因此 trade18080 侧无需改动。2026-12-21 迁移并验证：坏 jar 被候选门禁挡下（12 次连续健康探测无中断、容器 ID 未变）；用冲突 IP 让切换阶段失败后，`-prev` 自动改名重启、`/api/health` 恢复 UP；`--rollback` 双向切换各一次通过。
+
 ---
 
 ## 2. 架构、目录与请求链路
@@ -334,7 +370,7 @@ mock-platform/
 └── logs/                   # 启动日志与 PID（运行时生成）
 ```
 
-`scripts/` 下另有 `verify-active-source.sh`、`verify-emergency-restore.sh`、`verify-p09-collaboration.sh`、`verify-recycle-restore.sh`、`deploy-clone-container.sh` 及若干 UI 冒烟脚本（`verify-*-ui.mjs`）。
+`scripts/` 下另有 `verify-active-source.sh`、`verify-emergency-restore.sh`、`verify-p09-collaboration.sh`、`verify-recycle-restore.sh`、`mock-forward.py`（8081 宿主转发器，见 §1.10）及若干 UI 冒烟脚本（`verify-*-ui.mjs`、`ui_*_smoke.sh`）。
 
 ### 请求链路
 
@@ -1490,7 +1526,7 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - `verify-recycle-restore.sh`：回收站恢复验收。
 - `verify-http-outbound-e2e.sh`、`verify-large-response-db-e2e.sh`、`verify-rule-templates.sh`、`verify-user-isolation.sh`、`verify-annotation-mock.sh`：见上文各节。
 - `verify-*-ui.mjs`（`verify-annotation-ui.mjs`、`verify-entry-ui.mjs`、`verify-http-outbound-ui.mjs`、`verify-p08-ui.mjs`、`verify-p09-ui.mjs`、`verify-p1-usability-ui.mjs`、`verify-instance-filter-ui.mjs`）：对应的无头浏览器 UI 冒烟脚本。
-- `deploy-clone-container.sh`：容器部署辅助脚本。
+- `deploy-clone-container.sh`：常驻容器形态的发布/回滚脚本——候选容器先过健康门禁再切换，失败自动回退旧容器（§1.10）。
 - `scripts/e2e/`：出站拦截 E2E 使用的故障桩等辅助脚本。
 
 常用命令：
