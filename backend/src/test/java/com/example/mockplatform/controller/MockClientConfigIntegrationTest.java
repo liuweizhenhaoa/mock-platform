@@ -270,6 +270,68 @@ class MockClientConfigIntegrationTest {
                 .andExpect(jsonPath("$.interfaces", empty()));
     }
 
+    /**
+     * A rule that reads the marker without naming a Case — the legacy wildcard, an {@code equals "*"} or a
+     * bare {@code exists} — is not clickable and it is not the interface's unconditional default either,
+     * because a request that sends no marker never reaches it. Advertising {@code "*"} as a Case name made
+     * the SDK drop the name and render an unlabelled row; claiming a fallback would promise a Case the
+     * platform then ignores. The marker has to show up as the condition it is.
+     */
+    @Test
+    void markerRulesThatNameNoCaseAreNeitherClickableNorTheDefault() throws Exception {
+        httpRuleService.create(project.getId(), markerRule("legacy-wild", "/api/probe", "POST", "*", 5));
+        httpRuleService.create(project.getId(), conditionRule("cond-wild", "/api/probe2",
+                new com.example.mockplatform.dto.MatchCondition("HEADER", "X-Mock-Case", "equals",
+                        com.fasterxml.jackson.databind.node.TextNode.valueOf("*"))));
+        httpRuleService.create(project.getId(), conditionRule("cond-exists", "/api/probe3",
+                new com.example.mockplatform.dto.MatchCondition("HEADER", "X-Mock-Case", "exists",
+                        com.fasterxml.jackson.databind.node.NullNode.getInstance())));
+
+        mockMvc.perform(get("/api/mock-client/config")
+                        .param("projectCode", PROJECT)
+                        .param("envCode", "dev"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.interfaces[0].cases[0].name").value("legacy-wild"))
+                .andExpect(jsonPath("$.interfaces[0].cases[0].switchable").value(false))
+                .andExpect(jsonPath("$.interfaces[0].cases[0].fallback").value(false))
+                .andExpect(jsonPath("$.interfaces[0].cases[0].conditions[0].kind").value("header"))
+                .andExpect(jsonPath("$.interfaces[0].cases[0].conditions[0].field").value("X-Mock-Case"))
+                .andExpect(jsonPath("$.interfaces[0].cases[0].conditions[0].operator").value("exists"))
+                .andExpect(jsonPath("$.interfaces[0].cases[0].conditions[0].value").value("*"))
+                .andExpect(jsonPath("$.interfaces[1].cases[0].switchable").value(false))
+                .andExpect(jsonPath("$.interfaces[1].cases[0].fallback").value(false))
+                .andExpect(jsonPath("$.interfaces[1].cases[0].conditions[0].operator").value("equals"))
+                .andExpect(jsonPath("$.interfaces[2].cases[0].switchable").value(false))
+                .andExpect(jsonPath("$.interfaces[2].cases[0].fallback").value(false))
+                .andExpect(jsonPath("$.interfaces[2].cases[0].conditions[0].operator").value("exists"))
+                .andExpect(jsonPath("$.interfaces[2].cases[0].conditions[0].value").value(""));
+    }
+
+    /** The marker a rule can be clicked for stays a clean Case: its own condition is not listed twice. */
+    @Test
+    void aNamedCaseDoesNotRepeatItsOwnMarkerAsACondition() throws Exception {
+        httpRuleService.create(project.getId(), markerRule("pay-declined", "/api/claim", "POST", "declined", 20));
+        httpRuleService.create(project.getId(), rule("pay-default", "/api/claim", "POST", true,
+                devEnv.getId(), null, true));
+
+        mockMvc.perform(get("/api/mock-client/config")
+                        .param("projectCode", PROJECT)
+                        .param("envCode", "dev"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.interfaces[0].cases[0].name").value("declined"))
+                .andExpect(jsonPath("$.interfaces[0].cases[0].switchable").value(true))
+                .andExpect(jsonPath("$.interfaces[0].cases[0].conditions.length()").value(0))
+                .andExpect(jsonPath("$.interfaces[0].cases[1].fallback").value(true));
+    }
+
+    private HttpRuleRequest conditionRule(String name, String path,
+                                          com.example.mockplatform.dto.MatchCondition condition) {
+        HttpRuleRequest base = rule(name, path, "POST", true, devEnv.getId(), null, true);
+        return new HttpRuleRequest(base.name(), base.path(), base.method(), null, null, "NONE", null,
+                200, "application/json", "{\"probe\":1}", null, 0, 5, true, devEnv.getId(), null,
+                true, null, null, null, null, java.util.List.of(condition));
+    }
+
     private HttpRuleRequest markerRule(String name, String path, String method, String caseName, int priority) {
         return new HttpRuleRequest(name, path, method, java.util.Map.of("X-Mock-Case", caseName), null,
                 "NONE", null, 200, "application/json", "{\"case\":\"" + caseName + "\"}",
