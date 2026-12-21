@@ -79,7 +79,7 @@
 
 | 字段 | 默认 | 作用 |
 | --- | --- | --- |
-| `enabled` | `false` | 总开关。`false` 时其余字段只做校验，不安装任何拦截。 |
+| `enabled` | `false` | 总开关，必须显式 `true` 才包装 `fetch`/XHR。`false` 或未写时其余字段只做校验，原生 `fetch`/XHR 保持原样、不注入任何 mock 头。 |
 | `projectCode` | `''` | 平台项目 code，决定改写后的 `/mock/{code}/...` 前缀。 |
 | `envCode` | `''` | 环境 code，随请求带 `X-Mock-Env`；`handle.setEnv()` 可热切。 |
 | `caseName` | `''` | 本地选中的 Case，随请求带 `X-Mock-Case`；留空即平台默认兜底。每人改自己这一行。 |
@@ -90,7 +90,7 @@
 | `refreshIntervalMs` | `30000` | 拉平台配置的间隔；`0` 表示只用本地 `paths`。 |
 | `fallbackOn404` | `true` | mock MISS（404 或 `X-Mock-Result: MISS`）自动回退真实后端。 |
 | `devGuards` | `true` | 开发许可校验总开关；关掉等于放弃生产保护。 |
-| `allowedHosts` | `[]` | 除 loopback 外允许拦截的 host（联调域名/局域网 IP，精确匹配）。 |
+| `allowedHosts` | `[]` | 除 loopback 外允许拦截的 host（联调域名/局域网 IP，精确匹配，不支持通配；`mock.corp.test` 不会放行 `evil-mock.corp.test`）。 |
 | `allowedOrigins` | `[]` | 允许按 pathname 改写的跨域 origin（默认跨域绝对 URL 一律不动）。 |
 | `forwardSensitiveHeaders` | `false` | `false` 时 `Authorization`/`Cookie`/`X-API-Key` 等不发往平台。 |
 | `configToken` | `''` | 平台 `MOCK_CLIENT_CONFIG_TOKEN` 的只读 token，走 `X-Mock-Client-Token`。 |
@@ -173,8 +173,20 @@ SDK 真正拦截时会懒加载 `src/panel.js`，在页面右下角挂一个 `Mo
 4. 都不满足 → 不拦截（`devGuards: false` 才跳过本节）。
 
 生产误发的三道防线，任意一道生效都不会劫持线上流量：`vite build` 默认把 `mock-frontend-sdk`
-alias 到 no-op 模块（`productionStrategy: 'strip'`）；即使 SDK 仍在包里，`__MOCK_FE_SDK_DEV__=false`
-让它空转；即使有人手工开启，非 loopback 域名也会被开发许可拦下。
+alias 到 no-op 模块（`productionStrategy: 'strip'`，no-op 入口是第一层防线）；即使 SDK 仍在包里，
+`__MOCK_FE_SDK_DEV__=false` 让它空转（`productionStrategy: 'guard'`）；即使有人手工改成 `allow`，
+也不会注入 `__MOCK_FE_SDK_DEV__=true`，非 loopback 域名仍被开发许可拦下，只有 loopback 或
+`allowedHosts` 精确命中才可能生效。
+
+运行期环境守卫的接入契约：
+
+- **未显式 `enabled: true` 不包装**：`installMockClient` 不改 `window.fetch` / `XMLHttpRequest`，
+  业务请求与代码里自己写的 `fetch` 原样发出；`updateConfig({ enabled: false })` 会立刻恢复原生实现。
+- **非 mock 域 / 跨域请求 no-op 放行**：未命中 `paths`/平台路径、origin 不在 `allowedOrigins`、或已是
+  `/mock/...` 的请求不重写 URL、不注入 `X-Mock-Env` / `X-Mock-Case`，原 method/headers/body 发往真实后端
+  或第三方，只累计 `stats.crossOriginSkipped`。
+- **实测门禁**：`scripts/verify-frontend-sdk-prod-guard.sh` 按文档从零建最小工程，分别跑 dev 命中、
+  生产构建不拦截抓包、运行期守卫（关闭 enabled / 跨域放行）。
 
 ### 拦截矩阵
 

@@ -211,7 +211,9 @@ import { defineConfig } from 'vite'
 import mockPlatformPlugin from 'mock-frontend-sdk/vite'
 
 export default defineConfig({
-  plugins: [mockPlatformPlugin()],
+  // 配合下面第 3 步的浏览器 SDK 用 SDK 路线（MISS 可回退真实后端）；
+  // 只用插件、不装 SDK 时去掉 proxyRulePaths: false，走插件路线。两条路线别叠用。
+  plugins: [mockPlatformPlugin({ proxyRulePaths: false })],
   server: {
     proxy: {
       '/api': {
@@ -231,7 +233,7 @@ export default defineConfig({
 - 每条 mock 代理都排除了 Vite 自身的路径（`/@vite`、`/@fs`、`/@id`、`/src`、`/node_modules`、`/assets`、`/public`、`/favicon.ico` 等），并且拒绝根级通配 `paths`（`/**`、`/*`、`/{env}/**`）——否则 HMR 和模块请求会被代理走，页面直接白屏。
 - 提供虚拟模块 `virtual:mock-platform/config`：入口 `import mockConfig from 'virtual:mock-platform/config'` 拿到的就是插件读过的同一份配置，`mock.config.json` 是唯一要改的文件（TypeScript 项目在 `tsconfig.json` 的 `include` 里加 `node_modules/mock-frontend-sdk/types/virtual-config.d.ts`）。
 - 监听 `mock.config.json`：改文件即让虚拟模块失效并触发整页重载，dev server 不用重启；文件写坏（非法 JSON、缺字段、根级通配）只打一条警告并沿用上一份可用配置；改 `envCode` 通过每条代理的 `X-Mock-Env` 逐请求生效。
-- `vite build` 的 `productionStrategy`：`strip`（默认，把 `mock-frontend-sdk` 与 `/vite` alias 到 no-op 模块，虚拟模块只导出 `{enabled:false}`，bundle 里不含 projectCode/环境/路径白名单）、`guard`（保留代码但注入 `__MOCK_FE_SDK_DEV__=false`，`installMockClient` 空转）、`allow`（显式放弃保护，仍受运行时开发许可约束）。
+- `vite build` 的 `productionStrategy`：`strip`（默认，把 `mock-frontend-sdk` 与 `/vite` alias 到 no-op 模块，虚拟模块只导出 `{enabled:false}`，bundle 里不含 projectCode/环境/路径白名单）、`guard`（保留代码但注入 `__MOCK_FE_SDK_DEV__=false`，`installMockClient` 空转）、`allow`（保留代码和真实配置，但不注入 `__MOCK_FE_SDK_DEV__=true`：仍要过运行时开发许可，公网 host 依然拦截，只有 loopback / `allowedHosts` 才生效）。
 - 插件选项：`{ root, configFile, config, target, watchConfig, productionStrategy, proxyRulePaths }`。
 - **两条路线别叠用**（`proxyRulePaths`）：默认 `true` 是「插件路线」——插件按 `paths` 代理业务路径，零代码且覆盖 SSE/sendBeacon/worker，但 mock MISS 会停在平台 404，回不到真实后端；设 `false` 是「SDK 路线」——插件只代理 `/mock` 与配置接口，业务路径继续由你自己的 `/api` 代理打真实后端，改写和 MISS 回退都由浏览器里的 SDK 完成，路径还能跟着平台实时变。同时开启会让 SDK 的回退请求又被代理回平台，等于没有回退，所以二选一。
 
@@ -267,8 +269,9 @@ const mockClient = installMockClient({
 行为说明：
 
 - 自动拦截 `fetch`（支持字符串、相对/绝对地址和 `Request` 入参）和 `XMLHttpRequest`；命中白名单/平台下发路径时改写成同源 `/mock/{projectCode}{path}` 并加 `X-Mock-Env: {envCode}`，query、method、headers、body 保留；未命中、被排除或已经是 `/mock/...` 的请求原样放行。
-- **开发许可**：`enabled: true` 只是必要条件。`devGuards`（默认开）按「打包标记 `__MOCK_FE_SDK_DEV__` → 页面 host 是 loopback → host 命中 `allowedHosts`」判定，全不满足就不拦截，`getStatus().blockedReason` 写明原因；生产构建默认既剔除 SDK 又注入 `__MOCK_FE_SDK_DEV__=false`，双层兜底。
-- **跨域绝对 URL 默认不动**：只有 origin 命中 `allowedOrigins` 才按 pathname 改写，否则原样放行并计入 `stats.crossOriginSkipped`——只比 pathname 会误劫持第三方的同路径接口。
+- **显式开关（运行期守卫）**：只有配置里显式 `enabled: true` 才会包装 `fetch` / `XMLHttpRequest`；未写或为 `false` 时原生请求函数保持原样，不注入任何 mock 头。`handle.updateConfig({ enabled: false })` 会立即恢复原生 `fetch` / XHR，之后的真实请求原样发出。
+- **开发许可**：`enabled: true` 只是必要条件。`devGuards`（默认开）按「打包标记 `__MOCK_FE_SDK_DEV__` → 页面 host 是 loopback（`localhost` / `127.x` / `::1` / `*.localhost`）→ host 精确命中 `allowedHosts`」判定，全不满足就不拦截，`getStatus().blockedReason` 写明原因；生产构建默认用 no-op 入口剔除 SDK，并注入 `__MOCK_FE_SDK_DEV__=false` 作第一层防线。
+- **跨域绝对 URL 默认不动（非 mock 域直接放行）**：只有 origin 命中 `allowedOrigins` 才按 pathname 改写，否则不改写、不加 `X-Mock-Env` / `X-Mock-Case`，原请求原样发出并计入 `stats.crossOriginSkipped`——只比 pathname 会误劫持第三方的同路径接口。
 - **敏感头默认剥离**：发往平台的请求不带 `Authorization`/`Cookie`/`Proxy-Authorization`/`X-API-Key`/`apikey`/`X-Auth-Token`/`X-Access-Token`（计入 `stats.sensitiveHeadersStripped`）；平台规则确实要按这些头分流时显式设 `forwardSensitiveHeaders: true`。
 - **首屏不绕过**：`waitForPlatform: true`（默认）且 `refreshIntervalMs > 0` 时，首个平台答案到达（或 `readyTimeoutMs`，上限 10s）之前，命中 mock 的 `fetch` 与异步 XHR 会等待后按平台配置改写，避免 ready 前的请求直接打到真实后端；`handle.ready` 就是这个信号。同步 XHR 与超时后的请求不阻塞。
 - 重复调用 `installMockClient` 不会二次包装 fetch/XHR，而是更新配置并复用已有包装；`mockClient.uninstall()` 恢复原生 fetch/XHR 并清理定时器；`setEnv()` / `setProject()` 在线切换，不用重启 dev server。
