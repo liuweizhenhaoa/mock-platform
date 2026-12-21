@@ -36,6 +36,22 @@ fs.mkdirSync(shotDir, { recursive: true })
 const PATH = process.env.UI_CASE_PATH || '/api/cases/pay'
 const results = {}
 const failures = []
+
+/**
+ * Every live request this gate makes is booked here, so each count the panel has to show is derived from
+ * what actually answered rather than typed in by hand. A check that hard-codes 3 hits goes stale the moment
+ * the gate learns to send a fourth one, and a stale number reads as a broken page.
+ */
+const live = []
+const deletedRules = new Set()
+const book = (entry, path) => {
+  live.push({ ...entry, path })
+  return live[live.length - 1]
+}
+const hitsOfRule = (id) => (id == null ? 0 : live.filter((t) => String(t.ruleId) === String(id)).length)
+const hitsOnPath = (path) => live.filter((t) => t.path === path && !deletedRules.has(String(t.ruleId))).length
+const orphanHitCount = () => live.filter((t) => deletedRules.has(String(t.ruleId))).length
+const envHitCount = () => live.length - orphanHitCount()
 const targets = await (await fetch(`${cdp}/json/list`)).json()
 const page = targets.find((target) => target.type === 'page')
 if (!page) throw new Error('no CDP page target')
@@ -238,35 +254,90 @@ check('the saved Case is an ordinary rule with the marker header',
 // value that *contains* the Case name because that is how a legacy header matches: a longer string still
 // lands on the same rule, so the evidence has to credit the Case rather than treat it as a failed switch.
 const ANSWERED_MARKER = 'my-ui-timeout-2'
-const answered = await evaluate(`(async () => {
+const answered = book(await evaluate(`(async () => {
   const res = await fetch(${JSON.stringify(`/mock/${projectCode}${PATH}`)}, {
     method: 'POST',
     headers: { 'X-Mock-Env': 'dev', 'X-Mock-Case': ${JSON.stringify(ANSWERED_MARKER)} }
   })
   return { status: res.status, echo: res.headers.get('x-mock-case'), ruleId: res.headers.get('x-mock-rule-id') }
-})()`)
+})()`), PATH)
 check('a marker that contains the Case name still gets that Case as an answer',
   answered.status === 200 && answered.echo === 'ui-timeout'
     && String(answered.ruleId) === String(created.hit?.id), answered)
-const ignored = await evaluate(`(async () => {
+const ignored = book(await evaluate(`(async () => {
   const res = await fetch(${JSON.stringify(`/mock/${projectCode}${PATH}`)}, { method: 'POST', headers: { 'X-Mock-Env': 'dev' } })
-  return { status: res.status, echo: res.headers.get('x-mock-case') }
-})()`)
+  return { status: res.status, echo: res.headers.get('x-mock-case'), ruleId: res.headers.get('x-mock-rule-id') }
+})()`), PATH)
 check('without the header the fallback still answers, so nobody else changes',
   ignored.status === 200 && !ignored.echo, ignored)
 
 // 4a) Two reads a 200 used to hide. A marker naming a Case nobody defined is answered by the fallback,
 // and a hit whose rule was deleted afterwards belongs to no card. Both have to show up as what they are.
-const unclaimed = await evaluate(`(async () => {
+const unclaimed = book(await evaluate(`(async () => {
   const res = await fetch(${JSON.stringify(`/mock/${projectCode}${PATH}`)}, {
     method: 'POST',
     headers: { 'X-Mock-Env': 'dev', 'X-Mock-Case': 'ui-nope' }
   })
   return { status: res.status, echo: res.headers.get('x-mock-case'), ruleId: res.headers.get('x-mock-rule-id') }
-})()`)
+})()`), PATH)
 check('an unknown Case is answered by the fallback, without pretending to be a Case',
   unclaimed.status === 200 && !unclaimed.echo
     && String(unclaimed.ruleId) === String(process.env.UI_FALLBACK_ID), unclaimed)
+
+// 4a-bis) The other half of the claim rule, on its own interface so the counts above stay untouched: a
+// structured `equals` marker answers the exact value only. Its rule also carries a business condition
+// (query `tier` contains gold) because that is the one place the workbench prints a condition chip, and
+// the chip has to read as a sentence rather than as `tier contains gold`.
+const STRICT_PATH = '/api/cases/strict'
+const STRICT_CASE = 'strict-ok'
+const NEAR_MARKER = 'my-strict-ok-2'
+const strict = await evaluate(`(async () => {
+  const envs = await (await fetch(${JSON.stringify(`/api/projects/${projectId}/environments`)})).json()
+  const env = (envs || []).find((entry) => entry.code === 'dev')
+  if (!env) return { error: 'no dev environment' }
+  const write = (payload) => fetch(${JSON.stringify(`/api/projects/${projectId}/http-rules`)}, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload)
+  })
+  const baseRule = {
+    path: ${JSON.stringify(STRICT_PATH)}, method: 'POST', environmentId: env.id,
+    statusCode: 200, contentType: 'application/json', permanent: true, enabled: true
+  }
+  const fallback = await write({ ...baseRule, name: 'strict-default', priority: 0, responseBody: '{"tier":"plain"}' })
+  const equals = await write({
+    ...baseRule, name: 'strict-equals', priority: 30, responseBody: '{"tier":"gold"}',
+    matchConditions: [
+      { source: 'HEADER', field: 'X-Mock-Case', operator: 'equals', value: ${JSON.stringify(STRICT_CASE)} },
+      { source: 'QUERY', field: 'tier', operator: 'contains', value: 'gold' }
+    ]
+  })
+  if (!fallback.ok || !equals.ok) {
+    return { fallbackStatus: fallback.status, equalsStatus: equals.status, body: await equals.text() }
+  }
+  const fallbackRule = await fallback.json()
+  const equalsRule = await equals.json()
+  const ask = async (marker) => {
+    const res = await fetch(${JSON.stringify(`/mock/${projectCode}${STRICT_PATH}?tier=gold-pro`)}, {
+      method: 'POST', headers: { 'X-Mock-Env': 'dev', 'X-Mock-Case': marker }
+    })
+    return { status: res.status, echo: res.headers.get('x-mock-case'), ruleId: res.headers.get('x-mock-rule-id') }
+  }
+  return {
+    fallbackId: fallbackRule.id,
+    equalsId: equalsRule.id,
+    exact: await ask(${JSON.stringify(STRICT_CASE)}),
+    near: await ask(${JSON.stringify(NEAR_MARKER)})
+  }
+})()`)
+check('the isolated project can hold a structured equals Case next to its fallback',
+  Boolean(strict.fallbackId) && Boolean(strict.equalsId), strict)
+book(strict.exact, STRICT_PATH)
+book(strict.near, STRICT_PATH)
+check('the exact marker is answered by the equals rule and echoes its own Case',
+  strict.exact?.status === 200 && strict.exact?.echo === STRICT_CASE
+    && String(strict.exact?.ruleId) === String(strict.equalsId), strict.exact)
+check('a marker that merely contains it does not pass a strict equals read',
+  strict.near?.status === 200 && !strict.near?.echo
+    && String(strict.near?.ruleId) === String(strict.fallbackId), strict.near)
 
 const ghost = await evaluate(`(async () => {
   const envs = await (await fetch(${JSON.stringify(`/api/projects/${projectId}/environments`)})).json()
@@ -296,11 +367,16 @@ const ghost = await evaluate(`(async () => {
     headers: { 'X-Mock-Env': 'dev', 'X-Mock-Case': 'ui-ghost' }
   })
   const removed = await fetch(${JSON.stringify('/api/http-rules/')} + rule.id, { method: 'DELETE' })
-  return { id: rule.id, hit: hit.status, echo: hit.headers.get('x-mock-case'), removed: removed.status }
+  return {
+    id: rule.id, hit: hit.status, echo: hit.headers.get('x-mock-case'),
+    ruleId: hit.headers.get('x-mock-rule-id'), removed: removed.status
+  }
 })()`)
 check('a Case was hit once and then deleted, which is the orphan the totals have to account for',
   Number(ghost.hit) === 200 && ghost.echo === 'ui-ghost'
     && Number(ghost.removed) === 200 && Number(ghost.id) > 0, ghost)
+book({ status: ghost.hit, echo: ghost.echo, ruleId: ghost.ruleId }, PATH)
+deletedRules.add(String(ghost.id))
 
 // 4b) The traffic a person just made has to be visible in the workbench, per Case and per interface,
 // and a Case nobody hit must say so instead of showing a zero. Reload first: the panel reads the
@@ -317,6 +393,8 @@ const stats = await evaluate(`(async () => {
     endpoint: (body.endpoints || []).find((entry) => entry.key === ${JSON.stringify(`POST ${PATH}`)}) || null,
     hitCase: row(${JSON.stringify(String(created.hit?.id || 0))}),
     fallback: row(${JSON.stringify(process.env.UI_FALLBACK_ID || '')}),
+    strictCase: row(${JSON.stringify(String(strict.equalsId || 0))}),
+    strictFallback: row(${JSON.stringify(String(strict.fallbackId || 0))}),
     // The Case that was hit then deleted must have no row of its own, only the separate orphan count.
     ghost: row(${JSON.stringify(String(ghost.id || 0))}),
     // The seeded Case that nobody switched must be missing from the rows, not shown as 0.
@@ -325,14 +403,31 @@ const stats = await evaluate(`(async () => {
 })()`)
 check('the aggregation answers for the environment that was just hit',
   stats.status === 200 && stats.windowHours === 24, { status: stats.status, windowHours: stats.windowHours })
-check('the three live requests are counted, per Case and per interface',
-  Number(stats.hitCase?.hits) === 1 && Number(stats.fallback?.hits) === 2
-    && Number(stats.endpoint?.hits) === 3 && Number(stats.totals?.hits) === 3,
-  { hitCase: stats.hitCase?.hits, fallback: stats.fallback?.hits, endpoint: stats.endpoint?.hits, totals: stats.totals })
+// The expected numbers come from the ledger, not from a comment: the day the gate sends another
+// request, the checks follow it instead of failing on a stale literal.
+check('the live requests are counted, per Case and per interface',
+  Number(stats.hitCase?.hits) === hitsOfRule(created.hit?.id)
+    && Number(stats.fallback?.hits) === hitsOfRule(process.env.UI_FALLBACK_ID)
+    && Number(stats.endpoint?.hits) === hitsOnPath(PATH)
+    && Number(stats.totals?.hits) === envHitCount(),
+  { hitCase: stats.hitCase?.hits, fallback: stats.fallback?.hits, endpoint: stats.endpoint?.hits,
+    expected: { hitCase: hitsOfRule(created.hit?.id), fallback: hitsOfRule(process.env.UI_FALLBACK_ID),
+      endpoint: hitsOnPath(PATH), totals: envHitCount() } })
 check('the deleted Case is kept out of the totals and named on its own line',
-  Number(stats.totals?.orphanRules) === 1 && Number(stats.totals?.orphanHits) === 1
-    && Number(stats.endpoint?.hits) === Number(stats.totals?.hits),
-  stats.totals)
+  Number(stats.totals?.orphanRules) === deletedRules.size
+    && Number(stats.totals?.orphanHits) === orphanHitCount()
+    && Number(stats.endpoint?.hits) + hitsOnPath(STRICT_PATH) === Number(stats.totals?.hits),
+  { totals: stats.totals, endpoint: stats.endpoint?.hits, strict: hitsOnPath(STRICT_PATH) })
+check('a strict equals row claims the exact marker and counts only the request that satisfied it',
+  Number(stats.strictCase?.hits) === hitsOfRule(strict.equalsId)
+    && stats.strictCase?.lastCaseHeader === STRICT_CASE
+    && stats.strictCase?.lastCaseName === STRICT_CASE && stats.strictCase?.lastCaseClaimed === true,
+  stats.strictCase)
+check('the substring that strict equals rejected lands on the fallback, unclaimed',
+  Number(stats.strictFallback?.hits) === hitsOfRule(strict.fallbackId)
+    && stats.strictFallback?.lastCaseHeader === NEAR_MARKER && !stats.strictFallback?.lastCaseName
+    && stats.strictFallback?.lastCaseClaimed === false,
+  stats.strictFallback)
 check('the newest evidence names the Case header the caller sent',
   stats.hitCase?.lastCaseHeader === ANSWERED_MARKER && String(stats.hitCase?.lastTraceId || '').startsWith('tr-')
     && Number(stats.hitCase?.lastStatus) === 200,
@@ -348,7 +443,7 @@ check('a containing marker is claimed by the Case it matched, not compared name 
   stats.hitCase && { header: stats.hitCase.lastCaseHeader, name: stats.hitCase.lastCaseName,
     claimed: stats.hitCase.lastCaseClaimed })
 check('the fallback row states that the marker it answered belongs to no Case',
-  Number(stats.fallback?.hits) === 2 && stats.fallback?.lastCaseHeader === 'ui-nope'
+  Number(stats.fallback?.hits) === hitsOfRule(process.env.UI_FALLBACK_ID) && stats.fallback?.lastCaseHeader === 'ui-nope'
     && !stats.fallback?.lastCaseName && stats.fallback?.lastCaseClaimed === false,
   stats.fallback && { case: stats.fallback.lastCaseHeader, name: stats.fallback.lastCaseName,
     claimed: stats.fallback.lastCaseClaimed })
@@ -358,7 +453,8 @@ check('a switchable Case nobody hit has no row at all, so the panel cannot inven
 
 await goto(scope)
 await waitFor(`Boolean(document.querySelector('[data-testid="ecw-root"]'))`, 20000, 'workbench reloads')
-await waitFor(`document.querySelectorAll('[data-testid="ecw-card"]').length >= 2`, 12000, 'cards reload')
+const expectedCards = 2 + (strict.equalsId ? 1 : 0)
+await waitFor(`document.querySelectorAll('[data-testid="ecw-card"]').length >= ${expectedCards}`, 12000, 'cards reload')
 const payCard = `(() => {
   const card = [...document.querySelectorAll('[data-testid="ecw-card"]')]
     .find((node) => node.innerText.includes(${JSON.stringify(PATH)}))
@@ -368,13 +464,13 @@ const payCard = `(() => {
 })()`
 const hitCard = await evaluate(payCard)
 check('the interface card states its own recent traffic',
-  /近 24h 3 次命中/.test(String(hitCard)), String(hitCard).slice(0, 160))
+  String(hitCard).includes(`近 24h ${hitsOnPath(PATH)} 次命中`), String(hitCard).slice(0, 160))
 const bar = await evaluate(`document.querySelector('[data-testid="ecw-traffic-totals"]')?.innerText || ''`)
 check('the bar counts the environment traffic, not just this interface',
-  /近 24h 3 次命中/.test(bar), bar)
+  bar.includes(`近 24h ${envHitCount()} 次命中`), { bar, path: hitsOnPath(PATH), strict: hitsOnPath(STRICT_PATH) })
 const orphan = await evaluate(`document.querySelector('[data-testid="ecw-traffic-orphan"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
 check('the hits the bar leaves out are disclosed next to it, not hidden',
-  /另有 1 次命中来自 1 条已删除规则，未计入合计/.test(orphan), orphan)
+  orphan.includes(`另有 ${orphanHitCount()} 次命中来自 ${deletedRules.size} 条已删除规则，未计入合计`), orphan)
 await waitFor(`document.querySelectorAll('[data-testid="ecw-case-row"]').length >= 2`, 10000, 'case rows again')
 const hitRows = await evaluate(`(() => {
   const nodes = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
@@ -385,21 +481,26 @@ const hitRows = await evaluate(`(() => {
     claim: node.querySelector('[data-testid="ecw-case-claim"]')?.innerText.replace(/\\s+/g, ' ').trim() || ''
   }))
 })()`)
+const counted = (text) => Number((String(text).match(/近 24h (\d+) 次/) || [])[1] ?? -1)
+const rowNamed = (name) => hitRows.find((row) => row.text.includes(name)) || null
 check('the hit Case shows its count, its last request and the status it answered',
-  hitRows.some((row) => /近 24h 1 次 · 最近/.test(row.hit)
+  hitRows.some((row) => row.hit.includes(`近 24h ${hitsOfRule(created.hit?.id)} 次 · 最近`)
     && row.evidence.includes(`X-Mock-Case: ${ANSWERED_MARKER}`) && /200/.test(row.evidence)
     && row.claim === ''), hitRows)
+// Which row carries which number is the difference between "this Case answered once" and "some row
+// somewhere has a one", so the rows are read by name and compared against the ledger.
 check('the Case that was hit is not confused with the one that answered by default',
-  hitRows.filter((row) => /近 24h 1 次/.test(row.hit)).length === 1
-    && hitRows.some((row) => /近 24h 2 次/.test(row.hit))
-    && hitRows.every((row) => row.hit.includes('近 24h')), hitRows.map((row) => row.hit))
+  counted(rowNamed('ui-timeout')?.hit) === hitsOfRule(created.hit?.id)
+    && counted(rowNamed('cases-fallback')?.hit) === hitsOfRule(process.env.UI_FALLBACK_ID)
+    && /无命中/.test(String(rowNamed('declined')?.hit))
+    && hitRows.every((row) => row.hit.includes('近 24h')), hitRows.map((row) => [row.text.slice(0, 32), row.hit]))
 // The row that matters for the fix: a Case header was sent, the fallback answered, and the console says so.
 check('the fallback row points out the marker nobody owns instead of showing a clean 200',
   hitRows.some((row) => row.evidence.includes('X-Mock-Case: ui-nope')
     && /未匹配任何 Case 规则，由兜底规则回答/.test(row.claim)), hitRows.map((row) => [row.evidence, row.claim]))
 const trafficLine = await evaluate(`document.querySelector('[data-testid="ecw-traffic"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
 check('the interface line reads as a traffic statement, not a placeholder',
-  /近 24h 3 次命中/.test(trafficLine), trafficLine)
+  trafficLine.includes(`近 24h ${hitsOnPath(PATH)} 次命中`), { trafficLine, path: hitsOnPath(PATH) })
 const cardClaim = await evaluate(`document.querySelector('[data-testid="ecw-card-claim"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
 check('the interface line carries the same un-claimed warning as its row',
   /携带 X-Mock-Case: ui-nope，未匹配任何 Case 规则，由兜底规则回答/.test(cardClaim), cardClaim)
@@ -444,6 +545,51 @@ const fallbackClaim = await evaluate(`document.querySelector('[data-testid="ecw-
 check('the side panel names the un-claimed marker for the fallback too',
   /未匹配任何 Case 规则，由兜底规则回答/.test(fallbackClaim), fallbackClaim)
 await shot('06-hit-stats')
+
+// 4b-bis) The same panel on the strict interface, so both reads are proven in the browser and not only in
+// hit-stats: an exact `equals` marker credits itself by name with no 按包含 tail, the substring it refused
+// is named on the fallback, and the business condition speaks Chinese instead of an operator literal.
+await evaluate(`(() => {
+  const card = [...document.querySelectorAll('[data-testid="ecw-card"]')]
+    .find((node) => node.innerText.includes(${JSON.stringify(STRICT_PATH)}))
+  if (!card) return 'missing'
+  card.click()
+  return 'opened'
+})()`)
+await waitFor(`document.querySelectorAll('[data-testid="ecw-case-row"]').length >= 2`, 10000, 'strict rows')
+const strictCardClaim = await evaluate(`document.querySelector('[data-testid="ecw-card-claim"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
+check('the strict interface names the substring marker its fallback had to take',
+  strictCardClaim.includes(`携带 X-Mock-Case: ${NEAR_MARKER}，未匹配任何 Case 规则，由兜底规则回答`), strictCardClaim)
+const strictRows = await evaluate(`(() => {
+  const nodes = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
+  return nodes.map((node) => ({
+    text: node.innerText.replace(/\\s+/g, ' ').trim(),
+    hit: node.querySelector('[data-testid="ecw-case-hit"]')?.innerText.replace(/\\s+/g, ' ').trim() || '',
+    conds: [...node.querySelectorAll('[data-testid="ecw-case-cond"]')].map((chip) => chip.innerText.replace(/\\s+/g, ' ').trim())
+  }))
+})()`)
+const strictCaseRow = strictRows.find((row) => row.text.includes(STRICT_CASE)) || null
+check('the strict Case row carries only the request that satisfied its equals read',
+  counted(strictCaseRow?.hit) === hitsOfRule(strict.equalsId)
+    && strictRows.every((row) => row.hit.includes('近 24h')), strictRows.map((row) => row.hit))
+check('a condition chip reads as the matcher\'s sentence, not as an operator literal',
+  (strictCaseRow?.conds || []).includes('tier 包含 gold')
+    && strictRows.every((row) => !/\b(equals|contains|notExists|regex)\b/.test(row.conds.join(' '))),
+  strictRows.map((row) => row.conds))
+await evaluate(`(() => {
+  const row = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
+    .find((node) => node.innerText.includes(${JSON.stringify(STRICT_CASE)}))
+  if (!row) return 'missing'
+  row.click()
+  return 'selected'
+})()`)
+await waitFor(`(/已生效/.test(document.querySelector('[data-testid="ecw-usage-claim"]')?.innerText || ''))`,
+  10000, 'strict usage claim')
+const strictClaim = await evaluate(`document.querySelector('[data-testid="ecw-usage-claim"]')?.innerText.replace(/\\s+/g, ' ').trim() || ''`)
+const strictClaimWarn = await evaluate(`Boolean(document.querySelector('[data-testid="ecw-usage-claim"]')?.classList.contains('is-warn'))`)
+check('an exact equals marker is credited by name, without the 按包含 tail a contains read earns',
+  strictClaim === `X-Mock-Case: ${STRICT_CASE} 已生效` && strictClaimWarn === false, { strictClaim, strictClaimWarn })
+await shot('06b-strict-equals')
 
 // An interface nobody called must read as 「无命中」 rather than as broken or as a zero.
 const quietCard = `(() => {
@@ -509,6 +655,11 @@ check('the platform publishes the new Case per interface',
   catalogue.iface?.cases?.map((entry) => `${entry.name}:${entry.switchable}`))
 
 // 6) The workbench re-renders with the new Case without a reload.
+// A reload selects whichever interface saw traffic last, and this gate has by now touched two of them,
+// so the card under test is clicked rather than assumed.
+await evaluate(payCard)
+await waitFor(`[...document.querySelectorAll('[data-testid="ecw-case-row"]')]
+  .some((node) => node.innerText.includes('ui-timeout'))`, 10000, 'pay rows after the reload')
 const rowsAfter = await evaluate(`(() => {
   const nodes = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
   return nodes.map((node) => node.innerText.replace(/\\s+/g, ' ').trim())
