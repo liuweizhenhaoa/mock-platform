@@ -69,6 +69,13 @@ export interface MockClientHandle {
   config: () => ResolvedMockClientConfig;
   /** Pull the platform config now; resolves to the payload or null when it failed. */
   refresh: () => Promise<PlatformMockConfig | null>;
+  /**
+   * Forget a platform `enabled:false` answer and fall back to the local whitelist until the platform
+   * replies again. The latch survives `setEnv`/`setProject`/`updateConfig` and failed refreshes on
+   * purpose, so this explicit call is the only way back to mocking while the platform is unreachable.
+   * Returns whether a latch was cleared.
+   */
+  clearPlatformLock: () => boolean;
   /** Switch environment without restarting the dev server. */
   setEnv: (envCode: string) => MockClientStatus;
   /** Switch project without restarting the dev server. */

@@ -439,6 +439,85 @@ test('platform enabled=false latches the SDK off and failures never resurrect lo
   assert.equal(handle.getStatus().enabled, true);
 });
 
+test('the platform disabled latch survives config edits and only clears on a real answer', async () => {
+  const calls = [];
+  let mode = 'disabled';
+  const target = createFakeTarget({
+    timers: true,
+    fetchImpl: async (input) => {
+      const url = typeof input === 'string' ? input : input.url;
+      calls.push(url);
+      if (url.includes('/api/mock-client/config')) {
+        if (mode === 'down') {
+          throw new Error('platform offline');
+        }
+        return jsonResponse(mode === 'disabled'
+          ? { enabled: false, projectCode: 'PAY', envCode: 'staging', paths: [], patterns: [] }
+          : { enabled: true, projectCode: 'PAY', envCode: 'staging', paths: ['/api/remote'] });
+      }
+      return new Response(url.startsWith('/mock/') ? 'mock' : 'real', { status: 200 });
+    }
+  });
+
+  const handle = installMockClient({
+    enabled: true,
+    projectCode: 'PAY',
+    envCode: 'staging',
+    platformBase: 'http://platform.test',
+    paths: ['/api/local/**'],
+    refreshIntervalMs: 2000
+  }, { target });
+  await handle.ready;
+  assert.equal(handle.getStatus().platformDisabled, true);
+
+  // Hot reload / re-install with a different env or paths must not be a way back into interception.
+  handle.setEnv('dev');
+  assert.equal(handle.getStatus().enabled, false, 'setEnv must not lift the latch by itself');
+  handle.updateConfig({
+    enabled: true,
+    projectCode: 'PAY',
+    envCode: 'dev',
+    platformBase: 'http://platform.test',
+    paths: ['/api/local/**'],
+    refreshIntervalMs: 2000
+  });
+  const afterEdit = handle.getStatus();
+  assert.equal(afterEdit.enabled, false, 'updateConfig must not resurrect the local whitelist');
+  assert.equal(afterEdit.platformDisabled, true);
+  assert.equal(afterEdit.source, 'platform-disabled');
+  await target.fetch('/api/local/1');
+  assert.deepEqual(calls.slice(-1), ['/api/local/1'], 'traffic still reaches the real backend');
+
+  // A reachable platform that says "mocked" is the normal way out.
+  mode = 'enabled';
+  await handle.refresh();
+  assert.equal(handle.getStatus().enabled, true);
+  assert.equal(handle.getStatus().platformDisabled, false);
+  assert.equal(handle.clearPlatformLock(), false, 'nothing to clear once the platform allows mocking');
+
+  // And the explicit escape hatch only matters while the platform cannot answer.
+  mode = 'disabled';
+  await handle.refresh();
+  assert.equal(handle.getStatus().enabled, false);
+  mode = 'down';
+  assert.equal(handle.clearPlatformLock(), true);
+  await handle.ready;
+  const manual = handle.getStatus();
+  assert.equal(manual.enabled, true, 'clearPlatformLock hands control back to the local whitelist');
+  assert.equal(manual.source, 'local');
+  assert.ok(manual.paths.length + manual.patterns.length > 0, 'the local whitelist is what applies');
+  await target.fetch('/api/local/1');
+  assert.equal(calls.slice(-1)[0], '/mock/PAY/api/local/1');
+
+  // The next platform answer re-latches, so the escape hatch is not a permanent opt-out.
+  mode = 'disabled';
+  await handle.refresh();
+  assert.equal(handle.getStatus().enabled, false);
+  assert.equal(handle.getStatus().platformDisabled, true);
+
+  handle.uninstall();
+});
+
 test('an offline platform still serves the local whitelist and reports the error', async () => {
   const calls = [];
   const target = createFakeTarget({

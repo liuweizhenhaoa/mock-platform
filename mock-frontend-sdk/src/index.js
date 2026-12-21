@@ -150,7 +150,8 @@ async function refreshConfig(state) {
     return null;
   }
   if (!state.local.enabled || !state.devPermission.allowed) {
-    state.platformDisabled = false;
+    // Interception is off for local reasons, but a previous platform "disabled" answer stays latched:
+    // re-enabling locally must not silently resurrect the whitelist either (see clearPlatformLock).
     applyLocalConfig(state);
     return null;
   }
@@ -225,7 +226,10 @@ function clearRefreshTimer(state) {
 
 function scheduleRefresh(state) {
   clearRefreshTimer(state);
-  state.platformDisabled = false;
+  // The platform's "this project/environment is not mocked" answer is sticky: only a *successful*
+  // refresh may lift it. Clearing it here would let a local config edit (or setEnv) fall back to the
+  // local whitelist while the platform is unreachable, which is precisely the hijack path the latch
+  // exists to close. `handle.clearPlatformLock()` is the deliberate way to forget it.
   state.warned.delete('disabled');
   state.warned.delete('disabled-fallback');
   const canRefresh = !state.uninstalled && state.installed && state.local.enabled
@@ -759,6 +763,21 @@ export function installMockClient(rawConfig, options = {}) {
     version: SDK_VERSION,
     config: () => ({ ...state.local }),
     refresh: () => refreshConfig(state),
+    /**
+     * Deliberately forget the platform's last `enabled:false` answer and fall back to the local
+     * whitelist until the platform answers again. Only for an operator who means it: the latch is what
+     * keeps a dead or misconfigured platform from hijacking real traffic, so this is never automatic.
+     */
+    clearPlatformLock: () => {
+      if (!state.platformDisabled) {
+        return false;
+      }
+      state.platformDisabled = false;
+      state.warned.delete('disabled');
+      state.warned.delete('disabled-fallback');
+      scheduleRefresh(state);
+      return true;
+    },
     /** Switch environment live (no dev server restart): re-pulls platform paths for the new env. */
     setEnv: (envCode) => {
       const next = normalizeConfig({ ...state.local, envCode: String(envCode || '').trim() });
