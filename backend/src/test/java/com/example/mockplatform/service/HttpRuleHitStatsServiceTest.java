@@ -3,6 +3,7 @@ package com.example.mockplatform.service;
 import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.repository.HttpMockRuleRepository;
 import com.example.mockplatform.repository.InvocationLogRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -21,14 +22,16 @@ import static org.mockito.Mockito.when;
 
 /**
  * The aggregation contract, without a database: what counts as a hit, which window is asked for, how a
- * miss is folded per URL, and what happens when the evidence row is gone. The numbers shown in the
- * console are only trustworthy if these stay true, so they are asserted here instead of in a browser.
+ * miss is folded per URL, whether an asked-for Case was actually claimed, and what happens when the
+ * evidence row is gone. The numbers shown in the console are only trustworthy if these stay true, so they
+ * are asserted here instead of in a browser.
  */
 class HttpRuleHitStatsServiceTest {
 
     private final InvocationLogRepository logRepository = mock(InvocationLogRepository.class);
     private final HttpMockRuleRepository ruleRepository = mock(HttpMockRuleRepository.class);
-    private final HttpRuleHitStatsService service = new HttpRuleHitStatsService(logRepository, ruleRepository);
+    private final HttpRuleHitStatsService service =
+            new HttpRuleHitStatsService(logRepository, ruleRepository, new JsonSupport(new ObjectMapper()));
 
     @Test
     void countsOnlyMatchedHttpRowsInsideTheWindowForThatEnvironment() {
@@ -39,7 +42,8 @@ class HttpRuleHitStatsServiceTest {
                         new Object[]{22L, 1L, now.minus(5, ChronoUnit.HOURS), 800L}));
         when(logRepository.missCountsByPath(eq(7L), eq("HTTP"), eq("dev"), any())).thenReturn(List.of());
         when(ruleRepository.findAllById(any())).thenReturn(List.of(
-                rule(21L, "POST", "/api/pay"), rule(22L, "POST", "/api/pay")));
+                rule(21L, "POST", "/api/pay", "{\"X-Mock-Case\":\"declined\"}"),
+                rule(22L, "POST", "/api/pay", null)));
         when(logRepository.evidenceByIds(any())).thenReturn(List.of(
                 evidence(900L, "tr-b", 21L, "pay-declined", "POST", "/api/pay", "tenant=acme",
                         "x-mock-case: declined\ncontent-type: application/json", "200 {\"ok\":true}", 14L),
@@ -58,7 +62,10 @@ class HttpRuleHitStatsServiceTest {
         assertThat(asMap(stats.get("totals")))
                 .containsEntry("hits", 4L)
                 .containsEntry("misses", 0L)
-                .containsEntry("rulesWithHits", 2);
+                .containsEntry("rulesWithHits", 2)
+                // Nothing was deleted here, so the separate line stays at zero rather than disappearing.
+                .containsEntry("orphanRules", 0)
+                .containsEntry("orphanHits", 0L);
 
         List<Map<String, Object>> rules = rows(stats.get("rules"));
         assertThat(rules).hasSize(2);
@@ -71,16 +78,25 @@ class HttpRuleHitStatsServiceTest {
                 .containsEntry("lastRuleName", "pay-declined")
                 .containsEntry("lastRequestQuery", "tenant=acme")
                 .containsEntry("lastCaseHeader", "declined")
+                .containsEntry("lastCaseName", "declined")
+                .containsEntry("lastCaseClaimed", true)
                 .containsEntry("lastStatus", 200)
                 .containsEntry("lastDurationMs", 14L);
-        assertThat(rules.get(1)).containsEntry("ruleId", 22L).containsEntry("lastCaseHeader", null);
+        // The fallback owns no Case and this request asked for none, so there is nothing to claim.
+        assertThat(rules.get(1)).containsEntry("ruleId", 22L)
+                .containsEntry("lastCaseHeader", null)
+                .containsEntry("lastCaseName", null)
+                .containsEntry("lastCaseClaimed", null);
 
         List<Map<String, Object>> endpoints = rows(stats.get("endpoints"));
         assertThat(endpoints).hasSize(1);
         assertThat(endpoints.get(0)).containsEntry("key", "POST /api/pay")
                 .containsEntry("hits", 4L)
                 .containsEntry("lastRuleId", 21L)
-                .containsEntry("lastTraceId", "tr-b");
+                .containsEntry("lastTraceId", "tr-b")
+                // The interface's evidence is its newest rule's evidence, verdict included.
+                .containsEntry("lastCaseName", "declined")
+                .containsEntry("lastCaseClaimed", true);
     }
 
     @Test
@@ -101,6 +117,8 @@ class HttpRuleHitStatsServiceTest {
                 .containsEntry("lastLogId", 777L)
                 .containsEntry("lastTraceId", null)
                 .containsEntry("lastStatus", null)
+                .containsEntry("lastCaseHeader", null)
+                .containsEntry("lastCaseClaimed", null)
                 .containsEntry("lastRequestPath", null);
     }
 
@@ -133,7 +151,10 @@ class HttpRuleHitStatsServiceTest {
         assertThat(paths).extracting(entry -> entry.get("method") + " " + entry.get("path"))
                 .containsExactly("POST /api/pay", "GET /api/gone");
         assertThat(paths.get(0)).containsEntry("misses", 3L).containsEntry("lastLogId", 502L)
-                .containsEntry("lastStatus", 404).containsEntry("lastCaseHeader", "typo");
+                .containsEntry("lastStatus", 404).containsEntry("lastCaseHeader", "typo")
+                // Nobody answered, so there is no answering rule and the aggregation refuses to guess a
+                // verdict: the console says "no rule matched" instead of "the fallback took it".
+                .containsEntry("lastCaseName", null).containsEntry("lastCaseClaimed", null);
         assertThat(asMap(paths.get(0).get("reasons")))
                 .containsEntry("NO_RULE", 2L).containsEntry("MISSING_ENV", 1L);
         assertThat(asMap(paths.get(1).get("reasons"))).containsEntry("UNKNOWN", 1L);
@@ -141,22 +162,108 @@ class HttpRuleHitStatsServiceTest {
     }
 
     @Test
-    void aHitOfADeletedRuleStillCountsButInventsNoInterface() {
-        when(logRepository.hitCountsByRule(any(), any(), any(), any()))
-                .thenReturn(List.<Object[]>of(new Object[]{41L, 2L, Instant.now(), 600L}));
+    void keepsDeletedRuleHitsOutOfTheTotalsAndReportsThemAsTheirOwnLine() {
+        when(logRepository.hitCountsByRule(any(), any(), any(), any())).thenReturn(List.of(
+                new Object[]{41L, 2L, Instant.now(), 600L},
+                new Object[]{42L, 5L, Instant.now(), 601L}));
         when(logRepository.missCountsByPath(any(), any(), any(), any())).thenReturn(List.of());
-        when(ruleRepository.findAllById(any())).thenReturn(List.of());
+        // 41 was deleted; 42 is still a Case the workbench shows a card for.
+        when(ruleRepository.findAllById(any())).thenReturn(List.of(rule(42L, "POST", "/api/pay")));
+        when(logRepository.evidenceByIds(any())).thenReturn(List.of(
+                evidence(600L, "tr-x", 41L, "gone-rule", "POST", "/api/old", null, null, "200 {}", 5L),
+                evidence(601L, "tr-y", 42L, "pay-live", "POST", "/api/pay", null, null, "200 {}", 6L)));
+
+        Map<String, Object> stats = service.stats(7L, "dev", null);
+
+        // The bar now adds up to the cards: 5, not 7. The two hits of the deleted rule are still disclosed,
+        // just on their own labelled line.
+        assertThat(asMap(stats.get("totals")))
+                .containsEntry("hits", 5L)
+                .containsEntry("rulesWithHits", 1)
+                .containsEntry("orphanRules", 1)
+                .containsEntry("orphanHits", 2L);
+        assertThat(rows(stats.get("rules"))).extracting(entry -> entry.get("ruleId"))
+                .containsExactly(42L);
+        assertThat(rows(stats.get("endpoints"))).extracting(entry -> entry.get("hits"))
+                .containsExactly(5L);
+    }
+
+    @Test
+    void marksARequestTheFallbackAnsweredAsAnUnclaimedCase() {
+        when(logRepository.hitCountsByRule(any(), any(), any(), any()))
+                .thenReturn(List.<Object[]>of(new Object[]{51L, 1L, Instant.now(), 700L}));
+        when(logRepository.missCountsByPath(any(), any(), any(), any())).thenReturn(List.of());
+        // The interface's default answer: an ordinary rule, not keyed on the marker header.
+        when(ruleRepository.findAllById(any())).thenReturn(List.of(rule(51L, "POST", "/api/pay", null)));
         when(logRepository.evidenceByIds(any())).thenReturn(List.<Object[]>of(
-                evidence(600L, "tr-x", 41L, "gone-rule", "POST", "/api/old", null, null, "200 {}", 5L)));
+                evidence(700L, "tr-typo", 51L, "pay-default", "POST", "/api/pay", null,
+                        "x-mock-case: nope-xyz", "200 {}", 27L)));
 
         Map<String, Object> stats = service.stats(7L, "dev", null);
 
         assertThat(rows(stats.get("rules")).get(0))
-                .containsEntry("ruleId", 41L)
-                .containsEntry("endpointKey", null)
-                .containsEntry("hits", 2L)
-                .containsEntry("lastRuleName", "gone-rule");
-        assertThat(stats.get("endpoints")).isEqualTo(List.of());
+                .containsEntry("lastCaseHeader", "nope-xyz")
+                .containsEntry("lastCaseName", null)
+                .containsEntry("lastCaseClaimed", false);
+    }
+
+    @Test
+    void anAskedCaseAndTheCaseThatAnsweredDisagreeEvenWhenBothAreRealCases() {
+        when(logRepository.hitCountsByRule(any(), any(), any(), any()))
+                .thenReturn(List.<Object[]>of(new Object[]{61L, 1L, Instant.now(), 800L}));
+        when(logRepository.missCountsByPath(any(), any(), any(), any())).thenReturn(List.of());
+        // A Case rule reached without its own marker (a higher priority business rule, or a stale switch).
+        when(ruleRepository.findAllById(any()))
+                .thenReturn(List.of(rule(61L, "POST", "/api/pay", "{\"X-Mock-Case\":\"risk-hold\"}")));
+        when(logRepository.evidenceByIds(any())).thenReturn(List.<Object[]>of(
+                evidence(800L, "tr-mix", 61L, "pay-risk", "POST", "/api/pay", null,
+                        "X-Mock-Case: declined", "200 {}", 4L)));
+
+        Map<String, Object> stats = service.stats(7L, "dev", null);
+
+        assertThat(rows(stats.get("rules")).get(0))
+                .containsEntry("lastCaseHeader", "declined")
+                .containsEntry("lastCaseName", "risk-hold")
+                .containsEntry("lastCaseClaimed", false);
+    }
+
+    @Test
+    void aCaseRuleAnsweringWithoutAMarkerIsNotAClaimedByAnyone() {
+        when(logRepository.hitCountsByRule(any(), any(), any(), any()))
+                .thenReturn(List.<Object[]>of(new Object[]{71L, 1L, Instant.now(), 900L}));
+        when(logRepository.missCountsByPath(any(), any(), any(), any())).thenReturn(List.of());
+        when(ruleRepository.findAllById(any()))
+                .thenReturn(List.of(rule(71L, "POST", "/api/pay", "{\"X-Mock-Case\":\"declined\"}")));
+        when(logRepository.evidenceByIds(any())).thenReturn(List.<Object[]>of(
+                evidence(900L, "tr-plain", 71L, "pay-declined", "POST", "/api/pay", null,
+                        "content-type: application/json", "200 {}", 4L)));
+
+        Map<String, Object> stats = service.stats(7L, "dev", null);
+
+        Map<String, Object> row = rows(stats.get("rules")).get(0);
+        assertThat(row).containsEntry("lastCaseName", "declined").containsEntry("lastCaseClaimed", null);
+        // The verdict is only about a request that asked for something; nobody asked here.
+        assertThat(row.get("lastCaseHeader")).isNull();
+    }
+
+    @Test
+    void aWildcardMarkerConditionAdvertisesNoCaseName() {
+        when(logRepository.hitCountsByRule(any(), any(), any(), any()))
+                .thenReturn(List.<Object[]>of(new Object[]{81L, 1L, Instant.now(), 950L}));
+        when(logRepository.missCountsByPath(any(), any(), any(), any())).thenReturn(List.of());
+        // "Any request that carries the header" is not a switchable Case, so it must not read as claimed.
+        when(ruleRepository.findAllById(any()))
+                .thenReturn(List.of(rule(81L, "POST", "/api/pay", "{\"X-Mock-Case\":\"*\"}")));
+        when(logRepository.evidenceByIds(any())).thenReturn(List.<Object[]>of(
+                evidence(950L, "tr-any", 81L, "pay-any", "POST", "/api/pay", null,
+                        "x-mock-case: whatever", "200 {}", 4L)));
+
+        Map<String, Object> stats = service.stats(7L, "dev", null);
+
+        assertThat(rows(stats.get("rules")).get(0))
+                .containsEntry("lastCaseHeader", "whatever")
+                .containsEntry("lastCaseName", null)
+                .containsEntry("lastCaseClaimed", false);
     }
 
     @Test
@@ -170,7 +277,9 @@ class HttpRuleHitStatsServiceTest {
                 .containsEntry("hits", 0L)
                 .containsEntry("misses", 0L)
                 .containsEntry("rulesWithHits", 0)
-                .containsEntry("pathsWithMisses", 0);
+                .containsEntry("pathsWithMisses", 0)
+                .containsEntry("orphanRules", 0)
+                .containsEntry("orphanHits", 0L);
         assertThat(stats.get("rules")).isEqualTo(List.of());
         assertThat(stats.get("endpoints")).isEqualTo(List.of());
         assertThat(stats.get("paths")).isEqualTo(List.of());
@@ -196,11 +305,17 @@ class HttpRuleHitStatsServiceTest {
     }
 
     private static HttpMockRule rule(Long id, String method, String path) {
+        return rule(id, method, path, null);
+    }
+
+    /** A stored rule, optionally keyed on the marker header the way a hand-switchable Case is. */
+    private static HttpMockRule rule(Long id, String method, String path, String matchHeaders) {
         HttpMockRule rule = new HttpMockRule();
         rule.setId(id);
         rule.setName(method + " " + path);
         rule.setMethod(method);
         rule.setPath(path);
+        rule.setMatchHeaders(matchHeaders);
         return rule;
     }
 

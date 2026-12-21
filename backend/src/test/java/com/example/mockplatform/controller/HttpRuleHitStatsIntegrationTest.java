@@ -24,6 +24,8 @@ import org.springframework.test.web.servlet.MvcResult;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -71,6 +73,8 @@ class HttpRuleHitStatsIntegrationTest {
         hit(project, "POST", "/api/pay", "declined");
         // Nobody matched this URL, so the miss belongs to the interface, not to any rule.
         hit(project, "GET", "/api/never-registered", null);
+        // A Case nobody defined: the fallback answers, and the aggregation has to say so out loud.
+        hit(project, "POST", "/api/pay", "nope-xyz");
 
         JsonNode body = json(get("/api/projects/{id}/http-rules/hit-stats", project.getId())
                 .param("environment", "default"));
@@ -78,7 +82,7 @@ class HttpRuleHitStatsIntegrationTest {
         assertThat(body.path("windowHours").asInt()).isEqualTo(HttpRuleHitStatsService.DEFAULT_WINDOW_HOURS);
         assertThat(body.path("environment").asText()).isEqualTo("default");
         assertThat(body.path("since").asText()).isNotBlank();
-        assertThat(body.path("totals").path("hits").asLong()).isEqualTo(3);
+        assertThat(body.path("totals").path("hits").asLong()).isEqualTo(4);
         assertThat(body.path("totals").path("rulesWithHits").asInt()).isEqualTo(2);
 
         JsonNode declined = ruleNode(body, declinedRule);
@@ -86,6 +90,9 @@ class HttpRuleHitStatsIntegrationTest {
         assertThat(declined.path("ruleName").asText()).isEqualTo("pay-declined");
         assertThat(declined.path("endpointKey").asText()).isEqualTo("POST /api/pay");
         assertThat(declined.path("lastCaseHeader").asText()).isEqualTo("declined");
+        // The rule that answered is the rule the marker named, so the console may show a plain hit.
+        assertThat(declined.path("lastCaseName").asText()).isEqualTo("declined");
+        assertThat(declined.path("lastCaseClaimed").asBoolean()).isTrue();
         assertThat(declined.path("lastStatus").asInt()).isEqualTo(200);
         assertThat(declined.path("lastRequestPath").asText()).isEqualTo("/api/pay");
         assertThat(declined.path("lastRequestMethod").asText()).isEqualTo("POST");
@@ -94,28 +101,70 @@ class HttpRuleHitStatsIntegrationTest {
         assertThat(declined.path("lastHitAt").asText()).isNotBlank();
 
         JsonNode fallback = ruleNode(body, fallbackRule);
-        assertThat(fallback.path("hits").asInt()).isEqualTo(1);
-        // The fallback answered a request that named no Case, so the evidence must not claim one.
-        assertThat(fallback.path("lastCaseHeader").isMissingNode()
-                || fallback.path("lastCaseHeader").isNull()).isTrue();
+        assertThat(fallback.path("hits").asInt()).isEqualTo(2);
+        // The newest thing the fallback answered was a request naming a Case that does not exist. That is
+        // the miss-shaped lie the console used to be unable to tell: the backend says it, not the UI.
+        assertThat(fallback.path("lastCaseHeader").asText()).isEqualTo("nope-xyz");
+        assertThat(fallback.path("lastCaseName").isMissingNode()
+                || fallback.path("lastCaseName").isNull()).isTrue();
+        assertThat(fallback.path("lastCaseClaimed").asBoolean()).isFalse();
 
         JsonNode endpoint = endpointNode(body, "POST /api/pay");
-        assertThat(endpoint.path("hits").asInt()).isEqualTo(3);
-        // The interface's own newest evidence is the newest rule hit, which here is a declined request.
-        assertThat(endpoint.path("lastRuleId").asLong()).isEqualTo(declinedRule);
-        assertThat(endpoint.path("lastRuleName").asText()).isEqualTo("pay-declined");
+        assertThat(endpoint.path("hits").asInt()).isEqualTo(4);
+        // The interface's own newest evidence is the newest rule hit, which here is the fallback taking
+        // a Case nobody owns.
+        assertThat(endpoint.path("lastRuleId").asLong()).isEqualTo(fallbackRule);
+        assertThat(endpoint.path("lastRuleName").asText()).isEqualTo("pay-default");
+        assertThat(endpoint.path("lastCaseClaimed").asBoolean()).isFalse();
         assertThat(endpoint.path("lastTraceId").asText())
-                .isEqualTo(declined.path("lastTraceId").asText());
+                .isEqualTo(fallback.path("lastTraceId").asText());
 
         JsonNode miss = pathNode(body, "GET /api/never-registered");
         assertThat(miss.path("misses").asInt()).isEqualTo(1);
         assertThat(miss.path("reasons").path("NO_RULE").asInt()).isEqualTo(1);
         assertThat(miss.path("lastStatus").asInt()).isEqualTo(404);
         assertThat(miss.path("lastTraceId").asText()).startsWith("tr-");
+        // Nothing answered, so no rule owns the verdict and the aggregation does not invent one.
+        assertThat(miss.path("lastCaseClaimed").isMissingNode()
+                || miss.path("lastCaseClaimed").isNull()).isTrue();
 
         // Other environments stay out of these numbers, even in the same project.
         assertThat(json(get("/api/projects/{id}/http-rules/hit-stats", project.getId())
                 .param("environment", "staging")).path("totals").path("hits").asInt()).isZero();
+    }
+
+    @Test
+    void totalsCoverExistingRulesOnlyAndReportDeletedRuleHitsSeparately() throws Exception {
+        Project project = newProject("HITORPHAN");
+        long declinedRule = ruleId(project, "pay-declined");
+
+        hit(project, "POST", "/api/pay", null);
+        hit(project, "POST", "/api/pay", "declined");
+        hit(project, "POST", "/api/pay", "declined");
+        assertThat(json(get("/api/projects/{id}/http-rules/hit-stats", project.getId())
+                .param("environment", "default")).path("totals").path("hits").asLong()).isEqualTo(3);
+
+        // Deleting a Case takes its card away, but its log rows stay until retention prunes them.
+        ruleService.delete(declinedRule);
+
+        JsonNode body = json(get("/api/projects/{id}/http-rules/hit-stats", project.getId())
+                .param("environment", "default"));
+        JsonNode totals = body.path("totals");
+
+        // The bar adds up to the cards: one surviving rule with one hit, not the three that happened.
+        assertThat(totals.path("hits").asLong()).isEqualTo(1);
+        assertThat(totals.path("rulesWithHits").asInt()).isEqualTo(1);
+        assertThat(totals.path("orphanRules").asInt()).isEqualTo(1);
+        assertThat(totals.path("orphanHits").asLong()).isEqualTo(2);
+        assertThat(rows(body.path("rules"))).extracting(node -> node.path("ruleId").asLong())
+                .doesNotContain(declinedRule);
+        assertThat(endpointNode(body, "POST /api/pay").path("hits").asLong()).isEqualTo(1);
+        // Summing the visible cards must equal the headline, which is the whole point of the split.
+        long cards = 0;
+        for (JsonNode endpoint : body.path("endpoints")) {
+            cards += endpoint.path("hits").asLong();
+        }
+        assertThat(cards).isEqualTo(totals.path("hits").asLong());
     }
 
     @Test
@@ -245,6 +294,13 @@ class HttpRuleHitStatsIntegrationTest {
 
     private JsonNode ruleNode(JsonNode body, long ruleId) {
         return find(body.path("rules"), "ruleId", ruleId);
+    }
+
+    /** The rows of an array node, for assertions that are about the set rather than one entry. */
+    private static List<JsonNode> rows(JsonNode array) {
+        List<JsonNode> nodes = new ArrayList<>();
+        array.forEach(nodes::add);
+        return nodes;
     }
 
     private JsonNode endpointNode(JsonNode body, String key) {
