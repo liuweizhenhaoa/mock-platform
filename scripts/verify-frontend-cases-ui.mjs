@@ -252,6 +252,53 @@ const ignored = await evaluate(`(async () => {
 check('without the header the fallback still answers, so nobody else changes',
   ignored.status === 200 && !ignored.echo, ignored)
 
+// 4a) Two reads a 200 used to hide. A marker naming a Case nobody defined is answered by the fallback,
+// and a hit whose rule was deleted afterwards belongs to no card. Both have to show up as what they are.
+const unclaimed = await evaluate(`(async () => {
+  const res = await fetch(${JSON.stringify(`/mock/${projectCode}${PATH}`)}, {
+    method: 'POST',
+    headers: { 'X-Mock-Env': 'dev', 'X-Mock-Case': 'ui-nope' }
+  })
+  return { status: res.status, echo: res.headers.get('x-mock-case'), ruleId: res.headers.get('x-mock-rule-id') }
+})()`)
+check('an unknown Case is answered by the fallback, without pretending to be a Case',
+  unclaimed.status === 200 && !unclaimed.echo
+    && String(unclaimed.ruleId) === String(process.env.UI_FALLBACK_ID), unclaimed)
+
+const ghost = await evaluate(`(async () => {
+  const envs = await (await fetch(${JSON.stringify(`/api/projects/${projectId}/environments`)})).json()
+  const env = (envs || []).find((entry) => entry.code === 'dev')
+  if (!env) return { error: 'no dev environment' }
+  const created = await fetch(${JSON.stringify(`/api/projects/${projectId}/http-rules`)}, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'ui-ghost',
+      path: ${JSON.stringify(PATH)},
+      method: 'POST',
+      environmentId: env.id,
+      statusCode: 200,
+      contentType: 'application/json',
+      responseBody: '{"ghost":true}',
+      permanent: true,
+      priority: 30,
+      enabled: true,
+      matchHeaders: { 'X-Mock-Case': 'ui-ghost' }
+    })
+  })
+  if (!created.ok) return { createStatus: created.status, body: await created.text() }
+  const rule = await created.json()
+  const hit = await fetch(${JSON.stringify(`/mock/${projectCode}${PATH}`)}, {
+    method: 'POST',
+    headers: { 'X-Mock-Env': 'dev', 'X-Mock-Case': 'ui-ghost' }
+  })
+  const removed = await fetch(${JSON.stringify('/api/http-rules/')} + rule.id, { method: 'DELETE' })
+  return { id: rule.id, hit: hit.status, echo: hit.headers.get('x-mock-case'), removed: removed.status }
+})()`)
+check('a Case was hit once and then deleted, which is the orphan the totals have to account for',
+  Number(ghost.hit) === 200 && ghost.echo === 'ui-ghost'
+    && Number(ghost.removed) === 200 && Number(ghost.id) > 0, ghost)
+
 // 4b) The traffic a person just made has to be visible in the workbench, per Case and per interface,
 // and a Case nobody hit must say so instead of showing a zero. Reload first: the panel reads the
 // aggregation when the environment opens, which is the documented refresh contract.
@@ -267,23 +314,34 @@ const stats = await evaluate(`(async () => {
     endpoint: (body.endpoints || []).find((entry) => entry.key === ${JSON.stringify(`POST ${PATH}`)}) || null,
     hitCase: row(${JSON.stringify(String(created.hit?.id || 0))}),
     fallback: row(${JSON.stringify(process.env.UI_FALLBACK_ID || '')}),
+    // The Case that was hit then deleted must have no row of its own, only the separate orphan count.
+    ghost: row(${JSON.stringify(String(ghost.id || 0))}),
     // The seeded Case that nobody switched must be missing from the rows, not shown as 0.
     neverHit: row(${JSON.stringify(process.env.UI_DECLINED_ID || '')})
   }
 })()`)
 check('the aggregation answers for the environment that was just hit',
   stats.status === 200 && stats.windowHours === 24, { status: stats.status, windowHours: stats.windowHours })
-check('the two real requests are counted, per Case and per interface',
-  Number(stats.hitCase?.hits) === 1 && Number(stats.fallback?.hits) === 1
-    && Number(stats.endpoint?.hits) === 2 && Number(stats.totals?.hits) === 2,
+check('the three live requests are counted, per Case and per interface',
+  Number(stats.hitCase?.hits) === 1 && Number(stats.fallback?.hits) === 2
+    && Number(stats.endpoint?.hits) === 3 && Number(stats.totals?.hits) === 3,
   { hitCase: stats.hitCase?.hits, fallback: stats.fallback?.hits, endpoint: stats.endpoint?.hits, totals: stats.totals })
+check('the deleted Case is kept out of the totals and named on its own line',
+  Number(stats.totals?.orphanRules) === 1 && Number(stats.totals?.orphanHits) === 1
+    && Number(stats.endpoint?.hits) === Number(stats.totals?.hits),
+  stats.totals)
 check('the newest evidence names the Case header the caller sent',
   stats.hitCase?.lastCaseHeader === 'ui-timeout' && String(stats.hitCase?.lastTraceId || '').startsWith('tr-')
     && Number(stats.hitCase?.lastStatus) === 200,
   stats.hitCase && { case: stats.hitCase.lastCaseHeader, trace: stats.hitCase.lastTraceId, status: stats.hitCase.lastStatus })
-check('the fallback hit carries no Case claim, because nobody sent one',
-  Number(stats.fallback?.hits) === 1 && !stats.fallback?.lastCaseHeader,
-  stats.fallback && { hits: stats.fallback.hits, case: stats.fallback.lastCaseHeader })
+check('the platform itself says the Case was claimed when the marker named the answering rule',
+  stats.hitCase?.lastCaseName === 'ui-timeout' && stats.hitCase?.lastCaseClaimed === true,
+  stats.hitCase && { name: stats.hitCase.lastCaseName, claimed: stats.hitCase.lastCaseClaimed })
+check('the fallback row states that the marker it answered belongs to no Case',
+  Number(stats.fallback?.hits) === 2 && stats.fallback?.lastCaseHeader === 'ui-nope'
+    && !stats.fallback?.lastCaseName && stats.fallback?.lastCaseClaimed === false,
+  stats.fallback && { case: stats.fallback.lastCaseHeader, name: stats.fallback.lastCaseName,
+    claimed: stats.fallback.lastCaseClaimed })
 check('a switchable Case nobody hit has no row at all, so the panel cannot invent a zero',
   Boolean(process.env.UI_DECLINED_ID) && stats.neverHit === null,
   { declinedId: process.env.UI_DECLINED_ID || null, neverHit: stats.neverHit })
@@ -300,28 +358,41 @@ const payCard = `(() => {
 })()`
 const hitCard = await evaluate(payCard)
 check('the interface card states its own recent traffic',
-  /近 24h 2 次命中/.test(String(hitCard)), String(hitCard).slice(0, 160))
+  /近 24h 3 次命中/.test(String(hitCard)), String(hitCard).slice(0, 160))
 const bar = await evaluate(`document.querySelector('[data-testid="ecw-traffic-totals"]')?.innerText || ''`)
 check('the bar counts the environment traffic, not just this interface',
-  /近 24h 2 次命中/.test(bar), bar)
+  /近 24h 3 次命中/.test(bar), bar)
+const orphan = await evaluate(`document.querySelector('[data-testid="ecw-traffic-orphan"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
+check('the hits the bar leaves out are disclosed next to it, not hidden',
+  /另有 1 次命中来自 1 条已删除规则，未计入合计/.test(orphan), orphan)
 await waitFor(`document.querySelectorAll('[data-testid="ecw-case-row"]').length >= 2`, 10000, 'case rows again')
 const hitRows = await evaluate(`(() => {
   const nodes = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
   return nodes.map((node) => ({
     text: node.innerText.replace(/\\s+/g, ' ').trim(),
     hit: node.querySelector('[data-testid="ecw-case-hit"]')?.innerText.replace(/\\s+/g, ' ').trim() || '',
-    evidence: node.querySelector('[data-testid="ecw-case-evidence"]')?.innerText.replace(/\\s+/g, ' ').trim() || ''
+    evidence: node.querySelector('[data-testid="ecw-case-evidence"]')?.innerText.replace(/\\s+/g, ' ').trim() || '',
+    claim: node.querySelector('[data-testid="ecw-case-claim"]')?.innerText.replace(/\\s+/g, ' ').trim() || ''
   }))
 })()`)
 check('the hit Case shows its count, its last request and the status it answered',
   hitRows.some((row) => /近 24h 1 次 · 最近/.test(row.hit)
-    && row.evidence.includes('X-Mock-Case: ui-timeout') && /200/.test(row.evidence)), hitRows)
+    && row.evidence.includes('X-Mock-Case: ui-timeout') && /200/.test(row.evidence)
+    && row.claim === ''), hitRows)
 check('the Case that was hit is not confused with the one that answered by default',
-  hitRows.filter((row) => /近 24h 1 次/.test(row.hit)).length === 2
+  hitRows.filter((row) => /近 24h 1 次/.test(row.hit)).length === 1
+    && hitRows.some((row) => /近 24h 2 次/.test(row.hit))
     && hitRows.every((row) => row.hit.includes('近 24h')), hitRows.map((row) => row.hit))
+// The row that matters for the fix: a Case header was sent, the fallback answered, and the console says so.
+check('the fallback row points out the marker nobody owns instead of showing a clean 200',
+  hitRows.some((row) => row.evidence.includes('X-Mock-Case: ui-nope')
+    && /未匹配任何 Case 规则，由兜底规则回答/.test(row.claim)), hitRows.map((row) => [row.evidence, row.claim]))
 const trafficLine = await evaluate(`document.querySelector('[data-testid="ecw-traffic"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
 check('the interface line reads as a traffic statement, not a placeholder',
-  /近 24h 2 次命中/.test(trafficLine), trafficLine)
+  /近 24h 3 次命中/.test(trafficLine), trafficLine)
+const cardClaim = await evaluate(`document.querySelector('[data-testid="ecw-card-claim"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
+check('the interface line carries the same un-claimed warning as its row',
+  /携带 X-Mock-Case: ui-nope，未匹配任何 Case 规则，由兜底规则回答/.test(cardClaim), cardClaim)
 const sideUsage = await evaluate(`document.querySelector('[data-testid="ecw-usage"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
 check('the sidebar talks about the window instead of the old 暂无数据 placeholder',
   /近 24h/.test(sideUsage) && !sideUsage.includes('暂无数据'), sideUsage.slice(0, 220))
@@ -339,6 +410,24 @@ const usageEvidence = await evaluate(`document.querySelector('[data-testid="ecw-
 check('the side panel keeps the evidence for the Case that answered',
   /X-Mock-Case:\s*ui-timeout/.test(usageEvidence) && /tr-/.test(usageEvidence) && /200/.test(usageEvidence),
   usageEvidence.slice(0, 200))
+const timeoutClaim = await evaluate(`document.querySelector('[data-testid="ecw-usage-claim"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
+check('a claimed marker reads as生效, not as a warning',
+  timeoutClaim === 'X-Mock-Case: ui-timeout 已生效', timeoutClaim)
+
+// The same panel on the fallback has to say the uncomfortable part: something asked for a Case and this
+// rule answered instead.
+await evaluate(`(() => {
+  const row = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
+    .find((node) => node.innerText.includes('ui-nope'))
+  if (!row) return 'missing'
+  row.click()
+  return 'selected'
+})()`)
+await waitFor(`/ui-nope/.test(document.querySelector('[data-testid="ecw-usage-claim"]')?.innerText || '')`,
+  10000, 'fallback claim row')
+const fallbackClaim = await evaluate(`document.querySelector('[data-testid="ecw-usage-claim"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
+check('the side panel names the un-claimed marker for the fallback too',
+  /未匹配任何 Case 规则，由兜底规则回答/.test(fallbackClaim), fallbackClaim)
 await shot('06-hit-stats')
 
 // An interface nobody called must read as 「无命中」 rather than as broken or as a zero.

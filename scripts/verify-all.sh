@@ -208,6 +208,58 @@ check_eq "hit stats rejects a window outside 1-720h" \
 check_eq "hit stats refuses an environment that does not exist" \
   "$(curl -o /dev/null -w '%{http_code}' "$BASE/api/projects/$project_id/http-rules/hit-stats?environment=no-such-env-$suffix")" "404"
 
+# 两条正确性口径要在真实平台上成立：Case 有没有被认领由后端说，顶栏合计要和可见卡片对得上。
+claim_path="/verify/claim-$suffix"
+claim_fallback_id="$(curl -X POST "$BASE/api/projects/$project_id/http-rules" -H 'Content-Type: application/json' \
+  -d "$(jq -n --arg name "verify-claim-fb-$suffix" --arg path "$claim_path" --argjson env "$default_env_id" \
+        '{name:$name,path:$path,method:"GET",statusCode:200,contentType:"application/json",
+          responseBody:"{\"answer\":\"fallback\"}",priority:0,enabled:true,environmentId:$env}')" | jq -r '.id')"
+cleanup_urls+=("$BASE/api/http-rules/$claim_fallback_id")
+claim_case_id="$(curl -X POST "$BASE/api/projects/$project_id/http-rules" -H 'Content-Type: application/json' \
+  -d "$(jq -n --arg name "verify-claim-case-$suffix" --arg path "$claim_path" --argjson env "$default_env_id" \
+        '{name:$name,path:$path,method:"GET",statusCode:200,contentType:"application/json",
+          responseBody:"{\"answer\":\"ready\"}",matchHeaders:{"X-Mock-Case":"ready"},
+          priority:20,enabled:true,environmentId:$env}')" | jq -r '.id')"
+cleanup_urls+=("$BASE/api/http-rules/$claim_case_id")
+
+# The marker the platform can honour, and one that names a Case nobody defined.
+curl -o /dev/null -H "X-Mock-Env: $ENV_CODE" -H 'X-Mock-Case: ready' "$BASE/mock/$PROJECT_CODE$claim_path"
+claimed_by_fallback="$(curl -H "X-Mock-Env: $ENV_CODE" -H 'X-Mock-Case: nope-xyz' "$BASE/mock/$PROJECT_CODE$claim_path")"
+check_contains "an unknown Case is answered by the fallback, not a 404" "$claimed_by_fallback" '"answer":"fallback"'
+
+claim_stats="$(curl "$BASE/api/projects/$project_id/http-rules/hit-stats?environment=$ENV_CODE")"
+verdict() { # verdict <stats json> <rule id> -> claimed | unclaimed | none
+  echo "$1" | jq -r --argjson id "$2" '[.rules[]? | select(.ruleId==$id)][0]
+    | if . == null then "missing-row"
+      elif .lastCaseClaimed == true then "claimed"
+      elif .lastCaseClaimed == false then "unclaimed"
+      else "none" end'
+}
+check_eq "hit stats says a named Case was claimed by that rule" \
+  "$(verdict "$claim_stats" "$claim_case_id")" "claimed"
+check_eq "hit stats names the answering rule's own Case" \
+  "$(echo "$claim_stats" | jq -r --argjson id "$claim_case_id" '[.rules[]? | select(.ruleId==$id)][0].lastCaseName // "none"')" "ready"
+check_eq "hit stats points out that the fallback took a marker nobody owns" \
+  "$(verdict "$claim_stats" "$claim_fallback_id")" "unclaimed"
+check_contains "hit stats keeps the asked-for Case next to the verdict" \
+  "$(echo "$claim_stats" | jq -r --argjson id "$claim_fallback_id" '[.rules[]? | select(.ruleId==$id)][0].lastCaseHeader // "none"')" "nope-xyz"
+check_eq "a miss reports no verdict instead of blaming the fallback" \
+  "$(echo "$claim_stats" | jq -r --arg path "/verify/not-found-$suffix" \
+     '[.paths[]? | select(.path==$path)][0] | has("lastCaseClaimed")')" "false"
+check_eq "an unattributed miss row has no Case owner" \
+  "$(echo "$claim_stats" | jq -r --arg path "/verify/not-found-$suffix" '[.paths[]? | select(.path==$path)][0] | if .lastCaseName == null then "none" else "named" end')" "none"
+
+curl -o /dev/null -X DELETE "$BASE/api/http-rules/$claim_case_id"
+orphan_stats="$(curl "$BASE/api/projects/$project_id/http-rules/hit-stats?environment=$ENV_CODE")"
+check_eq "a deleted rule keeps no row of its own in the aggregation" \
+  "$(echo "$orphan_stats" | jq -r --argjson id "$claim_case_id" '[.rules[]? | select(.ruleId==$id)] | length')" "0"
+check_eq "its past hits are disclosed on their own line" \
+  "$(echo "$orphan_stats" | jq -r '.totals.orphanHits >= 1')" "true"
+check_eq "the bar total equals the visible interface cards" \
+  "$(echo "$orphan_stats" | jq -r '.totals.hits == ([.endpoints[]?.hits] | add // 0)')" "true"
+check_eq "the bar total equals the sum of the rule rows underneath it" \
+  "$(echo "$orphan_stats" | jq -r '.totals.hits == ([.rules[]?.hits] | add // 0)')" "true"
+
 echo "== Cache mock =="
 curl -X PUT "$BASE/api/projects/$project_id/cache" -H 'Content-Type: application/json' \
   -d '{"key":"verify:cache","value":"v1","ttlSeconds":2}' >/dev/null

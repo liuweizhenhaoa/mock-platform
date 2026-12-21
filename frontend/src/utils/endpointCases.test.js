@@ -2,6 +2,7 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   businessConditions,
+  caseClaimOf,
   caseDraftFromRule,
   caseImpact,
   caseKindOf,
@@ -18,6 +19,7 @@ import {
   indexHitStats,
   isSwitchableCase,
   markerConditionOf,
+  orphanTrafficNote,
   pathMatchesPattern,
   recommendedPriority,
   ruleUsage,
@@ -272,7 +274,14 @@ function stats(overrides = {}) {
     since: '2026-12-20T00:00:00Z',
     windowHours: 24,
     environment: 'default',
-    totals: { hits: 4, misses: 3, rulesWithHits: 2, pathsWithMisses: 2 },
+    totals: {
+      hits: 4,
+      misses: 3,
+      rulesWithHits: 2,
+      pathsWithMisses: 2,
+      orphanRules: 0,
+      orphanHits: 0
+    },
     rules: [
       {
         ruleId: 32,
@@ -286,6 +295,8 @@ function stats(overrides = {}) {
         lastRequestPath: '/api/pay',
         lastRequestQuery: 'tenant=acme',
         lastCaseHeader: 'declined',
+        lastCaseName: 'declined',
+        lastCaseClaimed: true,
         lastStatus: 200,
         lastDurationMs: 14
       },
@@ -299,7 +310,10 @@ function stats(overrides = {}) {
         hits: 4,
         lastRuleId: 32,
         lastLogId: 900,
-        lastTraceId: 'tr-b'
+        lastTraceId: 'tr-b',
+        lastCaseHeader: 'declined',
+        lastCaseName: 'declined',
+        lastCaseClaimed: true
       }
     ],
     paths: [
@@ -349,6 +363,7 @@ test('the 24h rows become the card and Case numbers without inventing any', () =
   assert.equal(usage.misses, 2)
   assert.deepEqual(usage.reasons, { NO_RULE: 2 })
   assert.equal(usage.hasTraffic, true)
+  assert.equal(usage.claim.state, 'claimed', 'the card reads its own newest hit the same way the row does')
 
   // Rows and totals have to reconcile, or the panel contradicts itself between refreshes.
   assert.equal(Object.values(index.byRule).reduce((sum, row) => sum + row.hits, 0), index.totals.hits)
@@ -362,6 +377,7 @@ test('an interface with traffic elsewhere still reads its own quiet Case honestl
   assert.equal(usage.hits, 0)
   assert.equal(usage.misses, 0)
   assert.equal(usage.hasTraffic, false)
+  assert.equal(usage.claim.state, 'none', 'a card with no newest hit has no verdict to show')
   assert.equal(ruleUsage(index, 40), null)
 })
 
@@ -383,6 +399,53 @@ test('a wildcard card counts the misses of the concrete URLs it covers', () => {
   assert.deepEqual(usage.reasons, { MISSING_ENV: 1 })
   assert.equal(usage.missRows[0].path, '/api/orders/77')
   assert.equal(usage.hits, 0, 'no rule row, so the card says 无命中 rather than 0 from thin air')
+})
+
+test('a marker that was sent but never claimed is said out loud', () => {
+  const index = indexHitStats(stats())
+  // A claimed switch needs no warning: the row may read as an ordinary hit.
+  const claimed = caseClaimOf(ruleUsage(index, 32))
+  assert.equal(claimed.state, 'claimed')
+  assert.equal(claimed.warning, false)
+  assert.equal(caseClaimOf(ruleUsage(index, 31)).state, 'none', 'nobody sent a marker')
+
+  // The request the fallback answered: a 200 that means the switch did NOT take.
+  const fallback = caseClaimOf({
+    lastCaseHeader: 'nope-xyz',
+    lastCaseClaimed: false,
+    lastStatus: 200
+  })
+  assert.equal(fallback.state, 'fallback')
+  assert.equal(fallback.warning, true)
+  assert.equal(fallback.text, '携带 X-Mock-Case: nope-xyz，未匹配任何 Case 规则，由兜底规则回答')
+
+  const crossed = caseClaimOf({ lastCaseHeader: 'declined', lastCaseName: 'risk-hold', lastCaseClaimed: false })
+  assert.equal(crossed.state, 'other')
+  assert.equal(crossed.text, '携带 X-Mock-Case: declined，实际由 Case「risk-hold」回答')
+
+  // A miss carries the marker but no answering rule, so the panel must not imply the fallback took it.
+  const unanswered = caseClaimOf({ lastCaseHeader: 'typo', lastStatus: 404 })
+  assert.equal(unanswered.state, 'unanswered')
+  assert.equal(unanswered.text, '携带 X-Mock-Case: typo，但没有规则回答这次请求')
+
+  assert.deepEqual(caseClaimOf(null), { state: 'none', text: '', warning: false })
+  assert.deepEqual(caseClaimOf({}), { state: 'none', text: '', warning: false })
+})
+
+test('the headline counts only the rules still on screen and says where the rest went', () => {
+  // A Case was deleted; its two old hits survive retention but own no card.
+  const index = indexHitStats(stats({
+    totals: { hits: 4, misses: 3, rulesWithHits: 2, pathsWithMisses: 2, orphanRules: 1, orphanHits: 2 }
+  }))
+  const visible = Object.values(index.byRule).reduce((sum, row) => sum + row.hits, 0)
+  const cards = Object.values(index.byEndpoint).reduce((sum, row) => sum + row.hits, 0)
+  // The reconciliation the top bar promised: bar == rule rows == card sum, and the extra hits are named.
+  assert.equal(visible, index.totals.hits)
+  assert.equal(cards, index.totals.hits)
+  assert.equal(orphanTrafficNote(index.totals), '另有 2 次命中来自 1 条已删除规则，未计入合计')
+  assert.equal(orphanTrafficNote({ orphanHits: 0, orphanRules: 0 }), '', 'nothing to explain')
+  assert.equal(orphanTrafficNote({}), '')
+  assert.equal(orphanTrafficNote({ orphanHits: 3 }), '另有 3 次命中来自已删除规则，未计入合计')
 })
 
 test('the phases behind an empty panel stay four different things', () => {
