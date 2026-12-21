@@ -284,10 +284,8 @@ public class HttpRuleService {
         if (!ALLOWED_METHODS.contains(method)) {
             throw new IllegalArgumentException("Unsupported HTTP method: " + request.method());
         }
-        String path = request.path().trim();
-        if (!path.startsWith("/")) {
-            path = "/" + path;
-        }
+        // Root-level catch-all paths (/, /*, /**, /{id}) are rejected for every write path.
+        String path = HttpPathPolicy.normalizeRulePath(request.path());
         rule.setName(request.name());
         rule.setPath(path);
         rule.setTargetHost(normalizeTargetHost(request.targetHost()));
@@ -355,6 +353,18 @@ public class HttpRuleService {
     }
 
     /**
+     * Dry-run validation for the batch wizard: runs the exact same normalization, path policy,
+     * condition validation and production guard as a real create, without saving anything.
+     */
+    HttpMockRule prepareCandidate(Long projectId, HttpRuleRequest request) {
+        projectService.get(projectId);
+        HttpMockRule rule = new HttpMockRule();
+        rule.setProjectId(projectId);
+        apply(rule, projectId, request, null);
+        return rule;
+    }
+
+    /**
      * A conflict is reported only when another user's rule in the same environment has exactly
      * the same matching conditions: method, path, target service, header conditions, query
      * conditions, body conditions and priority. Sharing only method+path is not enough — a
@@ -363,36 +373,10 @@ public class HttpRuleService {
      * can explain what would be duplicated before the caller confirms with force=true.
      */
     private void requireNoConflict(HttpMockRule candidate, Long ignoreId) {
-        String actor = AuditSupport.currentActor();
-        List<Map<String, Object>> conflicts = ruleRepository
-                .findByProjectIdAndEnvironmentIdOrderByPriorityDescIdAsc(
-                        candidate.getProjectId(), candidate.getEnvironmentId())
-                .stream()
-                .filter(other -> !Objects.equals(other.getId(), ignoreId))
-                .filter(other -> candidate.getMethod().equals(other.getMethod()))
-                .filter(other -> candidate.getPath().equals(other.getPath()))
-                // Server-side and outbound rules may legitimately share method+path; they apply
-                // to different requests. Only the same target service is a real conflict.
-                .filter(other -> Objects.equals(candidate.getTargetHost(), other.getTargetHost()))
-                .filter(other -> sameMatchConditions(candidate, other))
-                .filter(other -> !actor.equals(ownerOf(other)))
-                .map(other -> {
-                    Map<String, Object> conflict = new LinkedHashMap<>();
-                    conflict.put("ruleId", other.getId());
-                    conflict.put("ruleName", other.getName());
-                    conflict.put("owner", ownerOf(other));
-                    conflict.put("method", other.getMethod());
-                    conflict.put("path", other.getPath());
-                    conflict.put("targetHost", other.getTargetHost());
-                    conflict.put("priority", other.getPriority());
-                    conflict.put("enabled", other.isEnabled());
-                    conflict.put("expiresAt", other.getExpiresAt());
-                    conflict.put("conditions", conditionsOf(other));
-                    conflict.put("candidateConditions", conditionsOf(candidate));
-                    conflict.put("differences", differencesOf(candidate, other));
-                    return conflict;
-                })
-                .toList();
+        List<Map<String, Object>> conflicts = conflictingRules(candidate, ignoreId,
+                ruleRepository.findByProjectIdAndEnvironmentIdOrderByPriorityDescIdAsc(
+                        candidate.getProjectId(), candidate.getEnvironmentId()),
+                false);
         if (!conflicts.isEmpty()) {
             throw new ConflictException(
                     "同一环境下已存在条件完全相同的规则（方法+路径+目标服务+请求头/查询/请求体+优先级），"
@@ -400,8 +384,62 @@ public class HttpRuleService {
         }
     }
 
+    /** Shared exact-duplicate detector used by both single writes and the batch service. */
+    List<Map<String, Object>> conflictingRules(HttpMockRule candidate, Long ignoreId,
+                                               Iterable<HttpMockRule> pool,
+                                               boolean includeSameOwner) {
+        String actor = AuditSupport.currentActor();
+        List<Map<String, Object>> conflicts = new java.util.ArrayList<>();
+        for (HttpMockRule other : pool) {
+            if (Objects.equals(other.getId(), ignoreId)) {
+                continue;
+            }
+            if (!sameRuleIdentity(candidate, other)) {
+                continue;
+            }
+            if (!includeSameOwner && actor.equals(ownerOf(other))) {
+                continue;
+            }
+            conflicts.add(conflictEntry(candidate, other));
+        }
+        return conflicts;
+    }
+
+    boolean sameRuleIdentity(HttpMockRule candidate, HttpMockRule other) {
+        if (candidate == null || other == null) {
+            return false;
+        }
+        if (!Objects.equals(candidate.getProjectId(), other.getProjectId())) {
+            return false;
+        }
+        if (!Objects.equals(candidate.getEnvironmentId(), other.getEnvironmentId())) {
+            return false;
+        }
+        return candidate.getMethod().equals(other.getMethod())
+                && candidate.getPath().equals(other.getPath())
+                && Objects.equals(candidate.getTargetHost(), other.getTargetHost())
+                && sameMatchConditions(candidate, other);
+    }
+
+    Map<String, Object> conflictEntry(HttpMockRule candidate, HttpMockRule other) {
+        Map<String, Object> conflict = new LinkedHashMap<>();
+        conflict.put("ruleId", other.getId());
+        conflict.put("ruleName", other.getName());
+        conflict.put("owner", ownerOf(other));
+        conflict.put("method", other.getMethod());
+        conflict.put("path", other.getPath());
+        conflict.put("targetHost", other.getTargetHost());
+        conflict.put("priority", other.getPriority());
+        conflict.put("enabled", other.isEnabled());
+        conflict.put("expiresAt", other.getExpiresAt());
+        conflict.put("conditions", conditionsOf(other));
+        conflict.put("candidateConditions", conditionsOf(candidate));
+        conflict.put("differences", differencesOf(candidate, other));
+        return conflict;
+    }
+
     /** Exact equivalence of every matching condition plus priority; request bodies compared by JSON value. */
-    private boolean sameMatchConditions(HttpMockRule left, HttpMockRule right) {
+    boolean sameMatchConditions(HttpMockRule left, HttpMockRule right) {
         return left.getPriority() == right.getPriority()
                 && Objects.equals(normalizedBodyType(left), normalizedBodyType(right))
                 && sameBodyValue(left, right)
@@ -456,7 +494,7 @@ public class HttpRuleService {
         differences.add(difference);
     }
 
-    private Map<String, Object> conditionsOf(HttpMockRule rule) {
+    Map<String, Object> conditionsOf(HttpMockRule rule) {
         Map<String, Object> conditions = new LinkedHashMap<>();
         conditions.put("method", rule.getMethod());
         conditions.put("path", rule.getPath());
@@ -532,7 +570,7 @@ public class HttpRuleService {
                 detail);
     }
 
-    private String ownerOf(HttpMockRule rule) {
+    String ownerOf(HttpMockRule rule) {
         return rule.getCreatedBy() == null || rule.getCreatedBy().isBlank()
                 ? AuditSupport.LOCAL_ACTOR : rule.getCreatedBy();
     }
