@@ -14,6 +14,26 @@ export const deleteHttpRule = (ruleId) => api.delete(`/http-rules/${ruleId}`)
 export const cloneHttpRule = (ruleId, payload = {}) =>
   api.post(`/http-rules/${ruleId}/clone`, payload)
 
+// Batch Mock wizard: preview, atomic create, atomic condition/response updates.
+export const previewBatchHttpRules = (projectId, payload) =>
+  api.post(`/projects/${projectId}/http-rules/batch/preview`, payload, { timeout: SAVE_TIMEOUT_MS })
+
+export const createBatchHttpRules = (projectId, payload, options = {}) => {
+  const force = options.force === true
+  const idempotencyKey = options.idempotencyKey || payload?.idempotencyKey || ''
+  return api.post(`/projects/${projectId}/http-rules/batch`, payload, {
+    params: { force, ...(idempotencyKey ? { idempotencyKey } : {}) },
+    headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+    timeout: SAVE_TIMEOUT_MS
+  })
+}
+
+export const updateBatchConditions = (projectId, payload) =>
+  api.post(`/projects/${projectId}/http-rules/batch/conditions`, payload, { timeout: SAVE_TIMEOUT_MS })
+
+export const updateBatchResponse = (projectId, payload) =>
+  api.post(`/projects/${projectId}/http-rules/batch/response`, payload, { timeout: SAVE_TIMEOUT_MS })
+
 export const getHttpRuleSequenceState = (ruleId) =>
   api.get(`/http-rules/${ruleId}/sequence`)
 export const resetHttpRuleSequence = (ruleId) =>

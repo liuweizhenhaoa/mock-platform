@@ -70,6 +70,15 @@ import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 import EndpointCasesWorkbench from '../components/EndpointCasesWorkbench.vue'
+import BatchMockWizard from '../components/BatchMockWizard.vue'
+import BatchConditionsDialog from '../components/BatchConditionsDialog.vue'
+import BatchResponseDialog from '../components/BatchResponseDialog.vue'
+import {
+  exactExceptionPrefix,
+  exactExceptionPreview,
+  isWildcardRulePath,
+  singleRulePathError
+} from '../utils/batchMock'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -114,6 +123,11 @@ const curlVisible = ref(false)
 const curlText = ref('')
 const curlError = ref('')
 const openApiImportVisible = ref(false)
+const batchMockVisible = ref(false)
+const batchMockPrefillPrefix = ref('')
+const batchConditionsVisible = ref(false)
+const batchResponseVisible = ref(false)
+const exactExceptionRule = ref(null)
 const exporting = ref(false)
 const diagnosticsVisible = ref(false)
 const coverageVisible = ref(false)
@@ -331,6 +345,27 @@ const openApiImportDisabledReason = computed(() => {
   return ''
 })
 const canImportOpenApi = computed(() => openApiImportDisabledReason.value === '')
+const batchMockDisabledReason = computed(() => {
+  if (!project.value) return '请先选择项目'
+  if (!currentEnvironment.value) return '请先选择环境'
+  if (isProduction.value) return '生产环境禁止 Mock'
+  const level = currentEnvironment.value.access
+  if (level && !['MANAGE', 'EDIT'].includes(level)) return '当前环境没有编辑权限，无法批量 Mock'
+  return ''
+})
+const canOpenBatchMock = computed(() => batchMockDisabledReason.value === '')
+const exactExceptionPreviewText = computed(() => {
+  if (!exactExceptionRule.value) return ''
+  const current = form.path.trim() || exactExceptionPrefix(exactExceptionRule.value.path)
+  return exactExceptionPreview(exactExceptionRule.value.path, current)
+})
+const pathInlineError = computed(() => {
+  if (errors.path) return errors.path
+  const raw = form.path.trim()
+  if (!raw) return pathTouched.value ? '路径必填，例如 /pay' : ''
+  const rootIssue = singleRulePathError(raw)
+  return pathTouched.value && rootIssue ? rootIssue : ''
+})
 const statusLineTone = computed(() =>
   currentEnvironment.value && !currentEnvironment.value.isDefault ? 'is-warn' : ''
 )
@@ -444,6 +479,8 @@ const testMissReasons = computed(() => {
   return [...new Set(reasons)].slice(0, 3)
 })
 const showSavedBanner = computed(() => Boolean(savedBanner.value) && !dirty.value)
+const environmentRuleCount = computed(() => rules.value.filter((rule) =>
+  !store.currentEnvironmentId || rule.environmentId === store.currentEnvironmentId).length)
 const filteredRules = computed(() => {
   const environmentId = store.currentEnvironmentId
   const keyword = searchKeyword.value.trim().toLowerCase().replace(/^#/, '')
@@ -684,10 +721,10 @@ const viewConditionChips = computed(() => {
   if (form.sourceIps) chips.push(`来源 ${form.sourceIps}`)
   return chips
 })
-const pathInlineError = computed(() =>
-  errors.path || (pathTouched.value && !form.path.trim() ? '路径必填，例如 /pay' : ''))
 const submitBlockedReason = computed(() => {
   if (!form.path.trim()) return '缺少路径：先填写 /pay 这类入口路径，才能保存并试跑。'
+  const rootPathIssue = singleRulePathError(form.path)
+  if (rootPathIssue) return `路径不合法：${rootPathIssue}`
   if (!form.environmentId) return '先选择规则所属环境，再保存并试跑。'
   if (responseJsonError.value) return '响应体 JSON 有误，先回到第 2 步修正。'
   if (responseBodyOverLimit.value) return '响应体超过 10MB，先精简后再保存。'
@@ -1421,7 +1458,7 @@ const testBodyError = computed(() => {
   }
 })
 
-async function openCreate(skipGuard = false) {
+async function openCreate(skipGuard = false, options = {}) {
   // The editor only renders in the rule view, so opening it from the Case workbench has to move there.
   rulesView.value = 'rule'
   if (isProduction.value) {
@@ -1430,6 +1467,7 @@ async function openCreate(skipGuard = false) {
   }
   if (!skipGuard && !(await confirmDiscard())) return false
   selectionDismissed.value = false
+  exactExceptionRule.value = null
   saveFailure.value = ''
   editorMode.value = 'create'
   createStep.value = 1
@@ -1441,7 +1479,7 @@ async function openCreate(skipGuard = false) {
   await syncRuleIdToUrl(null, { dropEditRuleId: true })
   Object.assign(form, {
     name: '',
-    path: '',
+    path: options.prefillPath || '',
     method: 'GET',
     bodyMatchType: 'NONE',
     bodyMatchValue: '',
@@ -1482,6 +1520,9 @@ async function openCreate(skipGuard = false) {
   sequenceState.value = null
   listDrawerOpen.value = false
   clearErrors()
+  if (options.exactExceptionRule) {
+    exactExceptionRule.value = options.exactExceptionRule
+  }
   markClean()
   await nextTick()
   pathInputRef.value?.focus()
@@ -1517,7 +1558,8 @@ function goCreateStep(step) {
 
 function onPathBlur() {
   pathTouched.value = true
-  if (!form.path.trim()) errors.path = '路径必填，例如 /pay'
+  const issue = singleRulePathError(form.path)
+  if (issue) errors.path = issue
 }
 
 function applyMinimalExample() {
@@ -1928,6 +1970,7 @@ async function removeTemplate(template) {
 
 function openEdit(rule, options = {}) {
   rulesView.value = 'rule'
+  exactExceptionRule.value = null
   editorMode.value = 'edit'
   saveFailure.value = ''
   showConditionErrors.value = false
@@ -2152,6 +2195,10 @@ async function revealValidationError() {
 async function validate() {
   clearErrors()
   if (!form.path.trim()) errors.path = '请填写规则路径'
+  else {
+    const pathIssue = singleRulePathError(form.path)
+    if (pathIssue) errors.path = pathIssue
+  }
   if (!form.environmentId) errors.environmentId = '请选择规则所属环境'
   if (form.bodyMatchType !== 'NONE' && !(form.bodyMatchValue || '').trim()) {
     errors.bodyMatchValue = '请填写 Body 匹配内容'
@@ -2492,6 +2539,129 @@ function toggleSelectAll() {
   selectedRules.value = allSelected.value ? [] : [...filteredRules.value]
 }
 
+function clearRuleSelection() {
+  selectedRules.value = []
+}
+
+function openBatchWizard(prefillPrefix = '') {
+  if (batchMockDisabledReason.value) {
+    ElMessage.warning(batchMockDisabledReason.value)
+    return
+  }
+  batchMockPrefillPrefix.value = typeof prefillPrefix === 'string' ? prefillPrefix : ''
+  batchMockVisible.value = true
+}
+
+function suggestedBatchPrefix(path) {
+  const raw = String(path || '').trim()
+  if (!raw) return ''
+  const stripped = raw.split('?')[0].split('#')[0]
+    .replace(/\/\*+$/g, '')
+    .replace(/\/+$/g, '')
+  if (!stripped || stripped === '/') return ''
+  return `${stripped.startsWith('/') ? stripped : `/${stripped}`}/`
+}
+
+function openBatchFromPath() {
+  openBatchWizard(suggestedBatchPrefix(form.path))
+}
+
+function clearExactException() {
+  exactExceptionRule.value = null
+}
+
+async function openExactException(rule) {
+  if (!rule || !isWildcardRulePath(rule.path)) return
+  const opened = await openCreate(false, {
+    prefillPath: exactExceptionPrefix(rule.path),
+    exactExceptionRule: rule
+  })
+  if (opened) {
+    ElMessage.info(`已预填精确例外路径：${form.path}`)
+  }
+}
+
+function openBatchConditions() {
+  if (isProduction.value) {
+    ElMessage.warning('生产环境禁止批量修改规则')
+    return
+  }
+  if (!selectedRules.value.length) {
+    ElMessage.warning('请先选择至少 1 条规则')
+    return
+  }
+  batchConditionsVisible.value = true
+}
+
+function openBatchResponse() {
+  if (isProduction.value) {
+    ElMessage.warning('生产环境禁止批量修改规则')
+    return
+  }
+  if (!selectedRules.value.length) {
+    ElMessage.warning('请先选择至少 1 条规则')
+    return
+  }
+  batchResponseVisible.value = true
+}
+
+async function refreshAfterBatchChange() {
+  selectedRules.value = []
+  await loadRules()
+  await loadRecentLogs()
+}
+
+function switchEnvironmentForWizard(env) {
+  if (!env || !project.value) return
+  if (env.id === store.currentEnvironmentId) return
+  store.selectEnvironment(env.id)
+  const target = envSwitchTarget(route, project.value.code, env.code)
+  if (target) router.replace(target)
+}
+
+async function onWizardCreated(event) {
+  if (event?.environment) switchEnvironmentForWizard(event.environment)
+  selectedRules.value = []
+  await loadRules()
+  await loadRecentLogs()
+}
+
+async function onWizardOpenRules(ids = []) {
+  batchMockVisible.value = false
+  await loadRules()
+  if (!Array.isArray(ids) || !ids.length) return
+  const wanted = new Set(ids.map((id) => Number(id)))
+  const matched = rules.value.filter((rule) => wanted.has(Number(rule.id)))
+  if (!matched.length) return
+  if (matched[0].environmentId && matched[0].environmentId !== store.currentEnvironmentId) {
+    switchEnvironmentForWizard(environmentFor(matched[0].environmentId))
+  }
+  searchKeyword.value = ''
+  statusFilter.value = 'all'
+  methodFilter.value = 'all'
+  await applyFiltersNow()
+  selectedRules.value = matched
+}
+
+async function onWizardOpenRule(ruleId) {
+  batchMockVisible.value = false
+  if (!ruleId) return
+  let rule = rules.value.find((item) => item.id === Number(ruleId))
+  if (!rule) {
+    await loadRules()
+    rule = rules.value.find((item) => item.id === Number(ruleId))
+  }
+  if (!rule) {
+    ElMessage.warning('未找到已有规则，可能已被删除')
+    return
+  }
+  if (!(await confirmDiscard())) return
+  if (rule.environmentId && rule.environmentId !== store.currentEnvironmentId) {
+    switchEnvironmentForWizard(environmentFor(rule.environmentId))
+  }
+  openEdit(rule, { editing: true })
+}
+
 async function batchSetEnabled(enabled) {
   if (!selectedRules.value.length) return
   if (!(await confirmAction(
@@ -2710,7 +2880,8 @@ function openRuleLogs(rule) {
 }
 
 function onRowCommand(command, rule) {
-  if (command === 'copy-url') copyMockUrl(rule)
+  if (command === 'exact-exception') openExactException(rule)
+  else if (command === 'copy-url') copyMockUrl(rule)
   else if (command === 'copy-curl') copyCurl(rule)
   else if (command === 'copy-fetch') copyFetch(rule)
   else if (command === 'logs') openRuleLogs(rule)
@@ -3065,6 +3236,14 @@ function testStatusType(code) {
           </template>
         </el-dropdown>
         <el-button :loading="loading" @click="loadRules">刷新</el-button>
+        <el-button
+          :disabled="!canOpenBatchMock"
+          :title="batchMockDisabledReason || '一次生成一组 Mock 规则'"
+          data-testid="batch-mock-entry"
+          @click="openBatchWizard()"
+        >
+          批量 Mock
+        </el-button>
         <el-button :type="editorMode ? 'default' : 'primary'" :disabled="!project || isProduction" @click="openCreate()">新建规则</el-button>
       </template>
     </PageHeader>
@@ -3191,17 +3370,46 @@ function testStatusType(code) {
             全选
           </el-checkbox>
           <template v-if="selectedRules.length">
-            <span class="muted selected-count">已选 {{ selectedRules.length }}</span>
+            <span class="muted selected-count" data-testid="batch-selected-count">已选 {{ selectedRules.length }}</span>
             <el-button link size="small" :disabled="isProduction" @click="batchSetEnabled(true)">启用</el-button>
             <el-button link size="small" @click="batchSetEnabled(false)">停用</el-button>
             <el-button link size="small" @click="batchClone">复制</el-button>
+            <el-button
+              link
+              size="small"
+              :disabled="isProduction"
+              :title="isProduction ? '生产环境禁止 Mock' : '为所选规则统一追加匹配条件'"
+              data-testid="batch-open-conditions"
+              @click="openBatchConditions"
+            >
+              加条件
+            </el-button>
+            <el-button
+              link
+              size="small"
+              :disabled="isProduction"
+              :title="isProduction ? '生产环境禁止 Mock' : '统一覆盖所选规则的响应'"
+              data-testid="batch-open-response"
+              @click="openBatchResponse"
+            >
+              改响应
+            </el-button>
             <el-button link size="small" type="danger" @click="batchDelete">删除</el-button>
+            <el-button link size="small" data-testid="batch-clear-selection" @click="clearRuleSelection">清空选择</el-button>
           </template>
         </div>
 
-        <div class="rule-list" v-loading="loading">
+        <div class="rule-list" v-loading="loading && rules.length > 0">
+          <div v-if="loading && !rules.length" class="rule-list-skeleton" aria-busy="true" aria-label="正在加载规则">
+            <div v-for="n in 6" :key="n" class="skeleton-row">
+              <span class="skeleton-dot" />
+              <span class="skeleton-line skeleton-method" />
+              <span class="skeleton-line skeleton-path" />
+              <span class="skeleton-line skeleton-name" />
+            </div>
+          </div>
           <ErrorState
-            v-if="rulesError"
+            v-else-if="rulesError"
             title="规则加载失败"
             :message="rulesError"
             @retry="loadRules"
@@ -3217,6 +3425,7 @@ function testStatusType(code) {
                 v-for="rule in group.rules"
                 :key="rule.id"
                 class="rule-item"
+                :data-rule-id="rule.id"
                 :class="{ active: selectedRuleId === rule.id }"
                 role="button"
                 tabindex="0"
@@ -3241,6 +3450,11 @@ function testStatusType(code) {
                 >{{ rule.method }}</span>
                 <span class="path-text mono" :title="rule.path">{{ rule.path }}</span>
                 <span class="name-text" :title="readableRuleName(rule)">{{ readableRuleName(rule) }}</span>
+                <span
+                  v-if="isWildcardRulePath(rule.path)"
+                  class="rule-flag purple"
+                  title="通配 · 覆盖该前缀下所有接口"
+                >通配</span>
                 <span v-if="rule.sourceIps" class="rule-flag" :title="`来源 IP：${rule.sourceIps}`">IP</span>
                 <span v-if="rule.targetHost" class="rule-flag" :title="`出站目标：${rule.targetHost}`">出站</span>
                 <span v-if="isExpired(rule)" class="rule-flag danger">过期</span>
@@ -3264,6 +3478,12 @@ function testStatusType(code) {
                   </button>
                   <template #dropdown>
                     <el-dropdown-menu>
+                      <el-dropdown-item v-if="isWildcardRulePath(rule.path)" command="exact-exception">
+                        <div class="row-menu-stack">
+                          <span>加精确例外</span>
+                          <small>为某个接口单独建精确规则</small>
+                        </div>
+                      </el-dropdown-item>
                       <el-dropdown-item command="logs">查看本规则日志</el-dropdown-item>
                       <el-dropdown-item command="debug">去调试台</el-dropdown-item>
                       <el-dropdown-item v-if="isTemplateRule(rule)" command="activate-template">
@@ -3279,16 +3499,27 @@ function testStatusType(code) {
           </template>
           <EmptyState
             v-else
-            :title="rules.length ? '没有匹配的规则' : '还没有 HTTP Mock 规则'"
-            :description="rules.length
+            :title="environmentRuleCount ? '没有匹配的规则' : '还没有 HTTP Mock 规则'"
+            :description="environmentRuleCount
               ? '换个关键词或筛选条件，查看当前环境的其他规则。'
-              : '新建第一条规则，命中后返回固定响应；停用或到期时返回 404 NO_RULE。'"
+              : '用「批量 Mock」一次生成一组规则，或新建单条规则；未命中（含停用或到期）返回 404 NO_RULE。'"
           >
             <template #actions>
-              <el-button v-if="!rules.length" :disabled="isProduction" @click="openCreate()">新建规则</el-button>
-              <el-button v-if="!rules.length" :disabled="isProduction" @click="openOpenApiImport">导入文档</el-button>
-              <el-button v-if="!rules.length" :disabled="isProduction" @click="startFromCurl">粘贴 curl</el-button>
-              <el-button v-if="rules.length" @click="clearRuleFilters">清空筛选</el-button>
+              <el-button
+                v-if="!environmentRuleCount"
+                type="primary"
+                :disabled="!canOpenBatchMock"
+                :title="batchMockDisabledReason || '按前缀或接口清单一次生成一组 Mock 规则'"
+                data-testid="batch-mock-empty-entry"
+                @click="openBatchWizard()"
+              >
+                批量 Mock（推荐）
+              </el-button>
+              <el-button v-if="!environmentRuleCount" :disabled="isProduction" @click="openCreate()">新建规则</el-button>
+              <el-button v-if="!environmentRuleCount" :disabled="isProduction" @click="openOpenApiImport">导入文档</el-button>
+              <el-button v-if="!environmentRuleCount" :disabled="isProduction" @click="startFromCurl">粘贴 curl</el-button>
+              <el-button v-if="!environmentRuleCount" :loading="loading" @click="loadRules">刷新</el-button>
+              <el-button v-if="environmentRuleCount" @click="clearRuleFilters">清空筛选</el-button>
             </template>
           </EmptyState>
         </div>
@@ -3704,6 +3935,27 @@ function testStatusType(code) {
                         @input="errors.path = ''"
                         @blur="onPathBlur"
                       />
+                      <div v-if="exactExceptionRule" class="exact-exception-banner">
+                        <div class="exact-exception-line">
+                          <span class="exact-exception-kicker">加精确例外</span>
+                          <span class="mono exact-exception-preview">{{ exactExceptionPreviewText }}</span>
+                        </div>
+                        <p class="exact-exception-hint">
+                          为某个接口单独建精确规则；保存后请求优先命中本规则，其余前缀请求仍命中原来的通配规则。
+                        </p>
+                        <el-button link size="small" @click="clearExactException">取消例外</el-button>
+                      </div>
+                      <div class="path-batch-link">
+                        <el-button
+                          link
+                          type="primary"
+                          size="small"
+                          :disabled="isProduction"
+                          @click="openBatchFromPath"
+                        >
+                          想一次覆盖整个前缀？用「批量 Mock」
+                        </el-button>
+                      </div>
                     </el-form-item>
                     <el-form-item label="环境" required :error="errors.environmentId">
                       <el-select
@@ -4798,6 +5050,35 @@ function testStatusType(code) {
       </template>
     </el-dialog>
 
+    <BatchMockWizard
+      v-model="batchMockVisible"
+      :project-id="store.currentId"
+      :project-code="project?.code || ''"
+      :environments="environments"
+      :default-environment-id="store.currentEnvironmentId"
+      :rules="rules"
+      :prefill-prefix="batchMockPrefillPrefix"
+      @created="onWizardCreated"
+      @open-rule="onWizardOpenRule"
+      @open-rules="onWizardOpenRules"
+    />
+
+    <BatchConditionsDialog
+      v-model="batchConditionsVisible"
+      :project-id="store.currentId"
+      :rules="selectedRules"
+      :is-production="isProduction"
+      @updated="refreshAfterBatchChange"
+    />
+
+    <BatchResponseDialog
+      v-model="batchResponseVisible"
+      :project-id="store.currentId"
+      :rules="selectedRules"
+      :is-production="isProduction"
+      @updated="refreshAfterBatchChange"
+    />
+
     <OpenApiImportDialog
       v-model="openApiImportVisible"
       :project-id="store.currentId"
@@ -4986,6 +5267,7 @@ function testStatusType(code) {
 .list-batch {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--pt-space-2);
   min-height: 28px;
   padding-bottom: var(--pt-space-2);
@@ -5109,6 +5391,12 @@ function testStatusType(code) {
   flex: none;
   font-size: 10.5px;
   color: var(--pt-faint);
+}
+
+.rule-flag.purple {
+  color: var(--pt-purple-text);
+  background: var(--pt-purple-soft);
+  border-color: var(--pt-purple-line);
 }
 
 .rule-flag.danger {
@@ -7621,6 +7909,111 @@ function testStatusType(code) {
     width: 100%;
     flex-wrap: wrap;
     justify-content: flex-end;
+  }
+}
+
+.rule-list-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 2px;
+}
+
+.skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: var(--pt-r-sm, 8px);
+  background: var(--pt-panel-2);
+}
+
+.skeleton-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pt-line);
+  flex: 0 0 auto;
+}
+
+.skeleton-line {
+  height: 10px;
+  border-radius: var(--pt-r-pill, 99px);
+  background: linear-gradient(90deg, var(--pt-panel-3), var(--pt-line-soft), var(--pt-panel-3));
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
+}
+
+.skeleton-method {
+  width: 36px;
+  flex: 0 0 auto;
+}
+
+.skeleton-path {
+  width: 34%;
+}
+
+.skeleton-name {
+  width: 28%;
+}
+
+@keyframes skeleton-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.row-menu-stack {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.35;
+  padding: 2px 0;
+}
+
+.row-menu-stack small {
+  font-size: 11px;
+  color: var(--pt-muted);
+}
+
+.exact-exception-banner {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: var(--pt-r-sm, 8px);
+  border: 1px solid var(--pt-purple-line);
+  background: var(--pt-purple-soft);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--pt-text);
+}
+
+.exact-exception-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.exact-exception-kicker {
+  font-weight: 600;
+  color: var(--pt-purple-text);
+}
+
+.exact-exception-preview {
+  word-break: break-all;
+}
+
+.exact-exception-hint {
+  margin: 4px 0;
+  color: var(--pt-muted);
+}
+
+.path-batch-link {
+  margin-top: 2px;
+  line-height: 1.4;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-line {
+    animation: none;
   }
 }
 </style>
