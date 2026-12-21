@@ -106,6 +106,7 @@ function normalizeStringList(list) {
  * actionable message instead of exploding as "Invalid header value" deep inside fetch().
  */
 const CASE_NAME_MAX_LENGTH = 64;
+
 const CASE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 
 export function normalizeCaseName(value, label = 'caseName') {
@@ -128,6 +129,106 @@ export function normalizeCaseName(value, label = 'caseName') {
       + '. _ : -（字母或数字开头），例如 timeout-500、user-not-found');
   }
   return text;
+}
+
+/**
+ * Non-throwing companion of `normalizeCaseName`, for values that come from the platform rather than
+ * from a human's config file: an oddly-named rule must cost that one Case, not the whole panel.
+ */
+export function isSafeCaseName(value) {
+  if (value === undefined || value === null) {
+    return false;
+  }
+  const text = String(value).trim();
+  return text.length > 0 && text.length <= CASE_NAME_MAX_LENGTH
+    && CASE_NAME_PATTERN.test(text);
+}
+
+const MAX_PANEL_INTERFACES = 200;
+const MAX_PANEL_CASES = 20;
+
+function intField(value, fallback = 0) {
+  const num = Number(value);
+  return Number.isFinite(num) ? Math.floor(num) : fallback;
+}
+
+function conditionDescriptors(list) {
+  if (!Array.isArray(list)) {
+    return [];
+  }
+  return list.slice(0, 8).map((condition) => {
+    if (!condition || typeof condition !== 'object') {
+      return null;
+    }
+    return {
+      kind: typeof condition.kind === 'string' ? condition.kind : '',
+      field: typeof condition.field === 'string' ? condition.field : '',
+      operator: typeof condition.operator === 'string' ? condition.operator : '',
+      value: condition.value === undefined || condition.value === null
+        ? ''
+        : String(condition.value).slice(0, 80)
+    };
+  }).filter(Boolean);
+}
+
+function caseDescriptors(list) {
+  if (!Array.isArray(list)) {
+    return [];
+  }
+  const cases = [];
+  for (const entry of list.slice(0, MAX_PANEL_CASES)) {
+    if (!entry || typeof entry !== 'object') {
+      continue;
+    }
+    const name = isSafeCaseName(entry.name) ? String(entry.name).trim() : '';
+    const sequence = entry.sequence && typeof entry.sequence === 'object'
+      ? { steps: intField(entry.sequence.steps), mode: String(entry.sequence.mode || '') }
+      : null;
+    cases.push({
+      name,
+      ruleId: Number.isFinite(Number(entry.ruleId)) ? Number(entry.ruleId) : null,
+      priority: intField(entry.priority),
+      enabled: entry.enabled !== false,
+      fallback: entry.fallback === true,
+      switchable: entry.switchable === true && Boolean(name),
+      statusCode: intField(entry.statusCode, 200),
+      delayMs: intField(entry.delayMs),
+      conditions: conditionDescriptors(entry.conditions),
+      sequence
+    });
+  }
+  return cases;
+}
+
+/**
+ * The additive `interfaces[].cases[]` view of `/api/mock-client/config`: what the debug panel lists.
+ * Deliberately forgiving — platform data is read, never trusted, so a malformed entry is dropped and
+ * an absent field degrades to "no Cases" instead of throwing inside a request path.
+ */
+export function normalizeInterfaces(input) {
+  if (!Array.isArray(input)) {
+    return [];
+  }
+  const result = [];
+  for (const entry of input.slice(0, MAX_PANEL_INTERFACES)) {
+    if (!entry || typeof entry !== 'object') {
+      continue;
+    }
+    const path = normalizePathEntry(entry.path);
+    if (!path) {
+      continue;
+    }
+    const method = String(entry.method || 'GET').trim().toUpperCase() || 'GET';
+    result.push({
+      method,
+      path,
+      displayName: typeof entry.displayName === 'string' && entry.displayName.trim()
+        ? entry.displayName.trim()
+        : `${method} ${path}`,
+      cases: caseDescriptors(entry.cases)
+    });
+  }
+  return result;
 }
 
 /** `POST /api/pay` / `post   /api/pay` -> `POST /api/pay`; `/api/pay` and `api/pay` -> `/api/pay`. */

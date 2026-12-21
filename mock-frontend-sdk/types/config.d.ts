@@ -2,6 +2,7 @@
  * Type declarations for `mock-frontend-sdk/config`.
  * The runtime is plain ESM with zero dependencies; these types describe the same contract.
  */
+import type { PlatformMockInterface } from './index';
 
 export interface MockClientConfig {
   /** Master switch. Defaults to `false` so a bundle that ships by accident cannot intercept. */
@@ -105,6 +106,13 @@ export declare function pickCaseForRequest(
   method?: string,
   pathname?: string
 ): string;
+/** Non-throwing check used for platform-supplied names; false when it could not be a header value. */
+export declare function isSafeCaseName(value: unknown): boolean;
+/**
+ * Defensive reader of the platform's additive `interfaces[].cases[]` view: malformed entries are
+ * dropped and unknown shapes degrade to an empty list, because it is data, not a human's config file.
+ */
+export declare function normalizeInterfaces(input: unknown): PlatformMockInterface[];
 export declare function normalizeConfig(raw?: MockClientConfig): ResolvedMockClientConfig;
 /** Throws with an actionable message when an enabled config is unsafe or incomplete. */
 export declare function validateConfig(raw: MockClientConfig): ResolvedMockClientConfig;

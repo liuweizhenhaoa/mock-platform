@@ -9,6 +9,7 @@ import {
   normalizeCaseKey,
   normalizeCaseMap,
   normalizeConfig,
+  normalizeInterfaces,
   normalizePathList,
   pageOrigin,
   pickCaseForRequest,
@@ -176,6 +177,118 @@ function caseSnapshot(state) {
   };
 }
 
+/**
+ * Hit evidence, kept in memory for the debug panel only. Eight entries is enough to see whether the
+ * Case just clicked actually answered, and it has to stay tiny because every mocked request appends to
+ * it. Nothing here is persisted or sent anywhere: the platform already logged the same trace id.
+ */
+const RECENT_HITS_LIMIT = 8;
+
+function headerValue(read, name) {
+  if (typeof read !== 'function') {
+    return '';
+  }
+  try {
+    const value = read(name);
+    return value === undefined || value === null ? '' : String(value);
+  } catch {
+    // Opaque responses and closed XHRs refuse header reads; a missing chip beats an exception.
+    return '';
+  }
+}
+
+function recordHit(state, entry) {
+  if (state.uninstalled || !Array.isArray(state.recentHits)) {
+    return;
+  }
+  state.recentHits.unshift(entry);
+  if (state.recentHits.length > RECENT_HITS_LIMIT) {
+    state.recentHits.length = RECENT_HITS_LIMIT;
+  }
+}
+
+/** One mock answer, as the panel reads it: what the platform says it used versus what we asked for. */
+function hitEntry(read, status, method, pathname, selectedCase) {
+  const result = headerValue(read, 'X-Mock-Result').toUpperCase()
+    || (status === 404 ? 'MISS' : '');
+  return {
+    at: new Date().toISOString(),
+    method,
+    path: pathname,
+    status,
+    result: result || 'HIT',
+    ruleId: headerValue(read, 'X-Mock-Rule-Id'),
+    mockCase: headerValue(read, MOCK_CASE_HEADER),
+    selectedCase,
+    matchMode: headerValue(read, 'X-Mock-Match-Mode'),
+    traceId: headerValue(read, 'X-Mock-Trace-Id')
+  };
+}
+
+function recordFetchHit(state, response, method, pathname, selectedCase) {
+  if (!state.recentHits) {
+    return;
+  }
+  const headers = response && response.headers;
+  const read = headers && typeof headers.get === 'function'
+    ? (name) => headers.get(name)
+    : null;
+  const status = response && typeof response.status === 'number' ? response.status : 0;
+  recordHit(state, hitEntry(read, status, method, pathname, selectedCase));
+}
+
+function recordXhrHit(state, xhr, meta) {
+  if (!state.recentHits || !xhr) {
+    return;
+  }
+  const read = typeof xhr.getResponseHeader === 'function'
+    ? (name) => xhr.getResponseHeader(name)
+    : null;
+  const status = typeof xhr.status === 'number' ? xhr.status : 0;
+  recordHit(state, hitEntry(read, status, meta.method, meta.info.pathname,
+    caseNameFor(state, meta.method, meta.info.pathname)));
+}
+
+/**
+ * The dev-only floating panel. It is imported lazily and mounted only when this SDK instance is
+ * really intercepting, so `productionStrategy:'strip'` never pulls it into a bundle and a production
+ * host (dev guard) never shows a mock dial. A failure here is cosmetic and must stay that way.
+ */
+async function mountDebugPanel(state, handle) {
+  if (state.panel || state.panelFailed || state.uninstalled) {
+    return;
+  }
+  if (!state.local.enabled || !state.devPermission.allowed) {
+    return;
+  }
+  if (typeof document === 'undefined' || !document.body) {
+    return;
+  }
+  try {
+    const panel = await import('./panel.js');
+    if (state.uninstalled || state.panel || typeof panel.mountPanel !== 'function') {
+      return;
+    }
+    state.panel = panel.mountPanel(handle, state);
+  } catch (error) {
+    state.panelFailed = true;
+    warnOnce(state, 'panel-mount',
+      `Mock 调试浮窗加载失败（${errorMessage(error)}），请求拦截与 Case 切换不受影响`);
+  }
+}
+
+function unmountDebugPanel(state) {
+  const panel = state.panel;
+  state.panel = null;
+  if (panel && typeof panel.unmount === 'function') {
+    try {
+      panel.unmount();
+    } catch {
+      // Already detached by the page; nothing left to clean.
+    }
+  }
+}
+
 const DEBUG_GLOBAL = '__mock';
 const FALLBACK_DEBUG_GLOBAL = '__mockPlatform';
 
@@ -207,6 +320,22 @@ function exposeDebugApi(state, handle) {
       projectCode === undefined ? state.local.projectCode : handle.setProject(projectCode)),
     status: () => handle.getStatus(),
     refresh: () => handle.refresh(),
+    /** What the platform offers for this environment, and the last few answers this tab got. */
+    interfaces: () => handle.getInterfaces(),
+    hits: () => handle.recentHits(),
+    /** `panel(false)` hides the floating widget for this tab; `panel(true)` brings it back. */
+    panel: (visible) => {
+      if (visible === undefined) {
+        return Boolean(state.panel);
+      }
+      if (visible) {
+        state.panelFailed = false;
+        mountDebugPanel(state, handle);
+      } else {
+        unmountDebugPanel(state);
+      }
+      return Boolean(state.panel);
+    },
     handle
   };
   try {
@@ -353,6 +482,7 @@ async function refreshConfig(state) {
     if (state.platformDisabled) {
       // A disabled answer is authoritative: never resurrect the local whitelist afterwards.
       state.active = { enabled: false, paths: [], patterns: [] };
+      state.interfaces = [];
       state.lastSource = 'platform-disabled';
       warnOnce(state, 'disabled',
         '平台返回 enabled=false（生产环境或已停用），SDK 已锁定关闭且不会回退本地 paths');
@@ -362,6 +492,11 @@ async function refreshConfig(state) {
         paths: normalizePathList(data.paths),
         patterns: normalizePathList(data.patterns)
       };
+      // The panel's switch list comes from the platform; the local file only carries the selection.
+      state.interfaces = normalizeInterfaces(data.interfaces);
+      if (state.devPermission.allowed) {
+        mountDebugPanel(state, state.handle);
+      }
       state.lastSource = 'platform';
     }
     state.lastError = null;
@@ -372,6 +507,7 @@ async function refreshConfig(state) {
     state.lastRefreshAt = new Date().toISOString();
     if (state.platformDisabled) {
       state.active = { enabled: false, paths: [], patterns: [] };
+      state.interfaces = [];
       state.lastSource = 'platform-disabled';
       warnOnce(state, 'disabled-fallback',
         `平台配置拉取失败（${state.lastError}），但此前已收到 enabled=false：保持关闭，不使用本地 paths`);
@@ -508,9 +644,11 @@ function createFetchWrapper(state) {
         }
       }
       headers.set(MOCK_ENV_HEADER, state.local.envCode);
-      setCaseHeader(state, headers, requestMethodOf(input, init), info.pathname);
+      const method = requestMethodOf(input, init);
+      const selectedCase = setCaseHeader(state, headers, method, info.pathname);
       const mockInit = { ...(init || {}), headers };
       const response = await nativeFetch.call(this, mockUrl, mockInit);
+      recordFetchHit(state, response, method, info.pathname, selectedCase);
       if (fallbackEnabled && isMockMissResponse(response)) {
         state.stats.fallbacks += 1;
         return nativeFetch.call(this, input, init);
@@ -532,9 +670,10 @@ function createFetchWrapper(state) {
       }
     }
     mockRequest.headers.set(MOCK_ENV_HEADER, state.local.envCode);
-    setCaseHeader(state, mockRequest.headers,
-      mockRequest.method || requestMethodOf(input, init), info.pathname);
+    const requestMethod = mockRequest.method || requestMethodOf(input, init);
+    const selectedCase = setCaseHeader(state, mockRequest.headers, requestMethod, info.pathname);
     const response = await nativeFetch.call(this, mockRequest);
+    recordFetchHit(state, response, requestMethod, info.pathname, selectedCase);
     if (fallbackEnabled && isMockMissResponse(response)) {
       if (fallbackRequest) {
         state.stats.fallbacks += 1;
@@ -664,6 +803,11 @@ function createXhrWrapper(state, NativeXHR) {
 
     _handleMockNativeEvent(type, event) {
       const meta = this._mockMeta;
+      if (meta && meta.matched && !meta.hitRecorded && meta.info
+          && this.readyState === 4 && (type === 'loadend' || type === 'load')) {
+        meta.hitRecorded = true;
+        recordXhrHit(state, this, meta);
+      }
       if (meta && meta.matched && meta.fallback && !meta.retried && meta.asyncFlag !== false) {
         if (this.readyState >= 2 && isMockMissXhr(this)) {
           this._retryRealRequest(meta);
@@ -767,6 +911,7 @@ function createXhrWrapper(state, NativeXHR) {
         body: undefined,
         fallback: false,
         retried: false,
+        hitRecorded: false,
         decisionMade: false
       };
       // Open natively with the original URL first; send() reopens with the mock URL when the
@@ -879,6 +1024,10 @@ function applyConfigToState(state, normalized) {
   clearRefreshTimer(state);
   refreshDevPermission(state);
   applyLocalConfig(state);
+  // The panel is part of the interception, not a separate feature: no interception, no widget.
+  if (!state.local.enabled || !state.devPermission.allowed) {
+    unmountDebugPanel(state);
+  }
 }
 
 /**
@@ -908,6 +1057,11 @@ export function installMockClient(rawConfig, options = {}) {
     target,
     local: normalized,
     active: { enabled: false, paths: [], patterns: [] },
+    interfaces: [],
+    recentHits: [],
+    panel: null,
+    panelFailed: false,
+    handle: null,
     lastSource: 'local',
     lastError: null,
     lastRefreshAt: null,
@@ -1028,6 +1182,32 @@ export function installMockClient(rawConfig, options = {}) {
       const info = resolveInfo(state, pathname);
       return caseNameFor(state, String(method).toUpperCase(), info ? info.pathname : pathname);
     },
+    /**
+     * Case catalogue the platform offers for this project/env, grouped by method+path. Empty until the
+     * first successful config refresh — the local file deliberately carries the selection, not the list.
+     */
+    getInterfaces: () => (state.interfaces || []).map((iface) => ({
+      ...iface,
+      cases: (iface.cases || []).map((mockCase) => ({
+        ...mockCase,
+        conditions: (mockCase.conditions || []).map((condition) => ({ ...condition }))
+      }))
+    })),
+    /** Last few mock answers this tab saw, newest first, read from the platform's evidence headers. */
+    recentHits: () => (state.recentHits || []).map((hit) => ({ ...hit })),
+    /**
+     * Case catalogue the platform offers for this project/env, grouped by method+path. Empty until the
+     * first successful config refresh — the local file deliberately carries the selection, not the list.
+     */
+    getInterfaces: () => (state.interfaces || []).map((iface) => ({
+      ...iface,
+      cases: (iface.cases || []).map((mockCase) => ({
+        ...mockCase,
+        conditions: (mockCase.conditions || []).map((condition) => ({ ...condition }))
+      }))
+    })),
+    /** Last few mock answers this tab saw, newest first, read from the platform's evidence headers. */
+    recentHits: () => (state.recentHits || []).map((hit) => ({ ...hit })),
     getStatus: () => ({
       version: SDK_VERSION,
       installed: state.installed,
@@ -1074,6 +1254,10 @@ export function installMockClient(rawConfig, options = {}) {
       }
       state.uninstalled = true;
       clearRefreshTimer(state);
+      unmountDebugPanel(state);
+      // The panel is gone, so its data is dead weight; a re-install starts from a clean slate.
+      state.recentHits = [];
+      state.interfaces = [];
       detachWrappers(state);
       for (const name of [DEBUG_GLOBAL, FALLBACK_DEBUG_GLOBAL]) {
         const value = target[name];
@@ -1099,6 +1283,10 @@ export function installMockClient(rawConfig, options = {}) {
   state.handle = handle;
   exposeDebugApi(state, handle);
   applyLocalConfig(state);
+  if (state.local.enabled && state.devPermission.allowed) {
+    // Fires even before the platform answers: the widget then shows *why* mock is still inactive.
+    mountDebugPanel(state, handle);
+  }
   moduleStates.set(target, state);
   try {
     Object.defineProperty(target, STATE_KEY, {

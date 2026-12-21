@@ -144,6 +144,23 @@ handle.getStatus().caseSelection;                    // source: 'session' | 'con
 - 没选中 Case 就完全不发 `X-Mock-Case`，平台按兜底规则回答；开发许可不通过时既不改写也不发头，
   `setCase()` 无法绕过守卫；`vite build` 默认剔除后产物里既没有 `X-Mock-Case` 也没有 `window.__mock`。
 
+### 调试浮窗（不写代码、不开控制台也能切）
+
+SDK 真正拦截时会懒加载 `src/panel.js`，在页面右下角挂一个 `Mock 开 · declined` 的小浮钮。点开就是
+这个环境真实的 Case 目录（来自平台下发的 `interfaces[].cases[]`，不是本地猜的）：
+
+- **环境切换**：下拉换 `envCode`，换完立刻重拉配置，不用重启 dev server。
+- **接口搜索 + 每个接口的 Case 下拉**：只有平台标了 `switchable` 的 Case 可点；按 Query/Body 业务字段
+  命中的 Case 会写成「按 query 命中 · 点不了」并置灰，避免承诺一个点不动的 Case。
+- **复制按钮**：把 `window.__mock.case("POST /api/pay", "declined")` 粘进同事控制台，复现你现在的选择。
+- **最近命中**：读平台回的证据头（`X-Mock-Result` / `X-Mock-Rule-Id` / `X-Mock-Case` /
+  `X-Mock-Match-Mode` / `X-Mock-Trace-Id`），显示「谁答的」。你选了 `declined` 而平台按兜底回答时，
+  这里会写「你选了 declined（没生效）」——切没切过去，不用靠肉眼看 body。
+
+浮窗只在「SDK 实际拦截」时出现：`productionStrategy: 'strip'`（默认）的产物里没有这段代码，
+`guard` 保留代码但运行时不挂载，非本机 host 也不会挂（`scripts/verify-frontend-sdk-build.sh` 有断言）。
+想临时收起来：`window.__mock.panel(false)`（只影响当前标签页，刷新后回到你上次展开的状态）。
+
 ## 为什么会 / 不会拦截
 
 只有这三条同时成立才改写：`enabled: true` → 通过开发许可 → 平台没有说 `enabled: false`。

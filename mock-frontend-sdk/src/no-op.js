@@ -35,6 +35,13 @@ export function installMockClient() {
     caseFor() {
       return '';
     },
+    /** No platform catalogue and no hit log: a stripped build never sees mock traffic. */
+    getInterfaces() {
+      return [];
+    },
+    recentHits() {
+      return [];
+    },
     updateConfig() {
       return { enabled: false, reason: 'production build: SDK stripped' };
     },

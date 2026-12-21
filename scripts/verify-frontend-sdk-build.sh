@@ -114,11 +114,16 @@ else
     ok "no project code or mock path whitelist in the bundle"
   fi
   # Case selection is the same class of leak: the header name, the chosen Case and the
-  # sessionStorage key must all stay inside the dev-only SDK.
+  # sessionStorage key must all stay inside the dev-only SDK. So must the debug panel.
   if [[ "$out" == *"X-Mock-Case"* || "$out" == *"card-declined"* || "$out" == *"mock-frontend-sdk:case"* ]]; then
     bad "Case selection code or values leaked into the bundle"
   else
     ok "no Case header/selection in the bundle"
+  fi
+  if [[ "$out" == *"mock-panel-root"* || "$out" == *"Mock 调试台"* ]]; then
+    bad "debug panel markup shipped to production"
+  else
+    ok "no debug panel in the bundle"
   fi
   if [[ "$out" == *"stripped"* ]]; then
     ok "bundle carries the no-op stub (installMockClient stays callable)"
@@ -152,6 +157,12 @@ else
   fi
   if [[ "$out" == *"card-declined"* ]]; then
     bad "guard build still embeds the selected Case name"
+  fi
+  # The panel arrives through a dynamic import, so prove the bundler kept it reachable.
+  if [[ "$out" == *"mock-panel-root"* ]]; then
+    ok "debug panel stays wired under guard (a dev build can mount it)"
+  else
+    bad "debug panel missing from the guarded bundle: the dynamic import was dropped"
   fi
 fi
 

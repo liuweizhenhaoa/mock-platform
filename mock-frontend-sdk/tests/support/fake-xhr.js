@@ -26,6 +26,19 @@ export function createFakeXhrClass(responder = () => ({ status: 200, body: 'ok' 
       this._async = true;
       this._generation = 0;
       this._mimeType = null;
+      this._responseHeaders = {};
+    }
+
+    getResponseHeader(name) {
+      const wanted = String(name).toLowerCase();
+      const found = Object.entries(this._responseHeaders)
+        .find(([key]) => key.toLowerCase() === wanted);
+      return found ? String(found[1]) : null;
+    }
+
+    getAllResponseHeaders() {
+      return Object.entries(this._responseHeaders)
+        .map(([key, value]) => `${key}: ${value}`).join('\r\n');
     }
 
     addEventListener(type, listener) {
@@ -67,6 +80,7 @@ export function createFakeXhrClass(responder = () => ({ status: 200, body: 'ok' 
       this.status = 0;
       this.responseText = '';
       this.response = null;
+      this._responseHeaders = {};
     }
 
     setRequestHeader(name, value) {
@@ -95,6 +109,7 @@ export function createFakeXhrClass(responder = () => ({ status: 200, body: 'ok' 
           return;
         }
         this.status = result.status === undefined ? 200 : result.status;
+        this._responseHeaders = result.headers || {};
         this.responseText = result.body === undefined ? '' : String(result.body);
         this.response = this.responseType === 'json' && this.responseText
           ? JSON.parse(this.responseText)

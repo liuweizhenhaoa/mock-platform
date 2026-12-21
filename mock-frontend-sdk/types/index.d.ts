@@ -10,6 +10,65 @@ export type {
 } from './config';
 export { buildConfigUrl, normalizeConfig, validateConfig } from './config';
 
+/** Why a Case answers the way it does; `kind` is query/body/header/ip. Read-only for the panel. */
+export interface PlatformMockCaseCondition {
+  kind: string;
+  field: string;
+  operator: string;
+  value: string;
+}
+
+/** `mode` is `last`/`loop`; the counter is per platform instance and resets on restart. */
+export interface PlatformMockSequence {
+  steps: number;
+  mode: string;
+}
+
+/**
+ * One Mock answer for an interface. `switchable` means the rule is keyed on the SDK's internal
+ * `X-Mock-Case` marker, so a human can pick it; a Case driven by business query/body fields is listed
+ * for reading only. `fallback` is the unconditional rule that answers when no Case is selected.
+ */
+export interface PlatformMockCase {
+  /** Header-safe Case name; empty when the rule name cannot be carried in a header. */
+  name: string;
+  ruleId: number | null;
+  priority: number;
+  enabled: boolean;
+  fallback: boolean;
+  switchable: boolean;
+  statusCode: number;
+  delayMs: number;
+  conditions: PlatformMockCaseCondition[];
+  sequence: PlatformMockSequence | null;
+}
+
+/** What the platform offers for one `METHOD PATH`, grouped in hit order (highest priority first). */
+export interface PlatformMockInterface {
+  method: string;
+  path: string;
+  displayName: string;
+  cases: PlatformMockCase[];
+}
+
+/**
+ * A mock answer this tab saw, read back from the evidence headers. `mockCase` is what the platform
+ * actually used; `selectedCase` is what this tab asked for — the two differ when a Case name is
+ * unknown or the request matched a business-field rule first.
+ */
+export interface MockHit {
+  at: string;
+  method: string;
+  path: string;
+  status: number;
+  result: string;
+  ruleId: string;
+  mockCase: string;
+  selectedCase: string;
+  matchMode: string;
+  traceId: string;
+}
+
 /** What the platform config endpoint returns for a project + environment. */
 export interface PlatformMockConfig {
   enabled: boolean;
@@ -20,6 +79,8 @@ export interface PlatformMockConfig {
   excludePaths?: string[];
   fallbackOn404?: boolean;
   refreshIntervalMs?: number;
+  /** Additive Case view; SDK versions that ignore it keep working. */
+  interfaces?: PlatformMockInterface[];
   message?: string;
   version?: string | number;
 }
@@ -109,6 +170,13 @@ export interface MockClientHandle {
   clearCases: () => MockClientCaseSelection;
   /** Which Case would a request to `pathname` get? Read-only helper for panels and tests. */
   caseFor: (pathname: string, method?: string) => string;
+  /**
+   * Case catalogue the platform offers for this project/environment, empty until the first successful
+   * config refresh and cleared again when the platform answers `enabled:false`.
+   */
+  getInterfaces: () => PlatformMockInterface[];
+  /** The last few mock answers this tab received, newest first, from the evidence headers. */
+  recentHits: () => MockHit[];
   getStatus: () => MockClientStatus;
   updateConfig: (nextConfig: MockClientConfig) => MockClientHandle;
   uninstall: () => void;
@@ -159,6 +227,11 @@ export interface MockDebugApi {
   project: (projectCode?: string) => string | MockClientStatus;
   status: () => MockClientStatus;
   refresh: () => Promise<PlatformMockConfig | null>;
+  /** Same reads the floating panel shows, for copying a repro into a chat. */
+  interfaces: () => PlatformMockInterface[];
+  hits: () => MockHit[];
+  /** Read whether the widget is up; `panel(false)` hides it, `panel(true)` brings it back. */
+  panel: (visible?: boolean) => boolean;
   handle: MockClientHandle;
 }
 
