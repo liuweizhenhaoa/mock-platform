@@ -303,9 +303,15 @@ GET /api/mock-client/config?projectCode=PAY&envCode=dev
 - 暴露面要清楚：这份答案本身就是信息（项目里有哪些接口 path、当前环境），所以认证模式下不再匿名可读。token 是**只读**凭证，可以安全地交给前端项目（推荐只写进 `mock.config.json` 让插件在服务端发送，别打进 bundle）；它不能读规则响应体、不能改任何配置。
 - 汇总当前环境**已启用且未过期**的 HTTP 规则路径并去重：纯字面量路径进入 `paths`，包含 `*` / `**` / `{var}` 的通配符进入 `patterns`；停用、过期和其他环境的规则不会返回。
 - `envCode` 省略时使用项目默认环境；缺少 `projectCode` 返回 400。
-- 项目不存在、环境不存在、生产环境一律返回**同一个** `200 / enabled: false / paths: [] / patterns: []` 形状，只在 `message` 里给接入者提示（例如「项目不存在或未接入 mock：请核对 projectCode」）——这个可读接口不再能被用来枚举有哪些项目 code。
+- 项目不存在与环境不存在返回**完全相同**的载荷与文案（`200 / enabled: false / paths: [] / patterns: []` +
+  「项目或环境不存在：请核对 projectCode 与 envCode（两者任一不存在都是这个答案）」）：不能再用猜 envCode 的方式确认某个
+  projectCode 是否存在，排障时也不会因为两条文案不同而绕路。生产环境是第三种情况，明确说明「该环境标记为生产环境，平台不会下发
+  mock 路径」——它需要的是换环境，不是核对拼写。完整对照见 [docs/mock-client-errors.md](mock-client-errors.md)。
 - 该接口只下发路径白名单；具体请求是否命中仍由平台按规则的方法、条件、延迟等配置判定（条件不满足是 `MISS`，配合 SDK 默认的 `fallbackOn404: true` 会回退真实后端）。
 - 排障：`bin/mockctl frontend check PAY --env dev [--config-token ...]` 原样打印接口答案（含 `code`/`hint`），`bin/mockctl frontend init` 用它生成 `mock.config.json`。
+  管理台左侧「前端接入」页（项目/环境选定后）给出同一份配置、Vite/入口片段与 5 步清单，可直接复制。
+- 接入期所有 code / missReason / `blockedReason` 的现象、原因、处置与验证集中在
+  [docs/mock-client-errors.md](mock-client-errors.md)；403 响应体里的 `remediation` 就是该页对应条目的摘要。
 
 #### 5）兜底：不使用 SDK/插件时的手写方式
 

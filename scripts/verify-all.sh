@@ -256,6 +256,16 @@ else
   tail -40 "$sdk_build_log"
 fi
 
+echo "== Shipped SDK example project =="
+# The example is what a first-time integrator copies, so it has to run from the files in git.
+example_log="$ROOT/logs/verify-frontend-example.log"
+if bash "$ROOT/scripts/verify-frontend-example.sh" > "$example_log" 2>&1; then
+  ok "examples/basic-vite runs and builds as shipped"
+else
+  bad "examples/basic-vite runs and builds as shipped"
+  tail -40 "$example_log"
+fi
+
 echo
 echo "RESULT: PASS=$PASS FAIL=$FAIL"
 if [[ "$FAIL" -ne 0 ]]; then

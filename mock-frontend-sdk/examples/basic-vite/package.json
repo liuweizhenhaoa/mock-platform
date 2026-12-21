@@ -1,0 +1,19 @@
+{
+  "name": "mock-frontend-sdk-example",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "最小可跑示例：一个页面 + mock.config.json + Vite 插件 + installMockClient",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5399",
+    "backend": "node backend.mjs",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 5399"
+  },
+  "dependencies": {
+    "mock-frontend-sdk": "file:../.."
+  },
+  "devDependencies": {
+    "vite": "^5.4.10"
+  }
+}

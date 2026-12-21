@@ -96,6 +96,8 @@ npm i -D file:<repo>/mock-platform/mock-frontend-sdk
 
 安全默认值：`enabled` 默认 `false`、`platformBase` 默认同源、`fallbackOn404` 默认 `true`；SDK 只在开发许可（打包标记 / loopback / `allowedHosts`）下拦截，平台一旦回 `enabled: false` 就锁定关闭且刷新失败不会回退本地白名单；`vite build` 默认把 SDK 整段剔除。字段表、拦截矩阵与排障见 [mock-frontend-sdk/README.md](mock-frontend-sdk/README.md)。
 
+想先看一份跑通的最小工程，再往自己项目里搬：[mock-frontend-sdk/examples/basic-vite](mock-frontend-sdk/examples/basic-vite/README.md)（3 条命令起页面，含「真实后端」对照组与生产构建校验）。接入报错（`CORS_ORIGIN_NOT_ALLOWED`、`MOCK_CLIENT_TOKEN_*`、`enabled:false`、SDK `blockedReason` 等）的现象/原因/处置逐条列在 [docs/mock-client-errors.md](docs/mock-client-errors.md)。
+
 ## 3. 架构与目录结构
 
 ```text

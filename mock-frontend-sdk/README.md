@@ -121,6 +121,11 @@ alias 到 no-op 模块（`productionStrategy: 'strip'`）；即使 SDK 仍在包
 
 ## 观测与排障
 
+完整错误码索引（`CORS_ORIGIN_NOT_ALLOWED` / `MOCK_CLIENT_TOKEN_*` / `MISSING_ENV` / `ENV_NOT_FOUND` /
+`NO_RULE`+条件 miss / `PRODUCTION_ENVIRONMENT` / `LOCAL_MODE_EXTERNAL_ACCESS_BLOCKED` 以及 SDK 的
+`blockedReason`）见 [`../docs/mock-client-errors.md`](../docs/mock-client-errors.md)：每条含现象、原因、可复制的处置与验证命令。
+403 响应体里的 `remediation` 数组是同一份结论的摘要。最小可跑示例见 [`examples/basic-vite/`](examples/basic-vite/)。
+
 `handle.getStatus()` 返回 `enabled / requestedEnabled / blockedReason / devReason / source /
 paths / patterns / platformDisabled / pendingFirstRefresh / lastError / lastRefreshAt / stats`。
 `stats` 里是 `rewritten`、`fallbacks`、`crossOriginSkipped`、`sensitiveHeadersStripped`。

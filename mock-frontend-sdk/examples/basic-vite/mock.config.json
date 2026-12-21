@@ -1,0 +1,14 @@
+{
+  "enabled": true,
+  "projectCode": "DEMO",
+  "envCode": "dev",
+  "platformBase": "",
+  "paths": ["/api/search", "/api/users/1", "/pay"],
+  "excludePaths": ["/api/real-only"],
+  "refreshIntervalMs": 30000,
+  "fallbackOn404": true,
+  "devGuards": true,
+  "waitForPlatform": true,
+  "readyTimeoutMs": 1500,
+  "forwardSensitiveHeaders": false
+}

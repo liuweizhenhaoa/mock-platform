@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>mock-frontend-sdk 最小示例</title>
+    <style>
+      :root { color-scheme: light; font-family: ui-sans-serif, system-ui, "PingFang SC", sans-serif; }
+      body { margin: 0; padding: 28px; background: #f7f8fa; color: #1f2329; }
+      main { max-width: 880px; margin: 0 auto; display: grid; gap: 16px; }
+      h1 { font-size: 20px; margin: 0; }
+      p.lede { margin: 0; color: #5b6472; font-size: 13px; }
+      section { background: #fff; border: 1px solid #e5e8ec; border-radius: 10px; padding: 14px 16px; }
+      h2 { font-size: 14px; margin: 0 0 10px; }
+      button { font: inherit; padding: 7px 12px; margin: 0 8px 8px 0; border-radius: 7px;
+               border: 1px solid #c9d1d9; background: #fff; cursor: pointer; }
+      button:hover { border-color: #3370ff; color: #3370ff; }
+      pre { margin: 0; padding: 10px; background: #0f141a; color: #d7dee8; border-radius: 8px;
+            font-size: 12px; line-height: 1.5; overflow: auto; max-height: 260px; }
+      .row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+      @media (max-width: 760px) { .row { grid-template-columns: 1fr; } }
+      .tag { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: #eef2ff; color: #3355d0; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>mock-frontend-sdk 最小示例 <span class="tag">SDK 路线</span></h1>
+      <p class="lede">
+        同一个 <code>mock.config.json</code> 同时驱动 Vite 插件代理与浏览器拦截；下面每个按钮都是一次普通
+        <code>fetch</code>，业务代码里没有任何 mock 分支。
+      </p>
+      <section>
+        <h2>SDK 状态</h2>
+        <button id="refresh">刷新状态</button>
+        <button id="env-dev">切到 dev</button>
+        <button id="env-test">切到 test</button>
+        <pre id="status">等待 installMockClient…</pre>
+      </section>
+      <div class="row">
+        <section>
+          <h2>命中 mock（平台规则里的路径）</h2>
+          <button data-target="mocked" data-url="/api/search?q=mock">GET /api/search?q=mock</button>
+          <button data-target="mocked" data-url="/api/users/1">GET /api/users/1</button>
+          <button data-target="mocked" data-url="/pay" data-method="POST">POST /pay</button>
+          <pre id="mocked">尚未发起</pre>
+        </section>
+        <section>
+          <h2>走真实后端（未 mock / MISS 回退）</h2>
+          <button data-target="real" data-url="/api/real-only">GET /api/real-only（excludePaths）</button>
+          <button data-target="real" data-url="/api/users/2">GET /api/users/2（平台未下发该路径）</button>
+          <pre id="real">尚未发起</pre>
+        </section>
+      </div>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
