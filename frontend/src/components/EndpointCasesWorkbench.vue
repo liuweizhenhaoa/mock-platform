@@ -22,6 +22,7 @@ import {
 } from '../api/httpRules'
 import {
   CASE_MARKER_HEADER,
+  caseClaimOf,
   caseDraftFromRule,
   caseImpact,
   conditionListOf,
@@ -35,6 +36,7 @@ import {
   indexHitStats,
   isSwitchableCase,
   markerConditionOf,
+  orphanTrafficNote,
   recommendedPriority,
   ruleUsage,
   suggestCaseName,
@@ -140,6 +142,21 @@ function hitText(entry) {
 function hitEvidence(entry) {
   return evidenceSummary(caseUsage(entry))
 }
+
+/**
+ * Whether this Case's newest request actually got the marker it sent. The platform answers that per hit
+ * (`lastCaseClaimed`); saying it here instead of in the template keeps the row, the card and the sidebar
+ * from describing the same request three different ways.
+ */
+function hitClaim(entry) {
+  return caseClaimOf(caseUsage(entry))
+}
+
+/** Where the hits the headline leaves out went, so the bar and the cards never quietly disagree. */
+const orphanNote = computed(() => (usageReady.value ? orphanTrafficNote(usageIndex.value.totals) : ''))
+
+/** The selected Case's newest request, read the same way its row reads it. */
+const activeCaseClaim = computed(() => caseClaimOf(impact.value.usage))
 
 /** The card-level traffic pill, or nothing at all when there is no traffic to report. */
 function hitPill(entry) {
@@ -842,6 +859,9 @@ function refreshAll() {
         <span data-testid="ecw-traffic-totals" :class="{ 'is-muted': usagePhase !== 'ready' && usagePhase !== 'empty' }">
           {{ trafficTotals }}
         </span>
+        <el-tooltip v-if="orphanNote" content="合计只统计现存规则的命中，所以顶栏与下面卡片相加一致" placement="top">
+          <span class="ecw-orphan" data-testid="ecw-traffic-orphan">{{ orphanNote }}</span>
+        </el-tooltip>
         <button
           v-if="stats.issues"
           type="button"
@@ -1006,6 +1026,15 @@ function refreshAll() {
           <small v-if="missReasonText(activeEndpoint)" class="ecw-traffic-reasons mono">
             {{ missReasonText(activeEndpoint) }}
           </small>
+          <!-- The card's own newest hit may carry a marker nobody owns; say it where the traffic is read. -->
+          <small
+            v-if="cardUsage(activeEndpoint)?.claim?.warning"
+            class="ecw-traffic-claim mono"
+            data-testid="ecw-card-claim"
+            :title="`${windowLabel} 最近一次命中的 Case 归属`"
+          >
+            {{ cardUsage(activeEndpoint).claim.text }}
+          </small>
           <el-button
             v-if="usageReady && cardUsage(activeEndpoint)?.misses"
             size="small"
@@ -1082,6 +1111,15 @@ function refreshAll() {
             >
               看证据
             </el-button>
+            <!-- A marker that was sent but never claimed is the one hit reading that a 200 cannot show. -->
+            <span
+              v-if="hitClaim(entry).warning"
+              class="case-hit-claim"
+              data-testid="ecw-case-claim"
+              :title="`${windowLabel} 最近一次请求的 Case 归属`"
+            >
+              {{ hitClaim(entry).text }}
+            </span>
           </div>
 
           <div class="case-actions" @click.stop>
@@ -1204,6 +1242,12 @@ function refreshAll() {
                 <div v-if="impact.usage.lastCaseHeader">
                   <dt>Case 头</dt>
                   <dd class="mono">{{ CASE_MARKER_HEADER }}: {{ impact.usage.lastCaseHeader }}</dd>
+                </div>
+                <div v-if="activeCaseClaim.state !== 'none'">
+                  <dt>是否认领</dt>
+                  <dd class="mono" :class="{ 'is-warn': activeCaseClaim.warning }" data-testid="ecw-usage-claim">
+                    {{ activeCaseClaim.text }}
+                  </dd>
                 </div>
                 <div v-if="impact.usage.lastStatus">
                   <dt>状态</dt><dd class="mono">{{ impact.usage.lastStatus }}</dd>
@@ -2038,6 +2082,14 @@ function refreshAll() {
   color: var(--pt-text);
 }
 
+/* The claim verdict is a sentence about a switch that did not take, not a code value: it wraps, and it
+   is the one row in this list allowed to look like a warning. */
+.usage-evidence dd.is-warn {
+  overflow: visible;
+  white-space: normal;
+  color: var(--pt-warn-text);
+}
+
 .usage-note {
   color: var(--pt-faint);
   font-size: 10.5px;
@@ -2079,6 +2131,17 @@ function refreshAll() {
   border-color: var(--pt-line-active);
 }
 
+/* A marker nobody claimed is not the same kind of fact as "3 次 · 最近 2 分钟": it means a switch did
+   not take, so it gets its own line and the warning treatment instead of joining the grey evidence run. */
+.case-hit-claim {
+  flex: 1 0 100%;
+  padding: 2px 6px;
+  border: 1px solid var(--pt-warn-line);
+  border-radius: var(--pt-r-xs);
+  background: var(--pt-warn-soft);
+  color: var(--pt-warn-text);
+}
+
 .ecw-traffic {
   display: flex;
   flex-wrap: wrap;
@@ -2098,6 +2161,16 @@ function refreshAll() {
 
 .ecw-traffic-reasons {
   color: var(--pt-muted);
+}
+
+.ecw-traffic-claim {
+  flex: 1 0 100%;
+  color: var(--pt-warn-text);
+}
+
+.ecw-orphan {
+  color: var(--pt-faint);
+  cursor: help;
 }
 
 .ecw-stats .is-muted {

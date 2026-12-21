@@ -367,7 +367,14 @@ export function filterEndpoints(endpoints, keyword) {
       || String(entry.rule?.name || '').toLowerCase().includes(needle)))
 }
 
-const HIT_TOTALS = { hits: 0, misses: 0, rulesWithHits: 0, pathsWithMisses: 0 }
+const HIT_TOTALS = {
+  hits: 0,
+  misses: 0,
+  rulesWithHits: 0,
+  pathsWithMisses: 0,
+  orphanRules: 0,
+  orphanHits: 0
+}
 
 /**
  * Fold `GET /projects/:id/http-rules/hit-stats` into the lookups the workbench renders.
@@ -474,6 +481,8 @@ export function endpointUsage(index, endpoint) {
     hits: Number(hits?.hits || 0),
     lastHitAt: hits?.lastHitAt || null,
     lastRuleId: hits?.lastRuleId ?? null,
+    // The card's newest hit may itself be a marker nobody owns, which is a per-interface fact too.
+    claim: caseClaimOf(hits),
     missRows,
     misses,
     reasons,
@@ -508,4 +517,56 @@ export function evidenceSummary(row) {
   if (usage.lastStatus) parts.push(String(usage.lastStatus))
   if (usage.lastDurationMs != null) parts.push(`${usage.lastDurationMs}ms`)
   return parts.join(' · ')
+}
+
+/**
+ * Whether an evidence row's request got the Case it asked for.
+ *
+ * `lastCaseHeader` only proves somebody *sent* the marker; `lastCaseClaimed` is the platform's answer to
+ * whether the rule that replied is the rule that marker names. Reading the pair here, instead of
+ * squaring names in a template, is what lets a fallback row say 「这个头没被认领」 about a typo Case
+ * rather than showing a 200 and letting the reader conclude the switch worked.
+ *
+ * States: `none` nobody asked · `claimed` the named Case answered · `fallback` the marker matched no
+ * Case rule so the interface's default answer replied · `other` some other rule answered ·
+ * `unanswered` the request got no rule at all (no verdict, because nothing answered it).
+ */
+export function caseClaimOf(row) {
+  const usage = row && typeof row === 'object' ? row : null
+  const asked = usage?.lastCaseHeader
+  if (!usage || !asked) return { state: 'none', text: '', warning: false }
+  const answered = usage.lastCaseName || null
+  if (usage.lastCaseClaimed === true) {
+    return { state: 'claimed', text: `${CASE_MARKER_HEADER}: ${asked} 已生效`, warning: false }
+  }
+  if (usage.lastCaseClaimed == null) {
+    return {
+      state: 'unanswered',
+      text: `携带 ${CASE_MARKER_HEADER}: ${asked}，但没有规则回答这次请求`,
+      warning: true
+    }
+  }
+  return answered
+    ? {
+        state: 'other',
+        text: `携带 ${CASE_MARKER_HEADER}: ${asked}，实际由 Case「${answered}」回答`,
+        warning: true
+      }
+    : {
+        state: 'fallback',
+        text: `携带 ${CASE_MARKER_HEADER}: ${asked}，未匹配任何 Case 规则，由兜底规则回答`,
+        warning: true
+      }
+}
+
+/**
+ * The hits the headline deliberately leaves out. Counting a deleted rule's old traffic into
+ * `totals.hits` would make the bar disagree with the cards under it, so the aggregation keeps the bar
+ * reconcilable and this says where the rest went.
+ */
+export function orphanTrafficNote(totals) {
+  const hits = Number(totals?.orphanHits || 0)
+  if (!hits) return ''
+  const rules = Number(totals?.orphanRules || 0)
+  return `另有 ${hits} 次命中来自${rules ? ` ${rules} 条已删除规则` : '已删除规则'}，未计入合计`
 }
