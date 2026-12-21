@@ -131,11 +131,30 @@ export function createFakeXhrClass(responder = () => ({ status: 200, body: 'ok' 
   return FakeXMLHttpRequest;
 }
 
+/** Storage stub: same API surface the SDK touches, plus `_dump` for assertions. */
+function createStorageStub(initial = {}) {
+  const data = new Map(Object.entries(initial));
+  return {
+    getItem: (key) => (data.has(key) ? data.get(key) : null),
+    setItem: (key, value) => {
+      data.set(key, String(value));
+    },
+    removeItem: (key) => {
+      data.delete(key);
+    },
+    clear: () => data.clear(),
+    _dump: () => Object.fromEntries(data)
+  };
+}
+
 export function createFakeTarget({
   fetchImpl,
   XHRClass,
   locationHref = 'http://localhost:5173/app/',
-  timers = false
+  timers = false,
+  storage = false,
+  sessionStorage: sessionOverride,
+  localStorage: localOverride
 } = {}) {
   const target = {
     location: { href: locationHref },
@@ -146,6 +165,10 @@ export function createFakeTarget({
     fetch: fetchImpl || (async () => new Response('ok', { status: 200 })),
     XMLHttpRequest: XHRClass || createFakeXhrClass()
   };
+  if (storage) {
+    target.sessionStorage = sessionOverride || createStorageStub();
+    target.localStorage = localOverride || createStorageStub();
+  }
   if (timers) {
     target.timerState = { intervalMs: null, callback: null, cleared: false, id: { unref() {} } };
     target.setInterval = (callback, ms) => {

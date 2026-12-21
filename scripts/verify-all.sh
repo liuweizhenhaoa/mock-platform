@@ -288,6 +288,16 @@ else
   tail -30 "$onboard_ui_log"
 fi
 
+echo "== Interface multi-Case switching (X-Mock-Case) =="
+# Phase 1 promise: the platform needs no new entity, and the SDK really drives it end to end.
+cases_log="$ROOT/logs/verify-frontend-cases.log"
+if bash "$ROOT/scripts/verify-frontend-cases.sh" > "$cases_log" 2>&1; then
+  ok "Case switching works against the live platform and strips from the build"
+else
+  bad "Case switching works against the live platform and strips from the build"
+  tail -40 "$cases_log"
+fi
+
 echo "== Shipped SDK example project =="
 # The example is what a first-time integrator copies, so it has to run from the files in git.
 example_log="$ROOT/logs/verify-frontend-example.log"

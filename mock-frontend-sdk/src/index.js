@@ -3,9 +3,15 @@ import {
   buildMockPath,
   isRewritableOrigin,
   isSensitiveHeader,
+  MOCK_CASE_HEADER,
+  MOCK_ENV_HEADER,
+  normalizeCaseName,
+  normalizeCaseKey,
+  normalizeCaseMap,
   normalizeConfig,
   normalizePathList,
   pageOrigin,
+  pickCaseForRequest,
   resolveDevPermission,
   validateConfig
 } from './config.js';
@@ -41,6 +47,172 @@ function warnOnce(state, key, text) {
   const logger = loggerFor(state);
   if (logger && typeof logger.warn === 'function') {
     logger.warn(`[mock-frontend-sdk] ${text}`);
+  }
+}
+
+/**
+ * Case selection (`X-Mock-Case`). Business code never writes this header: it comes from
+ * `mock.config.json` (per-developer, gitignore-able) or from the debug handle, and the platform
+ * matches it with an ordinary header condition. Runtime overrides live in sessionStorage so one
+ * browser tab switching to `timeout-500` never changes a colleague's tab, a teammate's checkout, or
+ * what any other developer's page does.
+ */
+const CASE_SESSION_KEY = 'mock-frontend-sdk:case';
+
+function caseSessionStorage(state) {
+  if (state.caseStorage === undefined) {
+    let store = null;
+    try {
+      const candidate = state.target && state.target.sessionStorage;
+      if (candidate && typeof candidate.getItem === 'function' && typeof candidate.setItem === 'function') {
+        store = candidate;
+      }
+    } catch {
+      // Opaque origin / storage disabled: overrides stay in memory for this page lifetime.
+      store = null;
+    }
+    state.caseStorage = store;
+  }
+  return state.caseStorage;
+}
+
+function caseOverrideShape(value) {
+  const input = value && typeof value === 'object' ? value : {};
+  let global = '';
+  try {
+    global = normalizeCaseName(input.global ?? input.caseName, 'stored case');
+  } catch {
+    global = '';
+  }
+  let byEndpoint = {};
+  try {
+    byEndpoint = normalizeCaseMap(input.byEndpoint ?? input.cases ?? {});
+  } catch {
+    byEndpoint = {};
+  }
+  return { global, byEndpoint };
+}
+
+function readStoredCaseOverride(state) {
+  const store = caseSessionStorage(state);
+  if (!store) {
+    return { global: '', byEndpoint: {} };
+  }
+  try {
+    const raw = store.getItem(CASE_SESSION_KEY);
+    if (!raw) {
+      return { global: '', byEndpoint: {} };
+    }
+    return caseOverrideShape(JSON.parse(raw));
+  } catch {
+    warnOnce(state, 'case-storage-read', '本标签页的 Case 选择无法读取，已回退到 mock.config.json');
+    return { global: '', byEndpoint: {} };
+  }
+}
+
+function persistCaseOverride(state) {
+  const store = caseSessionStorage(state);
+  if (!store) {
+    return;
+  }
+  try {
+    const { global, byEndpoint } = state.caseOverride;
+    if (!global && Object.keys(byEndpoint).length === 0) {
+      if (typeof store.removeItem === 'function') {
+        store.removeItem(CASE_SESSION_KEY);
+      }
+      return;
+    }
+    store.setItem(CASE_SESSION_KEY, JSON.stringify({ global, byEndpoint }));
+  } catch {
+    warnOnce(state, 'case-storage-write', '本标签页的 Case 选择无法持久化（隐私模式或存储已满），切换仍然即时生效');
+  }
+}
+
+/** Header value for one request, or '' when no Case is selected (platform then uses its fallback). */
+function caseNameFor(state, method, pathname) {
+  const override = state.caseOverride || { global: '', byEndpoint: {} };
+  const byEndpoint = pickCaseForRequest(override.byEndpoint, method, pathname);
+  if (byEndpoint) {
+    return byEndpoint;
+  }
+  if (override.global) {
+    return override.global;
+  }
+  const config = state.caseConfig || { global: '', byEndpoint: {} };
+  const fromConfig = pickCaseForRequest(config.byEndpoint, method, pathname);
+  return fromConfig || config.global || '';
+}
+
+function requestMethodOf(input, init) {
+  const raw = (init && init.method)
+    || (input && typeof input === 'object' && typeof input.method === 'string' && input.method)
+    || 'GET';
+  return String(raw).toUpperCase();
+}
+
+/** Writes the selected Case onto an outgoing request; returns the name (or '' when unselected). */
+function setCaseHeader(state, headers, method, pathname) {
+  const name = caseNameFor(state, method, pathname);
+  if (!name) {
+    return '';
+  }
+  headers.set(MOCK_CASE_HEADER, name);
+  state.stats.caseHeaders += 1;
+  return name;
+}
+
+/** What this tab selected (override) versus what mock.config.json says (file). */
+function caseSnapshot(state) {
+  const override = state.caseOverride || { global: '', byEndpoint: {} };
+  const config = state.caseConfig || { global: '', byEndpoint: {} };
+  const hasOverride = Boolean(override.global) || Object.keys(override.byEndpoint).length > 0;
+  const hasConfig = Boolean(config.global) || Object.keys(config.byEndpoint).length > 0;
+  return {
+    global: override.global || '',
+    byEndpoint: { ...config.byEndpoint, ...override.byEndpoint },
+    file: { global: config.global, byEndpoint: { ...config.byEndpoint } },
+    source: hasOverride ? 'session' : (hasConfig ? 'config' : 'none')
+  };
+}
+
+const DEBUG_GLOBAL = '__mock';
+const FALLBACK_DEBUG_GLOBAL = '__mockPlatform';
+
+/**
+ * `window.__mock` is the human-facing switch: `case()` reads the current selection,
+ * `case('timeout-500')` switches every mocked interface for this tab, `case('POST /api/pay',
+ * 'slow')` pins one interface, `clear()` falls back to mock.config.json. Only the real SDK creates
+ * it, so a stripped production bundle has nothing to click and no debug entry point to find.
+ */
+function exposeDebugApi(state, handle) {
+  const target = state.target;
+  if (!target || typeof target !== 'object') {
+    return;
+  }
+  const previous = target[DEBUG_GLOBAL];
+  const taken = Boolean(previous) && typeof previous === 'object' && !previous.__mockHandle;
+  if (taken) {
+    warnOnce(state, 'debug-global-taken',
+      'window.__mock 已被应用自己占用，SDK 调试入口改用 window.__mockPlatform，不覆盖业务全局变量');
+  }
+  const name = taken ? FALLBACK_DEBUG_GLOBAL : DEBUG_GLOBAL;
+  const api = {
+    version: SDK_VERSION,
+    __mockHandle: handle,
+    case: (...args) => (args.length === 0 ? caseSnapshot(state) : handle.setCase(...args)),
+    clear: () => handle.clearCases(),
+    env: (envCode) => (envCode === undefined ? state.local.envCode : handle.setEnv(envCode)),
+    project: (projectCode) => (
+      projectCode === undefined ? state.local.projectCode : handle.setProject(projectCode)),
+    status: () => handle.getStatus(),
+    refresh: () => handle.refresh(),
+    handle
+  };
+  try {
+    Object.defineProperty(target, name, { value: api, configurable: true, writable: true });
+  } catch {
+    target[name] = api;
   }
 }
 
@@ -335,7 +507,8 @@ function createFetchWrapper(state) {
           }
         }
       }
-      headers.set('X-Mock-Env', state.local.envCode);
+      headers.set(MOCK_ENV_HEADER, state.local.envCode);
+      setCaseHeader(state, headers, requestMethodOf(input, init), info.pathname);
       const mockInit = { ...(init || {}), headers };
       const response = await nativeFetch.call(this, mockUrl, mockInit);
       if (fallbackEnabled && isMockMissResponse(response)) {
@@ -358,7 +531,9 @@ function createFetchWrapper(state) {
         }
       }
     }
-    mockRequest.headers.set('X-Mock-Env', state.local.envCode);
+    mockRequest.headers.set(MOCK_ENV_HEADER, state.local.envCode);
+    setCaseHeader(state, mockRequest.headers,
+      mockRequest.method || requestMethodOf(input, init), info.pathname);
     const response = await nativeFetch.call(this, mockRequest);
     if (fallbackEnabled && isMockMissResponse(response)) {
       if (fallbackRequest) {
@@ -529,7 +704,12 @@ function createXhrWrapper(state, NativeXHR) {
         nativeOverrideMimeType.call(this, meta.mimeType);
       }
       this._applyNativeHeaders(meta);
-      nativeSetRequestHeader.call(this, 'X-Mock-Env', state.local.envCode);
+      nativeSetRequestHeader.call(this, MOCK_ENV_HEADER, state.local.envCode);
+      const caseName = caseNameFor(state, meta.method, meta.info.pathname);
+      if (caseName) {
+        nativeSetRequestHeader.call(this, MOCK_CASE_HEADER, caseName);
+        state.stats.caseHeaders += 1;
+      }
       meta.matched = true;
     }
 
@@ -694,6 +874,8 @@ function attachWrappers(state) {
 
 function applyConfigToState(state, normalized) {
   state.local = normalized;
+  // The file is the fallback; whatever this tab clicked wins until it is cleared.
+  state.caseConfig = { global: normalized.caseName, byEndpoint: normalized.cases };
   clearRefreshTimer(state);
   refreshDevPermission(state);
   applyLocalConfig(state);
@@ -717,6 +899,10 @@ export function installMockClient(rawConfig, options = {}) {
   }
 
   const normalized = validateConfig(rawConfig);
+  const caseConfig = {
+    global: normalized.caseName,
+    byEndpoint: normalized.cases
+  };
   const rawFetch = typeof target.fetch === 'function' ? target.fetch : null;
   const state = {
     target,
@@ -735,7 +921,16 @@ export function installMockClient(rawConfig, options = {}) {
     uninstalled: false,
     timer: null,
     warned: new Set(),
-    stats: { rewritten: 0, fallbacks: 0, crossOriginSkipped: 0, sensitiveHeadersStripped: 0 },
+    stats: {
+      rewritten: 0,
+      fallbacks: 0,
+      crossOriginSkipped: 0,
+      sensitiveHeadersStripped: 0,
+      caseHeaders: 0
+    },
+    caseConfig,
+    caseOverride: { global: '', byEndpoint: {} },
+    caseStorage: undefined,
     originalFetch: rawFetch,
     nativeFetch: rawFetch ? rawFetch.bind(target) : null,
     nativeXhr: typeof target.XMLHttpRequest === 'function' ? target.XMLHttpRequest : null,
@@ -747,6 +942,8 @@ export function installMockClient(rawConfig, options = {}) {
     clearTimeoutFn: typeof target.clearTimeout === 'function' ? target.clearTimeout : null
   };
   refreshDevPermission(state);
+  // A reload keeps this tab's Case selection; other tabs and other people keep the file's value.
+  state.caseOverride = readStoredCaseOverride(state);
 
   if (normalized.enabled && !state.devPermission.allowed) {
     warnOnce(state, `blocked:${state.devPermission.reason}`, state.devPermission.reason);
@@ -794,6 +991,43 @@ export function installMockClient(rawConfig, options = {}) {
       scheduleRefresh(state);
       return handle.getStatus();
     },
+    /**
+     * Case selection for this browser tab only — never for the project, never for a teammate.
+     * `setCase('timeout-500')` picks one for every mocked interface, `setCase('POST /api/pay',
+     * 'timeout-500')` pins a single one, and `null`/`''` clears that entry so mock.config.json
+     * applies again. Persisted in sessionStorage; the next request carries `X-Mock-Case`.
+     */
+    setCase: (keyOrName, maybeName) => {
+      const perEndpoint = maybeName !== undefined;
+      if (perEndpoint) {
+        const routeKey = normalizeCaseKey(keyOrName);
+        if (!routeKey) {
+          throw new Error('setCase(methodPath, name): 接口键不能为空，例如 "POST /api/pay"');
+        }
+        const name = normalizeCaseName(maybeName, `setCase("${routeKey}")`);
+        if (name) {
+          state.caseOverride.byEndpoint[routeKey] = name;
+        } else {
+          delete state.caseOverride.byEndpoint[routeKey];
+        }
+      } else {
+        state.caseOverride.global = normalizeCaseName(keyOrName, 'setCase');
+      }
+      persistCaseOverride(state);
+      return handle.getCase();
+    },
+    /** Active selection: `global`/`byEndpoint` are what requests use, `file` is the fallback. */
+    getCase: () => caseSnapshot(state),
+    clearCases: () => {
+      state.caseOverride = { global: '', byEndpoint: {} };
+      persistCaseOverride(state);
+      return caseSnapshot(state);
+    },
+    /** Which Case would this request get? Read-only helper for the debug panel and tests. */
+    caseFor: (pathname, method = 'GET') => {
+      const info = resolveInfo(state, pathname);
+      return caseNameFor(state, String(method).toUpperCase(), info ? info.pathname : pathname);
+    },
     getStatus: () => ({
       version: SDK_VERSION,
       installed: state.installed,
@@ -809,6 +1043,7 @@ export function installMockClient(rawConfig, options = {}) {
       excludePaths: [...state.local.excludePaths],
       projectCode: state.local.projectCode,
       envCode: state.local.envCode,
+      caseSelection: caseSnapshot(state),
       platformBase: state.local.platformBase,
       refreshIntervalMs: state.local.refreshIntervalMs,
       fallbackOn404: state.local.fallbackOn404,
@@ -840,6 +1075,16 @@ export function installMockClient(rawConfig, options = {}) {
       state.uninstalled = true;
       clearRefreshTimer(state);
       detachWrappers(state);
+      for (const name of [DEBUG_GLOBAL, FALLBACK_DEBUG_GLOBAL]) {
+        const value = target[name];
+        if (value && typeof value === 'object' && value.__mockHandle === handle) {
+          try {
+            delete target[name];
+          } catch {
+            target[name] = undefined;
+          }
+        }
+      }
       try {
         delete target[STATE_KEY];
       } catch {
@@ -852,6 +1097,7 @@ export function installMockClient(rawConfig, options = {}) {
     }
   };
   state.handle = handle;
+  exposeDebugApi(state, handle);
   applyLocalConfig(state);
   moduleStates.set(target, state);
   try {

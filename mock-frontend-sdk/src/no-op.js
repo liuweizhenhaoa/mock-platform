@@ -22,6 +22,19 @@ export function installMockClient() {
     setProject() {
       return Promise.resolve({ enabled: false, reason: 'production build: SDK stripped' });
     },
+    /** Case switching is inert here on purpose: a shipped build must not offer a mock dial. */
+    setCase() {
+      return { global: '', byEndpoint: {}, file: { global: '', byEndpoint: {} }, source: 'none' };
+    },
+    getCase() {
+      return { global: '', byEndpoint: {}, file: { global: '', byEndpoint: {} }, source: 'none' };
+    },
+    clearCases() {
+      return { global: '', byEndpoint: {}, file: { global: '', byEndpoint: {} }, source: 'none' };
+    },
+    caseFor() {
+      return '';
+    },
     updateConfig() {
       return { enabled: false, reason: 'production build: SDK stripped' };
     },
@@ -30,6 +43,9 @@ export function installMockClient() {
         installed: false,
         enabled: false,
         stripped: true,
+        caseSelection: {
+          global: '', byEndpoint: {}, file: { global: '', byEndpoint: {} }, source: 'none'
+        },
         reason: 'production build: SDK stripped'
       };
     },

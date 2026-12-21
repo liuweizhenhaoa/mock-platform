@@ -10,6 +10,14 @@ export interface MockClientConfig {
   projectCode?: string;
   /** Environment code, e.g. `dev` / `test` (required once `enabled` is true). */
   envCode?: string;
+  /**
+   * Case (same-endpoint variant) this local config selects. Empty means "no choice": the platform's
+   * fallback rule answers. Sent as the `X-Mock-Case` request header, so the name must be ASCII.
+   * Alias: `case`.
+   */
+  caseName?: string;
+  /** Per-endpoint Case choices, e.g. `{ "POST /api/pay": "card-declined" }`. Wins over `caseName`. */
+  cases?: Record<string, string>;
   /** Request path whitelist; supports `*`, `{var}` and `**`. Root-level wildcards are rejected. */
   paths?: string[];
   /** Paths that must never be mocked; wins over `paths`. */
@@ -45,6 +53,8 @@ export interface ResolvedMockClientConfig {
   enabled: boolean;
   projectCode: string;
   envCode: string;
+  caseName: string;
+  cases: Record<string, string>;
   paths: string[];
   excludePaths: string[];
   platformBase: string;
@@ -66,6 +76,10 @@ export interface DevPermission {
 }
 
 export declare const CONFIG_FILE_NAME: 'mock.config.json';
+/** Internal marker header carrying the locally selected Case. Never set it by hand in business code. */
+export declare const MOCK_CASE_HEADER: 'X-Mock-Case';
+/** Environment header the platform requires on every mocked request. */
+export declare const MOCK_ENV_HEADER: 'X-Mock-Env';
 export declare const SENSITIVE_HEADERS: readonly string[];
 export declare const DEFAULT_CONFIG: ResolvedMockClientConfig;
 /** Dev-server proxy target default, used by the Vite plugin only. */
@@ -74,6 +88,23 @@ export declare const DEFAULT_PLATFORM_BASE: string;
 export declare function normalizePathList(list: unknown): string[];
 export declare function isCatchAllPath(entry: string): boolean;
 export declare function findCatchAllPaths(list: unknown): string[];
+/**
+ * Trims a Case name and rejects anything that could not travel as an HTTP header value
+ * (control characters, non-ASCII, over 64 chars). Returns `''` for an empty value.
+ */
+export declare function normalizeCaseName(value: unknown, label?: string): string;
+/** Normalizes an endpoint key to `METHOD /path`; `GET /api/x`, `get /api/x`, `/api/x`, `ANY /api/x`. */
+export declare function normalizeCaseKey(key: unknown): string;
+/** Normalizes a `{ "POST /api/pay": "declined" }` map; keys and values are both validated. */
+export declare function normalizeCaseMap(input: unknown): Record<string, string>;
+/** Does an endpoint key match this method+path (supports the same wildcards as `paths`)? */
+export declare function caseKeyMatches(key: string, method?: string, pathname?: string): boolean;
+/** Most specific Case for a request; pinned `METHOD /path` beats a broader `ANY`/wildcard entry. */
+export declare function pickCaseForRequest(
+  cases: Record<string, string> | undefined,
+  method?: string,
+  pathname?: string
+): string;
 export declare function normalizeConfig(raw?: MockClientConfig): ResolvedMockClientConfig;
 /** Throws with an actionable message when an enabled config is unsafe or incomplete. */
 export declare function validateConfig(raw: MockClientConfig): ResolvedMockClientConfig;

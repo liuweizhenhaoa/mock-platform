@@ -33,6 +33,20 @@ export interface MockClientStats {
   crossOriginSkipped: number;
   /** Credential headers withheld from mock traffic. */
   sensitiveHeadersStripped: number;
+  /** Requests that carried `X-Mock-Case` because a Case is selected. */
+  caseHeaders: number;
+}
+
+/**
+ * Case selection for this browser tab. `global`/`byEndpoint` are the live values (session overrides
+ * merged over `mock.config.json`), `file` is what the config file alone would give.
+ */
+export interface MockClientCaseSelection {
+  global: string;
+  byEndpoint: Record<string, string>;
+  file: { global: string; byEndpoint: Record<string, string> };
+  /** Where the current selection came from. */
+  source: 'session' | 'config' | 'none';
 }
 
 export interface MockClientStatus {
@@ -53,6 +67,7 @@ export interface MockClientStatus {
   excludePaths: string[];
   projectCode: string;
   envCode: string;
+  caseSelection: MockClientCaseSelection;
   platformBase: string;
   refreshIntervalMs: number;
   fallbackOn404: boolean;
@@ -80,6 +95,20 @@ export interface MockClientHandle {
   setEnv: (envCode: string) => MockClientStatus;
   /** Switch project without restarting the dev server. */
   setProject: (projectCode: string) => MockClientStatus;
+  /**
+   * Pick a Case for this tab only (sent as `X-Mock-Case`; business code stays header-free).
+   * `setCase('timeout-500')` is global, `setCase('POST /api/pay', 'slow')` pins one interface, and
+   * passing null/'' clears that entry so `mock.config.json` applies again. Persisted in
+   * sessionStorage, so a reload keeps it and other tabs/teammates are untouched.
+   */
+  setCase: (name: string | null) => MockClientCaseSelection;
+  setCase: (methodPath: string, name: string | null) => MockClientCaseSelection;
+  /** Current selection, including what `mock.config.json` alone would give. */
+  getCase: () => MockClientCaseSelection;
+  /** Drop every session override in this tab. */
+  clearCases: () => MockClientCaseSelection;
+  /** Which Case would a request to `pathname` get? Read-only helper for panels and tests. */
+  caseFor: (pathname: string, method?: string) => string;
   getStatus: () => MockClientStatus;
   updateConfig: (nextConfig: MockClientConfig) => MockClientHandle;
   uninstall: () => void;
@@ -116,3 +145,26 @@ export declare function isMockedPath(
 export declare function splitPaths(entries?: string[]): { paths: string[]; patterns: string[] };
 
 export default installMockClient;
+
+/**
+ * `window.__mock`, created only when the real SDK runs. A `strip` production build ships the no-op
+ * stub, which never touches globals, so there is nothing to click on a shipped page.
+ */
+export interface MockDebugApi {
+  readonly version: string;
+  /** Read the selection; one argument switches it globally; two pin one `METHOD PATH` interface. */
+  case: ((...args: any[]) => MockClientCaseSelection) & ((name: string | null) => MockClientCaseSelection);
+  clear: () => MockClientCaseSelection;
+  env: (envCode?: string) => string | MockClientStatus;
+  project: (projectCode?: string) => string | MockClientStatus;
+  status: () => MockClientStatus;
+  refresh: () => Promise<PlatformMockConfig | null>;
+  handle: MockClientHandle;
+}
+
+declare global {
+  interface Window {
+    __mock?: MockDebugApi;
+    __mockPlatform?: MockDebugApi;
+  }
+}

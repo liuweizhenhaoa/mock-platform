@@ -71,6 +71,8 @@ export default defineConfig({
       enabled: true,
       projectCode: 'MOCKBUILD',
       envCode: 'dev',
+      caseName: 'card-declined',
+      cases: { 'POST /api/pay/orders': 'declined' },
       platformBase: 'http://127.0.0.1:8081',
       paths: ['/api/pay/orders', '/api/pay/**']
     }
@@ -111,6 +113,13 @@ else
   else
     ok "no project code or mock path whitelist in the bundle"
   fi
+  # Case selection is the same class of leak: the header name, the chosen Case and the
+  # sessionStorage key must all stay inside the dev-only SDK.
+  if [[ "$out" == *"X-Mock-Case"* || "$out" == *"card-declined"* || "$out" == *"mock-frontend-sdk:case"* ]]; then
+    bad "Case selection code or values leaked into the bundle"
+  else
+    ok "no Case header/selection in the bundle"
+  fi
   if [[ "$out" == *"stripped"* ]]; then
     ok "bundle carries the no-op stub (installMockClient stays callable)"
   else
@@ -141,6 +150,9 @@ else
   else
     ok "guard build emits a disabled virtual config"
   fi
+  if [[ "$out" == *"card-declined"* ]]; then
+    bad "guard build still embeds the selected Case name"
+  fi
 fi
 
 echo "== dev server proxies through the plugin and never captures Vite's own paths =="
@@ -169,14 +181,32 @@ else
   ok "vite dev server started with the plugin"
   proxy_keys="$(cd "$WORK" && node -e "
     import('mock-frontend-sdk/vite').then(async (m) => {
-      const plugin = m.mockPlatformPlugin({ config: { enabled: true, projectCode: 'MOCKBUILD', envCode: 'dev', paths: ['/api/pay/**'] } });
+      const plugin = m.mockPlatformPlugin({ config: { enabled: true, projectCode: 'MOCKBUILD', envCode: 'dev',
+        caseName: 'card-declined', cases: { 'POST /api/pay/orders': 'declined' }, paths: ['/api/pay/**'] } });
       const out = plugin.config({ server: {} }, { command: 'serve' });
-      console.log(Object.keys(out.server.proxy).join('\n'));
+      const entries = Object.entries(out.server.proxy);
+      console.log(entries.map(([key]) => key).join('\n'));
+      // Rule entries are the ones rewritten to /mock/<project>; bootstrap entries are not.
+      const rule = entries.filter(([, value]) => typeof value.rewrite === 'function');
+      const boot = entries.filter(([, value]) => typeof value.rewrite !== 'function');
+      console.log('RULEHEADERS ' + rule.map(([, v]) => JSON.stringify(v.headers || {})).join(' '));
+      console.log('BOOTHEADERS ' + boot.map(([, v]) => JSON.stringify(v.headers || {})).join(' '));
     });")"
   if [[ "$proxy_keys" == *"api/mock-client/config"* ]]; then
     ok "plugin proxies the platform config endpoint (same origin, no CORS)"
   else
     bad "plugin did not proxy /api/mock-client/config"
+  fi
+  if [[ "$(printf '%s' "$proxy_keys" | grep '^RULEHEADERS' || true)" == *'"X-Mock-Env":"dev"'* ]] \
+    && [[ "$(printf '%s' "$proxy_keys" | grep '^RULEHEADERS' || true)" == *'"X-Mock-Case":"card-declined"'* ]]; then
+    ok "plugin proxy carries the Case marker header"
+  else
+    bad "plugin proxy is missing X-Mock-Case ($(printf '%s' "$proxy_keys" | grep '^RULEHEADERS' || echo none))"
+  fi
+  if [[ "$(printf '%s' "$proxy_keys" | grep '^BOOTHEADERS' || true)" == *"X-Mock-Case"* ]]; then
+    bad "plugin put a fixed Case on a bootstrap entry, which would override the browser's own choice"
+  else
+    ok "bootstrap (/mock, config) entries stay Case-free so a per-tab selection wins"
   fi
   code=0
   for url in "/@vite/client" "/src/main.js"; do

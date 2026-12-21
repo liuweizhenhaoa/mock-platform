@@ -1,4 +1,13 @@
+import { pathMatches } from './matcher.js';
+
 export const CONFIG_FILE_NAME = 'mock.config.json';
+
+/**
+ * Internal header carrying the selected Case. The SDK/Vite plugin set it next to `X-Mock-Env`;
+ * business code never writes it, which is the whole point of the Case model.
+ */
+export const MOCK_CASE_HEADER = 'X-Mock-Case';
+export const MOCK_ENV_HEADER = 'X-Mock-Env';
 
 /**
  * Headers that must not be forwarded to the mock platform by default. The platform answers with
@@ -25,6 +34,8 @@ export const DEFAULT_CONFIG = Object.freeze({
   enabled: false,
   projectCode: '',
   envCode: '',
+  caseName: '',
+  cases: {},
   paths: [],
   excludePaths: [],
   platformBase: '',
@@ -89,6 +100,113 @@ function normalizeStringList(list) {
 }
 
 /**
+ * A Case name is transported as an HTTP header value (`X-Mock-Case`), so it has to stay inside the
+ * character set every browser accepts: ASCII, no separators that would let one value become two
+ * headers, and short enough to survive any proxy. Names like `超时` are rejected here with an
+ * actionable message instead of exploding as "Invalid header value" deep inside fetch().
+ */
+const CASE_NAME_MAX_LENGTH = 64;
+const CASE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+
+export function normalizeCaseName(value, label = 'caseName') {
+  if (value === undefined || value === null || value === '') {
+    return '';
+  }
+  const text = String(value).trim();
+  if (!text) {
+    return '';
+  }
+  if (/[\r\n\0]/.test(String(value))) {
+    throw new Error(`${label}: 不能包含换行或控制字符（它会作为 HTTP 请求头发给平台）`);
+  }
+  if (text.length > CASE_NAME_MAX_LENGTH) {
+    throw new Error(`${label}: 最长 ${CASE_NAME_MAX_LENGTH} 个字符，当前 ${text.length} 个`);
+  }
+  if (!CASE_NAME_PATTERN.test(text)) {
+    throw new Error(
+      `${label}: "${text}" 不是合法的 Case 名。Case 名要作为 HTTP 头值传输，只能用 ASCII 字母、数字和 `
+      + '. _ : -（字母或数字开头），例如 timeout-500、user-not-found');
+  }
+  return text;
+}
+
+/** `POST /api/pay` / `post   /api/pay` -> `POST /api/pay`; `/api/pay` and `api/pay` -> `/api/pay`. */
+export function normalizeCaseKey(key) {
+  const text = String(key === undefined || key === null ? '' : key).trim().replace(/\s+/g, ' ');
+  if (!text) {
+    return '';
+  }
+  const parts = text.split(' ');
+  if (parts.length > 1 && /^[A-Za-z]+$/.test(parts[0])) {
+    const method = parts[0].toUpperCase();
+    return `${method} ${normalizePathEntry(parts.slice(1).join(' '))}`;
+  }
+  return normalizePathEntry(text);
+}
+
+/**
+ * Per-endpoint Case selection from `mock.config.json`, e.g. `{"cases": {"POST /api/pay": "timeout"}}`.
+ * An empty/removed value drops that endpoint from the map so the global `caseName` applies again.
+ */
+export function normalizeCaseMap(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return {};
+  }
+  const result = {};
+  for (const [rawKey, rawValue] of Object.entries(input)) {
+    const routeKey = normalizeCaseKey(rawKey);
+    if (!routeKey) {
+      continue;
+    }
+    const name = normalizeCaseName(rawValue, `cases["${rawKey}"]`);
+    if (name) {
+      result[routeKey] = name;
+    }
+  }
+  return result;
+}
+
+/** Does a case-map key apply to this request? Keys may be `METHOD PATH`, `ANY PATH` or just a path. */
+export function caseKeyMatches(key, method = 'GET', pathname = '/') {
+  const normalized = normalizeCaseKey(key);
+  if (!normalized) {
+    return false;
+  }
+  const parts = normalized.split(' ');
+  const hasMethod = parts.length > 1 && /^[A-Za-z]+$/.test(parts[0]);
+  const pattern = hasMethod ? parts.slice(1).join(' ') : normalized;
+  if (hasMethod && parts[0] !== 'ANY' && parts[0] !== String(method).toUpperCase()) {
+    return false;
+  }
+  return pathMatches(pattern, pathname);
+}
+
+/** Most specific key wins: explicit method before `ANY`/path-only, then the longer literal prefix. */
+export function pickCaseForRequest(cases = {}, method = 'GET', pathname = '/') {
+  const candidates = [];
+  Object.keys(cases || {}).forEach((key, index) => {
+    if (caseKeyMatches(key, method, pathname)) {
+      const normalized = normalizeCaseKey(key);
+      const parts = normalized.split(' ');
+      const hasMethod = parts.length > 1 && /^[A-Za-z]+$/.test(parts[0]);
+      candidates.push({
+        key: normalized,
+        index,
+        pinned: hasMethod && parts[0] !== 'ANY',
+        specificity: (hasMethod ? parts.slice(1).join(' ') : normalized).replace(/\*+$/g, '').length
+      });
+    }
+  });
+  if (candidates.length === 0) {
+    return '';
+  }
+  candidates.sort((a, b) => (b.pinned - a.pinned)
+    || (b.specificity - a.specificity)
+    || (a.index - b.index));
+  return cases[candidates[0].key] || '';
+}
+
+/**
  * Root-level catch-all patterns would swallow the dev server itself (HMR, /@vite, /src, static
  * assets) plus every business call, so they are rejected rather than warned about.
  */
@@ -116,7 +234,8 @@ function booleanField(input, key, fallback) {
 /**
  * Normalizes a mock.config.json object and applies safe defaults. Unknown fields are ignored.
  * `exclude` is accepted as an alias for `excludePaths`, and `fallbackOnMiss` as an alias for
- * `fallbackOn404` (a mock MISS is either 404 or carries `X-Mock-Result: MISS`).
+ * `fallbackOn404` (a mock MISS is either 404 or carries `X-Mock-Result: MISS`). `case` is accepted
+ * as an alias for `caseName`. Case fields throw when a name could not be sent as a header value.
  */
 export function normalizeConfig(raw = {}) {
   const input = raw && typeof raw === 'object' ? raw : {};
@@ -143,6 +262,8 @@ export function normalizeConfig(raw = {}) {
     enabled,
     projectCode: typeof input.projectCode === 'string' ? input.projectCode.trim() : '',
     envCode: typeof input.envCode === 'string' ? input.envCode.trim() : '',
+    caseName: normalizeCaseName(input.caseName ?? input.case),
+    cases: normalizeCaseMap(input.cases ?? {}),
     paths: normalizePathList(input.paths),
     excludePaths: normalizePathList(input.excludePaths ?? input.exclude ?? []),
     platformBase,

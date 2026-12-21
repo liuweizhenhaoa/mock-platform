@@ -208,7 +208,8 @@ else
   # Markers that only exist inside the SDK implementation (not in application code that merely
   # reads getStatus()), so a hit means real interception code shipped.
   shipped=''
-  for marker in platformDisabled crossOriginSkipped sensitiveHeadersStripped 'X-Mock-Env' 'SDK 已锁定'; do
+  for marker in platformDisabled crossOriginSkipped sensitiveHeadersStripped 'X-Mock-Env' 'X-Mock-Case' \
+                  'mock-frontend-sdk:case' 'SDK 已锁定'; do
     [[ "$out" == *"$marker"* ]] && shipped="$shipped $marker"
   done
   if [[ -n "$shipped" ]]; then

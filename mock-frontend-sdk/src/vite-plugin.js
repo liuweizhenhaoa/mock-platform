@@ -4,6 +4,9 @@ import {
   CONFIG_FILE_NAME,
   DEFAULT_PLATFORM_BASE,
   findCatchAllPaths,
+  MOCK_CASE_HEADER,
+  MOCK_ENV_HEADER,
+  pickCaseForRequest,
   validateConfig
 } from './config.js';
 import { loadConfigFile } from './config-file.js';
@@ -181,7 +184,9 @@ export function resolveProxyEntries(rawConfig, options = {}) {
       target,
       changeOrigin: true,
       rewrite: rewriteToMock(config.projectCode),
-      headers: { 'X-Mock-Env': config.envCode }
+      headers: config.caseName
+        ? { [MOCK_ENV_HEADER]: config.envCode, [MOCK_CASE_HEADER]: config.caseName }
+        : { [MOCK_ENV_HEADER]: config.envCode }
     };
   }
   return proxy;
@@ -252,6 +257,13 @@ export function mockPlatformPlugin(options = {}) {
    * once at startup, but the header is applied per request from this value.
    */
   let liveEnvCode = '';
+  /**
+   * Case selection the proxies send. Same reason as liveEnvCode: editing `caseName` in
+   * mock.config.json should take effect on the next request, not after a dev-server restart.
+   * Per-interface `cases` win over the global one, exactly like in the browser SDK.
+   */
+  let liveCaseName = '';
+  let liveCases = {};
 
   function currentConfig() {
     return readConfig(options, { root });
@@ -298,7 +310,11 @@ export function mockPlatformPlugin(options = {}) {
           return;
         }
         const changedEnv = Boolean(liveEnvCode) && liveEnvCode !== next.envCode;
+        const changedCase = liveCaseName !== (next.caseName || '')
+          || JSON.stringify(liveCases) !== JSON.stringify(next.cases || {});
         liveEnvCode = next.envCode;
+        liveCaseName = next.caseName || '';
+        liveCases = next.cases || {};
         const module = server.moduleGraph && server.moduleGraph.getModuleById
           ? server.moduleGraph.getModuleById(RESOLVED_VIRTUAL_CONFIG_ID)
           : null;
@@ -308,8 +324,9 @@ export function mockPlatformPlugin(options = {}) {
         if (server.ws && server.ws.send) {
           server.ws.send({ type: 'full-reload' });
         }
+        const liveNote = changedEnv || changedCase ? '（已生效，无需重启）' : '';
         log.info(`[mock-frontend-sdk] ${configFile} 已更新：project=${next.projectCode} `
-          + `env=${next.envCode}${changedEnv ? '（切换环境已生效，无需重启）' : ''}`);
+          + `env=${next.envCode} case=${next.caseName || '(未选)'}${liveNote}`);
       }, 60);
     };
     if (server.watcher && server.watcher.on) {
@@ -318,16 +335,27 @@ export function mockPlatformPlugin(options = {}) {
     }
   }
 
-  /** Per-request env header so a live envCode change reaches the platform immediately. */
-  function attachLiveEnvHeader(entries) {
+  /**
+   * Per-request env + Case headers. The proxy entries are computed once at startup, but these values
+   * are read from the live config on every request, so editing mock.config.json takes effect without
+   * a restart. Only entries we built for business paths get the headers: the `/mock/**` bootstrap
+   * entry is left alone so a header the browser SDK already chose is never overwritten here.
+   */
+  function attachLiveMockHeaders(entries) {
     for (const rule of Object.values(entries)) {
-      if (!rule || !rule.headers || !Object.prototype.hasOwnProperty.call(rule.headers, 'X-Mock-Env')) {
+      if (!rule || !rule.headers || !Object.prototype.hasOwnProperty.call(rule.headers, MOCK_ENV_HEADER)) {
         continue;
       }
       rule.configure = (proxyServer) => {
-        proxyServer.on('proxyReq', (proxyRequest) => {
+        proxyServer.on('proxyReq', (proxyRequest, clientRequest) => {
           if (liveEnvCode) {
-            proxyRequest.setHeader('X-Mock-Env', liveEnvCode);
+            proxyRequest.setHeader(MOCK_ENV_HEADER, liveEnvCode);
+          }
+          const pathname = String((clientRequest && clientRequest.url) || '').split('?')[0] || '/';
+          const method = (clientRequest && clientRequest.method) || 'GET';
+          const caseName = pickCaseForRequest(liveCases, method, pathname) || liveCaseName;
+          if (caseName) {
+            proxyRequest.setHeader(MOCK_CASE_HEADER, caseName);
           }
         });
       };
@@ -351,13 +379,15 @@ export function mockPlatformPlugin(options = {}) {
       root = options.root || (userConfig && userConfig.root) || process.cwd();
       const config = readConfig(options, userConfig);
       liveEnvCode = config.envCode;
+      liveCaseName = config.caseName || '';
+      liveCases = config.cases || {};
       if (env.command === 'build') {
         return productionOverrides(config, productionStrategy);
       }
       if (!config.enabled) {
         return undefined;
       }
-      const ourProxy = attachLiveEnvHeader(resolveProxyEntries(config, options));
+      const ourProxy = attachLiveMockHeaders(resolveProxyEntries(config, options));
       const existingProxy = userConfig
         && userConfig.server
         && typeof userConfig.server.proxy === 'object'
@@ -375,6 +405,8 @@ export function mockPlatformPlugin(options = {}) {
       summary = {
         projectCode: config.projectCode,
         envCode: config.envCode,
+        caseName: config.caseName || '',
+        caseEndpoints: Object.keys(config.cases || {}).length,
         paths: config.paths.length,
         rulePathsProxied: options.proxyRulePaths !== false,
         target: options.target || config.platformBase || DEFAULT_PLATFORM_BASE
@@ -393,7 +425,11 @@ export function mockPlatformPlugin(options = {}) {
       }
       const log = resolvedConfig.logger || console;
       log.info(`[mock-frontend-sdk] dev mock 生效: project=${summary.projectCode} `
-        + `env=${summary.envCode} paths=${summary.paths} -> ${summary.target}`);
+        + `env=${summary.envCode} case=${summary.caseName || '(默认兜底)'} paths=${summary.paths} -> ${summary.target}`);
+      if (summary.caseEndpoints > 0) {
+        log.info(`[mock-frontend-sdk] 另有 ${summary.caseEndpoints} 条按接口指定的 Case，`
+          + '优先于全局 caseName；浏览器里 window.__mock.case("POST /api/pay", "slow") 可临时覆盖');
+      }
       if (summary.rulePathsProxied) {
         log.info('[mock-frontend-sdk] 插件路线：业务路径由代理转发到平台（覆盖 SSE/beacon/worker），'
           + '但 mock MISS 不会再回到真实后端代理；同时安装 SDK 时请设 proxyRulePaths: false');
