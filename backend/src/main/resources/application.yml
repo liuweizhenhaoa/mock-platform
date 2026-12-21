@@ -45,7 +45,18 @@ mock:
     enabled: ${MOCK_AUTH_ENABLED:}
   cors:
     # Comma separated list. Do not use '*': credentials (session cookie) are required.
+    # Local single-user mode additionally accepts any loopback port (http://localhost:*,
+    # http://127.0.0.1:*), so a dev server on 5173/5174/3000 needs no restart here. Non-loopback
+    # origins (shared dev machine, phone over LAN) must be listed.
     allowed-origins: ${MOCK_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
+  client-config:
+    # Read-only token for GET /api/mock-client/config. Put the same value in mock.config.json as
+    # configToken; the Vite plugin sends it server-side as X-Mock-Client-Token, so it never ships
+    # to the browser. Empty means "no token".
+    token: ${MOCK_CLIENT_CONFIG_TOKEN:}
+    # With login enabled and no token configured, anonymous config reads are rejected (403) unless
+    # this is set to false. Local no-login mode always serves the config to loopback callers.
+    require-token: ${MOCK_CLIENT_CONFIG_REQUIRE_TOKEN:true}
   # Test-only escape hatch for temporary verification instances.
   skip-password-change: ${MOCK_SKIP_PASSWORD_CHANGE:false}
   # Access tokens were removed. Agents and mock clients are identified by the configured

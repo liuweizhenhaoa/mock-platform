@@ -27,13 +27,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Frontend bootstrap config stays unauthenticated even when login is enabled, mirrors the
- * enabled/unexpired HTTP rules of the selected environment, and never exposes paths in production.
+ * Path aggregation shape. {@code require-token=false} keeps this class focused on the payload; the
+ * access rules themselves live in {@link MockClientConfigAccessIntegrationTest}.
  */
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:mockclientcfg;DB_CLOSE_DELAY=-1",
         "spring.jpa.hibernate.ddl-auto=create-drop",
-        "mock.auth.enabled=true"
+        "mock.auth.enabled=true",
+        "mock.client-config.require-token=false"
 })
 @AutoConfigureMockMvc
 class MockClientConfigIntegrationTest {
@@ -144,17 +145,27 @@ class MockClientConfigIntegrationTest {
                 .andExpect(jsonPath("$.patterns", empty()));
     }
 
+    /**
+     * Unknown codes answer the same 200 / enabled=false shape as a stopped environment, so this
+     * readable endpoint cannot be used to enumerate which project codes exist.
+     */
     @Test
-    void missingAndUnknownProjectOrEnvironmentFailClearly() throws Exception {
+    void missingParameterFailsButUnknownCodesStayNonEnumerating() throws Exception {
         mockMvc.perform(get("/api/mock-client/config"))
                 .andExpect(status().isBadRequest());
         mockMvc.perform(get("/api/mock-client/config")
                         .param("projectCode", "UNKNOWN-PROJECT"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.enabled").value(false))
+                .andExpect(jsonPath("$.paths", empty()))
+                .andExpect(jsonPath("$.patterns", empty()))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("projectCode")));
         mockMvc.perform(get("/api/mock-client/config")
                         .param("projectCode", PROJECT)
                         .param("envCode", "missing"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.enabled").value(false))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("envCode")));
     }
 
     private Environment environment(String code, boolean isDefault, boolean production) {
