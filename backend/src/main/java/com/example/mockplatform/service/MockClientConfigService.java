@@ -27,6 +27,14 @@ import java.util.TreeSet;
 @Service
 public class MockClientConfigService {
 
+    /**
+     * The single outward wording for "this projectCode/envCode pair is not mocked". Shared by the
+     * unknown-project and unknown-environment branches on purpose so the answer cannot be used to
+     * tell them apart. See {@code docs/mock-client-errors.md} (错误码索引) for the troubleshooting path.
+     */
+    public static final String UNKNOWN_TARGET_MESSAGE =
+            "项目或环境不存在：请核对 projectCode 与 envCode（两者任一不存在都是这个答案）";
+
     private final ProjectRepository projectRepository;
     private final ProjectService projectService;
     private final EnvironmentRepository environmentRepository;
@@ -50,17 +58,22 @@ public class MockClientConfigService {
         // An unknown project or environment answers the same 200 / enabled=false shape as a stopped
         // one. This endpoint can be read without a session, so a distinct 404 would make it a
         // project-code enumerator; the developer still gets the reason in `message`.
+        //
+        // Both branches share ONE wording on purpose. "project missing" and "environment missing"
+        // previously read differently, which (a) let a caller confirm a projectCode exists simply by
+        // guessing envCodes, and (b) made people file two names for the same onboarding symptom.
+        // The echoed projectCode/envCode plus the logs tell the platform operator which half failed.
         Project project = projectRepository.findByCode(projectCode).orElse(null);
         if (project == null) {
             log.info("mock-client config: unknown projectCode requested");
-            return unavailable(projectCode, envCode, "项目不存在或未接入 mock：请核对 projectCode");
+            return unavailable(projectCode, envCode, UNKNOWN_TARGET_MESSAGE);
         }
         Environment environment;
         try {
             environment = resolveEnvironment(project, envCode);
         } catch (NotFoundException ex) {
             log.info("mock-client config: unknown environmentCode requested for a known project");
-            return unavailable(project.getCode(), envCode, "环境不存在：请核对 envCode");
+            return unavailable(project.getCode(), envCode, UNKNOWN_TARGET_MESSAGE);
         }
         if (environment.isProduction()) {
             // Production must never hand out mock paths, even if legacy rules still exist there.

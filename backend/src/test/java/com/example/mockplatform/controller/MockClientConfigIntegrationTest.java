@@ -28,7 +28,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Path aggregation shape. {@code require-token=false} keeps this class focused on the payload; the
- * access rules themselves live in {@link MockClientConfigAccessIntegrationTest}.
+ * access rules themselves live in {@link MockClientConfigTokenIntegrationTest} and
+ * {@link MockClientConfigRequireTokenIntegrationTest}.
  */
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:mockclientcfg;DB_CLOSE_DELAY=-1",
@@ -43,7 +44,6 @@ class MockClientConfigIntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;
-
     @Autowired
     private ProjectRepository projectRepository;
 
@@ -166,6 +166,37 @@ class MockClientConfigIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.enabled").value(false))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("envCode")));
+    }
+
+    /**
+     * The unknown-project and unknown-environment answers share one wording, so guessing an envCode
+     * can no longer confirm that a projectCode exists while {@code require-token=false} is in use.
+     */
+    @Test
+    void unknownProjectAndUnknownEnvironmentAnswerTheSameMessage() throws Exception {
+        String unknownProject = messageFor("NO-SUCH-PROJECT", "dev");
+        String unknownEnvironment = messageFor(PROJECT, "no-such-env");
+        String bothUnknown = messageFor("NO-SUCH-PROJECT", "no-such-env");
+
+        org.assertj.core.api.Assertions.assertThat(unknownEnvironment)
+                .isEqualTo(unknownProject)
+                .isEqualTo(bothUnknown)
+                .isEqualTo(com.example.mockplatform.service.MockClientConfigService.UNKNOWN_TARGET_MESSAGE)
+                .contains("projectCode")
+                .contains("envCode");
+    }
+
+    private String messageFor(String projectCode, String envCode) throws Exception {
+        String body = mockMvc.perform(get("/api/mock-client/config")
+                        .param("projectCode", projectCode)
+                        .param("envCode", envCode))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.enabled").value(false))
+                .andExpect(jsonPath("$.paths", empty()))
+                .andExpect(jsonPath("$.patterns", empty()))
+                .andReturn().getResponse().getContentAsString(
+                        java.nio.charset.StandardCharsets.UTF_8);
+        return new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).get("message").asText();
     }
 
     private Environment environment(String code, boolean isDefault, boolean production) {

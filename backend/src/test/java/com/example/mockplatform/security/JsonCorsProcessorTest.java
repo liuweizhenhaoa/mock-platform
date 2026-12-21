@@ -61,8 +61,7 @@ class JsonCorsProcessorTest {
     }
 
     @Test
-    void allowedOriginStillGetsTheStandardHeaders() throws Exception {
-        CorsConfiguration config = new CorsConfiguration();
+    void allowedOriginStillGetsTheStandardHeaders() throws Exception {        CorsConfiguration config = new CorsConfiguration();
         config.setAllowedOrigins(List.of("http://localhost:4173"));
         config.setAllowCredentials(true);
         config.setAllowedMethods(List.of("GET", "POST", "OPTIONS"));
@@ -74,5 +73,54 @@ class JsonCorsProcessorTest {
         assertThat(response.getStatus()).isEqualTo(200);
         assertThat(response.getHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN)).isEqualTo("http://localhost:4173");
         assertThat(response.getHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS)).isEqualTo("true");
+    }
+
+    /**
+     * In an authenticated deployment a rejected page origin has to be fixable from the payload alone:
+     * the exact origin to whitelist, the exact variable name, the restart requirement, and a pointer
+     * to the write-up. Wildcards are never suggested.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void authModeRejectionQuotesTheOriginAndTheVariableToEdit() throws Exception {
+        CorsConfiguration unlisted = new CorsConfiguration();
+        unlisted.setAllowedMethods(List.of("GET"));
+        unlisted.setAllowCredentials(true);
+
+        MockHttpServletResponse raw = new MockHttpServletResponse();
+        boolean allowed = processor(false).processRequest(unlisted,
+                preflight("http://dev.example.com:8080"), raw);
+
+        assertThat(allowed).isFalse();
+        Map<String, Object> payload = objectMapper.readValue(raw.getContentAsString(), Map.class);
+        assertThat(payload.get("rejectedOrigin")).isEqualTo("http://dev.example.com:8080");
+        assertThat(payload.get("configKey")).isEqualTo(JsonCorsProcessor.CONFIG_KEY);
+        assertThat((String) payload.get("message")).contains("MOCK_CORS_ALLOWED_ORIGINS");
+        List<String> steps = (List<String>) payload.get("remediation");
+        assertThat(steps).isNotEmpty();
+        assertThat(String.join("\n", steps))
+                .contains("http://dev.example.com:8080")
+                .contains("MOCK_CORS_ALLOWED_ORIGINS=http://localhost:5173,http://dev.example.com:8080")
+                .contains("重启后端");
+        assertThat(steps).noneMatch(step -> step.contains(" * "));
+        assertThat(payload.get("docs")).isEqualTo(JsonCorsProcessor.DOCS_ANCHOR);
+    }
+
+    /** Local mode already accepts any loopback port, so the fix there is same-origin proxying. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void localModeRejectionPointsAtTheVitePluginFirst() throws Exception {
+        CorsConfiguration unlisted = new CorsConfiguration();
+        unlisted.setAllowedMethods(List.of("GET"));
+        unlisted.setAllowCredentials(true);
+
+        MockHttpServletResponse raw = new MockHttpServletResponse();
+        processor(true).processRequest(unlisted, preflight("http://192.168.1.20:5173"), raw);
+
+        Map<String, Object> payload = objectMapper.readValue(raw.getContentAsString(), Map.class);
+        List<String> steps = (List<String>) payload.get("remediation");
+        assertThat(String.join("\n", steps)).contains("Vite 插件").contains("loopback");
+        assertThat((String) payload.get("message")).contains("本机模式");
+        assertThat(payload.get("loopbackOriginsAllowed")).isEqualTo(true);
     }
 }

@@ -116,6 +116,9 @@ public class MockClientConfigController {
         payload.put("code", code);
         payload.put("message", message);
         payload.put("hint", hint);
-        return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON).body(payload);
+        return ResponseEntity.status(status)
+                // Chinese message: without an explicit charset a client reading the header mojibakes it.
+                .contentType(MediaType.valueOf("application/json;charset=UTF-8"))
+                .body(payload);
     }
 }
