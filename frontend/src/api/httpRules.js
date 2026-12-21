@@ -73,6 +73,10 @@ export const exportPostmanCollection = (projectId, environment) =>
 export const getHttpRuleDiagnostics = (projectId, environment) =>
   api.get(`/projects/${projectId}/http-rules/diagnostics`, { params: { environment } })
 
+// 近 24h 命中聚合：一个环境一次读，返回按规则/接口/具体 URL 折叠好的次数与最近证据。
+export const getHttpRuleHitStats = (projectId, environment, hours) =>
+  api.get(`/projects/${projectId}/http-rules/hit-stats`, { params: { environment, hours } })
+
 export const previewOpenApiCoverage = (projectId, file, environmentId) => {
   const form = new FormData()
   form.append('file', file)

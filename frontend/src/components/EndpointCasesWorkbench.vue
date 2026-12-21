@@ -15,6 +15,7 @@ import { ElMessage } from '../element'
 import {
   createHttpRule,
   deleteHttpRule,
+  getHttpRuleHitStats,
   getHttpRuleSequenceState,
   resetHttpRuleSequence,
   updateHttpRule
@@ -25,12 +26,17 @@ import {
   caseImpact,
   conditionListOf,
   describeCase,
+  endpointUsage,
+  evidenceSummary,
   filterEndpoints,
   groupByEndpoint,
   headerMapOf,
+  hitStatsPhase,
+  indexHitStats,
   isSwitchableCase,
   markerConditionOf,
   recommendedPriority,
+  ruleUsage,
   suggestCaseName,
   withCaseMarker,
   withoutCaseMarker
@@ -54,7 +60,7 @@ const props = defineProps({
   isProduction: { type: Boolean, default: false },
   loading: { type: Boolean, default: false }
 })
-const emit = defineEmits(['changed', 'open-rule', 'edit-rule', 'refresh'])
+const emit = defineEmits(['changed', 'open-rule', 'edit-rule', 'refresh', 'open-logs'])
 
 const keyword = ref('')
 const onlyIssues = ref(false)
@@ -64,6 +70,9 @@ const pickedKeys = ref([])
 const busyId = ref('')
 const sequenceState = ref(null)
 const sequenceLoading = ref(false)
+const hitStats = ref(null)
+const statsLoading = ref(false)
+const statsError = ref('')
 
 const environmentId = computed(() => props.environment?.id ?? null)
 const environmentCode = computed(() => props.environment?.code || '')
@@ -96,9 +105,120 @@ const activeCase = computed(() => {
 })
 const activeFallback = computed(() => (activeEndpoint.value?.cases || [])
   .find((entry) => entry.kind === 'fallback' || entry.kind === 'any') || null)
+/**
+ * The real traffic of this environment, read once per open/switch/refresh. Every number below comes out
+ * of `utils/endpointCases.js` so the cards, the Case rows and the sidebar cannot disagree, and an absent
+ * read stays absent: the panel says 「没读到」 instead of showing a zero that would read as "unused".
+ */
+const usageIndex = computed(() => indexHitStats(hitStats.value))
+const usagePhase = computed(() => hitStatsPhase({
+  loading: statsLoading.value,
+  error: statsError.value,
+  index: usageIndex.value
+}))
+const usageByCard = computed(() => {
+  const out = {}
+  endpoints.value.forEach((entry) => {
+    out[entry.key] = endpointUsage(usageIndex.value, entry)
+  })
+  return out
+})
+const caseUsage = (entry) => ruleUsage(usageIndex.value, entry?.id)
+const cardUsage = (entry) => (entry ? usageByCard.value[entry.key] || null : null)
+/** True once the read actually answered; 「无命中」 is only said by a number, never by a missing read. */
+const usageReady = computed(() => usagePhase.value === 'ready' || usagePhase.value === 'empty')
+const windowLabel = computed(() => `近 ${usageIndex.value.windowHours}h`)
+
+/** One Case row: how often it answered and when, or the honest reason there is no figure. */
+function hitText(entry) {
+  const usage = caseUsage(entry)
+  if (!usageReady.value) return `${windowLabel.value} 未统计`
+  if (!usage) return `${windowLabel.value} 无命中`
+  return `${windowLabel.value} ${usage.hits} 次 · 最近 ${relTime(usage.lastHitAt)}`
+}
+
+function hitEvidence(entry) {
+  return evidenceSummary(caseUsage(entry))
+}
+
+/** The card-level traffic pill, or nothing at all when there is no traffic to report. */
+function hitPill(entry) {
+  const usage = cardUsage(entry)
+  if (!usageReady.value || !usage) return null
+  if (usage.hits) return { tone: 'ok', text: `${windowLabel.value} ${usage.hits} 次命中` }
+  if (usage.misses) return { tone: 'warn', text: `${windowLabel.value} ${usage.misses} 次没命中` }
+  return null
+}
+
+/** The interface roll-up: this card's Cases together, plus the requests that answered nothing. */
+function trafficText(entry) {
+  const usage = cardUsage(entry)
+  if (!usageReady.value) return `${windowLabel.value}未统计`
+  const hits = usage?.hits || 0
+  const misses = usage?.misses || 0
+  if (!hits && !misses) return `${windowLabel.value}无流量`
+  const parts = [`${hits} 次命中`]
+  if (misses) parts.push(`${misses} 次没命中`)
+  return `${windowLabel.value} ${parts.join(' · ')}`
+}
+
+/** Why the interface got 404s, as machine reasons; a wildcard card also says how many URLs. */
+function missReasonText(entry) {
+  const usage = cardUsage(entry)
+  const reasons = Object.entries(usage?.reasons || {})
+    .sort((a, b) => Number(b[1] || 0) - Number(a[1] || 0))
+    .map(([reason, count]) => `${reason} ×${count}`)
+  if (!reasons.length) return ''
+  // A wildcard card folds many concrete URLs into one number, so say how many.
+  const spread = entry?.wildcard && usage.missRows.length > 1
+    ? `（${usage.missRows.length} 个具体 URL）`
+    : ''
+  return `${reasons.join('、')}${spread}`
+}
+
+/** The bar-level answer to "is this environment being used at all right now". */
+const trafficTotals = computed(() => {
+  if (usagePhase.value === 'loading') return `${windowLabel.value}流量统计中…`
+  if (usagePhase.value === 'error') return '流量统计未读到'
+  if (usagePhase.value === 'idle') return '流量统计未读取'
+  const { hits, misses } = usageIndex.value.totals
+  if (!Number(hits) && !Number(misses)) return `${windowLabel.value}无流量`
+  return `${windowLabel.value} ${hits} 次命中${Number(misses) ? ` · ${misses} 次没命中` : ''}`
+})
+
+/** 「在日志中查看」: the logs page reads the same filter contract, so the evidence stays one click away. */
+function openCaseLogs(entry) {
+  if (!entry?.id) return
+  emit('open-logs', { ruleId: entry.id, caseName: caseTitle(entry) })
+}
+function openEndpointLogs(endpoint) {
+  if (!endpoint) return
+  emit('open-logs', { path: endpoint.path, method: endpoint.method, matched: false })
+}
+async function loadHitStats() {
+  if (!props.projectId || !environmentCode.value) {
+    hitStats.value = null
+    statsError.value = ''
+    return
+  }
+  statsLoading.value = true
+  try {
+    const { data } = await getHttpRuleHitStats(props.projectId, environmentCode.value)
+    hitStats.value = data
+    statsError.value = ''
+  } catch (error) {
+    hitStats.value = null
+    statsError.value = error.response?.data?.message || error.message || '命中统计读取失败'
+  } finally {
+    statsLoading.value = false
+  }
+}
 const impact = computed(() => {
   if (!activeCase.value) return { shades: [], order: [], nextIfDisabled: null, usage: null }
-  return caseImpact(activeCase.value, scopedRules.value, { environmentId: environmentId.value })
+  return caseImpact(activeCase.value, scopedRules.value, {
+    environmentId: environmentId.value,
+    usage: usageIndex.value.byRule
+  })
 })
 const stats = computed(() => endpoints.value.reduce((acc, entry) => {
   acc.interfaces += 1
@@ -687,7 +807,16 @@ watch(() => props.environment?.id, () => {
   openKey.value = ''
   activeCaseId.value = null
   pickedKeys.value = []
-})
+  hitStats.value = null
+  statsError.value = ''
+  loadHitStats()
+}, { immediate: true })
+
+/** The bar's 刷新 keeps its old meaning (reload the rules) and now also re-reads the traffic. */
+function refreshAll() {
+  emit('refresh')
+  loadHitStats()
+}
 </script>
 
 <template>
@@ -709,6 +838,10 @@ watch(() => props.environment?.id, () => {
         <span>{{ stats.cases }} 个 Case</span>
         <span class="ecw-dot" aria-hidden="true">·</span>
         <span>{{ stats.switchable }} 个前端可切</span>
+        <span class="ecw-dot" aria-hidden="true">·</span>
+        <span data-testid="ecw-traffic-totals" :class="{ 'is-muted': usagePhase !== 'ready' && usagePhase !== 'empty' }">
+          {{ trafficTotals }}
+        </span>
         <button
           v-if="stats.issues"
           type="button"
@@ -719,7 +852,7 @@ watch(() => props.environment?.id, () => {
         </button>
       </div>
       <div class="ecw-bar-actions">
-        <el-button size="small" :loading="loading" @click="emit('refresh')">刷新</el-button>
+        <el-button size="small" :loading="loading || statsLoading" @click="refreshAll">刷新</el-button>
         <el-button size="small" data-testid="ecw-add-case" :disabled="!activeEndpoint || isProduction" @click="openCreateCase(activeEndpoint)">
           新建 Case
         </el-button>
@@ -792,6 +925,9 @@ watch(() => props.environment?.id, () => {
             <PtBadge v-if="entry.liveCount < entry.cases.length" tone="neutral">
               {{ entry.cases.length - entry.liveCount }} 停用/过期
             </PtBadge>
+            <PtBadge v-if="hitPill(entry)" :tone="hitPill(entry).tone" data-testid="ecw-card-hit">
+              {{ hitPill(entry).text }}
+            </PtBadge>
           </span>
           <span v-if="entry.issues.length" class="ep-issue" :class="`ep-issue-${entry.issues[0].level}`">
             {{ entry.issues[0].text }}
@@ -831,6 +967,9 @@ watch(() => props.environment?.id, () => {
             <span class="ep-capsules">
               <PtBadge tone="neutral">{{ entry.cases.length }} Case</PtBadge>
               <PtBadge v-if="entry.switchableCount" tone="accent">{{ entry.switchableCount }} 可切</PtBadge>
+              <PtBadge v-if="hitPill(entry)" :tone="hitPill(entry).tone" data-testid="ecw-card-hit">
+                {{ hitPill(entry).text }}
+              </PtBadge>
             </span>
             <span class="ep-issue ep-issue-info">
               具体请求命中哪条要看实际 path；改名或删规则前先确认没有真实路径依赖它
@@ -861,6 +1000,24 @@ watch(() => props.environment?.id, () => {
             {{ issue.text }}
           </li>
         </ul>
+
+        <div class="ecw-traffic" data-testid="ecw-traffic">
+          <span class="ecw-traffic-text">{{ trafficText(activeEndpoint) }}</span>
+          <small v-if="missReasonText(activeEndpoint)" class="ecw-traffic-reasons mono">
+            {{ missReasonText(activeEndpoint) }}
+          </small>
+          <el-button
+            v-if="usageReady && cardUsage(activeEndpoint)?.misses"
+            size="small"
+            text
+            type="primary"
+            data-testid="ecw-traffic-logs"
+            @click="openEndpointLogs(activeEndpoint)"
+          >
+            看未命中请求
+          </el-button>
+          <el-button size="small" text :loading="statsLoading" @click="loadHitStats">重新统计</el-button>
+        </div>
 
         <div class="ecw-case-head">
           <span>Case（按平台命中顺序）</span>
@@ -902,6 +1059,29 @@ watch(() => props.environment?.id, () => {
           </div>
           <div v-else-if="entry.kind === 'fallback'" class="case-conds">
             <span class="case-cond"><i>无条件</i><code class="mono">任何未选中其它 Case 的请求</code></span>
+          </div>
+
+          <div class="case-hit" :class="{ 'is-quiet': !caseUsage(entry) }" data-testid="ecw-case-hit">
+            <span class="case-hit-state">{{ hitText(entry) }}</span>
+            <button
+              v-if="hitEvidence(entry)"
+              type="button"
+              class="case-hit-evidence mono"
+              data-testid="ecw-case-evidence"
+              :title="`${windowLabel}最近一次请求，点开看日志详情`"
+              @click.stop="openCaseLogs(entry)"
+            >
+              {{ hitEvidence(entry) }}
+            </button>
+            <el-button
+              v-if="usageReady && caseUsage(entry)"
+              size="small"
+              text
+              type="primary"
+              @click.stop="openCaseLogs(entry)"
+            >
+              看证据
+            </el-button>
           </div>
 
           <div class="case-actions" @click.stop>
@@ -992,12 +1172,61 @@ watch(() => props.environment?.id, () => {
             （pri {{ impact.nextIfDisabled.priority }}）接手；没有兜底时未命中的请求会 404。
           </p>
           <p v-else class="side-text">停用后这个接口可能没有可用答案（404 <code class="mono">NO_RULE</code>）。</p>
-          <p class="side-text side-usage">
-            近 24h 命中：
-            <b>{{ impact.usage === null ? '暂无数据' : `${impact.usage} 次` }}</b>
-            <small v-if="impact.usage === null">平台当前没有按规则聚合的命中统计接口，这里不编造数字；
-              可在调用日志里按规则查看。</small>
-          </p>
+          <div class="side-usage" data-testid="ecw-usage">
+            <div class="side-usage-head">
+              <span class="side-text">
+                {{ windowLabel }}命中：
+                <b v-if="usagePhase === 'loading'">正在统计…</b>
+                <b v-else-if="usagePhase !== 'ready' && usagePhase !== 'empty'">未统计</b>
+                <b v-else-if="impact.usage">{{ impact.usage.hits }} 次</b>
+                <b v-else>无</b>
+              </span>
+              <el-button size="small" text :loading="statsLoading" @click="loadHitStats">重新统计</el-button>
+            </div>
+            <p v-if="usagePhase === 'error'" class="side-text">
+              {{ statsError }}。这里不编造数字，可在调用日志里按规则查看。
+            </p>
+            <p v-else-if="usagePhase === 'loading'" class="side-text">正在按环境汇总调用日志…</p>
+            <p v-else-if="usagePhase === 'idle'" class="side-text">还没读到统计，点「重新统计」。</p>
+            <template v-else-if="impact.usage">
+              <p class="side-text">
+                最近一次 {{ relTime(impact.usage.lastHitAt) }}，由
+                <b>{{ impact.usage.lastRuleName || caseTitle(activeCase) }}</b> 回答。
+              </p>
+              <dl class="usage-evidence" data-testid="ecw-usage-evidence">
+                <div v-if="impact.usage.lastRequestPath">
+                  <dt>请求</dt>
+                  <dd class="mono">
+                    {{ `${impact.usage.lastRequestMethod || ''} ${impact.usage.lastRequestPath}`.trim()
+                      + (impact.usage.lastRequestQuery ? `?${impact.usage.lastRequestQuery}` : '') }}
+                  </dd>
+                </div>
+                <div v-if="impact.usage.lastCaseHeader">
+                  <dt>Case 头</dt>
+                  <dd class="mono">{{ CASE_MARKER_HEADER }}: {{ impact.usage.lastCaseHeader }}</dd>
+                </div>
+                <div v-if="impact.usage.lastStatus">
+                  <dt>状态</dt><dd class="mono">{{ impact.usage.lastStatus }}</dd>
+                </div>
+                <div v-if="impact.usage.lastDurationMs != null">
+                  <dt>耗时</dt><dd class="mono">{{ impact.usage.lastDurationMs }} ms</dd>
+                </div>
+                <div v-if="impact.usage.lastTraceId">
+                  <dt>trace</dt><dd class="mono">{{ impact.usage.lastTraceId }}</dd>
+                </div>
+              </dl>
+              <p class="side-text usage-note">
+                只展示平台已记录的摘要字段，不含请求/响应体；完整内容在调用日志里。
+              </p>
+              <div class="side-actions">
+                <el-button size="small" @click="openCaseLogs(activeCase)">在日志中查看</el-button>
+              </div>
+            </template>
+            <p v-else class="side-text">
+              {{ windowLabel }}无命中。
+              <small>没命中不代表这个 Case 坏了，多半是近期没人调；接口整体的流量与未命中看下面。</small>
+            </p>
+          </div>
         </div>
 
         <div v-if="activeCase.sequence" class="side-block">
@@ -1761,7 +1990,118 @@ watch(() => props.environment?.id, () => {
 }
 
 .side-usage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-1);
+  padding-top: var(--pt-space-1);
+  border-top: 1px dashed var(--pt-line-soft);
+}
+
+.side-usage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pt-space-1);
   color: var(--pt-muted);
+}
+
+.usage-evidence {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--pt-space-1) var(--pt-space-2);
+  border-radius: var(--pt-r-xs);
+  background: var(--pt-panel-2);
+  font-size: 10.5px;
+  line-height: var(--pt-lh-xs);
+}
+
+.usage-evidence div {
+  display: flex;
+  gap: var(--pt-space-1);
+  min-width: 0;
+}
+
+.usage-evidence dt {
+  color: var(--pt-faint);
+  flex: none;
+  width: 52px;
+}
+
+.usage-evidence dd {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--pt-text);
+}
+
+.usage-note {
+  color: var(--pt-faint);
+  font-size: 10.5px;
+}
+
+.case-hit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pt-space-1) var(--pt-space-2);
+  font-size: 10.5px;
+  line-height: var(--pt-lh-xs);
+  color: var(--pt-muted);
+}
+
+.case-hit.is-quiet .case-hit-state {
+  color: var(--pt-faint);
+}
+
+.case-hit-state {
+  flex: none;
+}
+
+.case-hit-evidence {
+  border: 0;
+  background: var(--pt-code-bg);
+  color: var(--pt-code-text);
+  border-radius: var(--pt-r-xs);
+  padding: 2px 6px;
+  font-size: 10.5px;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.case-hit-evidence:hover {
+  border-color: var(--pt-line-active);
+}
+
+.ecw-traffic {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pt-space-1) var(--pt-space-2);
+  padding: var(--pt-space-1) var(--pt-space-2);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-xs);
+  background: var(--pt-panel-2);
+  font-size: var(--pt-font-xs);
+  line-height: var(--pt-lh-xs);
+}
+
+.ecw-traffic-text {
+  color: var(--pt-text);
+}
+
+.ecw-traffic-reasons {
+  color: var(--pt-muted);
+}
+
+.ecw-stats .is-muted {
+  color: var(--pt-faint);
 }
 
 .impact-order {

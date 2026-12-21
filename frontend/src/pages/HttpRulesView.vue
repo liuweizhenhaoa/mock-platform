@@ -2879,6 +2879,32 @@ function openRuleLogs(rule) {
   })
 }
 
+/**
+ * The Case workbench's 「看证据 / 看未命中请求」: the logs page already reads these filters from the
+ * address bar, so the evidence is one click away without inventing a second log view. A wildcard card
+ * cannot link a literal pattern (the platform filters by contains over the concrete URL), so it links
+ * the static prefix instead and says nothing rather than showing an empty list.
+ */
+function openCaseEvidenceLogs(payload = {}) {
+  const query = {
+    type: 'HTTP',
+    returnTo: returnTo.value || route.path
+  }
+  if (payload.ruleId) {
+    query.ruleId = payload.ruleId
+  } else {
+    query.matched = 'false'
+    const prefix = String(payload.path || '').replace(/[*{].*$/, '')
+    if (prefix.length > 1) query.path = prefix
+  }
+  router.push({
+    path: route.meta.scoped
+      ? `/p/${route.params.projectCode}/e/${route.params.envCode}/logs`
+      : '/logs',
+    query
+  })
+}
+
 function onRowCommand(command, rule) {
   if (command === 'exact-exception') openExactException(rule)
   else if (command === 'copy-url') copyMockUrl(rule)
@@ -3309,6 +3335,7 @@ function testStatusType(code) {
       @changed="loadRules"
       @refresh="loadRules"
       @open-rule="openRuleFromCases"
+      @open-logs="openCaseEvidenceLogs"
       @edit-rule="(rule) => openEdit(rule, { editing: true })"
     />
 

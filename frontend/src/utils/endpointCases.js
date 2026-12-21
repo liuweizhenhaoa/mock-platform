@@ -267,7 +267,8 @@ export function endpointIssues(endpoint, now = Date.now()) {
 /**
  * 「改这个 Case 会影响谁」. `shades` are the rules this one outranks on the same interface (they still
  * answer requests whose conditions only they satisfy), `nextIfDisabled` is what takes over when it is
- * switched off, and `usage` is optional: without hit statistics the UI says so instead of inventing one.
+ * switched off, and `usage` is optional: pass the rows of {@link indexHitStats} keyed by rule id, and
+ * without them the UI says so instead of inventing a number.
  */
 export function caseImpact(caseEntry, rules, options = {}) {
   const rule = caseEntry?.rule
@@ -364,4 +365,147 @@ export function filterEndpoints(endpoints, keyword) {
   return endpoints.filter((endpoint) => endpoint.key.toLowerCase().includes(needle)
     || endpoint.cases.some((entry) => (entry.name || '').toLowerCase().includes(needle)
       || String(entry.rule?.name || '').toLowerCase().includes(needle)))
+}
+
+const HIT_TOTALS = { hits: 0, misses: 0, rulesWithHits: 0, pathsWithMisses: 0 }
+
+/**
+ * Fold `GET /projects/:id/http-rules/hit-stats` into the lookups the workbench renders.
+ *
+ * The folding lives here, not in the template, because the cards, the Case rows and the sidebar have to
+ * read the *same* numbers: a card that said 3 次 while its two Cases said 1 + 2 would destroy the one
+ * thing the panel exists for. The backend omits null fields, so every read uses `|| null` rather than
+ * assuming a key is present.
+ */
+export function indexHitStats(stats) {
+  const payload = stats && typeof stats === 'object' ? stats : null
+  const byRule = {}
+  ;(payload?.rules || []).forEach((row) => {
+    if (row && row.ruleId != null) byRule[String(row.ruleId)] = row
+  })
+  const byEndpoint = {}
+  ;(payload?.endpoints || []).forEach((row) => {
+    if (row && row.key) byEndpoint[row.key] = row
+  })
+  const misses = (payload?.paths || []).filter((row) => row && row.path).map((row) => ({
+    ...row,
+    method: String(row.method || '').toUpperCase(),
+    key: `${String(row.method || '').toUpperCase()} ${row.path}`
+  }))
+  return {
+    loaded: Boolean(payload),
+    windowHours: Number(payload?.windowHours) > 0 ? Number(payload.windowHours) : 24,
+    generatedAt: payload?.generatedAt || null,
+    totals: { ...HIT_TOTALS, ...(payload?.totals || {}) },
+    truncated: payload?.pathGroupsTruncated === true,
+    byRule,
+    byEndpoint,
+    misses
+  }
+}
+
+/** One Case's evidence in the window, or null when nothing answered with it. Never a fabricated 0. */
+export function ruleUsage(index, ruleId) {
+  if (!index?.loaded || ruleId == null) return null
+  return index.byRule[String(ruleId)] || null
+}
+
+/**
+ * `*` / `**` / `{id}` in a rule path covers many concrete URLs, and the miss rows only carry the URL a
+ * request actually arrived on. So a wildcard card has to fold those rows itself; matching is anchored
+ * per segment (`*` never crosses `/`) the way the platform's own matcher does.
+ */
+export function pathMatchesPattern(pattern, requestPath) {
+  const source = String(pattern || '').trim()
+  const target = String(requestPath || '').trim()
+  if (!source || !target) return false
+  if (!isWildcardPath(source)) return source === target
+  let regex = ''
+  for (let index = 0; index < source.length;) {
+    if (source.startsWith('**', index)) {
+      regex += '.*'
+      index += 2
+    } else if (source[index] === '*') {
+      regex += '[^/]*'
+      index += 1
+    } else if (source[index] === '{') {
+      const end = source.indexOf('}', index)
+      if (end > index) {
+        regex += '[^/]+'
+        index = end + 1
+      } else {
+        regex += '\\{'
+        index += 1
+      }
+    } else {
+      regex += source[index].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      index += 1
+    }
+  }
+  try {
+    return new RegExp(`^${regex}$`).test(target)
+  } catch (error) {
+    return false
+  }
+}
+
+/**
+ * What one interface card shows for the window: combined hits of its Cases, the newest hit, and the
+ * misses that landed on this URL. `reasons` stays a `{ REASON: count }` map because the UI lists them
+ * rather than reducing them to one number — `NO_RULE` and `MISSING_ENV` need different fixes.
+ */
+export function endpointUsage(index, endpoint) {
+  if (!index || !endpoint) return null
+  const hits = index.byEndpoint[endpoint.key] || null
+  const missRows = endpoint.wildcard
+    ? index.misses.filter((row) => row.method === endpoint.method
+      && pathMatchesPattern(endpoint.path, row.path))
+    : index.misses.filter((row) => row.key === endpoint.key)
+  const misses = missRows.reduce((sum, row) => sum + Number(row.misses || 0), 0)
+  const reasons = {}
+  missRows.forEach((row) => Object.entries(row.reasons || {}).forEach(([reason, count]) => {
+    reasons[reason] = (reasons[reason] || 0) + Number(count || 0)
+  }))
+  const newest = missRows.reduce((best, row) => (row.lastLogId
+    && (!best || Number(row.lastLogId) > Number(best.lastLogId)) ? row : best), null)
+  return {
+    key: endpoint.key,
+    windowHours: index.windowHours,
+    hits: Number(hits?.hits || 0),
+    lastHitAt: hits?.lastHitAt || null,
+    lastRuleId: hits?.lastRuleId ?? null,
+    missRows,
+    misses,
+    reasons,
+    lastMissAt: newest?.lastMissAt || null,
+    hasTraffic: Number(hits?.hits || 0) > 0 || misses > 0
+  }
+}
+
+/**
+ * Why there are no numbers on screen, as distinct phases: 「还没查」「正在查」「没查到」 and
+ * 「近 24h 确实没有流量」 tell a person different things about whether a Case is alive, so they must not
+ * collapse into one placeholder.
+ */
+export function hitStatsPhase({ loading = false, error = null, index = null } = {}) {
+  if (loading) return 'loading'
+  if (error) return 'error'
+  if (!index?.loaded) return 'idle'
+  if (!Number(index.totals.hits) && !Number(index.totals.misses)) return 'empty'
+  return 'ready'
+}
+
+/** The one-line evidence text: what the last request looked like, without pretending to be the body. */
+export function evidenceSummary(row) {
+  const usage = row && typeof row === 'object' ? row : null
+  if (!usage) return ''
+  const parts = []
+  if (usage.lastRequestPath) {
+    const query = usage.lastRequestQuery ? `?${usage.lastRequestQuery}` : ''
+    parts.push(`${usage.lastRequestMethod || ''} ${usage.lastRequestPath}${query}`.trim())
+  }
+  if (usage.lastCaseHeader) parts.push(`${CASE_MARKER_HEADER}: ${usage.lastCaseHeader}`)
+  if (usage.lastStatus) parts.push(String(usage.lastStatus))
+  if (usage.lastDurationMs != null) parts.push(`${usage.lastDurationMs}ms`)
+  return parts.join(' · ')
 }
