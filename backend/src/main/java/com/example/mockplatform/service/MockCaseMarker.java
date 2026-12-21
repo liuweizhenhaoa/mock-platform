@@ -15,8 +15,11 @@ import java.util.Map;
  * <p>A Case is an ordinary HTTP rule keyed on the SDK's internal marker header, so this question is
  * asked in four places: when the platform echoes {@code X-Mock-Case} on a hit, when the workbench decides
  * whether a request's marker was actually claimed, when the config payload decides which Cases the debug
- * panel may click, and in tests that assert those agree. Keeping it in one static helper is what stops the
- * runtime answer, the console's reading of it and the SDK's catalogue from drifting apart.</p>
+ * panel may click, and in tests that assert those agree. The claim verdict asks a fifth question that only
+ * the rule can answer — how <em>this</em> rule reads its own marker value — because the legacy header
+ * matcher accepts a case-insensitive substring while a structured {@code equals} does not. Keeping the
+ * reading and its comparison here is what stops the runtime answer, the console's reading of it and the
+ * SDK's catalogue from drifting apart.</p>
  */
 public final class MockCaseMarker {
 
@@ -65,16 +68,63 @@ public final class MockCaseMarker {
     }
 
     /**
-     * Whether a request that carried {@code requestedCase} was answered by the rule that owns that Case.
-     * Null means nobody asked for a Case; false is the case the console has to say out loud — the caller
-     * asked for a Case and got somebody else's response, usually the interface's fallback.
+     * Whether the rule that answered really took the Case the caller asked for.
+     *
+     * <p>"Took it" is the matcher's own test, not a name comparison: a legacy {@code matchHeaders} rule
+     * accepts any marker that <em>contains</em> its value, so {@code X-Mock-Case: my-declined-2} hitting the
+     * rule marked {@code declined} is a claimed Case even though the two strings differ. A structured
+     * {@code equals} condition stays strict. A rule that names no Case — the interface's fallback, one
+     * selected by business fields, or one that only requires the header to exist — claims nothing, which is
+     * the verdict the console has to say out loud. Null means nobody asked for a Case or nothing answered.</p>
      */
-    public static Boolean claimedBy(String answeredCase, String requestedCase) {
-        if (requestedCase == null || requestedCase.isBlank()) {
+    public static Boolean claimedBy(HttpMockRule answerer, String requestedCase, JsonSupport jsonSupport) {
+        if (requestedCase == null || requestedCase.isBlank() || answerer == null) {
             return null;
         }
-        String owner = answeredCase == null ? "" : answeredCase.trim();
-        return !owner.isEmpty() && owner.equalsIgnoreCase(requestedCase.trim());
+        String owner = caseNameOf(answerer, jsonSupport);
+        if (owner == null) {
+            return false;
+        }
+        for (MarkerReading reading : markerReadings(answerer, jsonSupport)) {
+            if (owner.equalsIgnoreCase(reading.value() == null ? "" : reading.value().trim())
+                    && accepts(reading, requestedCase)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The marker test one reading puts on a request value, read straight off the matcher: legacy values and
+     * {@code contains} conditions match case-insensitive substrings, {@code equals} compares whole values
+     * ignoring case, {@code regex} uses {@link MatchConditionMatcher#regexFind} like the hit path does, and
+     * a bare existence read accepts whatever was sent. This restates what already decided the hit; it does
+     * not change matching, and it is the only place the console and the SDK may take the rule from.
+     */
+    public static boolean accepts(MarkerReading reading, String requestedCase) {
+        if (reading == null || requestedCase == null || requestedCase.isBlank()) {
+            return false;
+        }
+        String asked = requestedCase.trim();
+        String wanted = reading.value() == null ? "" : reading.value().trim();
+        String operator = reading.operator() == null || reading.operator().isBlank()
+                ? "equals" : reading.operator().trim().toLowerCase(Locale.ROOT);
+        if ("exists".equals(operator)) {
+            return true;
+        }
+        if (wanted.isEmpty()) {
+            return false;
+        }
+        return switch (operator) {
+            case "contains" -> containsIgnoreCase(asked, wanted);
+            case "regex" -> MatchConditionMatcher.regexFind(asked, wanted);
+            case "notexists" -> false;
+            default -> wanted.equalsIgnoreCase(asked);
+        };
+    }
+
+    private static boolean containsIgnoreCase(String value, String needle) {
+        return value.toLowerCase(Locale.ROOT).contains(needle.toLowerCase(Locale.ROOT));
     }
 
     private static boolean isCaseValue(String value) {

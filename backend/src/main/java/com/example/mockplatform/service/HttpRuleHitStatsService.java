@@ -276,10 +276,10 @@ public class HttpRuleHitStatsService {
         out.put("lastCaseHeader", askedCase);
         out.put("lastStatus", row == null ? null : row.get("status"));
         out.put("lastDurationMs", row == null ? null : row.get("durationMs"));
-        String answeredCase = answerer == null ? null : MockCaseMarker.caseNameOf(answerer, jsonSupport);
-        out.put("lastCaseName", answeredCase);
-        out.put("lastCaseClaimed",
-                answerer == null ? null : MockCaseMarker.claimedBy(answeredCase, askedCase));
+        out.put("lastCaseName", answerer == null ? null : MockCaseMarker.caseNameOf(answerer, jsonSupport));
+        // Claimed is the marker test the rule itself put on the request (legacy values match as
+        // case-insensitive substrings), not a string comparison between the two names.
+        out.put("lastCaseClaimed", MockCaseMarker.claimedBy(answerer, askedCase, jsonSupport));
         return out;
     }
 
