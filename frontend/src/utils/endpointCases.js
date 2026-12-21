@@ -85,6 +85,41 @@ export function markerConditionOf(rule) {
   return readings.find((reading) => !reading.wildcard) || readings[0] || null
 }
 
+/**
+ * The words for one condition, shared with the SDK's debug panel.
+ *
+ * `mock-frontend-sdk/src/marker-labels.js` owns this vocabulary: the same `X-Mock-Case` read has to sound
+ * the same in the floating panel and in the console, and `equals` versus `contains` is exactly the
+ * difference between "my switch worked" and "a longer marker still landed on that Case". The console keeps
+ * its own copy instead of importing across packages because that would widen its dev-server file
+ * allowance; `endpointCases.test.js` compares the two tables key for key and renders a whole operator
+ * matrix through both, so a label changed on one side fails the console suite.
+ */
+export const MARKER_OPERATOR_LABEL = {
+  contains: '包含',
+  equals: '完全相等',
+  notequals: '不等于',
+  regex: '正则匹配',
+  exists: '只要头存在',
+  notexists: '不带该头',
+  in: '属于列表'
+}
+
+/**
+ * `任意值`, `包含 del`, `完全相等 declined`, `只要头存在` — the condition as the matcher really applies it,
+ * so a row never shows a bare English operator literal.
+ */
+export function markerConditionText(condition) {
+  const value = String((condition && condition.value) || '')
+  // "*" is how a legacy existence read is stored: any value at all reaches that rule.
+  if (value === '*') return '任意值'
+  const operator = String(condition && condition.operator).toLowerCase()
+  const label = MARKER_OPERATOR_LABEL[operator] || MARKER_OPERATOR_LABEL.equals
+  // An existence read never compares a value, so printing one would claim it does.
+  if (operator === 'exists' || operator === 'notexists') return label
+  return value ? `${label} ${value}` : label
+}
+
 /** What makes a business Case answer, excluding the marker itself (it *is* the Case). */
 export function businessConditions(rule) {
   const out = []

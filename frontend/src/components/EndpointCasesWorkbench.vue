@@ -36,6 +36,7 @@ import {
   indexHitStats,
   isSwitchableCase,
   markerConditionOf,
+  markerConditionText,
   orphanTrafficNote,
   recommendedPriority,
   ruleUsage,
@@ -1082,7 +1083,7 @@ function refreshAll() {
           <div v-if="entry.conditions.length" class="case-conds">
             <span v-for="(cond, index) in entry.conditions.slice(0, 4)" :key="index" class="case-cond">
               <i>{{ CONDITION_LABEL[cond.kind] || cond.kind }}</i>
-              <code class="mono">{{ cond.field }} {{ cond.operator }} {{ cond.value }}</code>
+              <code class="mono" data-testid="ecw-case-cond">{{ cond.field }} {{ markerConditionText(cond) }}</code>
             </span>
             <span v-if="entry.conditions.length > 4" class="case-cond">+{{ entry.conditions.length - 4 }}</span>
           </div>
