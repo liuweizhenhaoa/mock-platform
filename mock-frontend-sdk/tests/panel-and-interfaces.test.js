@@ -377,6 +377,21 @@ test('a rule that reads the marker without naming a Case is described instead of
         name: 'cond-exists', ruleId: 52, priority: 4, enabled: true, fallback: false, switchable: false,
         statusCode: 201, delayMs: 0,
         conditions: [{ kind: 'header', field: 'X-Mock-Case', operator: 'exists', value: '' }]
+      },
+      {
+        name: 'cond-contains', ruleId: 53, priority: 3, enabled: true, fallback: false, switchable: false,
+        statusCode: 202, delayMs: 0,
+        conditions: [{ kind: 'header', field: 'X-Mock-Case', operator: 'contains', value: 'del' }]
+      },
+      {
+        name: 'cond-equals-star', ruleId: 54, priority: 2, enabled: true, fallback: false, switchable: false,
+        statusCode: 204, delayMs: 0,
+        conditions: [{ kind: 'header', field: 'X-Mock-Case', operator: 'equals', value: '*' }]
+      },
+      {
+        name: 'cond-regex', ruleId: 55, priority: 1, enabled: true, fallback: false, switchable: false,
+        statusCode: 200, delayMs: 0,
+        conditions: [{ kind: 'header', field: 'X-Mock-Case', operator: 'regex', value: '^del' }]
       }
     ]
   }];
@@ -385,15 +400,57 @@ test('a rule that reads the marker without naming a Case is described instead of
     const panel = mountPanel(handle, { config: { projectCode: 'PAY' } });
     const root = document.body.children[0];
     const options = selectNodes(root)[1].children;
-    // Neither row is clickable, and neither is presented as the default answer.
-    assert.deepEqual(options.map((option) => option.disabled), [false, true, true]);
+    // No row is clickable, and none is presented as the default answer.
+    assert.deepEqual(options.map((option) => option.disabled), [false, true, true, true, true, true]);
     assert.equal(options.filter((option) => /默认兜底/.test(option.textContent)).length, 0);
     // The wildcard is named as what it is, not silently reduced to "按业务字段命中".
     assert.match(options[1].textContent, /legacy-wild（按 X-Mock-Case 任意值 命中，点不了）/);
-    assert.match(options[2].textContent, /cond-exists（按 X-Mock-Case exists 命中，点不了）/);
+    assert.match(options[2].textContent, /cond-exists（按 X-Mock-Case 只要头存在 命中，点不了）/);
+    // The operator is spelled the way the hit path reads it: contains is not equals, and a stored "*"
+    // reads as "任意值" whichever operator carried it.
+    assert.match(options[3].textContent, /cond-contains（按 X-Mock-Case 包含 del 命中，点不了）/);
+    assert.match(options[4].textContent, /cond-equals-star（按 X-Mock-Case 任意值 命中，点不了）/);
+    assert.match(options[5].textContent, /cond-regex（按 X-Mock-Case 正则匹配 \^del 命中，点不了）/);
     const flat = collect(root);
-    assert.equal(flat.some((node) => /本身不是一个 Case · 回 200/.test(node.text)), true);
+    assert.equal(flat.some((node) => /它按 X-Mock-Case 任意值 命中，本身不是一个 Case · 回 200/.test(node.text)), true);
+    assert.equal(flat.some((node) => /它按 X-Mock-Case 包含 del 命中，本身不是一个 Case · 回 202/.test(node.text)), true);
     assert.equal(handle.calls.length, 0);
+    panel.unmount();
+  });
+});
+
+/**
+ * A legacy header rule answers a marker that merely contains its value, so the echoed Case name and the one
+ * the developer picked differ without anything going wrong. The row has to read as the hit it is.
+ */
+test('a hit whose Case answered under a contains read is not reported as a failed switch', async () => {
+  const handle = fakeHandle();
+  handle.recentHits = () => [
+    {
+      at: 'c', method: 'POST', path: '/api/pay', status: 200, result: 'HIT', ruleId: '12',
+      mockCase: 'declined', selectedCase: 'my-declined-2', matchMode: 'exact', traceId: 't3'
+    },
+    {
+      at: 'b', method: 'POST', path: '/api/pay', status: 200, result: 'HIT', ruleId: '12',
+      mockCase: 'Declined', selectedCase: 'declined', matchMode: 'exact', traceId: 't2'
+    },
+    {
+      at: 'a', method: 'POST', path: '/api/pay', status: 200, result: 'HIT', ruleId: '12',
+      mockCase: 'risk-hold', selectedCase: 'declined', matchMode: 'exact', traceId: 't1'
+    }
+  ];
+  await withFakeDom(async (document) => {
+    const panel = mountPanel(handle, { config: { projectCode: 'PAY' } });
+    const hits = collect(document.body.children[0]).filter((node) => /HIT POST \/api\/pay → 200/.test(node.text));
+    const text = hits.map((node) => node.text).join('\n');
+    assert.equal(hits.length, 3);
+    assert.match(text, /case declined · 你选的 my-declined-2 按包含命中/);
+    // Same Case, only the casing differs: no need to explain anything.
+    assert.match(text, /case Declined/);
+    assert.equal(/case Declined[^\n]*按包含/.test(text), false);
+    // Another Case answered: the picked one is not mentioned as if it had.
+    assert.match(text, /case risk-hold/);
+    assert.equal(/risk-hold[^\n]*你选/.test(text), false);
     panel.unmount();
   });
 });
