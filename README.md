@@ -70,6 +70,32 @@ MOCK_ADMIN_USER=admin MOCK_ADMIN_PASSWORD='change-me' ./start.sh
 
 默认只绑 `127.0.0.1`；绑定非 loopback 地址前必须配置账号或 `MOCK_AUTH_ENABLED=true`。临时验收实例可用 `MOCK_SKIP_PASSWORD_CHANGE=true`，不要用于共享实例。更多启动/数据库切换说明见 [docs/DEVELOPMENT.md §1](docs/DEVELOPMENT.md#1-运行与部署)。
 
+### 2.1 业务前端接入（5 步，约 5 分钟）
+
+前端项目只想 mock 少量接口、其余继续打真实后端时，用仓库自带的 `mock-frontend-sdk/`（零依赖，浏览器 SDK + Vite 插件，一份 `mock.config.json` 通吃）：
+
+```bash
+# 1) 生成配置（路径清单来自平台真实规则，并打印可复制片段）
+<repo>/mock-platform/bin/mockctl frontend init PAY --env dev --out <你的前端项目>
+
+# 2) 安装 SDK（本地包，走 file: 路径）
+npm i -D file:<repo>/mock-platform/mock-frontend-sdk
+
+# 3) vite.config.js：加插件（dev 代理 + 生产剔除，替掉手写 server.proxy）
+#    import { mockPlatformPlugin } from 'mock-frontend-sdk/vite'
+#    export default defineConfig({ plugins: [mockPlatformPlugin()] })
+
+# 4) 入口最早期安装 SDK，早于首个业务请求
+#    import { installMockClient } from 'mock-frontend-sdk'
+#    import mockConfig from 'virtual:mock-platform/config'
+#    const handle = installMockClient(mockConfig); await handle.ready
+
+# 5) 自检
+#    handle.getStatus() → enabled=true、source、paths/patterns、lastError、stats
+```
+
+安全默认值：`enabled` 默认 `false`、`platformBase` 默认同源、`fallbackOn404` 默认 `true`；SDK 只在开发许可（打包标记 / loopback / `allowedHosts`）下拦截，平台一旦回 `enabled: false` 就锁定关闭且刷新失败不会回退本地白名单；`vite build` 默认把 SDK 整段剔除。字段表、拦截矩阵与排障见 [mock-frontend-sdk/README.md](mock-frontend-sdk/README.md)。
+
 ## 3. 架构与目录结构
 
 ```text
@@ -81,6 +107,8 @@ mock-platform/
 ├── mock-annotations/  # @Mock 注解（业务编译期可选依赖）
 ├── demo-app/          # 方法 Mock 演示程序
 ├── frontend/          # Vue 3 + Vite + Element Plus 管理台
+├── mock-frontend-sdk/ # 业务前端接入：浏览器 SDK + Vite 插件 + mock.config.json（零依赖）
+├── bin/mockctl        # 只读为主的平台 CLI：规则/日志/probe/active + frontend init|check
 ├── docs/              # 使用指南、开发/运行详解、移植与设计文档
 ├── scripts/           # 演示与验收脚本
 ├── data/              # H2 文件库（运行时生成）
@@ -93,6 +121,7 @@ mock-platform/
 - `/mock/{projectCode}/**` 是外部 HTTP Mock 入口，按必填请求头 `X-Mock-Env` 选择环境；未命中返回 404，不透传真实接口。
 - 业务 JVM 通过 `-javaagent` 访问 `/api/agent/**` 拉取规则、上报心跳/命中/注解/录制；探针也可拦截出站 HTTP（规则需配置 `targetHost`）。
 - 业务与接入侧不使用 Token，归属由 `projectCode` + `environment`（探针）或 `X-Mock-Env`（HTTP）声明。
+- 业务前端用 `mock-frontend-sdk/` 接入：Vite 插件按 `mock.config.json` 注入同源代理（并代理 `/api/mock-client/config`、`/mock`），浏览器 SDK 运行时改写 `fetch`/`XHR`，只读配置接口 `GET /api/mock-client/config` 汇总该环境已启用规则的路径；认证模式下该接口需只读 token 或真实登录会话。
 
 ## 4. 功能索引
 
@@ -109,6 +138,7 @@ mock-platform/
 | 规则体检 | 汇总过期、即将到期、停用、重复、从未命中、长期未使用规则，给出问题类型与规则 ID | [规则体检 §5.4](docs/USER_GUIDE.md#54-规则体检) |
 | 契约校验 | 按 OpenAPI 响应 schema 校验规则响应体配置（type/required/enum/nullable/items 及常见格式） | [契约校验 §5.5](docs/USER_GUIDE.md#55-响应契约校验) |
 | 录制回放 | 探针 `recordEnabled=true` + 平台环境开关两把钥匙开启；脱敏后保存真实出站调用，可一键生成禁用草稿规则 | [录制回放 §6](docs/USER_GUIDE.md#61-开启录制的两把钥匙) |
+| 前端配置化接入 | `mock-frontend-sdk/`：一份 `mock.config.json` + Vite 插件（dev 代理/生产剔除）+ 浏览器 SDK（fetch/XHR 改写、平台下发、MISS 回退），默认不拦截 | [SDK README](mock-frontend-sdk/README.md) · [指南 §3.2](docs/USER_GUIDE.md#32-前端本地按需-mock配置化接入推荐) |
 | 按 IP 定向 | HTTP 规则 `sourceIps`、方法规则 `targetIps` 按服务端 TCP 来源匹配；方法规则另支持 `targetAgentIds` 定向 | [按 IP 定向 §4.5](docs/USER_GUIDE.md#45-按-ip-定向) |
 
 ## 5. 配置项
@@ -192,6 +222,7 @@ cd frontend && npm ci && npm test && npm run build
 | 文档 | 内容 |
 | --- | --- |
 | [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 面向使用者的接入/使用指南与一页速查表 |
+| [mock-frontend-sdk/README.md](mock-frontend-sdk/README.md) | 业务前端接入：字段表、开发许可/生产剔除、拦截矩阵、排障 |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 运行部署、详细规则语义、探针/录制/MQ/缓存细节、验收脚本与限制归档 |
 | [docs/porting.md](docs/porting.md) | 内网/离线构建、数据库 profile、配置与迁移 |
 | [docs/token-removal-migration.md](docs/token-removal-migration.md) | Token 子系统移除与存量列清理说明 |
