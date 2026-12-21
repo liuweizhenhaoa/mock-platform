@@ -343,6 +343,17 @@ trace / 日志 id。口径全部沿用调用日志表，不新增表也不新增
 「看证据」跳到调用日志并带上 `ruleId`，日志页的「返回来源」再原路带回工作台；打开工作台或切换环境时自动
 统计，也可以手动「重新统计」。
 
+快照里另外给了两个字段，界面上的两句结论就靠它们，不是前端猜的。`lastCaseHeader` 只能证明调用方
+**发过**这个头，`lastCaseName` 才是回答那条规则自己的 Case 名，`lastCaseClaimed` 由后端判定两者是不是同一个
+Case（判定与运行时回显 `X-Mock-Case` 用的是同一处实现，两边不会各说各话）。所以「带了 `X-Mock-Case: xxx`
+却被兜底回答」这种 200 会被直接点破：Case 行、接口流量条和右栏都写明「携带 X-Mock-Case: xxx，未匹配任何
+Case 规则，由兜底规则回答」，而不是只显示一个看起来成功的 200；如果实际由另一个 Case 回答，文案改成
+「实际由 Case「yyy」回答」。没有任何规则应答的未命中请求不给认领判定，避免把「没匹配」说成「兜底接管」。
+
+`totals.hits` 只统计**现存**规则，因此顶栏合计一定等于下面可见接口卡之和。规则删掉后日志行还会保留到
+清理周期结束，这些命中不进合计，而是单列为 `totals.orphanRules` / `totals.orphanHits`，界面在合计旁边标出
+「另有 N 次命中来自已删除规则，未计入合计」，两边不再互相矛盾。
+
 #### 5）平台下发配置接口
 
 ```http
@@ -990,7 +1001,7 @@ Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制�
 | 规则体检 | `GET /api/projects/{projectId}/http-rules/diagnostics?environment=dev` |
 | 覆盖率 / 契约校验 | `POST /api/projects/{projectId}/http-rules/coverage/openapi`、`POST /api/projects/{projectId}/http-rules/contract/openapi`（multipart：`file`、`environmentId`） |
 | 日志查询 / 导出 | `GET /api/projects/{projectId}/logs?type=HTTP&environment=dev&page=0&size=20`、`GET /api/projects/{projectId}/logs/export?...` |
-| 近 24h 命中聚合 | `GET /api/projects/{projectId}/http-rules/hit-stats?environment=dev&hours=24`（`hours` 1–720；返回 `totals` + 按规则的 `rules[]`、按接口的 `endpoints[]`、按具体 URL 的 `paths[]`，只算 `type=HTTP` 的调用日志） |
+| 近 24h 命中聚合 | `GET /api/projects/{projectId}/http-rules/hit-stats?environment=dev&hours=24`（`hours` 1–720；返回 `totals` + 按规则的 `rules[]`、按接口的 `endpoints[]`、按具体 URL 的 `paths[]`，只算 `type=HTTP` 的调用日志；`totals` 仅计现存规则，已删除规则的命中在 `orphanRules`/`orphanHits` 单列；命中快照带 `lastCaseHeader` / `lastCaseName` / `lastCaseClaimed` 说明请求要的 Case 到底有没有被认领） |
 | 录制设置 / 列表 | `GET/PUT /api/projects/{projectId}/recording-settings?environment=dev`、`GET /api/projects/{projectId}/recordings?environment=dev` |
 | 生成录制规则 | `POST /api/recordings/{recordingId}/generate-rule`（重复时加 `?allowDuplicate=true`） |
 | 批量 Mock | `POST /api/projects/{projectId}/http-rules/batch/preview`、`POST .../batch`（原子创建）、`POST .../batch/conditions`、`POST .../batch/response`；根级 `/**` 与生产环境都会被拒绝 |
