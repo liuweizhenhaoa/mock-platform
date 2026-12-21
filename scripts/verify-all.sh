@@ -107,22 +107,40 @@ if [[ -z "$project_id" || "$project_id" == "null" ]]; then
 fi
 echo "  project $PROJECT_CODE id=$project_id"
 
+# X-Mock-Env is mandatory (no silent default fallback), so every /mock/ call below has to name the
+# environment its rules were created in. Ask the platform which one is default instead of guessing.
+env_json="$(curl "$BASE/api/projects/$project_id/environments")"
+default_env_id="$(echo "$env_json" | jq -r '.[] | select(.isDefault==true) | .id' | head -1)"
+ENV_CODE="$(echo "$env_json" | jq -r --arg id "$default_env_id" \
+  '.[] | select((.id | tostring) == $id) | .code' | head -1)"
+if [[ -z "$ENV_CODE" || "$ENV_CODE" == "null" ]]; then
+  echo "No default environment for project '$PROJECT_CODE': $env_json"
+  exit 1
+fi
+echo "  default environment: $ENV_CODE (id=$default_env_id)"
+
 suffix="$RANDOM$RANDOM"
 
 echo "== HTTP mock =="
 rule_payload="$(jq -n \
   --arg name "verify-http-$suffix" \
   --arg path "/verify/http-$suffix" \
+  --argjson env "$default_env_id" \
   '{name:$name, path:$path, method:"GET", statusCode:200, contentType:"application/json",
-    responseBody:"{\"verify\":true}", delayMs:150, priority:0, enabled:true}')"
+    responseBody:"{\"verify\":true}", delayMs:150, priority:0, enabled:true, environmentId:$env}')"
 rule_json="$(curl -X POST "$BASE/api/projects/$project_id/http-rules" \
   -H 'Content-Type: application/json' -d "$rule_payload")"
 rule_id="$(echo "$rule_json" | jq -r '.id')"
 cleanup_urls+=("$BASE/api/http-rules/$rule_id")
 check_eq "HTTP rule createdBy recorded" "$(echo "$rule_json" | jq -r '.createdBy')" "$ACTOR"
 
+# Without the header the platform must refuse rather than pick an environment on its own.
+noenv="$(curl -w $'\n%{http_code}' "$BASE/mock/$PROJECT_CODE/verify/http-$suffix")"
+check_eq "missing X-Mock-Env is refused" "${noenv##*$'\n'}" "400"
+check_contains "missing X-Mock-Env says which header" "${noenv%$'\n'*}" 'MISSING_ENV'
+
 start_ms="$(now_ms)"
-response="$(curl -w $'\n%{http_code}' "$BASE/mock/$PROJECT_CODE/verify/http-$suffix")"
+response="$(curl -w $'\n%{http_code}' -H "X-Mock-Env: $ENV_CODE" "$BASE/mock/$PROJECT_CODE/verify/http-$suffix")"
 elapsed_ms="$(( $(now_ms) - start_ms ))"
 code="${response##*$'\n'}"
 body="${response%$'\n'*}"
@@ -134,14 +152,15 @@ else
   bad "HTTP mock delay expected >=140ms, got ${elapsed_ms}ms"
 fi
 
-headers_dump="$(curl -D - -o /dev/null "$BASE/mock/$PROJECT_CODE/verify/http-$suffix")"
+headers_dump="$(curl -D - -o /dev/null -H "X-Mock-Env: $ENV_CODE" "$BASE/mock/$PROJECT_CODE/verify/http-$suffix")"
 check_contains "mock rule header returned" "$headers_dump" "X-Mock-Rule-Id"
 
 update_payload="$(jq -n \
   --arg name "verify-http-$suffix-updated" \
   --arg path "/verify/http-$suffix" \
+  --argjson env "$default_env_id" \
   '{name:$name, path:$path, method:"GET", statusCode:200, contentType:"application/json",
-    responseBody:"{\"verify\":true}", delayMs:150, priority:0, enabled:true}')"
+    responseBody:"{\"verify\":true}", delayMs:150, priority:0, enabled:true, environmentId:$env}')"
 update_json="$(curl -X PUT "$BASE/api/http-rules/$rule_id" \
   -H 'Content-Type: application/json' -d "$update_payload")"
 check_eq "HTTP rule updatedBy recorded" "$(echo "$update_json" | jq -r '.updatedBy')" "$ACTOR"
@@ -149,23 +168,26 @@ check_eq "HTTP rule updatedBy recorded" "$(echo "$update_json" | jq -r '.updated
 match_payload="$(jq -n \
   --arg name "verify-match-$suffix" \
   --arg path "/verify/match-$suffix" \
+  --argjson env "$default_env_id" \
   '{name:$name, path:$path, method:"GET", statusCode:200, contentType:"application/json",
     responseBody:"{\"matched\":\"header-query\"}", matchQuery:{k:"v"}, matchHeaders:{"X-Verify":"yes"},
-    delayMs:0, priority:0, enabled:true}')"
+    delayMs:0, priority:0, enabled:true, environmentId:$env}')"
 match_id="$(curl -X POST "$BASE/api/projects/$project_id/http-rules" \
   -H 'Content-Type: application/json' -d "$match_payload" | jq -r '.id')"
 cleanup_urls+=("$BASE/api/http-rules/$match_id")
 
-match_response="$(curl -w $'\n%{http_code}' -H 'X-Verify: yes' \
+match_response="$(curl -w $'\n%{http_code}' -H "X-Mock-Env: $ENV_CODE" -H 'X-Verify: yes' \
   "$BASE/mock/$PROJECT_CODE/verify/match-$suffix?k=v")"
 check_eq "HTTP header+query match status" "${match_response##*$'\n'}" "200"
 check_contains "HTTP header+query match body" "${match_response%$'\n'*}" 'header-query'
 
-miss_response="$(curl -w $'\n%{http_code}' "$BASE/mock/$PROJECT_CODE/verify/match-$suffix?k=v")"
+miss_response="$(curl -w $'\n%{http_code}' -H "X-Mock-Env: $ENV_CODE" \
+  "$BASE/mock/$PROJECT_CODE/verify/match-$suffix?k=v")"
 check_eq "HTTP header miss status" "${miss_response##*$'\n'}" "404"
 check_contains "HTTP header miss payload" "${miss_response%$'\n'*}" '"matched":false'
 
-unmatched="$(curl -w $'\n%{http_code}' "$BASE/mock/$PROJECT_CODE/verify/not-found-$suffix")"
+unmatched="$(curl -w $'\n%{http_code}' -H "X-Mock-Env: $ENV_CODE" \
+  "$BASE/mock/$PROJECT_CODE/verify/not-found-$suffix")"
 check_eq "unmatched request status" "${unmatched##*$'\n'}" "404"
 check_contains "unmatched request hint" "${unmatched%$'\n'*}" "No mock rule matched"
 

@@ -18,7 +18,12 @@ SMOKE_PORT="${SDK_SMOKE_PORT:-5298}"
 ok() { PASS=$((PASS + 1)); echo "  [PASS] $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  [FAIL] $1"; }
 
-cleanup() { rm -rf "$WORK"; }
+cleanup() {
+  rm -rf "$WORK"
+  # The port was proven free at startup, so anything still listening here belongs to this run.
+  # An orphaned `vite` server otherwise blocks the next gate run for good.
+  for pid in $(lsof -t -nP -iTCP:"$SMOKE_PORT" -sTCP:LISTEN 2>/dev/null); do kill "$pid" 2>/dev/null; done
+}
 trap cleanup EXIT
 
 if [[ ! -d "$FRONTEND_MODULES/vite" ]]; then
@@ -147,7 +152,9 @@ const server = await createServer({ configFile: process.cwd() + '/vite.config.js
 await server.listen(Number(process.env.SMOKE_PORT));
 console.log(`READY ${process.env.SMOKE_PORT}`);
 MJS
-(cd "$WORK" && SMOKE_PORT="$SMOKE_PORT" node serve.mjs) >"$WORK/dev.log" 2>&1 &
+# `exec` keeps $! pointing at node itself; without it the subshell is what gets killed and the
+# vite server is orphaned holding the port.
+(cd "$WORK" && exec env SMOKE_PORT="$SMOKE_PORT" node serve.mjs) >"$WORK/dev.log" 2>&1 &
 DEV_PID=$!
 dev_ready=0
 for _ in $(seq 1 60); do

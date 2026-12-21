@@ -15,6 +15,7 @@ BASE="${BASE_URL:-http://localhost:8081}"
 WORK="$(mktemp -d -t mock-fe-example.XXXXXX)"
 PASS=0
 FAIL=0
+SKIP=0
 DEV_PID=""
 BACKEND_PID=""
 # The example's own ports; overridable so a developer's 5398/5399 never blocks the gate.
@@ -89,9 +90,30 @@ check_eq "dev guards stay on" "$(field devGuards)" "true"
 check_eq "MISS falls back to the real backend" "$(field fallbackOn404)" "true"
 
 # The example claims its path list came from the platform; verify the claim instead of trusting it.
+# A fresh or isolated instance has no DEMO rules at all, and an empty answer must not read as
+# "the example is wrong" — that would make the gate lie about a healthy example. So the cross-check
+# only runs when the platform actually serves something for DEMO/dev.
 live="$(command curl -s "$BASE/api/mock-client/config?projectCode=DEMO&envCode=dev" \
   | python3 -c 'import sys,json;print(",".join(sorted(json.load(sys.stdin).get("paths",[]))))')"
-check_eq "example paths match what the platform actually serves" "$(field paths)" "$live"
+if [[ -z "$live" ]]; then
+  SKIP=1
+  echo "  [SKIP] platform cross-check ($BASE serves no DEMO/dev rules; nothing to compare against)"
+else
+  # Direction matters. The example is a minimal demo, not a mirror of the project, so platform
+  # rules it leaves out are fine. What must never happen is the example pointing at paths the
+  # project does not serve: then the copied config mocks nothing and the integrator blames the SDK.
+  example_paths="$(field paths)"
+  dead=''
+  IFS=',' read -r -a want_paths <<< "$example_paths"
+  for p in "${want_paths[@]}"; do
+    [[ ",$live," == *",$p,"* ]] || dead="$dead $p"
+  done
+  if [[ -n "$dead" ]]; then
+    bad "example mocks paths the platform does not serve:$dead (platform: $live)"
+  else
+    ok "every example path is served by the platform ($example_paths)"
+  fi
+fi
 
 echo "== Syntax of the files an integrator copies =="
 cp "$APP/src/main.js" "$WORK/main-check.mjs"
@@ -216,5 +238,5 @@ else
 fi
 
 echo
-echo "RESULT: PASS=$PASS FAIL=$FAIL"
+echo "RESULT: PASS=$PASS FAIL=$FAIL SKIP=${SKIP:-0}"
 [[ "$FAIL" -eq 0 ]] || exit 1
