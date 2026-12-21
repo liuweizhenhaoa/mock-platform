@@ -258,12 +258,15 @@ NEW_RELEASE=""
 PREV_RELEASE=""
 
 cleanup_stale() {
-  for leftover in "$CONTAINER-candidate" "$CONTAINER-prev"; do
-    if container_exists "$leftover"; then
-      log "removing leftover $leftover from an earlier interrupted run"
-      docker rm -f "$leftover" >/dev/null 2>&1 || true
-    fi
-  done
+  # A leftover candidate holds no data and no name we need, so drop it. `-prev` is the fallback
+  # from an interrupted run, so it is only removed once the new release has passed its gate.
+  if container_exists "$CONTAINER-candidate"; then
+    log "removing leftover $CONTAINER-candidate from an earlier interrupted run"
+    docker rm -f "$CONTAINER-candidate" >/dev/null 2>&1 || true
+  fi
+  if container_exists "$CONTAINER-prev"; then
+    log "found $CONTAINER-prev from an earlier interrupted run; it is replaced only after the candidate passes"
+  fi
 }
 
 abort_keeping_service() { # abort_keeping_service <reason>
@@ -371,6 +374,10 @@ deploy() {
   docker rm -f "$CANDIDATE_NAME" >/dev/null 2>&1 || true
   CANDIDATE_NAME=""
   if container_exists "$CONTAINER"; then
+    if container_exists "$CONTAINER-prev"; then
+      log "replacing $CONTAINER-prev left by an interrupted run"
+      docker rm -f "$CONTAINER-prev" >/dev/null 2>&1 || true
+    fi
     docker stop -t 30 "$CONTAINER" >/dev/null
     docker rename "$CONTAINER" "$CONTAINER-prev"
     PREV_NAME="$CONTAINER-prev"

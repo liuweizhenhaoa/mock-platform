@@ -318,6 +318,8 @@ RELEASE_JAR=/path/to.jar scripts/deploy-clone-container.sh   # 部署指定 jar�
 
 要点：JRE 必须是 **Linux x64** 的 JDK 21（OrbStack 是 linux/amd64，宿主 macOS 的 JDK 会 `exec format error`）；脚本对 `MOCK_CLONE_HOME`/`JDK_DIR`/`DATA_DIR` 落在 `/tmp`、`/var/folders` 时直接报错（`ALLOW_TMP_PATHS=1` 才放行）；重建保持网络、静态 IP、`-w /app`、只读 jar 与 `MOCK_AUTH_ENABLED=false` 不变，因此 trade18080 侧无需改动。2026-12-21 迁移并验证：坏 jar 被候选门禁挡下（12 次连续健康探测无中断、容器 ID 未变）；用冲突 IP 让切换阶段失败后，`-prev` 自动改名重启、`/api/health` 恢复 UP；`--rollback` 双向切换各一次通过。
 
+> `/tmp/trade-jre/jdk-21.0.2` 目前仍被 **trade18080** 容器只读挂载，删掉会让 TradeAgent 重启即挂；mock 克隆已改用 `~/data/mock-platform-clone/jre/`，该 /tmp 目录要清理需先给 trade18080 换挂载（属于 trade 侧改动）。
+
 ---
 
 ## 2. 架构、目录与请求链路
@@ -329,7 +331,7 @@ mock-platform/
 ├── stop.sh                 # 停止由 start.sh 启动的进程
 ├── scripts/
 │   ├── demo-method.sh      # Java Agent 方法 Mock 演示（按配置接入，无 token）
-│   ├── verify-all.sh           # 四类 Mock 端到端验收 + 前端 Vitest 单测（自动识别模式）
+│   ├── verify-all.sh           # 四类 Mock 端到端验收 + 前端单测 / SDK 单测与构建冒烟 / 示例工程 / 前端接入页 CDP（自动识别模式）
 │   ├── verify-security.sh      # 鉴权/隔离/CORS/监听地址验收（认证模式）
 │   ├── verify-local-noauth.sh  # 本机免登录模式 + 认证门禁验收（临时多端口实例）
 │   ├── verify-auth-mode-policy.sh # 历史账号不触发认证 / 显式认证 / 非 loopback 拒绝验收
