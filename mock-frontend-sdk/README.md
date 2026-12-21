@@ -152,6 +152,10 @@ SDK 真正拦截时会懒加载 `src/panel.js`，在页面右下角挂一个 `Mo
 - **环境切换**：下拉换 `envCode`，换完立刻重拉配置，不用重启 dev server。
 - **接口搜索 + 每个接口的 Case 下拉**：只有平台标了 `switchable` 的 Case 可点；按 Query/Body 业务字段
   命中的 Case 会写成「按 query 命中 · 点不了」并置灰，避免承诺一个点不动的 Case。
+  只读 `X-Mock-Case` 却没命名 Case 的规则（条件写成 `*`、或 `exists` / `contains` / `regex`）同样置灰，
+  并按它真实的读法写成「按 X-Mock-Case 任意值 命中，点不了」——它既不是一个可点的 Case，也**不是**
+  「没选 Case 时就是它」的默认兜底（不带 Case 头的请求根本到不了它）。判定与平台运行时回显 `X-Mock-Case`
+  用的是同一处实现，所以 `*` 不会作为 Case 名下发；旧平台仍下发 `name:"*"` 时这里也会被当作不可点处理。
 - **复制按钮**：把 `window.__mock.case("POST /api/pay", "declined")` 粘进同事控制台，复现你现在的选择。
 - **最近命中**：读平台回的证据头（`X-Mock-Result` / `X-Mock-Rule-Id` / `X-Mock-Case` /
   `X-Mock-Match-Mode` / `X-Mock-Trace-Id`），显示「谁答的」。你选了 `declined` 而平台按兜底回答时，

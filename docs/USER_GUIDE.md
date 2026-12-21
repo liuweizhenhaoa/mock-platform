@@ -354,6 +354,13 @@ Case 规则，由兜底规则回答」，而不是只显示一个看起来成功
 清理周期结束，这些命中不进合计，而是单列为 `totals.orphanRules` / `totals.orphanHits`，界面在合计旁边标出
 「另有 N 次命中来自已删除规则，未计入合计」，两边不再互相矛盾。
 
+同一份判定也用在下发给前端 SDK 的 Case 目录（`GET /api/mock-client/config` 的 `interfaces[].cases[]`）：
+一条只写「`X-Mock-Case` 存在」（legacy 头条件 `*`，或 `exists` / `contains` / `regex` 条件）的规则**不会**被
+当成一个叫 `*` 的可切 Case 下发，也**不会**被标成 `fallback`（不带 Case 头的请求到不了它，写「没选就是它」
+是假的）；它会带着 `conditions[]` 里的 `header X-Mock-Case` 那条读法一起下发，浮窗据此写明「按 X-Mock-Case
+任意值 命中，点不了」。能命名的 Case（`equals` 一个 ASCII 值）才带 `switchable: true`，规则名不能当 HTTP
+头值时回落到规则名，行为不变。
+
 #### 5）平台下发配置接口
 
 ```http
