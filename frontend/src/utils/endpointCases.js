@@ -542,6 +542,10 @@ export function evidenceSummary(row) {
  * States: `none` nobody asked · `claimed` the named Case answered · `fallback` the marker matched no
  * Case rule so the interface's default answer replied · `other` some other rule answered ·
  * `unanswered` the request got no rule at all (no verdict, because nothing answered it).
+ *
+ * A claimed Case is not always spelled the same way twice: a legacy header rule accepts any marker that
+ * contains its value, so `X-Mock-Case: my-declined-2` is Case 「declined」 answering. The backend already
+ * judged that against the rule's own marker test, so the only work left here is to say which spelling did.
  */
 export function caseClaimOf(row) {
   const usage = row && typeof row === 'object' ? row : null
@@ -549,7 +553,16 @@ export function caseClaimOf(row) {
   if (!usage || !asked) return { state: 'none', text: '', warning: false }
   const answered = usage.lastCaseName || null
   if (usage.lastCaseClaimed === true) {
-    return { state: 'claimed', text: `${CASE_MARKER_HEADER}: ${asked} 已生效`, warning: false }
+    // The backend claimed it against the answering rule's own marker test, so a name that only contains the
+    // Case's is the same Case answering — legacy header rules match a substring, not the whole value.
+    const sameName = !answered || asked.trim().toLowerCase() === answered.trim().toLowerCase()
+    return sameName
+      ? { state: 'claimed', text: `${CASE_MARKER_HEADER}: ${asked} 已生效`, warning: false }
+      : {
+          state: 'claimed',
+          text: `${CASE_MARKER_HEADER}: ${asked} 已生效（由 Case「${answered}」按包含命中）`,
+          warning: false
+        }
   }
   if (usage.lastCaseClaimed == null) {
     return {
