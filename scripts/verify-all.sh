@@ -192,6 +192,22 @@ unmatched="$(curl -w $'\n%{http_code}' -H "X-Mock-Env: $ENV_CODE" \
 check_eq "unmatched request status" "${unmatched##*$'\n'}" "404"
 check_contains "unmatched request hint" "${unmatched%$'\n'*}" "No mock rule matched"
 
+# The workbench reads one endpoint for everything above, so check the numbers it will show as the
+# requests are still fresh.
+echo "== 24h hit aggregation =="
+stats_json="$(curl "$BASE/api/projects/$project_id/http-rules/hit-stats?environment=$ENV_CODE")"
+check_eq "hit stats window defaults to 24h" "$(echo "$stats_json" | jq -r '.windowHours')" "24"
+check_eq "hit stats counts the hits of the rule just called" \
+  "$(echo "$stats_json" | jq -r --argjson id "$rule_id" '[.rules[]? | select(.ruleId==$id)][0].hits // "none"')" "2"
+check_eq "hit stats folds those hits into the interface" \
+  "$(echo "$stats_json" | jq -r --arg key "GET /verify/http-$suffix" '[.endpoints[]? | select(.key==$key)][0].hits // "none"')" "2"
+check_contains "hit stats keeps the misses on their concrete url" \
+  "$(echo "$stats_json" | jq -c --arg path "/verify/not-found-$suffix" '[.paths[]? | select(.path==$path)][0]')" 'NO_RULE'
+check_eq "hit stats rejects a window outside 1-720h" \
+  "$(curl -o /dev/null -w '%{http_code}' "$BASE/api/projects/$project_id/http-rules/hit-stats?environment=$ENV_CODE&hours=0")" "400"
+check_eq "hit stats refuses an environment that does not exist" \
+  "$(curl -o /dev/null -w '%{http_code}' "$BASE/api/projects/$project_id/http-rules/hit-stats?environment=no-such-env-$suffix")" "404"
+
 echo "== Cache mock =="
 curl -X PUT "$BASE/api/projects/$project_id/cache" -H 'Content-Type: application/json' \
   -d '{"key":"verify:cache","value":"v1","ttlSeconds":2}' >/dev/null
