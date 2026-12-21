@@ -18,7 +18,9 @@ import {
   hitStatsPhase,
   indexHitStats,
   isSwitchableCase,
+  MARKER_OPERATOR_LABEL,
   markerConditionOf,
+  markerConditionText,
   orphanTrafficNote,
   pathMatchesPattern,
   recommendedPriority,
@@ -501,4 +503,47 @@ test('the phases behind an empty panel stay four different things', () => {
     rules: [], endpoints: [], paths: []
   })) }), 'empty')
   assert.equal(hitStatsPhase({ index: indexHitStats() }), 'idle')
+})
+
+test('the console and the SDK panel speak one vocabulary for a condition', async () => {
+  const sdk = await import('../../../mock-frontend-sdk/src/marker-labels.js')
+  assert.deepEqual(MARKER_OPERATOR_LABEL, sdk.MARKER_OPERATOR_LABEL,
+    'a label renamed on one side must fail here, not quietly read differently in the two surfaces')
+  const operators = ['equals', 'notEquals', 'contains', 'regex', 'exists', 'notExists', 'in', 'gt', '']
+  const values = ['declined', '', '*', '  spaced  ']
+  operators.forEach((operator) => {
+    values.forEach((value) => {
+      const condition = { kind: 'header', field: 'X-Plan', operator, value }
+      assert.equal(markerConditionText(condition), sdk.markerConditionText(condition),
+        `operator=${operator || '(blank)'} value=${JSON.stringify(value)}`)
+    })
+  })
+})
+
+test('a Case row reads as the matcher\'s sentence, never as an operator literal', () => {
+  assert.equal(markerConditionText({ kind: 'header', field: 'X-Plan', operator: 'equals', value: 'fast' }),
+    '完全相等 fast')
+  assert.equal(markerConditionText({ kind: 'header', field: 'X-Plan', operator: 'contains', value: 'fast' }),
+    '包含 fast')
+  assert.equal(markerConditionText({ kind: 'header', field: 'X-Plan', operator: 'regex', value: '^fast' }),
+    '正则匹配 ^fast')
+  assert.equal(markerConditionText({ kind: 'header', field: 'X-Plan', operator: 'exists' }), '只要头存在')
+  assert.equal(markerConditionText({ kind: 'header', field: 'X-Plan', operator: 'notExists' }), '不带该头')
+  assert.equal(markerConditionText({ kind: 'query', field: 'page', operator: 'equals', value: '*' }), '任意值')
+  assert.equal(markerConditionText({ kind: 'ip', field: 'sourceIp', operator: 'in', value: '10.0.0.0/8' }),
+    '属于列表 10.0.0.0/8')
+  // An operator this table has not met yet still has to read as *something*, and never as nothing.
+  assert.equal(markerConditionText({ kind: 'header', field: 'X-Plan', operator: 'gt', value: '3' }),
+    '完全相等 3')
+  const rows = businessConditions({
+    matchQuery: { page: '2' },
+    matchConditions: JSON.stringify([
+      { source: 'BODY', field: '$.amount', operator: 'contains', value: '100' },
+      { source: 'HEADER', field: 'X-Plan', operator: 'equals', value: 'pro' }
+    ]),
+    sourceIps: '10.1.2.3'
+  })
+  const spoken = rows.map((cond) => `${cond.field} ${markerConditionText(cond)}`).join(' · ')
+  assert.equal(spoken, 'page 完全相等 2 · $.amount 包含 100 · X-Plan 完全相等 pro · sourceIp 属于列表 10.1.2.3')
+  assert.ok(!/equals|contains|notExists/.test(spoken), spoken)
 })
