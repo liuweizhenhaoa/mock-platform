@@ -147,17 +147,20 @@ function hitEvidence(entry) {
 /**
  * Whether this Case's newest request actually got the marker it sent. The platform answers that per hit
  * (`lastCaseClaimed`); saying it here instead of in the template keeps the row, the card and the sidebar
- * from describing the same request three different ways.
+ * from describing the same request three different ways. A row's newest hit is that rule's own, so the row
+ * knows whether it is the interface's default answer — the difference between 「由兜底规则回答」 and
+ * naming the business rule that swallowed the marker.
  */
 function hitClaim(entry) {
-  return caseClaimOf(caseUsage(entry))
+  return caseClaimOf(caseUsage(entry), { fallback: entry?.kind === 'fallback' })
 }
 
 /** Where the hits the headline leaves out went, so the bar and the cards never quietly disagree. */
 const orphanNote = computed(() => (usageReady.value ? orphanTrafficNote(usageIndex.value.totals) : ''))
 
 /** The selected Case's newest request, read the same way its row reads it. */
-const activeCaseClaim = computed(() => caseClaimOf(impact.value.usage))
+const activeCaseClaim = computed(() => caseClaimOf(impact.value.usage,
+  { fallback: activeCase.value?.kind === 'fallback' }))
 
 /** The card-level traffic pill, or nothing at all when there is no traffic to report. */
 function hitPill(entry) {

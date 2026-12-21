@@ -508,6 +508,19 @@ export function pathMatchesPattern(pattern, requestPath) {
 }
 
 /**
+ * Whether the rule that produced an interface's newest hit is that interface's default answer. The
+ * aggregation gives back a `lastRuleId` and nothing else about the rule, and a marker nobody claimed can
+ * land on a business rule as easily as on the fallback — so the sentence about who answered has to look
+ * the rule up in the card it belongs to instead of assuming the cheapest explanation.
+ */
+function answeredByFallback(endpoint, hits) {
+  const ruleId = String(hits?.lastRuleId ?? '')
+  if (!ruleId || ruleId === 'null') return false
+  const rule = (endpoint?.rules || []).find((entry) => String(entry?.id ?? '') === ruleId)
+  return rule ? caseKindOf(rule) === 'fallback' : false
+}
+
+/**
  * What one interface card shows for the window: combined hits of its Cases, the newest hit, and the
  * misses that landed on this URL. `reasons` stays a `{ REASON: count }` map because the UI lists them
  * rather than reducing them to one number — `NO_RULE` and `MISSING_ENV` need different fixes.
@@ -533,7 +546,7 @@ export function endpointUsage(index, endpoint) {
     lastHitAt: hits?.lastHitAt || null,
     lastRuleId: hits?.lastRuleId ?? null,
     // The card's newest hit may itself be a marker nobody owns, which is a per-interface fact too.
-    claim: caseClaimOf(hits),
+    claim: caseClaimOf(hits, { fallback: answeredByFallback(endpoint, hits) }),
     missRows,
     misses,
     reasons,
@@ -579,14 +592,15 @@ export function evidenceSummary(row) {
  * rather than showing a 200 and letting the reader conclude the switch worked.
  *
  * States: `none` nobody asked · `claimed` the named Case answered · `fallback` the marker matched no
- * Case rule so the interface's default answer replied · `other` some other rule answered ·
+ * Case rule so the interface's default answer replied (only said when the caller can prove that rule is
+ * the default) · `other` a rule that owns no Case answered, named when the evidence carries its name ·
  * `unanswered` the request got no rule at all (no verdict, because nothing answered it).
  *
  * A claimed Case is not always spelled the same way twice: a legacy header rule accepts any marker that
  * contains its value, so `X-Mock-Case: my-declined-2` is Case 「declined」 answering. The backend already
  * judged that against the rule's own marker test, so the only work left here is to say which spelling did.
  */
-export function caseClaimOf(row) {
+export function caseClaimOf(row, { fallback = false } = {}) {
   const usage = row && typeof row === 'object' ? row : null
   const asked = usage?.lastCaseHeader
   if (!usage || !asked) return { state: 'none', text: '', warning: false }
@@ -610,17 +624,31 @@ export function caseClaimOf(row) {
       warning: true
     }
   }
-  return answered
-    ? {
-        state: 'other',
-        text: `携带 ${CASE_MARKER_HEADER}: ${asked}，实际由 Case「${answered}」回答`,
-        warning: true
-      }
-    : {
-        state: 'fallback',
-        text: `携带 ${CASE_MARKER_HEADER}: ${asked}，未匹配任何 Case 规则，由兜底规则回答`,
-        warning: true
-      }
+  if (answered) {
+    return {
+      state: 'other',
+      text: `携带 ${CASE_MARKER_HEADER}: ${asked}，实际由 Case「${answered}」回答`,
+      warning: true
+    }
+  }
+  if (fallback) {
+    return {
+      state: 'fallback',
+      text: `携带 ${CASE_MARKER_HEADER}: ${asked}，未匹配任何 Case 规则，由兜底规则回答`,
+      warning: true
+    }
+  }
+  // An unclaimed marker does not imply the interface's default answer took it: a rule matched on business
+  // fields, or one that reads the marker without naming a Case, lands here too. Blaming the fallback would
+  // send the person to edit the wrong rule, so name whatever the platform says answered.
+  const by = String(usage.lastRuleName || '').trim()
+  return {
+    state: 'other',
+    text: by
+      ? `携带 ${CASE_MARKER_HEADER}: ${asked}，未匹配任何 Case 规则，由规则「${by}」回答`
+      : `携带 ${CASE_MARKER_HEADER}: ${asked}，未匹配任何 Case 规则，由一条不认领 Case 的规则回答`,
+    warning: true
+  }
 }
 
 /**
