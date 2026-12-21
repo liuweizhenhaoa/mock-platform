@@ -154,6 +154,73 @@ check_eq "the marker read is listed as the condition it really is" \
 check_eq "no Case called * reaches the SDK anywhere" \
   "$(echo "$catalogue" | jq '[.interfaces[]?.cases[]? | select(.name=="*")] | length')" "0"
 
+echo "== 认领判定跟着规则自己的标记读法走 =="
+# A legacy matchHeaders rule answers any marker that CONTAINS its value, so "my-declined-<x>" really is Case
+# "declined" answering — the console must say claimed. A structured equals condition stays strict and lets the
+# interface's fallback take the same shape, and an existence read claims nobody's Case.
+claim_path="/verify/claim-$suffix"
+strict_path="/verify/strict-$suffix"
+claim_legacy_id="$(api -X POST "$BASE/api/projects/$project_id/http-rules" -H 'Content-Type: application/json' \
+  -d "$(jq -n --arg name "cases-legacy-$suffix" --arg path "$claim_path" --argjson env "$env_id" \
+        '{name:$name,path:$path,method:"GET",statusCode:200,contentType:"application/json",
+          responseBody:"{\"case\":\"legacy\"}",matchHeaders:{"X-Mock-Case":"declined"},
+          delayMs:0,priority:30,enabled:true,environmentId:$env}')" \
+  | jq -r '.id')"
+CREATED+=("$claim_legacy_id")
+claim_fallback_id="$(api -X POST "$BASE/api/projects/$project_id/http-rules" -H 'Content-Type: application/json' \
+  -d "$(jq -n --arg name "cases-claim-default-$suffix" --arg path "$claim_path" --argjson env "$env_id" \
+        '{name:$name,path:$path,method:"GET",statusCode:200,contentType:"application/json",
+          responseBody:"{\"case\":\"claim-default\"}",delayMs:0,priority:1,enabled:true,environmentId:$env}')" \
+  | jq -r '.id')"
+CREATED+=("$claim_fallback_id")
+strict_id="$(api -X POST "$BASE/api/projects/$project_id/http-rules" -H 'Content-Type: application/json' \
+  -d "$(jq -n --arg name "cases-strict-$suffix" --arg path "$strict_path" --argjson env "$env_id" \
+        '{name:$name,path:$path,method:"GET",statusCode:200,contentType:"application/json",
+          responseBody:"{\"case\":\"strict\"}",delayMs:0,priority:30,enabled:true,environmentId:$env,
+          matchConditions:[{source:"header",field:"X-Mock-Case",operator:"equals",value:"timeout"}]}')" \
+  | jq -r '.id')"
+CREATED+=("$strict_id")
+strict_fallback_id="$(api -X POST "$BASE/api/projects/$project_id/http-rules" -H 'Content-Type: application/json' \
+  -d "$(jq -n --arg name "cases-strict-default-$suffix" --arg path "$strict_path" --argjson env "$env_id" \
+        '{name:$name,path:$path,method:"GET",statusCode:200,contentType:"application/json",
+          responseBody:"{\"case\":\"strict-default\"}",delayMs:0,priority:1,enabled:true,environmentId:$env}')" \
+  | jq -r '.id')"
+CREATED+=("$strict_fallback_id")
+
+asked="my-declined-$suffix"
+check_eq "legacy 的 contains 读法让包含标记命中该 Case" \
+  "$(api -H "X-Mock-Env: $env_code" -H "X-Mock-Case: $asked" "$BASE/mock/$PROJECT_CODE$claim_path" \
+    | jq -r '.case')" "legacy"
+claim_headers="$(api -D - -o /dev/null -H "X-Mock-Env: $env_code" -H "X-Mock-Case: $asked" \
+  "$BASE/mock/$PROJECT_CODE$claim_path")"
+if grep -qi '^x-mock-case: declined' <<< "$claim_headers"; then
+  ok "回显仍是规则自己的 Case 名，不是被拼回来的请求值"
+else
+  bad "no X-Mock-Case: declined echo: $(head -3 <<< "$claim_headers" | tr -d '\r')"
+fi
+check_eq "结构化 equals 不吃子串，请求落到兜底" \
+  "$(api -H "X-Mock-Env: $env_code" -H "X-Mock-Case: my-timeout-$suffix" "$BASE/mock/$PROJECT_CODE$strict_path" \
+    | jq -r '.case')" "strict-default"
+
+stats="$(api "$BASE/api/projects/$project_id/http-rules/hit-stats?environment=$env_code&hours=24")"
+legacy_row="$(echo "$stats" | jq -c --argjson id "$claim_legacy_id" \
+  '[.rules[] | select(.ruleId==$id)] | first')"
+check_eq "legacy contains 命中被认定为已认领" "$(echo "$legacy_row" | jq -r '.lastCaseClaimed')" "true"
+check_eq "已认领行仍报规则自己的 Case 名" "$(echo "$legacy_row" | jq -r '.lastCaseName')" "declined"
+check_eq "已认领行保留请求原始标记值" "$(echo "$legacy_row" | jq -r '.lastCaseHeader')" "$asked"
+strict_hit="$(echo "$stats" | jq -r --argjson id "$strict_id" \
+  '[.rules[] | select(.ruleId==$id)] | length')"
+check_eq "严格的 equals 规则根本没被这次请求触发" "$strict_hit" "0"
+strict_default_row="$(echo "$stats" | jq -c --argjson id "$strict_fallback_id" \
+  '[.rules[] | select(.ruleId==$id)] | first')"
+check_eq "兜底吃了子串标记仍算未认领" "$(echo "$strict_default_row" | jq -r '.lastCaseClaimed')" "false"
+check_eq "而兜底本身没有 Case 名可报" \
+  "$(echo "$strict_default_row" | jq -r '.lastCaseName // "none"')" "none"
+wild_row_stats="$(echo "$stats" | jq -c --argjson id "$wild_id" \
+  '[.rules[] | select(.ruleId==$id)] | first')"
+check_eq "存在性通配读法既不认领也不编造 Case 名" \
+  "$(echo "$wild_row_stats" | jq -r '"\(.lastCaseClaimed)/\(.lastCaseName // "none")"')" "false/none"
+
 echo "== The answer names the Case it used, and never the one merely asked for =="
 declined_headers="$(api -D - -o /dev/null -H "X-Mock-Env: $env_code" -H "X-Mock-Case: declined" \
   "$BASE/mock/$PROJECT_CODE$path")"
