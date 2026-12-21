@@ -269,13 +269,16 @@ results.copyToast = copyProbe.toast
 results.realCopy = realCopy
 await shot('01-dev-scope')
 
-// 6) Field table matches the SDK's own field list (15 keys in DEFAULT_CONFIG).
+// 6) Field table matches the SDK's own field list. The expectation is read from the SDK instead of a
+// hardcoded count, so a new config key cannot be added upstream and quietly missing from the page.
+const { DEFAULT_CONFIG } = await import(new URL('../mock-frontend-sdk/src/config.js', import.meta.url).href)
+const sdkKeys = Object.keys(DEFAULT_CONFIG)
 const fieldNames = await evaluate(`(${textOf('.field-table .el-table__body tbody tr td:first-child')})
   .map((text) => text.trim())`)
-check('field table lists every SDK field',
-  fieldNames.length === 15
-  && ['enabled', 'projectCode', 'envCode', 'platformBase', 'paths', 'fallbackOn404', 'devGuards',
-    'configToken', 'forwardSensitiveHeaders'].every((name) => fieldNames.includes(name)), fieldNames)
+check('field table lists exactly the SDK fields',
+  fieldNames.length === sdkKeys.length
+  && sdkKeys.every((name) => fieldNames.includes(name))
+  && fieldNames.every((name) => sdkKeys.includes(name)), { sdkKeys, fieldNames })
 
 // 7) Changing environment regenerates the config without a restart, and an empty environment says so.
 await goto(scope('dev2'))

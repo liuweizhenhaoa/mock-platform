@@ -171,8 +171,12 @@ function page({ caseName, cases, href = 'http://localhost:5173/app/', refresh = 
     fetchImpl: async (input, init) => {
       captured.push({ url: typeof input === 'string' ? input : input.url, headers: init?.headers });
       // Forward the intercepted request to the real platform so the switch is proven end to end.
+      // The SDK passes either a Headers instance or a plain object depending on the call.
       const plain = {};
-      if (init?.headers) for (const [k, v] of init.headers) plain[k] = v;
+      if (init?.headers) {
+        if (typeof init.headers.forEach === 'function') init.headers.forEach((value, key) => { plain[key] = value });
+        else Object.assign(plain, init.headers);
+      }
       const res = await fetch(BASE + (typeof input === 'string' ? input : input.url), {
         method: init?.method || 'GET', headers: plain
       });

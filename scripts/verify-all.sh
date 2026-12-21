@@ -261,6 +261,27 @@ else
   tail -40 logs/verify-frontend-tests.log
 fi
 
+echo "== Admin console production build =="
+# The console is what people actually operate; a template that cannot compile must fail the gate.
+console_build_log="$ROOT/logs/verify-console-build.log"
+if (cd "$ROOT/frontend" && npm run build > "../logs/verify-console-build.log" 2>&1); then
+  ok "console vite build"
+else
+  bad "console vite build"
+  tail -40 "$console_build_log"
+fi
+
+echo "== Admin console 「按接口」Case workbench =="
+# Isolated by design: a temporary H2 backend plus `vite preview` on random ports, so this gate says
+# nothing about the resident 8081/5173. Best-effort: it prints SKIP and exits 0 without a Chrome binary.
+cases_ui_log="$ROOT/logs/verify-frontend-cases-ui.log"
+if bash "$ROOT/scripts/ui_frontend_cases_smoke.sh" > "$cases_ui_log" 2>&1; then
+  ok "Case workbench aggregates, writes a plain marker rule and answers it (CDP)"
+else
+  bad "Case workbench aggregates, writes a plain marker rule and answers it (CDP)"
+  tail -30 "$cases_ui_log"
+fi
+
 echo "== Frontend SDK unit tests =="
 if (cd "$ROOT/mock-frontend-sdk" && npm test > "../logs/verify-sdk-tests.log" 2>&1); then
   ok "mock-frontend-sdk node --test suite"

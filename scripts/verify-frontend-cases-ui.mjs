@@ -1,0 +1,348 @@
+import fs from 'node:fs'
+
+// 「按接口」Case workbench CDP assertions. Driven by scripts/ui_frontend_cases_smoke.sh, which
+// starts an isolated backend on a random port, seeds one interface with a fallback + a switchable
+// Case + a disabled rule, serves the built console with `vite preview` and drives headless Chrome.
+// This module only talks to the page.
+//
+// What it proves, in order: the cards really aggregate by method+path, the switch is a plain rule
+// the platform accepts, the created Case is answerable over /mock/, the SDK catalogue advertises it,
+// and 按规则 still shows the same rule (so nothing new was invented).
+//
+// Required environment:
+//   UI_APP        preview origin, e.g. http://127.0.0.1:4173
+//   UI_CDP        Chrome DevTools endpoint
+//   UI_PROJECT    seeded project code
+//   UI_BASE       platform origin (for the API assertions)
+// Optional:
+//   UI_SHOT_DIR   screenshot directory
+const app = process.env.UI_APP
+const cdp = process.env.UI_CDP
+const base = process.env.UI_BASE
+const projectCode = process.env.UI_PROJECT
+const projectId = process.env.UI_PROJECT_ID
+const shotDir = process.env.UI_SHOT_DIR || '/tmp/mock-frontend-cases-shots'
+
+if (!app || !cdp || !base || !projectCode || !projectId) {
+  throw new Error('UI_APP, UI_CDP, UI_BASE, UI_PROJECT and UI_PROJECT_ID are required')
+}
+fs.mkdirSync(shotDir, { recursive: true })
+
+const PATH = process.env.UI_CASE_PATH || '/api/cases/pay'
+const results = {}
+const failures = []
+const targets = await (await fetch(`${cdp}/json/list`)).json()
+const page = targets.find((target) => target.type === 'page')
+if (!page) throw new Error('no CDP page target')
+
+const ws = new WebSocket(page.webSocketDebuggerUrl)
+let nextId = 1
+const pending = new Map()
+ws.onmessage = (event) => {
+  const msg = JSON.parse(event.data)
+  if (msg.id && pending.has(msg.id)) {
+    const { resolve, reject } = pending.get(msg.id)
+    pending.delete(msg.id)
+    msg.error ? reject(new Error(JSON.stringify(msg.error))) : resolve(msg.result)
+  }
+}
+await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject })
+
+function send(method, params = {}) {
+  const id = nextId++
+  ws.send(JSON.stringify({ id, method, params }))
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pending.delete(id)
+      reject(new Error(`CDP timeout: ${method}`))
+    }, 30000)
+    pending.set(id, {
+      resolve: (value) => { clearTimeout(timer); resolve(value) },
+      reject: (error) => { clearTimeout(timer); reject(error) }
+    })
+  })
+}
+
+async function evaluate(expression) {
+  const { result, exceptionDetails } = await send('Runtime.evaluate', {
+    expression,
+    awaitPromise: true,
+    returnByValue: true
+  })
+  if (exceptionDetails) {
+    throw new Error(exceptionDetails.exception?.description || exceptionDetails.text)
+  }
+  return result.value
+}
+
+async function waitFor(expression, timeoutMs = 20000, label = expression) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      if (await evaluate(expression)) return
+    } catch (error) {
+      // The page may still be navigating; retry until the deadline.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
+  throw new Error(`timeout: ${label}`)
+}
+
+async function goto(path) {
+  await send('Page.navigate', { url: `${app}${path}` })
+  await waitFor(`document.readyState === 'complete'`, 15000, `load ${path}`)
+  await new Promise((resolve) => setTimeout(resolve, 400))
+}
+
+async function shot(name) {
+  const image = await send('Page.captureScreenshot', { format: 'png', fromSurface: true })
+  fs.writeFileSync(`${shotDir}/${name}.png`, Buffer.from(image.data, 'base64'))
+}
+
+function check(label, condition, detail) {
+  if (condition) {
+    results[label] = typeof detail === 'undefined' ? true : detail
+  } else {
+    failures.push(`${label}${detail === undefined ? '' : `: ${JSON.stringify(detail)}`}`)
+  }
+}
+
+// Element Plus binds its inputs through v-model, which listens to the native `input` event; writing
+// `.value` alone leaves the component state untouched.
+const fillScript = (selector, value) => `(() => {
+  const host = document.querySelector('${selector}')
+  const input = host && (host.tagName === 'INPUT' || host.tagName === 'TEXTAREA' ? host : host.querySelector('input, textarea'))
+  if (!input) return 'missing'
+  const proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement : HTMLInputElement
+  Object.getOwnPropertyDescriptor(proto.prototype, 'value').set.call(input, ${JSON.stringify(value)})
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  input.dispatchEvent(new Event('change', { bubbles: true }))
+  return input.value
+})()`
+
+const clickScript = (selector) => `(() => {
+  const node = document.querySelector('${selector}')
+  if (!node) return 'missing'
+  node.click()
+  return 'clicked'
+})()`
+
+const scope = `/p/${projectCode}/e/dev/http-rules`
+
+await send('Page.enable')
+await send('Runtime.enable')
+// Headless Chrome starts at 800x600, which is the drawer layout: under 1260px the rule list stays
+// hidden until opened and under 1240px the workbench drops its third column. Pin a desktop viewport so
+// the assertions describe what a person on a laptop actually sees.
+await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+
+// 1) The page opens on the interface view and groups rules by method+path.
+await goto(scope)
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-root"]'))`, 20000, 'workbench renders')
+const cards = await evaluate(`(() => {
+  const nodes = [...document.querySelectorAll('[data-testid="ecw-card"]')]
+  return nodes.map((node) => node.innerText.replace(/\\s+/g, ' ').trim())
+})()`)
+check('both seeded interfaces render as cards', cards.length === 2, cards)
+check('a card names the interface and counts its Cases',
+  cards.some((text) => text.includes(`POST ${PATH}`) && /\d+ Case/.test(text)), cards[0])
+check('the marker rule reads as hand-switchable, the plain one as the fallback',
+  cards.some((text) => text.includes('可手动切') && text.includes('默认兜底')), cards)
+const stored = await evaluate(`localStorage.getItem('mock.httpRules.view')`)
+check('the view choice is not written until the person picks one', stored === null, stored)
+await shot('01-endpoint-view')
+
+// 2) Selecting an interface shows its Cases and the impact panel answers "who is affected".
+// Cards are ordered by "someone touched it last", so pick the interface under test by its path
+// instead of assuming which one sits on top.
+const clickCard = `(() => {
+  const card = [...document.querySelectorAll('[data-testid="ecw-card"]')]
+    .find((node) => node.innerText.includes(${JSON.stringify(PATH)}))
+  if (!card) return 'missing'
+  card.click()
+  return card.innerText.replace(/\\s+/g, ' ').trim()
+})()`
+const clickedCard = await evaluate(clickCard)
+check('the interface card is clickable and names its interface', String(clickedCard).includes(PATH), clickedCard)
+check('the card counts Cases and states the fallback situation',
+  /Case/.test(String(clickedCard)) && /可切|无兜底|有兜底/.test(String(clickedCard)), String(clickedCard).slice(0, 120))
+check('the disabled interface is marked as such instead of looking empty',
+  cards.some((text) => text.includes('停用') || text.includes('没有可手动切换')), cards[1])
+await waitFor(`document.querySelectorAll('[data-testid="ecw-case-row"]').length >= 2`, 10000, 'case rows')
+const rows = await evaluate(`(() => {
+  const nodes = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
+  return nodes.map((node) => node.innerText.replace(/\\s+/g, ' ').trim())
+})()`)
+check('hit order lists the higher priority Case first',
+  rows[0]?.includes('declined') && Number(rows[0].match(/pri (\d+)/)?.[1]) > 0, rows[0])
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-side"]'))`, 10000, 'side panel')
+const side = await evaluate(`document.querySelector('[data-testid="ecw-side"]').innerText.replace(/\\s+/g, ' ')`)
+check('the side panel states who the Case affects', side.includes('会影响谁'), side.slice(0, 160))
+// The command has to be readable, not only copyable: a person deciding whether to touch this Case
+// needs to see exactly what they would paste.
+const expectedCommand = `window.__mock.case("POST ${PATH}", "declined")`
+const switchCommand = await evaluate(`document.querySelector('[data-testid="ecw-switch-command"]')
+  ? document.querySelector('[data-testid="ecw-switch-command"]').innerText.replace(/\\s+/g, ' ').trim()
+  : ''`)
+check('the side panel shows the exact switch command',
+  switchCommand.includes(expectedCommand), switchCommand)
+await shot('02-case-rows')
+
+// 3) Creating a Case from the dialog writes an ordinary rule: header marker + a priority above the
+// fallback. That is the whole phase-1 contract, so the console must not need anything else.
+await evaluate(clickScript('[data-testid="ecw-add-case"]'))
+await waitFor(`(() => {
+  const dialog = document.querySelector('[data-testid="ecw-dialog"]')
+  return Boolean(dialog) && dialog.offsetParent !== null
+})()`, 10000, 'create dialog opens')
+const filled = await evaluate(fillScript('[data-testid="ecw-case-name"]', 'ui-timeout'))
+check('the Case name field accepts an ASCII name', filled === 'ui-timeout', filled)
+const markerPreview = await evaluate(`document.querySelector('.dlg-marker')?.innerText || ''`)
+check('the dialog previews the header the platform will read',
+  markerPreview.includes('X-Mock-Case: ui-timeout'), markerPreview)
+const selfCheck = await evaluate(`document.querySelector('[data-testid="ecw-self-check"]').innerText.replace(/\\s+/g, ' ')`)
+check('the self-check shows the hit order before saving', /命中顺序/.test(selfCheck), selfCheck.slice(0, 180))
+await shot('03-create-dialog')
+await evaluate(clickScript('[data-testid="ecw-save"]'))
+await waitFor(`(() => {
+  const dialog = document.querySelector('[data-testid="ecw-dialog"]')
+  return !dialog || dialog.offsetParent === null
+})()`, 15000, 'dialog closes after save')
+
+// Reading through the page keeps the auth context identical to what the console itself uses.
+const created = await evaluate(`(async () => {
+  const res = await fetch(${JSON.stringify(`/api/projects/${projectId}/http-rules`)})
+  if (!res.ok) return { status: res.status }
+  const list = await res.json()
+  // The API serializes the match maps as JSON text, so the assertion parses them like the console does.
+  const markerOf = (rule) => {
+    let headers = rule.matchHeaders
+    if (typeof headers === 'string') { try { headers = JSON.parse(headers) } catch (error) { headers = null } }
+    return headers && headers['X-Mock-Case']
+  }
+  const hit = list.find((rule) => markerOf(rule) === 'ui-timeout')
+  return { status: res.status, total: list.length, hit: hit || null }
+})()`)
+check('the saved Case is an ordinary rule with the marker header',
+  created.status === 200 && Boolean(created.hit)
+    && Number(created.hit.priority) > 0 && created.hit.path === PATH,
+  { status: created.status, hit: created.hit && { id: created.hit.id, priority: created.hit.priority } })
+
+// 4) The platform answers with that Case, and says so in the evidence header.
+const answered = await evaluate(`(async () => {
+  const res = await fetch(${JSON.stringify(`/mock/${projectCode}${PATH}`)}, {
+    method: 'POST',
+    headers: { 'X-Mock-Env': 'dev', 'X-Mock-Case': 'ui-timeout' }
+  })
+  return { status: res.status, echo: res.headers.get('x-mock-case'), ruleId: res.headers.get('x-mock-rule-id') }
+})()`)
+check('the created Case answers a request that asks for it',
+  answered.status === 200 && answered.echo === 'ui-timeout'
+    && String(answered.ruleId) === String(created.hit?.id), answered)
+const ignored = await evaluate(`(async () => {
+  const res = await fetch(${JSON.stringify(`/mock/${projectCode}${PATH}`)}, { method: 'POST', headers: { 'X-Mock-Env': 'dev' } })
+  return { status: res.status, echo: res.headers.get('x-mock-case') }
+})()`)
+check('without the header the fallback still answers, so nobody else changes',
+  ignored.status === 200 && !ignored.echo, ignored)
+
+// 5) The SDK catalogue the console wrote into is the same list the debug panel shows.
+const catalogue = await evaluate(`(async () => {
+  const res = await fetch(${JSON.stringify(`/api/mock-client/config?projectCode=${projectCode}&envCode=dev`)})
+  const body = await res.json()
+  const iface = (body.interfaces || []).find((entry) => entry.path === ${JSON.stringify(PATH)})
+  return { status: res.status, iface: iface || null }
+})()`)
+check('the platform publishes the new Case per interface',
+  Boolean(catalogue.iface) && catalogue.iface.cases.some((entry) => entry.name === 'ui-timeout' && entry.switchable),
+  catalogue.iface?.cases?.map((entry) => `${entry.name}:${entry.switchable}`))
+
+// 6) The workbench re-renders with the new Case without a reload.
+const rowsAfter = await evaluate(`(() => {
+  const nodes = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
+  return nodes.map((node) => node.innerText.replace(/\\s+/g, ' ').trim())
+})()`)
+check('the new Case shows up as switchable in its interface card',
+  rowsAfter.some((text) => text.includes('ui-timeout') && text.includes('可手动切')), rowsAfter.length)
+
+// 7) Sequence limits are stated where the field is, not in a wiki.
+await evaluate(clickScript('[data-testid="ecw-add-case"]'))
+await waitFor(`(() => {
+  const dialog = document.querySelector('[data-testid="ecw-dialog"]')
+  return Boolean(dialog) && dialog.offsetParent !== null
+})()`, 10000, 'second dialog opens')
+// Probe first, then click. The switch lives inside a <label>, so which node is safe to click is
+// worth recording rather than trusting; the loop keeps the assertion honest instead of silent.
+const switchProbe = await evaluate(`(() => {
+  return [...document.querySelectorAll('.dlg-switch-line')].map((node) => ({
+    text: node.innerText.replace(/\\s+/g, ' ').trim().slice(0, 30),
+    switch: Boolean(node.querySelector('.el-switch')),
+    input: Boolean(node.querySelector('.el-switch__input')),
+    disabled: Boolean(node.querySelector('.el-switch.is-disabled'))
+  }))
+})()`)
+const clickSequenceSwitch = (strategy) => `(() => {
+  const line = [...document.querySelectorAll('.dlg-switch-line')].find((node) => node.innerText.includes('按顺序序列'))
+  if (!line) return 'no line'
+  const node = ${strategy === 'input' ? "line.querySelector('.el-switch__input')" : "line.querySelector('.el-switch') || line"}
+  if (!node) return 'no node'
+  node.click()
+  return 'clicked'
+})()`
+const readLimits = `(() => {
+  const items = [...document.querySelectorAll('.dlg-limits li')].map((node) => node.innerText)
+  return { seq: Boolean(document.querySelector('.dlg-seq')), items }
+})()`
+const attempts = []
+let sequence = { seq: false, items: [] }
+for (const strategy of ['input', 'switch']) {
+  const clicked = await evaluate(clickSequenceSwitch(strategy))
+  await new Promise((resolve) => setTimeout(resolve, 700))
+  sequence = await evaluate(readLimits)
+  attempts.push({ strategy, clicked, ...sequence })
+  if (sequence.items.length) break
+}
+await shot('05-sequence-limits')
+const limits = sequence.items.join('\n')
+check('the sequence panel states the platform limits',
+  /20 步/.test(limits) && /内存/.test(limits) && /多实例/.test(limits) && /生产/.test(limits),
+  { switchProbe, attempts })
+await evaluate(`(() => {
+  const cancel = [...document.querySelectorAll('.el-dialog__footer button')].find((node) => node.innerText.includes('取消'))
+  cancel?.click()
+  return Boolean(cancel)
+})()`)
+
+// 8) 「按规则」 shows the same rule, and the explicit choice survives a reload.
+await evaluate(`(() => {
+  const group = document.querySelector('[data-testid="rules-view-switch"]')
+  const button = [...group.querySelectorAll('.el-radio-button')].find((node) => node.innerText.includes('按规则'))
+  ;(button.querySelector('input') || button).click()
+  return true
+})()`)
+await waitFor(`(() => {
+  const panel = document.querySelector('.rule-list-panel')
+  return Boolean(panel) && panel.innerText.trim().length > 20
+})()`, 12000, 'rule list has content')
+const listText = await evaluate(`document.querySelector('.rule-list-panel').innerText.replace(/\\s+/g, ' ')`)
+check('按规则 lists the Case as a normal rule', listText.includes('ui-timeout') || listText.includes(PATH), listText.slice(0, 160))
+check('the explicit choice is remembered',
+  await evaluate(`localStorage.getItem('mock.httpRules.view')`) === 'rule')
+await goto(scope)
+await waitFor(`Boolean(document.querySelector('.rule-list-panel'))`, 15000, 'reload keeps 按规则')
+check('after a reload the remembered view is used',
+  Boolean(await evaluate(`document.querySelector('.rule-list-panel')`))
+    && !(await evaluate(`document.querySelector('[data-testid="ecw-root"]')`)))
+await evaluate(`(() => {
+  const group = document.querySelector('[data-testid="rules-view-switch"]')
+  const button = [...group.querySelectorAll('.el-radio-button')].find((node) => node.innerText.includes('按接口'))
+  ;(button.querySelector('input') || button).click()
+  return true
+})()`)
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-root"]'))`, 10000, 'back to endpoint view')
+await shot('04-back-to-endpoints')
+
+console.error(`${failures.length ? 'FAIL' : 'PASS'} ${JSON.stringify({ ...results, failures })}`)
+console.log(JSON.stringify({ ...results, failures }, null, 2))
+ws.close()
+if (failures.length) process.exit(1)
