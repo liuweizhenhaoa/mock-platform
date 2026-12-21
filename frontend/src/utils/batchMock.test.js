@@ -1,0 +1,364 @@
+import { describe, expect, it } from 'vitest'
+import {
+  DEFAULT_UNIFORM_BODY,
+  buildPreviewPayload,
+  buildSuccessCurl,
+  buildSummaryItems,
+  conditionRowsFromRule,
+  conditionRowsPayload,
+  conditionsSummary,
+  defaultRuleNameForInterface,
+  exactExceptionPrefix,
+  exactExceptionPreview,
+  filterInterfaces,
+  formatJsonBody,
+  groupInterfacesByTag,
+  interfacesFromOpenApiRows,
+  interfacesFromRecentLogs,
+  isWildcardRulePath,
+  normalizePrefixInput,
+  primaryActionLabel,
+  singleRulePathError,
+  step1Blocker,
+  step2Blocker,
+  validateConditionRows,
+  validateResponseBodyJson
+} from './batchMock.js'
+
+describe('batchMock prefix normalization', () => {
+  it('normalizes slashes and wildcard suffixes into a literal prefix + /**', () => {
+    const result = normalizePrefixInput('  api/pay// ')
+    expect(result.ok).toBe(true)
+    expect(result.normalized).toBe('/api/pay')
+    expect(result.wildcard).toBe('/api/pay/**')
+    expect(result.changed).toBe(true)
+    expect(result.warning).toBe('')
+  })
+
+  it('strips trailing /** /* ** and flags changed input', () => {
+    for (const raw of ['/api/pay/**', '/api/pay/*', '/api/pay**', '//api//pay//']) {
+      const result = normalizePrefixInput(raw)
+      expect(result.ok).toBe(true)
+      expect(result.normalized).toBe('/api/pay')
+      expect(result.wildcard).toBe('/api/pay/**')
+      expect(result.changed).toBe(true)
+    }
+  })
+
+  it('refuses root catch-alls with rewrite suggestions', () => {
+    for (const raw of ['/', '/**', '/*', '/{id}', '**', '/*/*']) {
+      const result = normalizePrefixInput(raw)
+      expect(result.ok).toBe(false)
+      expect(result.error).toContain('不支持根级通配')
+      expect(result.error).toContain('吞掉整站所有接口')
+      expect(result.suggestions).toEqual(['改为 /api/**', '改为 /api/pay/**'])
+      expect(result.hint).toContain('从文档导入')
+    }
+  })
+
+  it('warns on single-segment prefixes without blocking', () => {
+    const result = normalizePrefixInput('/api')
+    expect(result.ok).toBe(true)
+    expect(result.warning).toContain('比较宽')
+  })
+
+  it('rejects query/hash, whitespace, placeholders, illegal chars and overlong prefixes', () => {
+    expect(normalizePrefixInput('/api?x=1').error).toContain('查询参数')
+    expect(normalizePrefixInput('/api#x').error).toContain('片段')
+    expect(normalizePrefixInput('/api pay').error).toContain('空白')
+    expect(normalizePrefixInput('/api/{id}').error).toContain('字面路径段')
+    expect(normalizePrefixInput('/api/a*b').error).toContain('字面路径段')
+    expect(normalizePrefixInput('/api/<x>').error).toContain('非法字符')
+    expect(normalizePrefixInput(`/api/${'a'.repeat(210)}`).error).toContain('不能超过 200')
+  })
+
+  it('blocks empty prefixes', () => {
+    expect(normalizePrefixInput('   ').ok).toBe(false)
+  })
+})
+
+describe('batchMock single path and wildcard helpers', () => {
+  it('flags wildcard rules and refuses root catch-alls in the single editor', () => {
+    expect(isWildcardRulePath('/api/pay/**')).toBe(true)
+    expect(isWildcardRulePath('/api/pay/{id}')).toBe(true)
+    expect(isWildcardRulePath('/api/pay')).toBe(false)
+    expect(singleRulePathError('/**')).toContain('不支持根级通配')
+    expect(singleRulePathError('/')).toContain('不支持根级通配')
+    expect(singleRulePathError('/api/pay')).toBe('')
+  })
+
+  it('prefills exact exception paths inside wildcard prefixes', () => {
+    expect(exactExceptionPrefix('/api/pay/**')).toBe('/api/pay/')
+    expect(exactExceptionPrefix('/api/users/*')).toBe('/api/users/')
+    expect(exactExceptionPreview('/api/pay/**', '/api/pay/settlements'))
+      .toBe('原命中 /api/pay/** → 保存后命中 /api/pay/settlements')
+  })
+})
+
+describe('batchMock unified conditions', () => {
+  it('accepts Header/Query/Body rows and builds MatchCondition payloads', () => {
+    const rows = [
+      { source: 'HEADER', field: 'X-Mock-Case', operator: 'equals', value: 'v1' },
+      { source: 'QUERY', field: 'tenant', operator: 'exists', value: '' },
+      { source: 'BODY', field: '$.order.amount', operator: 'equals', value: '100' }
+    ]
+    expect(validateConditionRows(rows)).toEqual({ ok: true, errors: [], message: '' })
+    expect(conditionRowsPayload(rows)).toEqual([
+      { source: 'HEADER', field: 'X-Mock-Case', operator: 'equals', value: 'v1' },
+      { source: 'QUERY', field: 'tenant', operator: 'exists', value: null },
+      { source: 'BODY', field: '$.order.amount', operator: 'equals', value: 100 }
+    ])
+    expect(conditionsSummary(rows)).toContain('Header X-Mock-Case = v1')
+  })
+
+  it('rejects missing key/value, duplicate keys, unsupported sources and bad JSONPath', () => {
+    expect(validateConditionRows([{ source: 'HEADER', field: '', operator: 'equals', value: 'v' }]).message)
+      .toContain('缺少 key')
+    expect(validateConditionRows([{ source: 'HEADER', field: 'X-A', operator: 'equals', value: '' }]).message)
+      .toContain('缺少 value')
+    expect(validateConditionRows([
+      { source: 'HEADER', field: 'X-A', operator: 'equals', value: '1' },
+      { source: 'HEADER', field: 'x-a', operator: 'equals', value: '2' }
+    ]).message).toContain('key 重复')
+    expect(validateConditionRows([{ source: 'IP', field: '1.2.3.4', operator: 'equals', value: 'x' }]).message)
+      .toContain('需后端支持')
+    expect(validateConditionRows([{ source: 'BODY', field: 'order.amount', operator: 'equals', value: '1' }]).message)
+      .toContain('JSONPath')
+    expect(validateConditionRows([{ source: 'BODY', field: '$.order', operator: 'equals', value: '{bad' }]).message)
+      .toContain('合法 JSON')
+    expect(validateConditionRows([{ source: 'HEADER', field: 'X-A', operator: 'regex', value: '[' }]).message)
+      .toContain('正则')
+  })
+
+  it('parses stored rule conditions (JSON string or array) back into rows', () => {
+    const fromString = conditionRowsFromRule({
+      matchConditions: JSON.stringify([{ source: 'HEADER', field: 'X-A', operator: 'equals', value: '1' }])
+    })
+    expect(fromString).toHaveLength(1)
+    expect(fromString[0].field).toBe('X-A')
+    expect(conditionRowsFromRule({ matchConditions: null })).toEqual([])
+  })
+})
+
+describe('batchMock response validation and strategies', () => {
+  it('validates and formats JSON bodies', () => {
+    expect(validateResponseBodyJson(DEFAULT_UNIFORM_BODY)).toBe('')
+    expect(validateResponseBodyJson('{bad')).toContain('不是合法的 JSON')
+    expect(validateResponseBodyJson('   ')).toContain('不能为空')
+    const formatted = formatJsonBody('{"a":1}')
+    expect(formatted.ok).toBe(true)
+    expect(formatted.text).toContain('\n')
+  })
+
+  it('builds a prefix preview payload (1 wildcard rule, default ANY, permanent)', () => {
+    const payload = buildPreviewPayload({
+      environmentId: 7,
+      method: 'ANY',
+      rangeType: 'prefix',
+      normalizedPrefix: '/api/pay',
+      conditionRows: [{ source: 'HEADER', field: 'X-Mock-Case', operator: 'equals', value: 'v1' }],
+      strategy: 'uniform',
+      uniformStatusCode: 200,
+      uniformBody: DEFAULT_UNIFORM_BODY,
+      priority: 0,
+      enabled: true,
+      expiryMode: 'permanent'
+    })
+    expect(payload.environmentId).toBe(7)
+    expect(payload.method).toBe('ANY')
+    expect(payload.range).toEqual({ type: 'prefix', pathPrefix: '/api/pay' })
+    expect(payload.conditions).toHaveLength(1)
+    expect(payload.response.statusCode).toBe(200)
+    expect(payload.response.contentType).toBe('application/json')
+    expect(payload.response.responseBody).toBe(DEFAULT_UNIFORM_BODY)
+    expect(payload.enabled).toBe(true)
+    expect(payload.permanent).toBe(true)
+    expect(payload.expiresAt).toBeNull()
+  })
+
+  it('builds interface preview payloads for uniform, openapi and recorded strategies', () => {
+    const openapiItem = interfacesFromOpenApiRows([{
+      method: 'GET',
+      path: '/api/orders/{id}',
+      name: '查询订单',
+      status: 'new',
+      rule: {
+        name: '查询订单',
+        statusCode: 201,
+        contentType: 'application/json',
+        responseBody: '{"orderId":42}'
+      }
+    }])[0]
+    expect(openapiItem.hasDocumentResponse).toBe(true)
+    const uniform = buildPreviewPayload({
+      environmentId: 1,
+      method: 'GET',
+      rangeType: 'interfaces',
+      selectedInterfaces: [openapiItem],
+      strategy: 'uniform',
+      uniformBody: DEFAULT_UNIFORM_BODY,
+      conditionRows: [],
+      enabled: false
+    })
+    expect(uniform.range.type).toBe('interfaces')
+    expect(uniform.range.interfaces[0]).toEqual({
+      method: 'GET', path: '/api/orders/{id}', name: '查询订单 Mock', targetHost: null
+    })
+    expect(uniform.enabled).toBe(false)
+
+    const openapi = buildPreviewPayload({
+      environmentId: 1,
+      method: 'GET',
+      rangeType: 'interfaces',
+      selectedInterfaces: [openapiItem],
+      strategy: 'openapi',
+      conditionRows: []
+    })
+    expect(openapi.range.interfaces[0].responseBody).toBe('{"orderId":42}')
+    expect(openapi.range.interfaces[0].statusCode).toBe(201)
+
+    const recordedItem = interfacesFromRecentLogs([{
+      httpMethod: 'POST',
+      requestPath: '/api/refund',
+      createdAt: new Date().toISOString(),
+      responseSummary: '{"ok":true}'
+    }], { now: Date.now() })[0]
+    expect(recordedItem.source).toBe('recorded')
+    const recorded = buildPreviewPayload({
+      environmentId: 1,
+      method: 'POST',
+      rangeType: 'interfaces',
+      selectedInterfaces: [recordedItem],
+      strategy: 'recorded',
+      conditionRows: []
+    })
+    expect(recorded.range.interfaces[0].responseBody).toBe('{"ok":true}')
+  })
+})
+
+describe('batchMock interface sources', () => {
+  it('dedupes by method+path and groups by tag with selected counts', () => {
+    const items = interfacesFromOpenApiRows([
+      { method: 'get', path: '/api/orders/{id}', name: '订单', status: 'new' },
+      { method: 'GET', path: '/api/orders/{id}', name: '重复', status: 'new' },
+      { method: 'POST', path: '/api/pay', name: '支付', status: 'new' },
+      { method: 'GET', path: '/bad', status: 'unsupported' }
+    ])
+    expect(items).toHaveLength(3)
+    expect(items.find((item) => item.path === '/bad').disabled).toBe(true)
+    const groups = groupInterfacesByTag(items, new Set([items[0].key]))
+    const apiGroup = groups.find((group) => group.tag === 'api')
+    expect(apiGroup.selectedCount).toBe(1)
+    expect(filterInterfaces(items, '支付')).toHaveLength(1)
+    expect(filterInterfaces(items, 'orders')[0].name).toBe('订单')
+  })
+
+  it('filters recent logs to the last 24h and dedupes repeated calls', () => {
+    const now = Date.now()
+    const logs = [
+      { httpMethod: 'GET', requestPath: '/api/orders/1', createdAt: new Date(now - 1000).toISOString(), responseSummary: '{"ok":true}' },
+      { httpMethod: 'GET', requestPath: '/api/orders/1?x=1', createdAt: new Date(now - 2000).toISOString() },
+      { httpMethod: 'POST', requestPath: '/api/old', createdAt: new Date(now - 25 * 3600 * 1000).toISOString() },
+      { httpMethod: 'POST', requestPath: '/api/refund', createdAt: new Date(now - 3000).toISOString(), responseSummary: 'ok summary' }
+    ]
+    const items = interfacesFromRecentLogs(logs, { now })
+    expect(items).toHaveLength(2)
+    expect(items.map((item) => item.path)).toEqual(['/api/orders/1', '/api/refund'])
+    expect(items[0].responseBody).toBe('{"ok":true}')
+    expect(items[1].responseBody).toContain('recordedSummary')
+    expect(defaultRuleNameForInterface(items[0])).toBe('1 Mock')
+  })
+})
+
+describe('batchMock wizard gates, summaries and curl', () => {
+  it('blocks step 1 on production, missing environment and root catch-all', () => {
+    expect(step1Blocker({ isProduction: true, environmentId: 1, rangeType: 'prefix', prefixResult: { ok: true } }))
+      .toContain('生产环境禁止 Mock')
+    expect(step1Blocker({ environmentId: null, rangeType: 'prefix', prefixResult: { ok: true } }))
+      .toContain('请选择目标环境')
+    expect(step1Blocker({ environmentId: 1, rangeType: 'prefix', prefixResult: normalizePrefixInput('/**') }))
+      .toContain('不支持根级通配')
+    expect(step1Blocker({ environmentId: 1, rangeType: 'interfaces', selectedInterfaces: [] }))
+      .toContain('至少勾选 1 个接口')
+    expect(step1Blocker({
+      environmentId: 1,
+      rangeType: 'prefix',
+      prefixResult: normalizePrefixInput('/api/pay')
+    })).toBe('')
+  })
+
+  it('blocks step 2 on invalid conditions, invalid JSON and mismatched response strategies', () => {
+    expect(step2Blocker({
+      rangeType: 'prefix',
+      strategy: 'uniform',
+      uniformBody: '{bad',
+      conditionRows: []
+    })).toContain('不是合法的 JSON')
+    expect(step2Blocker({
+      rangeType: 'prefix',
+      strategy: 'uniform',
+      uniformBody: DEFAULT_UNIFORM_BODY,
+      conditionRows: [{ source: 'IP', field: 'x', operator: 'equals', value: '1' }]
+    })).toContain('需后端支持')
+    expect(step2Blocker({
+      rangeType: 'prefix',
+      strategy: 'openapi',
+      uniformBody: DEFAULT_UNIFORM_BODY,
+      conditionRows: []
+    })).toContain('选接口清单')
+    expect(step2Blocker({
+      rangeType: 'interfaces',
+      strategy: 'recorded',
+      selectedInterfaces: [{ source: 'openapi' }],
+      uniformBody: DEFAULT_UNIFORM_BODY,
+      conditionRows: []
+    })).toContain('最近请求录制')
+    expect(step2Blocker({
+      rangeType: 'interfaces',
+      strategy: 'openapi',
+      selectedInterfaces: [{ source: 'openapi' }],
+      uniformBody: DEFAULT_UNIFORM_BODY,
+      conditionRows: []
+    })).toBe('')
+  })
+
+  it('builds the 8 summary items and action labels', () => {
+    const items = buildSummaryItems({
+      environmentLabel: 'dev (dev)',
+      rangeType: 'prefix',
+      normalizedPrefix: '/api/pay',
+      prefixResult: normalizePrefixInput('/api/pay/**'),
+      method: 'ANY',
+      conditionRows: [],
+      strategy: 'uniform',
+      expiryMode: 'permanent',
+      ruleName: '',
+      enabled: true
+    }, { count: 1 })
+    expect(items).toHaveLength(8)
+    expect(items.map((item) => item.label)).toEqual([
+      '环境', '路径前缀', '方法', '匹配条件', '响应策略', '生效期', '规则名称', '预计生成条数'
+    ])
+    expect(items[1].value).toContain('/api/pay/**')
+    expect(items[1].badge).toBe('通配')
+    expect(items[6].value).toBe('/api/pay 前缀 Mock')
+    expect(items[7].badge).toBe('启用')
+    expect(primaryActionLabel(3, true)).toBe('生成并启用 3 条规则')
+    expect(primaryActionLabel(3, false)).toBe('生成并保存为草稿（3 条）')
+  })
+
+  it('builds a success curl with X-Mock-Env and condition headers/query', () => {
+    const curl = buildSuccessCurl({
+      method: 'POST',
+      url: 'http://localhost:8081/mock/DEMO/api/pay/example',
+      envCode: 'dev',
+      conditions: [
+        { source: 'HEADER', field: 'X-Mock-Case', operator: 'equals', value: 'v1' },
+        { source: 'QUERY', field: 'tenant', operator: 'equals', value: 't1' }
+      ]
+    })
+    expect(curl).toContain("curl -X POST 'http://localhost:8081/mock/DEMO/api/pay/example?tenant=t1'")
+    expect(curl).toContain("-H 'X-Mock-Env: dev'")
+    expect(curl).toContain("-H 'X-Mock-Case: v1'")
+  })
+})

@@ -139,6 +139,7 @@ await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, dev
 // 1) The page opens on the interface view and groups rules by method+path.
 await goto(scope)
 await waitFor(`Boolean(document.querySelector('[data-testid="ecw-root"]'))`, 20000, 'workbench renders')
+await waitFor(`document.querySelectorAll('[data-testid="ecw-card"]').length >= 2`, 12000, 'interface cards load')
 const cards = await evaluate(`(() => {
   const nodes = [...document.querySelectorAll('[data-testid="ecw-card"]')]
   return nodes.map((node) => node.innerText.replace(/\\s+/g, ' ').trim())

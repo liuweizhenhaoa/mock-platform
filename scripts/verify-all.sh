@@ -3,6 +3,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+mkdir -p logs
 
 BASE="${BASE_URL:-http://localhost:8081}"
 PROJECT_CODE="${MOCK_PROJECT:-DEMO}"
@@ -280,6 +281,26 @@ if bash "$ROOT/scripts/ui_frontend_cases_smoke.sh" > "$cases_ui_log" 2>&1; then
 else
   bad "Case workbench aggregates, writes a plain marker rule and answers it (CDP)"
   tail -30 "$cases_ui_log"
+fi
+
+echo "== Batch mock API (isolated) =="
+# Isolated temporary H2 backend on random loopback ports: never touches the resident 8081 data.
+batch_api_log="$ROOT/logs/verify-batch-mock.log"
+if bash "$ROOT/scripts/verify-batch-mock.sh" > "$batch_api_log" 2>&1; then
+  ok "batch preview/create/conditions/response, root wildcard, production guard and atomic rollback"
+else
+  bad "batch preview/create/conditions/response, root wildcard, production guard and atomic rollback"
+  tail -40 "$batch_api_log"
+fi
+
+echo "== Admin console 批量 Mock 向导 =="
+# Isolated backend + vite preview + headless Chrome over CDP; skips cleanly when Chrome is absent.
+batch_ui_log="$ROOT/logs/verify-frontend-batch-mock-ui.log"
+if bash "$ROOT/scripts/ui_frontend_batch_mock_smoke.sh" > "$batch_ui_log" 2>&1; then
+  ok "批量 Mock wizard S1~S4, wildcard flag, 加条件/改响应, conflict dialog, draft, OpenAPI list, prod guard (CDP)"
+else
+  bad "批量 Mock wizard S1~S4, wildcard flag, 加条件/改响应, conflict dialog, draft, OpenAPI list, prod guard (CDP)"
+  tail -30 "$batch_ui_log"
 fi
 
 echo "== Frontend SDK unit tests =="
