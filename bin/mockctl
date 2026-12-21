@@ -10,7 +10,7 @@
   - 不实现任何删除类操作（DELETE/回收站彻底删除/急停一律不包装）。
 
 范围（v1 按闭环实际域裁剪）：projects/environments/http-rules（创建/更新/启停/诊断）/logs/stats/
-active-rules//mock 运行时 probe。METHOD/MQ/Cache/录制/模板/导入导出/协作版本留待后续（见 docs/cli.md）。
+active-rules//mock 运行时 probe/frontend 接入脚手架。METHOD/MQ/Cache/录制/模板/导入导出/协作版本留待后续（见 docs/cli.md）。
 
 鉴权：local 免登录模式无需任何头（urllib 直连 127.0.0.1，不带 Origin/XFF）。
 认证模式用既有环境变量 MOCK_ADMIN_USER / MOCK_ADMIN_PASSWORD 登录（cookie 会话，不新增凭据存储）。
@@ -32,6 +32,8 @@ active-rules//mock 运行时 probe。METHOD/MQ/Cache/录制/模板/导入导出/
   bin/mockctl logs trade --trade-batch E2E-local-20261215-125223 --size 50
   bin/mockctl probe trade --path /query --method POST --env dev \\
       --header 'X-Mock-Scenario: fb-status-drift' --body '{"orderNo":"X"}' --batch CLI-TEST
+  bin/mockctl frontend init trade --env dev --out ../shop-web   # 生成 mock.config.json + 接入片段
+  bin/mockctl frontend check trade --env dev                    # 看 SDK 会拿到的原始答案
 """
 from __future__ import annotations
 
@@ -46,6 +48,7 @@ import urllib.request
 from pathlib import Path
 
 DEFAULT_BASE = os.environ.get('MOCK_BASE_URL') or 'http://127.0.0.1:8081'
+CONFIG_FILE_NAME = 'mock.config.json'   # 与 mock-frontend-sdk/src/config.js 同名同义
 JSON_STRING_FIELDS = ('matchHeaders', 'matchQuery', 'matchBody', 'matchConditions')
 REQUEST_FIELDS = ('name', 'path', 'method', 'matchHeaders', 'matchQuery', 'bodyMatchType',
                   'bodyMatchValue', 'statusCode', 'contentType', 'responseBody', 'responseHeaders',
@@ -408,6 +411,138 @@ def cmd_probe(args, client):
     return 0 if hit else 1
 
 
+FRONTEND_SDK_PKG = 'mock-frontend-sdk'
+
+
+def default_sdk_path():
+    """仓库内自带 SDK 的绝对路径（未发布到 npm，安装只能走 file:）。"""
+    return str(Path(__file__).resolve().parent.parent / FRONTEND_SDK_PKG)
+
+
+def frontend_snippets(local_path):
+    """Copy-paste wiring. Install uses a file: path because the SDK has no registry release."""
+    install = ('npm i -D file:%s' % local_path) if local_path else ('npm i -D %s' % FRONTEND_SDK_PKG)
+    vite = """// vite.config.js
+import { defineConfig } from 'vite';
+import { mockPlatformPlugin } from '%s/vite';   // dev 代理 + 生产剔除
+
+export default defineConfig({
+  plugins: [mockPlatformPlugin({ proxyRulePaths: false })],  // SDK 路线：插件只代理 /mock 与配置接口
+  server: {
+    proxy: { '/api': { target: 'http://your-real-backend', changeOrigin: true } },  // 保留真实后端
+  },
+});
+""" % (FRONTEND_SDK_PKG, CONFIG_FILE_NAME)
+    entry = """// src/main.js —— 必须在业务请求发出前安装
+import { installMockClient } from '%s';
+import mockConfig from 'virtual:mock-platform/config';   // 与代理读同一份 %s
+
+installMockClient(mockConfig);   // 改文件即热更新；换环境不用重启 dev server
+""" % (FRONTEND_SDK_PKG, CONFIG_FILE_NAME)
+    return install, vite, entry
+
+
+def cmd_frontend_init(args, client):
+    """生成 mock.config.json + 可复制接入片段（选项目/环境，路径来自平台真实规则）。"""
+    p = client.resolve_project(args.project)
+    envs = client.get('/api/projects/%s/environments' % p['id'])
+    if args.env:
+        env = next((e for e in envs
+                    if e.get('code') == args.env or str(e.get('id')) == str(args.env)), None)
+        if env is None:
+            die('HTTP 404: 环境 %s 不存在（项目 %s 有 %s）' % (
+                args.env, p['code'], '/'.join(e.get('code') for e in envs) or '无'), 1)
+    else:
+        env = next((e for e in envs if e.get('isDefault')), None) or (envs[0] if envs else None)
+        if env is None:
+            die('项目 %s 没有环境，先在管理台或 /api/projects/%s/environments 建一个' % (
+                p['code'], p['id']), 1)
+    if env.get('production'):
+        print('warning: 环境 %s 是生产环境，平台会对前端下发 enabled=false' % env['code'],
+              file=sys.stderr)
+
+    # Ask the same endpoint the SDK reads, so the generated whitelist equals the runtime answer.
+    query = urllib.parse.urlencode({'projectCode': p['code'], 'envCode': env['code']})
+    hdrs = {'X-Mock-Client-Token': args.config_token} if args.config_token else None
+    view, _ = client.raw('GET', '/api/mock-client/config?' + query, headers=hdrs)
+    paths = list(view.get('paths') or []) + list(view.get('patterns') or [])
+    if view.get('message'):
+        print('note: %s' % view['message'], file=sys.stderr)
+
+    config = {
+        'enabled': True,                      # 仍受 dev 守卫约束：生产构建/非 loopback 域名不生效
+        'projectCode': p['code'],
+        'envCode': env['code'],
+        'platformBase': '',                   # 留空=同源，由 Vite 插件代理，浏览器不跨域
+        'paths': paths,
+        'excludePaths': [],
+        'refreshIntervalMs': 30000,
+        'fallbackOn404': True,
+        'devGuards': True,
+        'waitForPlatform': True,
+        'readyTimeoutMs': 1500,
+    }
+    if args.config_token:
+        config['configToken'] = args.config_token
+
+    out_dir = Path(args.out or '.').expanduser()
+    target = out_dir / CONFIG_FILE_NAME
+    notices = []
+    app_pkg = out_dir / 'package.json'
+    if app_pkg.exists():
+        try:
+            pkg = json.loads(app_pkg.read_text())
+        except ValueError:
+            pkg = {}
+        if pkg.get('type') != 'module':
+            notices.append('注意：%s 的 package.json 没有 "type": "module"，Vite 无法用 require() 载入 '
+                           'ESM 的插件；请把配置改名为 vite.config.mjs（或加 type: module）。' % out_dir)
+    if target.exists() and not args.force:
+        die('%s 已存在（--force 覆盖）' % target, 2)
+    if not args.print_only:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(config, ensure_ascii=False, indent=2) + '\n')
+    install, vite_snippet, entry_snippet = frontend_snippets(args.sdk_path)
+
+    emit(args, {'configFile': str(target), 'config': config,
+                'install': install, 'viteConfig': vite_snippet, 'entry': entry_snippet},
+         lambda: '\n'.join([
+             '已生成 %s（项目 %s / 环境 %s，%s 条路径）' % (
+                 target, p['code'], env['code'], len(paths)),
+             '  paths: %s' % (', '.join(paths) if paths else '（空：该环境没有启用的 HTTP 规则）'),
+             *['! ' + text for text in notices],
+             '',
+             '1) 安装 SDK',
+             '   ' + install,
+             '',
+             '2) vite.config.js',
+             *[('   ' + l) for l in vite_snippet.splitlines()],
+             '',
+             '3) 入口文件（早于首个业务请求）',
+             *[('   ' + l) for l in entry_snippet.splitlines()],
+             '',
+             '4) 起 dev server 后在控制台确认 status.enabled=true；换环境改 %s 的 envCode 即可，无需重启。'
+             % CONFIG_FILE_NAME,
+             '   TS 项目额外加一行：tsconfig include 里加 "node_modules/%s/types/virtual-config.d.ts"。'
+             % FRONTEND_SDK_PKG,
+             '   校验：mockctl frontend check --project %s --env %s' % (p['code'], env['code'])]))
+    return 0
+
+
+def cmd_frontend_check(args, client):
+    """把 SDK 会看到的答案原样打出来（含 401/403 的 code/hint），用于排障。"""
+    p = client.resolve_project(args.project)
+    query = {'projectCode': p['code']}
+    if args.env:
+        query['envCode'] = args.env
+    hdrs = {'X-Mock-Client-Token': args.config_token} if args.config_token else None
+    view, headers = client.raw('GET', '/api/mock-client/config?' + urllib.parse.urlencode(query),
+                              headers=hdrs)
+    emit(args, {'response': view, 'headers': headers}, lambda: json.dumps(
+        view, ensure_ascii=False, indent=2, default=str))
+    return 0 if view.get('enabled') else 1
+
+
 # ---------------------------------------------------------------- 入口
 
 def add_log_flags(p):
@@ -502,7 +637,27 @@ def build_parser():
     p.add_argument('--scenario', help='X-Mock-Scenario 场景头')
     p.add_argument('--batch', help='X-Trade-Batch 批次头')
     p.add_argument('--body', help='JSON 字符串或 @file')
+
+    fe = sub.add_parser('frontend', help='前端接入脚手架（SDK 配置/排障）')
+    fe_sub = fe.add_subparsers(dest='frontend_command', required=True)
+    p = fe_sub.add_parser('init', help='生成 mock.config.json + 可复制接入片段')
+    p.add_argument('project')
+    p.add_argument('--env', help='环境 code（缺省取默认环境）')
+    p.add_argument('--out', help="输出目录（默认当前目录）")
+    p.add_argument('--force', action='store_true', help='覆盖已存在的 mock.config.json')
+    p.add_argument('--print-only', action='store_true', help='只打印，不写文件')
+    p.add_argument('--sdk-path', default=default_sdk_path(),
+                   help='SDK 本地路径（用于 file: 安装命令，缺省取仓库内置目录）')
+    p.add_argument('--config-token', help='平台 MOCK_CLIENT_CONFIG_TOKEN 同值，写入 configToken')
+    p = fe_sub.add_parser('check', help='打印 SDK 会看到的配置答案（含 code/hint）')
+    p.add_argument('project')
+    p.add_argument('--env')
+    p.add_argument('--config-token')
     return parser
+
+
+def cmd_frontend(args, client):
+    return {'init': cmd_frontend_init, 'check': cmd_frontend_check}[args.frontend_command](args, client)
 
 
 def main():
@@ -512,7 +667,8 @@ def main():
                 'rules': cmd_rules, 'rule': cmd_rule, 'rule-create': cmd_rule_create,
                 'rule-update': cmd_rule_update, 'rule-enable': cmd_rule_enable,
                 'rule-disable': cmd_rule_disable, 'rule-diagnostics': cmd_rule_diagnostics,
-                'logs': cmd_logs, 'log-export': cmd_log_export, 'active': cmd_active, 'probe': cmd_probe}
+                'logs': cmd_logs, 'log-export': cmd_log_export, 'active': cmd_active,
+                'probe': cmd_probe, 'frontend': cmd_frontend}
     try:
         if args.command != 'status':
             client.ensure_auth()

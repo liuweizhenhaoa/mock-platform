@@ -37,6 +37,9 @@
 | `active <project>` | 当前生效规则面板 | `--env CODE` |
 | `probe <project>` | 运行时 `/mock/{code}{path}` 调试；HIT=0、MISS/错误=1（MISS 详情照常展示） | `--path`（必填）、`--method`（默认 POST）、`--env`（X-Mock-Env，默认 dev）、`--header K:V`（可重复）、`--scenario`（X-Mock-Scenario）、`--batch`（X-Trade-Batch）、`--body JSON\|@file` |
 
+| `frontend init <project>` | 生成前端 `mock.config.json`（路径取自平台真实规则）+ 打印可复制的接入片段；只读平台，不写业务数据 | `--env CODE`（缺省默认环境）、`--out DIR`、`--force`、`--print-only`、`--sdk-path P`、`--config-token T` |
+| `frontend check <project>` | 原样打印 SDK 会看到的配置答案（含 `code`/`hint`/`message`），用于接入排障；`enabled=true` 退出 0 | `--env CODE`、`--config-token T` |
+
 ## 示例
 
 ```bash
@@ -59,6 +62,13 @@ bin/mockctl rule-disable trade 227 --reason 维护窗口
 # 运行时调试：带场景头命中场景规则，回显 X-Mock-Rule-Id / X-Mock-Trace-Id
 bin/mockctl probe trade --path /query --method POST --env dev \
     --scenario fb-status-drift --body '{"orderNo":"X"}' --batch CLI-TEST
+```
+
+```bash
+# 前端接入脚手架：生成 mock.config.json + 接入片段（路径来自平台真实规则）
+bin/mockctl frontend init trade --env dev --out ../shop-web
+# 接入排障：看 SDK 拉到的原始答案（认证模式缺 token 会显示 403 code/hint）
+bin/mockctl frontend check trade --env dev --config-token read-only-dev-token
 ```
 
 ## 域语义备忘（与契约一致）
