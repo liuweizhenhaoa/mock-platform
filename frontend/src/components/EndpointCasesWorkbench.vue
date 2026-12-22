@@ -13,6 +13,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from '../element'
 import {
+  cloneHttpRule,
   createHttpRule,
   deleteHttpRule,
   getHttpRuleHitStats,
@@ -72,6 +73,7 @@ const onlyIssues = ref(false)
 const openKey = ref('')
 const activeCaseId = ref(null)
 const pickedKeys = ref([])
+const pickedCaseIds = ref([])
 const busyId = ref('')
 const sequenceState = ref(null)
 const sequenceLoading = ref(false)
@@ -241,6 +243,12 @@ const impact = computed(() => {
     usage: usageIndex.value.byRule
   })
 })
+const activeCases = computed(() => activeEndpoint.value?.cases || [])
+const pickedCases = computed(() => activeCases.value.filter((entry) => pickedCaseIds.value.includes(entry.id)))
+const caseAllPicked = computed(() => activeCases.value.length > 0
+  && pickedCases.value.length === activeCases.value.length)
+const casePartPicked = computed(() => pickedCases.value.length > 0
+  && pickedCases.value.length < activeCases.value.length)
 const stats = computed(() => endpoints.value.reduce((acc, entry) => {
   acc.interfaces += 1
   acc.cases += entry.cases.length
@@ -291,6 +299,22 @@ function pickEndpoint(entry) {
   openKey.value = entry.key
   // Switching interfaces closes the detail panel instead of carrying the previous Case over.
   activeCaseId.value = null
+}
+
+function toggleCasePick(entry) {
+  const id = entry?.id
+  if (id == null) return
+  pickedCaseIds.value = pickedCaseIds.value.includes(id)
+    ? pickedCaseIds.value.filter((value) => value !== id)
+    : [...pickedCaseIds.value, id]
+}
+
+function toggleAllCases() {
+  pickedCaseIds.value = caseAllPicked.value ? [] : activeCases.value.map((entry) => entry.id)
+}
+
+function clearCasePick() {
+  pickedCaseIds.value = []
 }
 
 function selectCase(entry) {
@@ -795,6 +819,96 @@ async function batchDelete() {
   }
 }
 
+/** Case-level batch operations only touch the Cases of the open interface and repaint from the server. */
+async function batchCaseSetEnabled(enabled) {
+  const targets = pickedCases.value.filter((entry) => entry.enabled !== enabled)
+  if (!pickedCases.value.length) return
+  if (!targets.length) {
+    ElMessage.info(`选中的 Case 已经是${enabled ? '启用' : '停用'}状态`)
+    return
+  }
+  const ok = await confirmAction(
+    `${enabled ? '启用' : '停用'}所选 ${targets.length} 个 Case？`,
+    enabled ? '批量启用 Case' : '批量停用 Case',
+    { type: 'warning' }
+  )
+  if (!ok) return
+  busyId.value = 'case-batch'
+  try {
+    for (const entry of targets) {
+      await updateHttpRule(entry.id, { ...entry.rule, enabled })
+    }
+    clearCasePick()
+    emit('changed')
+    loadHitStats()
+    ElMessage.success(`已${enabled ? '启用' : '停用'} ${targets.length} 个 Case`)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '批量操作中断，请刷新后核对')
+  } finally {
+    busyId.value = ''
+  }
+}
+
+async function batchCaseClone() {
+  const targets = [...pickedCases.value]
+  if (!targets.length) return
+  const ok = await confirmAction(
+    `将选中的 ${targets.length} 个 Case 各复制一份（默认停用），继续？`,
+    '批量复制 Case',
+    { type: 'info', confirmButtonText: '复制' }
+  )
+  if (!ok) return
+  busyId.value = 'case-batch'
+  let copied = 0
+  let failure = null
+  try {
+    for (const entry of targets) {
+      try {
+        await cloneHttpRule(entry.id)
+        copied += 1
+      } catch (error) {
+        failure = error
+        break
+      }
+    }
+  } finally {
+    clearCasePick()
+    busyId.value = ''
+    emit('changed')
+    loadHitStats()
+  }
+  if (failure) {
+    ElMessage.error(failure.response?.data?.message || failure.message || '复制失败')
+  }
+  if (copied) ElMessage.success(`已复制 ${copied} 个 Case，副本默认停用`)
+}
+
+async function batchCaseDelete() {
+  const targets = [...pickedCases.value]
+  if (!targets.length) return
+  const ok = await confirmAction(
+    `删除所选 ${targets.length} 个 Case？批量删除不支持撤销，每条 Case 删除后进回收站保留 30 天。`,
+    '批量删除 Case',
+    { type: 'warning' }
+  )
+  if (!ok) return
+  busyId.value = 'case-batch'
+  try {
+    for (const entry of targets) {
+      await deleteHttpRule(entry.id)
+    }
+    if (targets.some((entry) => entry.id === activeCaseId.value)) activeCaseId.value = null
+    clearCasePick()
+    emit('changed')
+    loadHitStats()
+    ElMessage.success(`已删除 ${targets.length} 个 Case，可在回收站恢复`)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '批量删除中断，请刷新后核对')
+  } finally {
+    busyId.value = ''
+  }
+}
+
 async function resetSequence() {
   if (!activeCase.value?.sequence) return
   if (props.isProduction) {
@@ -838,10 +952,23 @@ watch(sequenceRuleId, async (id) => {
   }
 }, { immediate: true })
 
+watch(() => activeEndpoint.value?.key, () => {
+  pickedCaseIds.value = []
+})
+
+watch(() => props.rules, () => {
+  // A reload/replace of the rule list drops Case-level selection and any interface key that no
+  // longer exists, so a hidden selection never keeps a batch bar on screen.
+  pickedCaseIds.value = []
+  const alive = new Set(endpoints.value.map((entry) => entry.key))
+  pickedKeys.value = pickedKeys.value.filter((key) => alive.has(key))
+})
+
 watch(() => props.environment?.id, () => {
   openKey.value = ''
   activeCaseId.value = null
   pickedKeys.value = []
+  pickedCaseIds.value = []
   hitStats.value = null
   statsError.value = ''
   loadHitStats()
@@ -849,6 +976,7 @@ watch(() => props.environment?.id, () => {
 
 /** The bar's 刷新 keeps its old meaning (reload the rules) and now also re-reads the traffic. */
 function refreshAll() {
+  clearCasePick()
   emit('refresh')
   loadHitStats()
 }
@@ -1080,7 +1208,20 @@ function refreshAll() {
         </div>
 
         <div class="ecw-case-head">
-          <span>Case（按平台命中顺序）</span>
+          <div class="ecw-case-head-main">
+            <span>Case（按平台命中顺序）</span>
+            <span v-if="activeCases.length" class="ecw-case-pick-all">
+              <el-checkbox
+                :model-value="caseAllPicked"
+                :indeterminate="casePartPicked"
+                size="small"
+                data-testid="ecw-case-pick-all"
+                @change="toggleAllCases"
+              >
+                全选
+              </el-checkbox>
+            </span>
+          </div>
           <el-button
             size="small"
             text
@@ -1090,6 +1231,43 @@ function refreshAll() {
           >
             <PtIcon name="plus" :size="13" /> 加一个 Case
           </el-button>
+        </div>
+
+        <div v-if="pickedCases.length" class="ecw-batch ecw-case-batch" data-testid="ecw-case-batch">
+          <span class="ecw-batch-count" data-testid="ecw-case-batch-count">
+            已选 <b>{{ pickedCases.length }}</b> 个 Case
+          </span>
+          <div class="ecw-batch-actions">
+            <el-button
+              size="small"
+              :disabled="isProduction"
+              :loading="busyId === 'case-batch'"
+              @click="batchCaseSetEnabled(true)"
+            >
+              启用所选
+            </el-button>
+            <el-button
+              size="small"
+              :disabled="isProduction"
+              :loading="busyId === 'case-batch'"
+              @click="batchCaseSetEnabled(false)"
+            >
+              停用所选
+            </el-button>
+            <el-button size="small" :disabled="isProduction" @click="batchCaseClone">复制为新 Case</el-button>
+            <el-button
+              size="small"
+              text
+              type="danger"
+              :disabled="isProduction"
+              :loading="busyId === 'case-batch'"
+              data-testid="ecw-case-batch-delete"
+              @click="batchCaseDelete"
+            >
+              删除
+            </el-button>
+            <el-button size="small" text data-testid="ecw-case-batch-cancel" @click="clearCasePick">取消选择</el-button>
+          </div>
         </div>
 
         <article
@@ -1102,6 +1280,14 @@ function refreshAll() {
           @click="selectCase(entry)"
         >
           <div class="case-row-top">
+            <el-checkbox
+              :model-value="pickedCaseIds.includes(entry.id)"
+              size="small"
+              class="case-pick"
+              data-testid="ecw-case-pick"
+              @click.stop
+              @change="toggleCasePick(entry)"
+            />
             <span class="case-name">{{ caseTitle(entry) }}</span>
             <PtBadge :tone="KIND_TONE[entry.kind]">{{ KIND_LABEL[entry.kind] }}</PtBadge>
             <PtBadge v-if="!entry.enabled" tone="neutral">已停用</PtBadge>
@@ -1961,12 +2147,30 @@ function refreshAll() {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--pt-space-2);
   margin-top: var(--pt-space-1);
   padding-top: var(--pt-space-2);
   border-top: 1px solid var(--pt-line-soft);
   font-size: var(--pt-font-xs);
   color: var(--pt-muted);
+}
+
+.ecw-case-head-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--pt-space-2);
+  min-width: 0;
+}
+
+.ecw-case-pick-all {
+  display: inline-flex;
+  align-items: center;
+}
+
+.case-pick {
+  flex: none;
 }
 
 .case-row {

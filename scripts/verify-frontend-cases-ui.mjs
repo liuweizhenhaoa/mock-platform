@@ -150,6 +150,55 @@ const clickScript = (selector) => `(() => {
 
 const scope = `/p/${projectCode}/e/dev/http-rules`
 
+const clickCasePick = (name) => evaluate(`(() => {
+  const row = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
+    .find((node) => node.querySelector('.case-name')?.innerText.trim() === ${JSON.stringify(name)})
+  if (!row) return 'missing'
+  const pick = row.querySelector('.case-pick')
+  if (!pick) return 'missing pick'
+  pick.click()
+  return 'clicked'
+})()`)
+
+const clickCaseBatchButton = (label) => evaluate(`(() => {
+  const bar = document.querySelector('[data-testid="ecw-case-batch"]')
+  const button = bar && [...bar.querySelectorAll('button')]
+    .find((node) => node.innerText.replace(/\\s+/g, ' ').trim() === ${JSON.stringify(label)})
+  if (!button) return 'missing'
+  button.click()
+  return 'clicked'
+})()`)
+
+async function confirmBox(label, expected) {
+  await waitFor(`Boolean([...document.querySelectorAll('.el-message-box')].find((node) => node.offsetParent))`, 10000, label)
+  const text = await evaluate(`(() => {
+    const box = [...document.querySelectorAll('.el-message-box')].find((node) => node.offsetParent)
+    return box ? box.innerText.replace(/\\s+/g, ' ').trim() : ''
+  })()`)
+  if (expected) check(`${label} states the consequence`, expected.test(text), text)
+  await evaluate(`(() => {
+    const box = [...document.querySelectorAll('.el-message-box')].find((node) => node.offsetParent)
+    if (!box) return 'missing'
+    const buttons = [...box.querySelectorAll('.el-message-box__btns button')]
+    const button = buttons[buttons.length - 1]
+    if (!button) return 'missing button'
+    button.click()
+    return button.innerText.trim()
+  })()`)
+  await waitFor(`!([...document.querySelectorAll('.el-message-box')].find((node) => node.offsetParent))`, 8000, `${label} closes`)
+  return text
+}
+
+const fetchPlatformRules = () => evaluate(`(async () => {
+  const res = await fetch(${JSON.stringify(`/api/projects/${projectId}/http-rules`)})
+  if (!res.ok) return { status: res.status, rules: [] }
+  const list = await res.json()
+  return {
+    status: res.status,
+    rules: list.map((rule) => ({ id: rule.id, name: rule.name, path: rule.path, enabled: rule.enabled }))
+  }
+})()`)
+
 await send('Page.enable')
 await send('Runtime.enable')
 // Headless Chrome starts at 800x600, which is the drawer layout: under 1260px the rule list stays
@@ -337,6 +386,173 @@ await evaluate(`(() => {
   return Boolean(cancel)
 })()`)
 await waitFor(`!document.querySelector('[data-testid="ecw-batch"]')`, 5000, 'batch toolbar hides when selection clears')
+
+// 2c) Case-level batch toolbar: every Case row carries a checkbox that must not open the detail
+// panel, the header checkbox selects all with an indeterminate state, and the toolbar lives in normal
+// flow above the Case rows so it never covers them.
+check('no Case batch toolbar is shown before any Case is selected',
+  await evaluate(`!document.querySelector('[data-testid="ecw-case-batch"]')`))
+const casePickStats = await evaluate(`({
+  picks: document.querySelectorAll('[data-testid="ecw-case-row"] [data-testid="ecw-case-pick"]').length,
+  rows: document.querySelectorAll('[data-testid="ecw-case-row"]').length
+})`)
+check('every Case row carries a checkbox', casePickStats.picks === casePickStats.rows && casePickStats.rows >= 2, casePickStats)
+check('clicking a Case checkbox selects it without opening the detail panel',
+  await clickCasePick('declined') === 'clicked')
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-case-batch"]'))`, 5000, 'Case batch toolbar appears')
+const caseBatch = await evaluate(`(() => {
+  const bar = document.querySelector('[data-testid="ecw-case-batch"]')
+  const rows = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
+  const barRect = bar.getBoundingClientRect()
+  const overlapping = rows.filter((row) => {
+    const r = row.getBoundingClientRect()
+    return r.left < barRect.right && r.right > barRect.left && r.top < barRect.bottom && r.bottom > barRect.top
+  }).length
+  const buttons = [...bar.querySelectorAll('button')].map((node) => node.innerText.replace(/\\s+/g, ' ').trim())
+  const dangerNode = [...bar.querySelectorAll('button')].find((node) => node.innerText.trim() === '删除')
+  const all = document.querySelector('[data-testid="ecw-case-pick-all"]')
+  return {
+    position: getComputedStyle(bar).position,
+    text: bar.innerText.replace(/\\s+/g, ' ').trim(),
+    buttons,
+    overlapping,
+    danger: Boolean(dangerNode) && /danger/.test(dangerNode.className),
+    indeterminate: Boolean(all && all.querySelector('.el-checkbox__input.is-indeterminate')),
+    sideOpen: Boolean(document.querySelector('[data-testid="ecw-side"]')),
+    activeRows: document.querySelectorAll('[data-testid="ecw-case-row"].is-active').length,
+    rowChecked: Boolean(rows.find((node) => node.querySelector('.case-name')?.innerText.trim() === 'declined')
+      ?.querySelector('.case-pick .el-checkbox__input.is-checked'))
+  }
+})()`)
+check('the Case batch toolbar stays in normal flow above the rows and never covers a Case',
+  caseBatch.position === 'static' && caseBatch.overlapping === 0, caseBatch)
+check('the Case batch toolbar counts the selection and lists the expected actions',
+  /已选 1 个 Case/.test(caseBatch.text)
+    && ['启用所选', '停用所选', '复制为新 Case', '删除', '取消选择'].every((label) => caseBatch.buttons.includes(label)),
+  caseBatch)
+check('Case batch delete is a danger button and the header checkbox is indeterminate',
+  caseBatch.danger && caseBatch.indeterminate, caseBatch)
+check('picking a Case for batch checks its box without expanding its detail panel',
+  caseBatch.sideOpen === false && caseBatch.activeRows === 0 && caseBatch.rowChecked === true, caseBatch)
+await new Promise((resolve) => setTimeout(resolve, 300))
+await shot('02c-case-batch-toolbar')
+// Header checkbox selects every Case, then toggles them all off again.
+await evaluate(clickScript('[data-testid="ecw-case-pick-all"]'))
+await waitFor(`(() => {
+  const count = document.querySelector('[data-testid="ecw-case-batch-count"]')?.innerText || ''
+  const rows = document.querySelectorAll('[data-testid="ecw-case-row"]').length
+  return count.includes('已选') && count.includes(String(rows))
+})()`, 5000, 'all Cases selected')
+const allPicked = await evaluate(`(() => {
+  const all = document.querySelector('[data-testid="ecw-case-pick-all"]')
+  return {
+    text: document.querySelector('[data-testid="ecw-case-batch-count"]')?.innerText.replace(/\\s+/g, ' ').trim() || '',
+    indeterminate: Boolean(all && all.querySelector('.el-checkbox__input.is-indeterminate')),
+    rows: document.querySelectorAll('[data-testid="ecw-case-row"]').length
+  }
+})()`)
+check('the header checkbox selects every Case and stops being indeterminate',
+  allPicked.text === `已选 ${allPicked.rows} 个 Case` && allPicked.indeterminate === false, allPicked)
+await evaluate(clickScript('[data-testid="ecw-case-pick-all"]'))
+await waitFor(`!document.querySelector('[data-testid="ecw-case-batch"]')`, 5000, 'select-all toggles the Case toolbar off')
+await clickCasePick('declined')
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-case-batch"]'))`, 5000, 'Case batch toolbar back')
+await evaluate(clickScript('[data-testid="ecw-case-batch-cancel"]'))
+await waitFor(`!document.querySelector('[data-testid="ecw-case-batch"]')`, 5000, 'Case batch cancel hides toolbar')
+check('cancel clears Case checkboxes instead of leaving them ticked',
+  await evaluate(`document.querySelectorAll('[data-testid="ecw-case-row"] .el-checkbox.is-checked').length === 0`))
+
+// Batch disable/enable go through the ordinary rule endpoint, then clear the selection and refresh.
+const declinedRule = async () => {
+  const platform = await fetchPlatformRules()
+  return platform.rules.find((rule) => rule.name === 'cases-declined') || null
+}
+check('the fixture Case starts enabled', (await declinedRule())?.enabled === true)
+await clickCasePick('declined')
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-case-batch"]'))`, 5000, 'Case batch toolbar for disable')
+await clickCaseBatchButton('停用所选')
+await confirmBox('batch disable', /停用所选 1 个 Case/)
+await waitFor(`(() => {
+  const row = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
+    .find((node) => node.querySelector('.case-name')?.innerText.trim() === 'declined')
+  return Boolean(row) && row.innerText.includes('已停用')
+})()`, 10000, 'declined row marked disabled')
+const disabledState = {
+  batchGone: await evaluate(`!document.querySelector('[data-testid="ecw-case-batch"]')`),
+  rule: await declinedRule()
+}
+check('batch disable refreshes the row and clears the Case selection',
+  disabledState.batchGone && disabledState.rule?.enabled === false, disabledState)
+await clickCasePick('declined')
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-case-batch"]'))`, 5000, 'Case batch toolbar for enable')
+await clickCaseBatchButton('启用所选')
+await confirmBox('batch enable', /启用所选 1 个 Case/)
+await waitFor(`(() => {
+  const row = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
+    .find((node) => node.querySelector('.case-name')?.innerText.trim() === 'declined')
+  return Boolean(row) && !row.innerText.includes('已停用')
+})()`, 10000, 'declined row enabled again')
+const enabledState = {
+  batchGone: await evaluate(`!document.querySelector('[data-testid="ecw-case-batch"]')`),
+  rule: await declinedRule()
+}
+check('batch enable restores the Case and clears the Case selection',
+  enabledState.batchGone && enabledState.rule?.enabled === true, enabledState)
+
+// Batch clone creates ordinary disabled copies; batch delete removes the copy for good.
+const rowsBeforeClone = await evaluate(`document.querySelectorAll('[data-testid="ecw-case-row"]').length`)
+await clickCasePick('declined')
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-case-batch"]'))`, 5000, 'Case batch toolbar for clone')
+await clickCaseBatchButton('复制为新 Case')
+await confirmBox('batch clone', /各复制一份（默认停用）/)
+await waitFor(`document.querySelectorAll('[data-testid="ecw-case-row"]').length === ${rowsBeforeClone + 1}`, 10000, 'cloned Case row appears')
+const clonedRule = (await fetchPlatformRules()).rules.find((rule) => rule.name === 'cases-declined（副本）') || null
+check('batch clone clears the selection and writes an ordinary disabled copy on the same interface',
+  (await evaluate(`!document.querySelector('[data-testid="ecw-case-batch"]')`))
+    && Boolean(clonedRule) && clonedRule.enabled === false && clonedRule.path === PATH, clonedRule)
+await evaluate(`(() => {
+  const row = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
+    .find((node) => node.querySelector('.case-row-meta')?.innerText.includes('#${clonedRule?.id} ·'))
+  const pick = row?.querySelector('.case-pick')
+  if (!pick) return 'missing'
+  pick.click()
+  return 'clicked'
+})()`)
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-case-batch"]'))`, 5000, 'Case batch toolbar for delete')
+await clickCaseBatchButton('删除')
+await confirmBox('batch delete', /批量删除不支持撤销/)
+await waitFor(`document.querySelectorAll('[data-testid="ecw-case-row"]').length === ${rowsBeforeClone}`, 10000, 'cloned Case row removed')
+const afterDeleteRules = await fetchPlatformRules()
+check('batch delete clears the selection and removes the cloned Case',
+  (await evaluate(`!document.querySelector('[data-testid="ecw-case-batch"]')`))
+    && !afterDeleteRules.rules.some((rule) => rule.name === 'cases-declined（副本）')
+    && afterDeleteRules.rules.find((rule) => rule.name === 'cases-declined')?.enabled === true,
+  afterDeleteRules.rules.map((rule) => rule.name))
+
+// Switching interface or refreshing clears Case selection so no stale batch bar survives.
+await clickCasePick('declined')
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-case-batch"]'))`, 5000, 'Case batch toolbar before interface switch')
+await evaluate(`(() => {
+  const card = [...document.querySelectorAll('[data-testid="ecw-card"]')]
+    .find((node) => node.innerText.includes('/api/cases/orders'))
+  card?.click()
+  return Boolean(card)
+})()`)
+await waitFor(`!document.querySelector('[data-testid="ecw-case-batch"]')`, 5000, 'interface switch clears Case selection')
+check('switching interface leaves no Case ticked',
+  await evaluate(`document.querySelectorAll('[data-testid="ecw-case-row"] .el-checkbox.is-checked').length === 0`))
+await evaluate(clickCard)
+await waitFor(`document.querySelectorAll('[data-testid="ecw-case-row"]').length >= 2`, 10000, 'pay rows back after Case batch checks')
+await clickCasePick('declined')
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-case-batch"]'))`, 5000, 'Case batch toolbar before reload')
+await evaluate(`(() => {
+  const button = [...document.querySelectorAll('.ecw-bar-actions button')].find((node) => node.innerText.trim() === '刷新')
+  button?.click()
+  return Boolean(button)
+})()`)
+await waitFor(`!document.querySelector('[data-testid="ecw-case-batch"]')`, 10000, 'refresh clears Case selection')
+check('refreshing the list clears Case selection and its toolbar',
+  await evaluate(`document.querySelectorAll('[data-testid="ecw-case-row"] .el-checkbox.is-checked').length === 0`))
 
 // 3) Creating a Case from the dialog writes an ordinary rule: header marker + a priority above the
 // fallback. That is the whole phase-1 contract, so the console must not need anything else.
@@ -860,7 +1076,10 @@ await evaluate(`(() => {
   return Boolean(cancel)
 })()`)
 
-// 8) 「按规则」 shows the same rule, and the explicit choice survives a reload.
+// 8) 「按规则」 shows the same rule, and the explicit choice survives a reload. Leaving the endpoint
+// view with Cases ticked must not carry a stale selection back.
+await clickCasePick('declined')
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-case-batch"]'))`, 5000, 'Case batch toolbar before tab switch')
 await evaluate(`(() => {
   const group = document.querySelector('[data-testid="rules-view-switch"]')
   const button = [...group.querySelectorAll('.el-radio-button')].find((node) => node.innerText.includes('按规则'))
@@ -887,6 +1106,10 @@ await evaluate(`(() => {
   return true
 })()`)
 await waitFor(`Boolean(document.querySelector('[data-testid="ecw-root"]'))`, 10000, 'back to endpoint view')
+await waitFor(`document.querySelectorAll('[data-testid="ecw-case-row"]').length >= 1`, 10000, 'endpoint rows after tab return')
+check('switching to 按规则 and back clears the Case selection and toolbar',
+  await evaluate(`!document.querySelector('[data-testid="ecw-case-batch"]')
+    && document.querySelectorAll('[data-testid="ecw-case-row"] .el-checkbox.is-checked').length === 0`))
 await shot('04-back-to-endpoints')
 
 // 9) Narrow viewport: the Case detail is a drawer with a scrim over the list, closed by clicking the scrim.
@@ -899,6 +1122,30 @@ await evaluate(`(() => {
   return Boolean(card)
 })()`)
 await waitFor(`document.querySelectorAll('[data-testid="ecw-case-row"]').length >= 1`, 10000, 'narrow case rows')
+// On a narrow screen the Case batch toolbar wraps inside its column instead of forcing sideways scroll.
+await evaluate(`(() => {
+  const pick = document.querySelector('[data-testid="ecw-case-row"] .case-pick')
+  if (!pick) return 'missing'
+  pick.click()
+  return 'clicked'
+})()`)
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-case-batch"]'))`, 5000, 'narrow Case batch toolbar')
+const narrowCaseBatch = await evaluate(`(() => {
+  const bar = document.querySelector('[data-testid="ecw-case-batch"]')
+  const rect = bar.getBoundingClientRect()
+  const buttons = [...bar.querySelectorAll('button')]
+  return {
+    overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    insideViewport: rect.left >= 0 && rect.right <= window.innerWidth + 1,
+    buttonsInside: buttons.length > 0 && buttons.every((node) => node.getBoundingClientRect().right <= window.innerWidth + 1),
+    buttons: buttons.map((node) => node.innerText.trim())
+  }
+})()`)
+check('on a narrow screen the Case batch toolbar wraps without horizontal scroll or clipped buttons',
+  narrowCaseBatch.overflowX <= 0 && narrowCaseBatch.insideViewport && narrowCaseBatch.buttonsInside,
+  narrowCaseBatch)
+await evaluate(clickScript('[data-testid="ecw-case-batch-cancel"]'))
+await waitFor(`!document.querySelector('[data-testid="ecw-case-batch"]')`, 5000, 'narrow Case batch toolbar hides')
 await evaluate(`(() => {
   const row = document.querySelector('[data-testid="ecw-case-row"]')
   row?.click()
