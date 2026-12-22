@@ -21,8 +21,10 @@ import {
   MARKER_OPERATOR_LABEL,
   markerConditionOf,
   markerConditionText,
+  nextCaseSelection,
   orphanTrafficNote,
   pathMatchesPattern,
+  pickedCaseOf,
   recommendedPriority,
   ruleUsage,
   sequenceInfoOf,
@@ -583,4 +585,19 @@ test('a Case row reads as the matcher\'s sentence, never as an operator literal'
   assert.equal(spoken,
     'page 完全相等 2 · $.amount 包含 100 · X-Plan 完全相等 pro · $ 包含这些字段 {"status":"paid"} · sourceIp 属于列表 10.1.2.3')
   assert.ok(!/equals|contains|notExists|json/.test(spoken), spoken)
+})
+
+test('the Case detail stays closed until a row is clicked, and clicking it again closes it', () => {
+  const cases = [{ id: 11, name: 'declined' }, { id: 12, name: 'cases-fallback' }]
+  // Nothing picked is a real state, not "pick the first one": the middle column stays full width.
+  assert.equal(pickedCaseOf(cases, null), null)
+  assert.equal(pickedCaseOf(cases, undefined), null)
+  assert.equal(pickedCaseOf(cases, ''), null)
+  // A stale id from a removed row must not resurrect a different Case's panel.
+  assert.equal(pickedCaseOf(cases, 999), null)
+  assert.equal(pickedCaseOf(cases, 12).name, 'cases-fallback')
+  assert.equal(nextCaseSelection(null, 12), 12)
+  assert.equal(nextCaseSelection(12, 12), null)
+  assert.equal(nextCaseSelection(12, 11), 11)
+  assert.equal(nextCaseSelection(null, null), null)
 })

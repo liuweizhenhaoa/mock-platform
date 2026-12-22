@@ -197,9 +197,51 @@ const rows = await evaluate(`(() => {
 })()`)
 check('hit order lists the higher priority Case first',
   rows[0]?.includes('declined') && Number(rows[0].match(/pri (\d+)/)?.[1]) > 0, rows[0])
+// The Case detail starts closed: picking an interface must not open it or steal width from the Case list.
+check('picking an interface does not open a Case detail by default',
+  await evaluate(`!document.querySelector('[data-testid="ecw-side"]')
+    && !document.querySelector('.ecw-grid').classList.contains('has-side')
+    && !document.querySelector('[data-testid="ecw-case-row"].is-active')`))
+// Wide left column and readable paths: 1440px must not scroll sideways, the interface list is at least 400px,
+// and a path wraps instead of being clipped to an ellipsis.
+const layout = await evaluate(`(() => {
+  const left = document.querySelector('.ecw-col-endpoints').getBoundingClientRect()
+  const pathNode = [...document.querySelectorAll('[data-testid="ecw-card"] .ep-path')]
+    .find((node) => node.innerText.includes(${JSON.stringify(PATH)}))
+  const style = pathNode ? getComputedStyle(pathNode) : null
+  return {
+    overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    leftWidth: Math.round(left.width),
+    pathWhiteSpace: style?.whiteSpace || '',
+    pathTextOverflow: style?.textOverflow || ''
+  }
+})()`)
+check('at 1440px the page has no horizontal scroll and the interface list is wide enough',
+  layout.overflowX <= 0 && layout.leftWidth >= 400 && layout.leftWidth <= 530, layout)
+check('interface paths wrap instead of being truncated to an ellipsis',
+  layout.pathWhiteSpace !== 'nowrap' && layout.pathTextOverflow !== 'ellipsis', layout)
+// Clicking a Case row is what opens its detail/impact panel.
+await evaluate(`(() => {
+  const row = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
+    .find((node) => node.innerText.includes('declined'))
+  if (!row) return 'missing'
+  row.click()
+  return 'selected'
+})()`)
 await waitFor(`Boolean(document.querySelector('[data-testid="ecw-side"]'))`, 10000, 'side panel')
 const side = await evaluate(`document.querySelector('[data-testid="ecw-side"]').innerText.replace(/\\s+/g, ' ')`)
 check('the side panel states who the Case affects', side.includes('会影响谁'), side.slice(0, 160))
+const columns = await evaluate(`(() => {
+  const rect = (selector) => document.querySelector(selector)?.getBoundingClientRect() || { width: 0 }
+  return {
+    left: Math.round(rect('.ecw-col-endpoints').width),
+    middle: Math.round(rect('.ecw-col-cases').width),
+    side: Math.round(rect('.ecw-col-side').width),
+    overflowX: document.documentElement.scrollWidth - window.innerWidth
+  }
+})()`)
+check('opening the side panel keeps a usable middle column without horizontal scroll',
+  columns.left >= 400 && columns.middle >= 340 && columns.overflowX <= 0, columns)
 // The command has to be readable, not only copyable: a person deciding whether to touch this Case
 // needs to see exactly what they would paste.
 const expectedCommand = `window.__mock.case("POST ${PATH}", "declined")`
@@ -209,6 +251,92 @@ const switchCommand = await evaluate(`document.querySelector('[data-testid="ecw-
 check('the side panel shows the exact switch command',
   switchCommand.includes(expectedCommand), switchCommand)
 await shot('02-case-rows')
+
+// Re-clicking the open Case closes the panel; so do the close button, Esc, and switching interfaces,
+// and each path clears the active row instead of leaving a highlight behind.
+const clickCaseByName = (name) => evaluate(`(() => {
+  const row = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
+    .find((node) => node.innerText.includes(${JSON.stringify(name)}))
+  if (!row) return 'missing'
+  row.click()
+  return 'clicked'
+})()`)
+await clickCaseByName('declined')
+await waitFor(`!document.querySelector('[data-testid="ecw-side"]')`, 5000, 'same-case click closes the side panel')
+check('re-clicking the selected Case closes its panel and clears the active row',
+  await evaluate(`!document.querySelector('[data-testid="ecw-case-row"].is-active')`))
+await clickCaseByName('declined')
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-side"]'))`, 5000, 'side panel reopens')
+await evaluate(clickScript('[data-testid="ecw-side-close"]'))
+await waitFor(`!document.querySelector('[data-testid="ecw-side"]')`, 5000, 'close button closes the side panel')
+check('the close button collapses the side panel too',
+  await evaluate(`!document.querySelector('[data-testid="ecw-case-row"].is-active')`))
+await clickCaseByName('declined')
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-side"]'))`, 5000, 'side panel opens for Esc')
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
+await waitFor(`!document.querySelector('[data-testid="ecw-side"]')`, 5000, 'Esc closes the side panel')
+check('Esc collapses the side panel and clears the active row',
+  await evaluate(`!document.querySelector('[data-testid="ecw-case-row"].is-active')`))
+await clickCaseByName('declined')
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-side"]'))`, 5000, 'side panel opens before switching')
+await evaluate(`(() => {
+  const card = [...document.querySelectorAll('[data-testid="ecw-card"]')]
+    .find((node) => node.innerText.includes('/api/cases/orders'))
+  card?.click()
+  return Boolean(card)
+})()`)
+await waitFor(`!document.querySelector('[data-testid="ecw-side"]')`, 5000, 'switching interface closes the side panel')
+check('switching interface collapses the panel and clears the selection',
+  await evaluate(`!document.querySelector('.ecw-grid').classList.contains('has-side')`))
+await evaluate(clickCard)
+await waitFor(`document.querySelectorAll('[data-testid="ecw-case-row"]').length >= 2`, 10000, 'pay rows back')
+
+// The batch toolbar lives in normal flow inside the list column: it appears only when something is
+// selected, never overlaps an interface card, and its labels speak about the selection, not "all".
+check('no batch toolbar is shown before anything is selected',
+  await evaluate(`!document.querySelector('[data-testid="ecw-batch"]')`))
+await evaluate(`(() => {
+  const pick = document.querySelector('[data-testid="ecw-card"] .ep-pick')
+  if (!pick) return 'missing'
+  pick.click()
+  return 'clicked'
+})()`)
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-batch"]'))`, 5000, 'batch toolbar appears')
+const batch = await evaluate(`(() => {
+  const bar = document.querySelector('[data-testid="ecw-batch"]')
+  const cards = [...document.querySelectorAll('[data-testid="ecw-card"]')]
+  const barRect = bar.getBoundingClientRect()
+  const overlapping = cards.filter((card) => {
+    const r = card.getBoundingClientRect()
+    return r.left < barRect.right && r.right > barRect.left && r.top < barRect.bottom && r.bottom > barRect.top
+  }).length
+  const buttons = [...bar.querySelectorAll('button')].map((node) => node.innerText.replace(/\\s+/g, ' ').trim())
+  const dangerNode = [...bar.querySelectorAll('button')].find((node) => node.innerText.trim() === '删除')
+  return {
+    position: getComputedStyle(bar).position,
+    text: bar.innerText.replace(/\\s+/g, ' ').trim(),
+    buttons,
+    overlapping,
+    danger: Boolean(dangerNode) && /danger/.test(dangerNode.className)
+  }
+})()`)
+check('the batch toolbar stays in normal flow and never covers an interface card',
+  batch.position === 'static' && batch.overlapping === 0, batch)
+check('the batch toolbar counts the selection and uses selection wording',
+  /已选 1 个接口/.test(batch.text)
+    && batch.buttons.includes('启用所选') && batch.buttons.includes('停用所选')
+    && batch.buttons.includes('删除') && batch.buttons.includes('取消选择')
+    && !batch.text.includes('全部启用') && !batch.text.includes('全部停用') && !batch.text.includes('全部删除'),
+  batch)
+check('the batch delete action is a danger button', batch.danger, batch.buttons)
+await shot('02b-batch-toolbar')
+await evaluate(`(() => {
+  const cancel = [...document.querySelectorAll('[data-testid="ecw-batch"] button')]
+    .find((node) => node.innerText.trim() === '取消选择')
+  cancel?.click()
+  return Boolean(cancel)
+})()`)
+await waitFor(`!document.querySelector('[data-testid="ecw-batch"]')`, 5000, 'batch toolbar hides when selection clears')
 
 // 3) Creating a Case from the dialog writes an ordinary rule: header marker + a priority above the
 // fallback. That is the whole phase-1 contract, so the console must not need anything else.
@@ -504,6 +632,17 @@ check('the interface line reads as a traffic statement, not a placeholder',
 const cardClaim = await evaluate(`document.querySelector('[data-testid="ecw-card-claim"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
 check('the interface line carries the same un-claimed warning as its row',
   /携带 X-Mock-Case: ui-nope，未匹配任何 Case 规则，由兜底规则回答/.test(cardClaim), cardClaim)
+// Picking the interface leaves the panel closed; a Case row click is what opens it.
+check('picking the interface again leaves the detail panel closed',
+  await evaluate(`!document.querySelector('[data-testid="ecw-side"]')`))
+await evaluate(`(() => {
+  const row = [...document.querySelectorAll('[data-testid="ecw-case-row"]')]
+    .find((node) => node.innerText.includes('declined'))
+  if (!row) return 'missing'
+  row.click()
+  return 'selected'
+})()`)
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-side"]'))`, 10000, 'side panel after clicking a Case')
 const sideUsage = await evaluate(`document.querySelector('[data-testid="ecw-usage"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
 check('the sidebar talks about the window instead of the old 暂无数据 placeholder',
   /近 24h/.test(sideUsage) && !sideUsage.includes('暂无数据'), sideUsage.slice(0, 220))
@@ -604,6 +743,12 @@ await waitFor(`document.querySelectorAll('[data-testid="ecw-case-row"]').length 
 const quietHit = await evaluate(`document.querySelector('[data-testid="ecw-case-hit"]')?.innerText.replace(/\\s+/g, ' ').trim() || ''`)
 check('an interface without traffic says 无命中, never 暂无数据',
   quietHit === '近 24h 无命中', { quietHit, quiet: String(quiet).slice(0, 120) })
+await evaluate(`(() => {
+  const row = document.querySelector('[data-testid="ecw-case-row"]')
+  row?.click()
+  return Boolean(row)
+})()`)
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-side"]'))`, 5000, 'quiet side panel')
 const quietSide = await evaluate(`document.querySelector('[data-testid="ecw-usage"]')?.innerText.replace(/\\s+/g, ' ') || ''`)
 check('the empty state explains what 无命中 does and does not mean',
   /无命中/.test(quietSide) && !/暂无数据/.test(quietSide), quietSide.slice(0, 200))
@@ -743,6 +888,40 @@ await evaluate(`(() => {
 })()`)
 await waitFor(`Boolean(document.querySelector('[data-testid="ecw-root"]'))`, 10000, 'back to endpoint view')
 await shot('04-back-to-endpoints')
+
+// 9) Narrow viewport: the Case detail is a drawer with a scrim over the list, closed by clicking the scrim.
+await send('Emulation.setDeviceMetricsOverride', { width: 900, height: 800, deviceScaleFactor: 1, mobile: false })
+await new Promise((resolve) => setTimeout(resolve, 300))
+await evaluate(`(() => {
+  const card = [...document.querySelectorAll('[data-testid="ecw-card"]')]
+    .find((node) => node.innerText.includes(${JSON.stringify(PATH)}))
+  card?.click()
+  return Boolean(card)
+})()`)
+await waitFor(`document.querySelectorAll('[data-testid="ecw-case-row"]').length >= 1`, 10000, 'narrow case rows')
+await evaluate(`(() => {
+  const row = document.querySelector('[data-testid="ecw-case-row"]')
+  row?.click()
+  return Boolean(row)
+})()`)
+await waitFor(`Boolean(document.querySelector('[data-testid="ecw-side"]'))`, 5000, 'narrow drawer opens')
+const drawer = await evaluate(`(() => {
+  const side = document.querySelector('[data-testid="ecw-side"]')
+  const scrim = document.querySelector('.ecw-side-scrim')
+  const sideRect = side.getBoundingClientRect()
+  return {
+    position: getComputedStyle(side).position,
+    scrim: Boolean(scrim) && getComputedStyle(scrim).display !== 'none',
+    width: Math.round(sideRect.width)
+  }
+})()`)
+check('on a narrow screen the Case detail is a drawer with a scrim',
+  drawer.position === 'fixed' && drawer.scrim && drawer.width <= 400, drawer)
+await shot('09-narrow-drawer')
+await evaluate(clickScript('.ecw-side-scrim'))
+await waitFor(`!document.querySelector('[data-testid="ecw-side"]')`, 5000, 'scrim closes the narrow drawer')
+await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+await new Promise((resolve) => setTimeout(resolve, 250))
 
 console.error(`${failures.length ? 'FAIL' : 'PASS'} ${JSON.stringify({ ...results, failures })}`)
 console.log(JSON.stringify({ ...results, failures }, null, 2))

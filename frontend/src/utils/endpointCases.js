@@ -662,3 +662,19 @@ export function orphanTrafficNote(totals) {
   const rules = Number(totals?.orphanRules || 0)
   return `另有 ${hits} 次命中来自${rules ? ` ${rules} 条已删除规则` : '已删除规则'}，未计入合计`
 }
+
+/**
+ * The Case whose detail/impact panel is open. The workbench opens with nothing picked and keeps the
+ * middle column full width until a Case row is clicked, so an empty or stale selection stays closed
+ * instead of silently falling back to the first Case.
+ */
+export function pickedCaseOf(cases, selectedId) {
+  if (selectedId == null || selectedId === '') return null
+  return (Array.isArray(cases) ? cases : []).find((entry) => entry?.id === selectedId) || null
+}
+
+/** Clicking the open Case again closes it; clicking another Case opens that one. */
+export function nextCaseSelection(currentId, clickedId) {
+  if (clickedId == null || clickedId === '') return null
+  return currentId === clickedId ? null : clickedId
+}

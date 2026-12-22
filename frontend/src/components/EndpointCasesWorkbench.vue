@@ -10,7 +10,7 @@
  * faithfully (structured conditions, target host, per-step headers) is left untouched and the full
  * editor is one click away.
  */
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from '../element'
 import {
   createHttpRule,
@@ -37,7 +37,9 @@ import {
   isSwitchableCase,
   markerConditionOf,
   markerConditionText,
+  nextCaseSelection,
   orphanTrafficNote,
+  pickedCaseOf,
   recommendedPriority,
   ruleUsage,
   suggestCaseName,
@@ -102,10 +104,8 @@ const wildcardEndpoints = computed(() => visibleEndpoints.value.filter((entry) =
 const activeEndpoint = computed(() => visibleEndpoints.value.find((entry) => entry.key === openKey.value)
   || visibleEndpoints.value[0]
   || null)
-const activeCase = computed(() => {
-  const cases = activeEndpoint.value?.cases || []
-  return cases.find((entry) => entry.id === activeCaseId.value) || cases[0] || null
-})
+// The detail/impact panel is closed until a Case row is clicked, so the middle column keeps its width.
+const activeCase = computed(() => pickedCaseOf(activeEndpoint.value?.cases, activeCaseId.value))
 const activeFallback = computed(() => (activeEndpoint.value?.cases || [])
   .find((entry) => entry.kind === 'fallback' || entry.kind === 'any') || null)
 /**
@@ -289,12 +289,26 @@ const STEP_BODY = '{\n  "step": 1\n}'
 
 function pickEndpoint(entry) {
   openKey.value = entry.key
-  activeCaseId.value = entry.cases[0]?.id ?? null
+  // Switching interfaces closes the detail panel instead of carrying the previous Case over.
+  activeCaseId.value = null
 }
 
 function selectCase(entry) {
-  activeCaseId.value = entry.id
+  activeCaseId.value = nextCaseSelection(activeCaseId.value, entry.id)
 }
+
+function closeCasePanel() {
+  activeCaseId.value = null
+}
+
+/** Esc closes the detail panel; a dialog on top keeps its own Esc handling. */
+function onWorkbenchKeydown(event) {
+  if (event.key !== 'Escape' || dialogVisible.value) return
+  if (activeCaseId.value != null) closeCasePanel()
+}
+
+onMounted(() => window.addEventListener('keydown', onWorkbenchKeydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', onWorkbenchKeydown))
 
 function toggleEndpoint(entry) {
   pickedKeys.value = pickedKeys.value.includes(entry.key)
@@ -919,59 +933,35 @@ function refreshAll() {
           </label>
         </div>
 
-        <div v-if="!visibleEndpoints.length" class="ecw-none">没有匹配的接口，换个关键词试试。</div>
-
-        <button
-          v-for="entry in concreteEndpoints"
-          :key="entry.key"
-          type="button"
-          class="ep-card"
-          data-testid="ecw-card"
-          :class="{ 'is-active': activeEndpoint?.key === entry.key }"
-          @click="pickEndpoint(entry)"
-        >
-          <span class="ep-card-top">
-            <el-checkbox
-              :model-value="pickedKeys.includes(entry.key)"
+        <div v-if="pickedKeys.length" class="ecw-batch" data-testid="ecw-batch">
+          <span class="ecw-batch-count" data-testid="ecw-batch-count">
+            已选 <b>{{ pickedKeys.length }}</b> 个接口 · <b>{{ pickedRules.length }}</b> 条规则
+          </span>
+          <div class="ecw-batch-actions">
+            <el-button size="small" :disabled="isProduction" @click="batchSetEnabled(true)">启用所选</el-button>
+            <el-button size="small" :disabled="isProduction" @click="batchSetEnabled(false)">停用所选</el-button>
+            <el-button
               size="small"
-              class="ep-pick"
-              @click.stop
-              @change="toggleEndpoint(entry)"
-            />
-            <span class="ep-method" :class="`ep-method-${entry.method.toLowerCase()}`">{{ entry.method }}</span>
-            <span class="ep-path mono">{{ entry.path }}</span>
-          </span>
-          <span class="ep-capsules">
-            <PtBadge tone="neutral">{{ entry.cases.length }} Case</PtBadge>
-            <PtBadge v-if="entry.switchableCount" tone="accent">{{ entry.switchableCount }} 可切</PtBadge>
-            <PtBadge v-if="entry.hasFallback" tone="ok">有兜底</PtBadge>
-            <PtBadge v-else tone="warn">无兜底</PtBadge>
-            <PtBadge v-if="entry.liveCount < entry.cases.length" tone="neutral">
-              {{ entry.cases.length - entry.liveCount }} 停用/过期
-            </PtBadge>
-            <PtBadge v-if="hitPill(entry)" :tone="hitPill(entry).tone" data-testid="ecw-card-hit">
-              {{ hitPill(entry).text }}
-            </PtBadge>
-          </span>
-          <span v-if="entry.issues.length" class="ep-issue" :class="`ep-issue-${entry.issues[0].level}`">
-            {{ entry.issues[0].text }}
-          </span>
-          <span class="ep-foot">
-            <span>{{ entry.lastEditor || '未记录' }} · {{ relTime(entry.lastTouched) }}</span>
-          </span>
-        </button>
-
-        <div v-if="wildcardEndpoints.length" class="ep-group">
-          <div class="ep-group-head">
-            <PtIcon name="alert" :size="13" />
-            <span>通配接口 · 单独成卡</span>
-            <small>路径含 <code class="mono">*</code> / <code class="mono">**</code> / <code class="mono">{id}</code>，一张卡覆盖多个真实 URL</small>
+              text
+              type="danger"
+              :disabled="isProduction"
+              :loading="busyId === 'batch'"
+              @click="batchDelete"
+            >
+              删除
+            </el-button>
+            <el-button size="small" text @click="pickedKeys = []">取消选择</el-button>
           </div>
+        </div>
+
+        <div class="ecw-endpoints-list">
+          <div v-if="!visibleEndpoints.length" class="ecw-none">没有匹配的接口，换个关键词试试。</div>
+
           <button
-            v-for="entry in wildcardEndpoints"
+            v-for="entry in concreteEndpoints"
             :key="entry.key"
             type="button"
-            class="ep-card is-wildcard"
+            class="ep-card"
             data-testid="ecw-card"
             :class="{ 'is-active': activeEndpoint?.key === entry.key }"
             @click="pickEndpoint(entry)"
@@ -986,29 +976,66 @@ function refreshAll() {
               />
               <span class="ep-method" :class="`ep-method-${entry.method.toLowerCase()}`">{{ entry.method }}</span>
               <span class="ep-path mono">{{ entry.path }}</span>
-              <PtBadge tone="warn">通配</PtBadge>
             </span>
             <span class="ep-capsules">
               <PtBadge tone="neutral">{{ entry.cases.length }} Case</PtBadge>
               <PtBadge v-if="entry.switchableCount" tone="accent">{{ entry.switchableCount }} 可切</PtBadge>
+              <PtBadge v-if="entry.hasFallback" tone="ok">有兜底</PtBadge>
+              <PtBadge v-else tone="warn">无兜底</PtBadge>
+              <PtBadge v-if="entry.liveCount < entry.cases.length" tone="neutral">
+                {{ entry.cases.length - entry.liveCount }} 停用/过期
+              </PtBadge>
               <PtBadge v-if="hitPill(entry)" :tone="hitPill(entry).tone" data-testid="ecw-card-hit">
                 {{ hitPill(entry).text }}
               </PtBadge>
             </span>
-            <span class="ep-issue ep-issue-info">
-              具体请求命中哪条要看实际 path；改名或删规则前先确认没有真实路径依赖它
+            <span v-if="entry.issues.length" class="ep-issue" :class="`ep-issue-${entry.issues[0].level}`">
+              {{ entry.issues[0].text }}
+            </span>
+            <span class="ep-foot">
+              <span>{{ entry.lastEditor || '未记录' }} · {{ relTime(entry.lastTouched) }}</span>
             </span>
           </button>
-        </div>
 
-        <div v-if="pickedKeys.length" class="ecw-batch">
-          <span>已选 {{ pickedKeys.length }} 个接口 · {{ pickedRules.length }} 条规则</span>
-          <el-button size="small" :disabled="isProduction" @click="batchSetEnabled(true)">全部启用</el-button>
-          <el-button size="small" :disabled="isProduction" @click="batchSetEnabled(false)">全部停用</el-button>
-          <el-button size="small" type="danger" plain :disabled="isProduction" :loading="busyId === 'batch'" @click="batchDelete">
-            全部删除
-          </el-button>
-          <el-button size="small" text @click="pickedKeys = []">取消选择</el-button>
+          <div v-if="wildcardEndpoints.length" class="ep-group">
+            <div class="ep-group-head">
+              <PtIcon name="alert" :size="13" />
+              <span>通配接口 · 单独成卡</span>
+              <small>路径含 <code class="mono">*</code> / <code class="mono">**</code> / <code class="mono">{id}</code>，一张卡覆盖多个真实 URL</small>
+            </div>
+            <button
+              v-for="entry in wildcardEndpoints"
+              :key="entry.key"
+              type="button"
+              class="ep-card is-wildcard"
+              data-testid="ecw-card"
+              :class="{ 'is-active': activeEndpoint?.key === entry.key }"
+              @click="pickEndpoint(entry)"
+            >
+              <span class="ep-card-top">
+                <el-checkbox
+                  :model-value="pickedKeys.includes(entry.key)"
+                  size="small"
+                  class="ep-pick"
+                  @click.stop
+                  @change="toggleEndpoint(entry)"
+                />
+                <span class="ep-method" :class="`ep-method-${entry.method.toLowerCase()}`">{{ entry.method }}</span>
+                <span class="ep-path mono">{{ entry.path }}</span>
+                <PtBadge tone="warn">通配</PtBadge>
+              </span>
+              <span class="ep-capsules">
+                <PtBadge tone="neutral">{{ entry.cases.length }} Case</PtBadge>
+                <PtBadge v-if="entry.switchableCount" tone="accent">{{ entry.switchableCount }} 可切</PtBadge>
+                <PtBadge v-if="hitPill(entry)" :tone="hitPill(entry).tone" data-testid="ecw-card-hit">
+                  {{ hitPill(entry).text }}
+                </PtBadge>
+              </span>
+              <span class="ep-issue ep-issue-info">
+                具体请求命中哪条要看实际 path；改名或删规则前先确认没有真实路径依赖它
+              </span>
+            </button>
+          </div>
         </div>
       </section>
 
@@ -1071,6 +1098,7 @@ function refreshAll() {
           class="case-row"
           data-testid="ecw-case-row"
           :class="{ 'is-active': activeCase?.id === entry.id, 'is-off': !entry.live }"
+          :aria-expanded="activeCase?.id === entry.id"
           @click="selectCase(entry)"
         >
           <div class="case-row-top">
@@ -1152,8 +1180,21 @@ function refreshAll() {
         </article>
       </section>
 
+      <div v-if="activeCase" class="ecw-side-scrim" aria-hidden="true" @click="closeCasePanel" />
       <section v-if="activeCase" class="ecw-col ecw-col-side" aria-label="自检与影响面" data-testid="ecw-side">
-        <div class="ecw-col-head"><b>{{ caseTitle(activeCase) }}</b></div>
+        <div class="ecw-col-head">
+          <b class="ecw-side-title">{{ caseTitle(activeCase) }}</b>
+          <el-button
+            size="small"
+            text
+            class="ecw-side-close"
+            data-testid="ecw-side-close"
+            title="收起详情（Esc）"
+            @click="closeCasePanel"
+          >
+            关闭
+          </el-button>
+        </div>
 
         <div class="side-block">
           <div class="side-title">选它会怎样</div>
@@ -1633,13 +1674,13 @@ function refreshAll() {
 
 .ecw-grid {
   display: grid;
-  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+  grid-template-columns: clamp(400px, 30vw, 520px) minmax(0, 1fr);
   gap: var(--pt-space-4);
   align-items: start;
 }
 
 .ecw-grid.has-side {
-  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr) minmax(240px, 320px);
+  grid-template-columns: clamp(400px, 30vw, 520px) minmax(340px, 1fr) clamp(280px, 22vw, 340px);
 }
 
 .ecw-col {
@@ -1658,6 +1699,20 @@ function refreshAll() {
   padding: var(--pt-space-3);
   max-height: calc(100vh - 250px);
   overflow: auto;
+}
+
+/* The left column keeps its header and batch toolbar in normal flow; only the card list scrolls. */
+.ecw-col-endpoints {
+  overflow: hidden;
+}
+
+.ecw-endpoints-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-2);
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .ecw-col-head {
@@ -1684,6 +1739,22 @@ function refreshAll() {
   margin-left: auto;
 }
 
+.ecw-side-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ecw-side-close {
+  margin-left: auto;
+  flex: none;
+}
+
+.ecw-side-scrim {
+  display: none;
+}
+
 .ecw-none {
   color: var(--pt-faint);
   font-size: var(--pt-font-sm);
@@ -1693,7 +1764,7 @@ function refreshAll() {
 .ep-card {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   width: 100%;
   text-align: left;
   padding: var(--pt-space-2) var(--pt-space-3);
@@ -1732,12 +1803,13 @@ function refreshAll() {
 }
 
 .ep-path {
+  flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: var(--pt-font-sm);
   font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .ep-method {
@@ -1784,8 +1856,10 @@ function refreshAll() {
 
 .ep-capsules {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 4px;
+  min-width: 0;
 }
 
 .ep-issue {
@@ -1833,19 +1907,36 @@ function refreshAll() {
 }
 
 .ecw-batch {
-  position: sticky;
-  bottom: 0;
+  flex: none;
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: var(--pt-space-2);
-  flex-wrap: wrap;
-  margin-top: var(--pt-space-2);
-  padding: var(--pt-space-2);
+  padding: var(--pt-space-2) var(--pt-space-3);
   border: 1px solid var(--pt-accent-line);
   border-radius: var(--pt-r-md);
   background: var(--pt-accent-soft);
   font-size: var(--pt-font-xs);
+  line-height: 1.4;
   color: var(--pt-text);
+}
+
+.ecw-batch-count {
+  color: var(--pt-muted);
+}
+
+.ecw-batch-count b {
+  color: var(--pt-text);
+}
+
+.ecw-batch-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--pt-space-2);
+}
+
+.ecw-batch-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .ecw-issues {
@@ -2483,9 +2574,11 @@ function refreshAll() {
   line-height: 1.7;
 }
 
-@media (max-width: 1240px) {
+@media (max-width: 1400px) {
+  /* Below this the three columns cannot all keep a usable width, so the detail panel drops under the
+     first two instead of forcing horizontal scrolling. */
   .ecw-grid.has-side {
-    grid-template-columns: minmax(220px, 268px) minmax(0, 1fr);
+    grid-template-columns: clamp(400px, 30vw, 520px) minmax(0, 1fr);
   }
 
   .ecw-col-side {
@@ -2493,7 +2586,7 @@ function refreshAll() {
   }
 }
 
-@media (max-width: 980px) {
+@media (max-width: 1100px) {
   .ecw-grid,
   .ecw-grid.has-side {
     grid-template-columns: minmax(0, 1fr);
@@ -2502,6 +2595,46 @@ function refreshAll() {
   .ecw-col-endpoints,
   .ecw-col-cases,
   .ecw-col-side {
+    max-height: none;
+  }
+
+  .ecw-endpoints-list {
+    overflow-y: visible;
+  }
+}
+
+@media (max-width: 980px) {
+  /* Narrow screens: the Case detail becomes a drawer over the list instead of more stacked content. */
+  .ecw-side-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 1899;
+    background: var(--pt-scrim);
+  }
+
+  .ecw-col-side {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: auto;
+    z-index: 1900;
+    width: min(400px, 92vw);
+    max-height: none;
+    overflow: auto;
+    border: 0;
+    border-radius: 0;
+    box-shadow: -18px 0 48px var(--pt-drawer-shadow);
+  }
+
+  .ecw-grid,
+  .ecw-grid.has-side {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ecw-col-endpoints,
+  .ecw-col-cases {
     max-height: none;
   }
 
