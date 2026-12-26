@@ -19,8 +19,11 @@
 
 ## 命令清单
 
+[HTTP 场景管理](scenarios.md) 支持批量导入、继承、按会话切换、到期失效和命中验证。
+
 | 命令 | 说明 | 关键参数 |
 |---|---|---|
+| `scenario <操作> <project> [code]` | [HTTP 场景与会话](scenarios.md) | `--env CODE`、`--session NAME`、`--ttl 30m` |
 | `status` | 健康/就绪/鉴权模式（/api/health + /api/ready + /api/auth/me） | — |
 | `projects` | 项目列表 | — |
 | `envs <project>` | 项目环境列表 | — |

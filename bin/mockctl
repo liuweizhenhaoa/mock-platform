@@ -10,7 +10,7 @@
   - 不实现任何删除类操作（DELETE/回收站彻底删除/急停一律不包装）。
 
 范围（v1 按闭环实际域裁剪）：projects/environments/http-rules（创建/更新/启停/诊断）/logs/stats/
-active-rules//mock 运行时 probe/frontend 接入脚手架。METHOD/MQ/Cache/录制/模板/导入导出/协作版本留待后续（见 docs/cli.md）。
+active-rules/scenario 场景管理/运行时 probe/frontend 接入脚手架。METHOD/MQ/Cache/录制/模板/导入导出/协作版本留待后续（见 docs/cli.md）。
 
 鉴权：local 免登录模式无需任何头（urllib 直连 127.0.0.1，不带 Origin/XFF）。
 认证模式用既有环境变量 MOCK_ADMIN_USER / MOCK_ADMIN_PASSWORD 登录（cookie 会话，不新增凭据存储）。
@@ -32,6 +32,7 @@ active-rules//mock 运行时 probe/frontend 接入脚手架。METHOD/MQ/Cache/�
   bin/mockctl logs trade --trade-batch E2E-local-20261215-125223 --size 50
   bin/mockctl probe trade --path /query --method POST --env dev \\
       --header 'X-Mock-Scenario: fb-status-drift' --body '{"orderNo":"X"}' --batch CLI-TEST
+  bin/mockctl scenario use trade blocked --env dev --ttl 30m
   bin/mockctl frontend init trade --env dev --out ../shop-web   # 生成 mock.config.json + 接入片段
   bin/mockctl frontend check trade --env dev                    # 看 SDK 会拿到的原始答案
 """
@@ -41,6 +42,7 @@ import argparse
 import http.cookiejar
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -411,6 +413,213 @@ def cmd_probe(args, client):
     return 0 if hit else 1
 
 
+SCENARIO_HEADER = 'X-Mock-Scenario-Token'
+
+
+def scenario_duration(value):
+    match = re.fullmatch(r'(\d{1,5})([smh])', value)
+    if match:
+        seconds = int(match[1]) * {'s': 1, 'm': 60, 'h': 3600}[match[2]]
+        if 1 <= seconds <= 86400:
+            return seconds
+    raise argparse.ArgumentTypeError('TTL 应为 1s 到 24h，例如 30m')
+
+
+def add_scenario_commands(sub):
+    group = sub.add_parser('scenario', help='HTTP 场景管理（批量导入、会话切换和验证）')
+    actions = group.add_subparsers(dest='scenario_command', required=True)
+    descriptions = {
+        'create': '创建单个场景', 'import': '批量导入场景（支持继承）',
+        'update': '全量替换已有场景', 'list': '场景列表', 'show': '查看场景规则',
+        'use': '在当前会话启用场景', 'current': '查看当前会话及调用头',
+        'off': '关闭当前会话', 'verify': '验证当前会话的规则命中和状态码',
+        'logs': '查看当前会话每条规则最近 10 条命中记录',
+    }
+    for action, description in descriptions.items():
+        p = actions.add_parser(action, help=description, description=description)
+        p.add_argument('project', nargs='?', help='项目 id 或 code（默认 MOCK_PROJECT）')
+        p.add_argument('--project', dest='project_option', help='项目 id 或 code，可替代位置参数')
+        p.add_argument('--env', default=os.environ.get('MOCK_ENV'), help='环境 code 或 id（默认 MOCK_ENV）')
+        if action in ('show', 'use'):
+            p.add_argument('code', help='场景编码')
+        if action in ('create', 'import', 'update'):
+            p.add_argument('--file', required=True, help='JSON 文件，- 表示 stdin')
+        if action in ('use', 'current', 'off', 'verify', 'logs'):
+            p.add_argument('--session', default=os.environ.get('MOCK_SESSION', 'default'),
+                           help='会话名（默认 MOCK_SESSION 或 default）')
+        if action == 'use':
+            p.add_argument('--ttl', type=scenario_duration, default='30m', help='有效期 1s 到 24h（默认 30m）')
+        if action == 'verify':
+            p.add_argument('--samples', help='按规则名指定探测请求的 JSON 文件')
+
+
+def expand_scenarios(document, env_id):
+    """Resolve file-local inheritance, preserving rule order and checking every override."""
+    if not isinstance(document, dict):
+        raise ValueError('需要场景对象或 scenarios 数组包装')
+    items = document.get('scenarios', [document])
+    if not isinstance(items, list) or not 1 <= len(items) <= 50:
+        raise ValueError('一次导入 1..50 个场景')
+    index, resolved = {}, {}
+    for item in items:
+        if not isinstance(item, dict) or set(item) - {'code', 'name', 'extends', 'rules', 'overrides'}:
+            raise ValueError('场景字段无效')
+        code = item.get('code')
+        if not isinstance(code, str) or not re.fullmatch('[a-zA-Z0-9_-]{1,64}', code) or code in index:
+            raise ValueError('场景编码无效或重复: %s' % code)
+        index[code] = item
+
+    def resolve(code, stack):
+        if not isinstance(code, str) or code not in index or code in stack:
+            raise ValueError('缺少父场景或存在循环继承: %s' % code)
+        if code in resolved:
+            return resolved[code]
+        item = index[code]
+        rules = {}
+        if 'extends' in item:
+            rules.update(resolve(item['extends'], stack + [code]))
+        for section in ('rules', 'overrides'):
+            changes = item.get(section, {})
+            if not isinstance(changes, dict):
+                raise ValueError('rules/overrides 必须是以规则名为键的对象')
+            for name, patch in changes.items():
+                if (section == 'overrides') != (name in rules):
+                    raise ValueError('新增用 rules，覆盖已有规则用 overrides: ' + name)
+                if not isinstance(patch, dict) or set(patch) - set(REQUEST_FIELDS) - {'response'}:
+                    raise ValueError('未知规则字段: ' + name)
+                patch = dict(patch)
+                if 'response' in patch:
+                    if 'responseBody' in patch:
+                        raise ValueError('response 和 responseBody 不能同时指定')
+                    patch['responseBody'] = json.dumps(patch.pop('response'), ensure_ascii=False, allow_nan=False)
+                rules[name] = {**rules.get(name, {}), **patch, 'name': name, 'environmentId': env_id}
+        if not rules:
+            raise ValueError('场景不能为空: ' + code)
+        resolved[code] = rules
+        return rules
+
+    return {'scenarios': [dict(code=c, name=i.get('name', c), rules=list(resolve(c, []).values()))
+                          for c, i in index.items()]}
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def verify_scenario(args, base, project, env, state):
+    samples = load_json_file(args.samples) if args.samples else {}
+    if not isinstance(samples, dict):
+        die('--samples 应为按规则名组织的 JSON 对象')
+    results = []
+    # Never forward management cookies or follow a configured 3xx response to another service.
+    opener = urllib.request.build_opener(NoRedirect())
+    for rule, expected in zip(state['scenario']['rules'], state['ruleIds']):
+        sample = samples.get(rule['name'], {})
+        if not isinstance(sample, dict) or not isinstance(sample.get('headers', {}), dict):
+            die('无效探测样例: ' + rule['name'])
+        path = sample.get('path', rule['path'])
+        if not isinstance(path, str) or not path.startswith('/') or any(c in path for c in '*{}?#%\\') or '..' in path.split('/'):
+            raise ValueError('请在 --samples 中指定具体业务路径: ' + rule['name'])
+        url = base + '/mock/' + urllib.parse.quote(project, safe='') + urllib.parse.quote(path)
+        if sample.get('query'):
+            url += '?' + urllib.parse.urlencode(sample['query'], doseq=True)
+        headers = dict(sample.get('headers', {}))
+        if any(k.lower() in ('host', 'cookie', 'authorization', 'proxy-authorization', 'content-length',
+                             'transfer-encoding', 'x-mock-env', SCENARIO_HEADER.lower()) for k in headers):
+            raise ValueError('探测样例包含保留请求头')
+        headers.update({SCENARIO_HEADER: state['token'], 'X-Mock-Env': env})
+        body = None
+        if 'body' in sample:
+            body = json.dumps(sample['body']).encode()
+            headers.setdefault('Content-Type', 'application/json')
+        method = sample.get('method', rule['method'])
+        if method == 'ANY':
+            raise ValueError('ANY 规则需要指定探测 method')
+        req = urllib.request.Request(url, data=body, headers=headers, method=method)
+        try:
+            response = opener.open(req, timeout=args.timeout)
+        except urllib.error.HTTPError as exc:
+            response = exc
+        with response:
+            actual = response.headers.get('X-Mock-Rule-Id')
+            hit = (response.headers.get('X-Mock-Result') == 'HIT' and actual == str(expected)
+                   and response.status == (rule.get('statusCode') or 200))
+            results.append(dict(name=rule['name'], expected=expected, actual=actual,
+                                status=response.status, verified=hit))
+    return results
+
+
+def scenario_result(args, client):
+    project = client.resolve_project(args.project)
+    env = client.resolve_env(project['id'], args.env)
+    root = '/api/projects/%s' % project['id']
+    base = root + '/scenarios'
+    query = '?' + urllib.parse.urlencode({'environment': env['code']})
+    action = args.scenario_command
+    if action in ('create', 'import', 'update'):
+        document = json.load(sys.stdin) if args.file == '-' else load_json_file(args.file)
+        batch = expand_scenarios(document, env['id'])
+        if action == 'create' and len(batch['scenarios']) != 1:
+            raise ValueError('多个场景请使用 import')
+        return (client.put if action == 'update' else client.post)(base + query, batch)
+    if action in ('list', 'show'):
+        items = client.get(base + query)
+        if action == 'list':
+            return items
+        matches = [i for i in items if i['code'] == args.code]
+        if not matches:
+            die('场景不存在: ' + args.code, 1)
+        return matches[0]
+    query += '&' + urllib.parse.urlencode({'slot': args.session})
+    if action == 'off':
+        return client.post(base + '/off' + query)
+    session = base + '/session' + query
+    if action == 'use':
+        return client.post(session, dict(code=args.code, seconds=args.ttl))
+    state = client.get(session)
+    if action == 'current':
+        return state
+    if not state['active']:
+        die('会话未开启或已过期', 1)
+    if action == 'verify':
+        return verify_scenario(args, client.base, project['code'], env['code'], state)
+    return {str(rid): client.get(root + '/logs?' + urllib.parse.urlencode(
+        dict(environment=env['code'], type='HTTP', ruleId=rid, size=10)))['content']
+            for rid in state['ruleIds']}
+
+
+def scenario_summary(args, data):
+    action = args.scenario_command
+    if action in ('create', 'import', 'update'):
+        return '%s: %d 个场景  %s' % (action, len(data), ', '.join(data))
+    if action == 'list':
+        return '\n'.join(['scenarios: %d 个' % len(data)] + [
+            '%s  %s  rules=%d' % (item['code'], item['name'], len(item['rules'])) for item in data])
+    if action == 'show':
+        return '\n'.join(['%s  %s' % (data['code'], data['name'])] + [
+            '%s  %s %s -> HTTP %s' % (r['name'], r['method'], r['path'], r.get('statusCode') or 200)
+            for r in data['rules']])
+    if action == 'verify':
+        return '\n'.join('%s  %s  HTTP %s  expected=%s actual=%s' % (
+            r['name'], 'OK' if r['verified'] else 'FAIL', r['status'], r['expected'], r['actual'])
+            for r in data)
+    if action == 'logs':
+        return '\n'.join(log_line(row) for rows in data.values() for row in rows) or '暂无命中记录'
+    if not data['active']:
+        return 'session=%s 未启用' % args.session
+    return 'session=%s  scenario=%s  expiresAt=%s\n%s: %s' % (
+        data['session'], data['scenario']['code'], data['expiresAt'], SCENARIO_HEADER, data['token'])
+
+
+def cmd_scenario(args, client):
+    data = scenario_result(args, client)
+    emit(args, data, lambda: scenario_summary(args, data))
+    if args.scenario_command == 'verify' and not all(row['verified'] for row in data):
+        return 1
+    return 0
+
+
 FRONTEND_SDK_PKG = 'mock-frontend-sdk'
 
 
@@ -639,6 +848,8 @@ def build_parser():
     p.add_argument('--batch', help='X-Trade-Batch 批次头')
     p.add_argument('--body', help='JSON 字符串或 @file')
 
+    add_scenario_commands(sub)
+
     fe = sub.add_parser('frontend', help='前端接入脚手架（SDK 配置/排障）')
     fe_sub = fe.add_subparsers(dest='frontend_command', required=True)
     p = fe_sub.add_parser('init', help='生成 mock.config.json + 可复制接入片段')
@@ -662,14 +873,21 @@ def cmd_frontend(args, client):
 
 
 def main():
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
+    if args.command == 'scenario':
+        if args.project and args.project_option:
+            parser.error('项目位置参数与 --project 不能同时指定')
+        args.project = args.project or args.project_option or os.environ.get('MOCK_PROJECT')
+        if not args.project or not args.env:
+            parser.error('请指定项目和 --env，或设置 MOCK_PROJECT 和 MOCK_ENV')
     client = Client(args.base_url, args.timeout)
     handlers = {'status': cmd_status, 'projects': cmd_projects, 'envs': cmd_envs, 'stats': cmd_stats,
                 'rules': cmd_rules, 'rule': cmd_rule, 'rule-create': cmd_rule_create,
                 'rule-update': cmd_rule_update, 'rule-enable': cmd_rule_enable,
                 'rule-disable': cmd_rule_disable, 'rule-diagnostics': cmd_rule_diagnostics,
                 'logs': cmd_logs, 'log-export': cmd_log_export, 'active': cmd_active,
-                'probe': cmd_probe, 'frontend': cmd_frontend}
+                'probe': cmd_probe, 'scenario': cmd_scenario, 'frontend': cmd_frontend}
     try:
         if args.command != 'status':
             client.ensure_auth()
