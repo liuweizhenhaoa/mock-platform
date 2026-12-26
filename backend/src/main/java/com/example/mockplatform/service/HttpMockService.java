@@ -70,6 +70,7 @@ public class HttpMockService {
     private final ResponseTemplateRenderer templateRenderer;
     private final ResponseSequenceService responseSequenceService;
     private final TransactionTemplate ownedTransaction;
+    private final ScenarioService scenarios;
 
     public HttpMockService(ProjectRepository projectRepository,
                            HttpMockRuleRepository ruleRepository,
@@ -80,7 +81,9 @@ public class HttpMockService {
                            RequestIdempotencyService requestIdempotencyService,
                            ResponseTemplateRenderer templateRenderer,
                            ResponseSequenceService responseSequenceService,
+                           ScenarioService scenarios,
                            PlatformTransactionManager transactionManager) {
+        this.scenarios = scenarios;
         this.projectRepository = projectRepository;
         this.ruleRepository = ruleRepository;
         this.ruleVersionRepository = ruleVersionRepository;
@@ -201,9 +204,22 @@ public class HttpMockService {
             return error(HttpStatus.FORBIDDEN, payload, traceId);
         }
 
-        List<HttpMockRule> rules = ruleRepository
-                .findByProjectIdAndEnabledTrueAndEnvironmentIdOrderByPriorityDescIdAsc(
-                        project.getId(), environment.getId());
+        String scenarioToken = request.getHeader(ScenarioService.HEADER);
+        List<HttpMockRule> rules;
+        if (scenarioToken != null) {
+            // Do not replay a response cached for a different session, or fall back to shared rules.
+            if (request.getHeader(RequestIdempotencyService.IDEMPOTENCY_KEY_HEADER) != null
+                    || java.util.Collections.list(request.getHeaders(ScenarioService.HEADER)).size() != 1) {
+                return error(HttpStatus.BAD_REQUEST, Map.of("reason", "INVALID_SCENARIO_HEADERS"));
+            }
+            rules = scenarios.resolve(environment, scenarioToken);
+            if (rules.isEmpty()) {
+                return error(HttpStatus.FORBIDDEN, Map.of("reason", "SCENARIO_INACTIVE"));
+            }
+        } else {
+            rules = ruleRepository.findByProjectIdAndEnabledTrueAndEnvironmentIdOrderByPriorityDescIdAsc(
+                    project.getId(), environment.getId());
+        }
         // Expired rules stop matching immediately, even before the scheduler flips their state.
         Instant now = Instant.now();
         rules = rules.stream()
@@ -554,7 +570,7 @@ public class HttpMockService {
             while (headerNames.hasMoreElements()) {
                 String name = headerNames.nextElement();
                 String value = request.getHeader(name);
-                if (name != null && value != null) {
+                if (name != null && value != null && !ScenarioService.HEADER.equalsIgnoreCase(name)) {
                     context.putIfAbsent("request.header." + name.toLowerCase(Locale.ROOT), value);
                 }
             }
