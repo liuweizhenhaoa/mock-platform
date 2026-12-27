@@ -349,8 +349,41 @@ const contentTypeText = await evaluate(`(() => {
 check('Content-Type is fixed to application/json', contentTypeText === true)
 await shot('04-step2-conditions')
 
-// ---------------------------------------------------------------- 5) S3 summary + create
+// --- 「响应方式」live 中招 notice (item 3): in step 2, selecting 超时/断连 surfaces a same-screen
+// warning tied to the current range; 正常 never shows it. The count itself is locked by vitest.
+const respCards = await evaluate(`[...document.querySelectorAll(
+  '[data-testid="batch-response-reset"], [data-testid="batch-response-timeout"], [data-testid="batch-response-normal"]'
+)].filter((n) => n.getClientRects().length > 0).length`)
+check('S2 renders 正常/超时/断连 response preset cards', respCards === 3, respCards)
+check('S2 starts with no 中招 warning (default 正常, no false trigger)',
+  await evaluate(`!document.querySelector('[data-testid="batch-fault-batch-alert"]')`))
+await clickEl('[data-testid="batch-response-reset"]')
+await waitFor(`(() => {
+  const node = document.querySelector('[data-testid="batch-fault-batch-alert"]')
+  return Boolean(node) && node.getClientRects().length > 0
+})()`, 6000, 'batch fault notice appears for 断连')
+const faultNoticeReset = await evaluate(textOf('[data-testid="batch-fault-batch-alert"]'))
+check('断连 shows a same-screen 本批都会中招 count tied to the current range',
+  faultNoticeReset.includes('中招') && /\d+\s*(条|个)|勾选接口后/.test(faultNoticeReset)
+    && faultNoticeReset.includes('断连'), faultNoticeReset)
+await clickEl('[data-testid="batch-response-timeout"]')
+await waitFor(`(() => {
+  const node = document.querySelector('[data-testid="batch-fault-batch-alert"]')
+  return Boolean(node) && node.innerText.includes('超时')
+})()`, 6000, 'fault notice updates to 超时')
+const faultNoticeTimeout = await evaluate(textOf('[data-testid="batch-fault-batch-alert"]'))
+check('切到超时后提示同步为超时', faultNoticeTimeout.includes('超时'), faultNoticeTimeout)
+await shot('04b-response-fault-notice')
+await clickEl('[data-testid="batch-response-normal"]')
+await waitFor(`(() => {
+  const node = document.querySelector('[data-testid="batch-fault-batch-alert"]')
+  return !node || node.getClientRects().length === 0
+})()`, 6000, 'fault notice clears after 正常')
+check('回到正常后不再显示中招提示', true)
+// The summary must reflect 正常 again once we advance.
 await clickEl('[data-testid="batch-next"]')
+
+// ---------------------------------------------------------------- 5) S3 summary + create
 await waitFor(`(() => {
   const btn = document.querySelector('[data-testid="batch-primary"]')
   return Boolean(btn) && btn.getClientRects().length > 0 && btn.innerText.includes('生成并启用')
