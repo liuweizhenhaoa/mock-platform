@@ -248,6 +248,21 @@ class AgentAccessIntegrationTest {
         return heartbeat(agentId, environment, null);
     }
 
+    /**
+     * backlog #10：探针离线历史的自动清理口径要能查询到，供前端容量提示如实展示。
+     */
+    @Test
+    void retentionEndpointReportsAutoCleanupPolicy() throws Exception {
+        String body = mockMvc.perform(get("/api/projects/" + projectId + "/agents/retention")
+                        .header("Host", "localhost"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body)
+                .contains("\"retentionDays\":7")
+                .contains("\"cleanupEnabled\":true")
+                .contains("0 40 3 * * *");
+    }
+
     private String heartbeat(String agentId, String environment, String instanceId) {
         String env = environment == null ? "" : ",\"environment\":\"" + environment + "\"";
         String instance = instanceId == null ? "" : ",\"instanceId\":\"" + instanceId + "\"";

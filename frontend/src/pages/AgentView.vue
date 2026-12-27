@@ -5,6 +5,7 @@ import { ElMessage } from '../element'
 import { useProjectStore } from '../store/project'
 import {
   agentJarUrl,
+  getAgentRetention,
   listAgents,
   revalidateAgents
 } from '../api/projects'
@@ -25,6 +26,7 @@ const route = useRoute()
 const router = useRouter()
 
 const agents = ref([])
+const retention = ref(null)
 const rules = ref([])
 const loading = ref(false)
 const loadError = ref('')
@@ -39,6 +41,23 @@ const environmentAgents = computed(() =>
 )
 const onlineAgent = computed(() => environmentAgents.value.find((agent) => agent.online) || null)
 const hasAgent = computed(() => environmentAgents.value.length > 0)
+
+// backlog #10 容量提示：离线历史会自动清到哪里，说清楚，避免用户担心记录凭空消失或无限堆积。
+const retentionHint = computed(() => {
+  const offlineCount = environmentAgents.value.filter((agent) => !agent.online).length
+  if (!retention.value || !offlineCount) return null
+  const days = Number(retention.value.retentionDays ?? 0)
+  if (!retention.value.cleanupEnabled || days <= 0) {
+    return {
+      warn: true,
+      text: `离线历史 ${offlineCount} 条 · 自动清理已关闭，记录会持续累积，可开启 mock.agent.cleanup.enabled 或设置 MOCK_AGENT_RETENTION_DAYS`
+    }
+  }
+  return {
+    warn: false,
+    text: `离线历史 ${offlineCount} 条 · 按保留最近 ${days} 天自动清理（每日定时），可用 MOCK_AGENT_RETENTION_DAYS 调整`
+  }
+})
 
 const environmentRules = computed(() =>
   rules.value.filter(
@@ -171,15 +190,18 @@ async function load() {
   loading.value = true
   loadError.value = ''
   try {
-    const [agentResponse, ruleResponse] = await Promise.all([
+    const [agentResponse, ruleResponse, retentionResponse] = await Promise.all([
       listAgents(store.currentId),
-      listMethodRules(store.currentId)
+      listMethodRules(store.currentId),
+      getAgentRetention(store.currentId).catch(() => null)
     ])
     agents.value = agentResponse.data || []
     rules.value = ruleResponse.data || []
+    retention.value = retentionResponse?.data || null
   } catch (error) {
     agents.value = []
     rules.value = []
+    retention.value = null
     loadError.value = describeApiError(error, '探针状态加载失败')
   } finally {
     loading.value = false
@@ -328,6 +350,15 @@ function formatTime(value) {
             <div class="muted">最近心跳：{{ formatTime(agent.lastHeartbeatAt) }}</div>
             <div v-if="!agent.online" class="muted">离线原因：{{ agent.offlineReason || '-' }}</div>
             <div v-if="agent.version" class="muted">版本：{{ agent.version }}</div>
+          </div>
+          <div
+            v-if="retentionHint"
+            class="retention-hint"
+            :class="{ warn: retentionHint.warn }"
+            data-testid="agent-retention-hint"
+          >
+            <PtIcon name="clock" :size="12" />
+            <span>{{ retentionHint.text }}</span>
           </div>
         </el-card>
       </el-col>
@@ -593,6 +624,24 @@ function formatTime(value) {
 .agent-row {
   padding: 10px 0;
   border-bottom: 1px dashed var(--pt-line-soft);
+}
+
+.retention-hint {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 10px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: var(--pt-surface-soft, rgba(125, 133, 152, 0.08));
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--pt-muted);
+}
+
+.retention-hint.warn {
+  color: var(--pt-warn-text, var(--pt-warning));
+  background: var(--pt-warn-soft, rgba(217, 119, 6, 0.08));
 }
 
 .agent-row:last-child {

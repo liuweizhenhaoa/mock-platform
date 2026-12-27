@@ -2,6 +2,7 @@ package com.example.mockplatform.service;
 
 import com.example.mockplatform.dto.AgentHeartbeatRequest;
 import com.example.mockplatform.dto.AgentOfflineRequest;
+import com.example.mockplatform.dto.AgentRetentionInfo;
 import com.example.mockplatform.dto.AgentRuleStatus;
 import com.example.mockplatform.dto.AgentStatusView;
 import com.example.mockplatform.entity.AgentStatus;
@@ -32,19 +33,33 @@ public class AgentStatusService {
     private final JsonSupport jsonSupport;
     private final long configuredOfflineAfterSeconds;
     private final long offlineRetentionDays;
+    private final boolean cleanupEnabled;
+    private final String cleanupCron;
 
     public AgentStatusService(AgentStatusRepository agentStatusRepository,
                               MethodMockRuleRepository methodRuleRepository,
                               ProjectService projectService,
                               JsonSupport jsonSupport,
                               @Value("${mock.agent.offline-after-seconds:0}") long configuredOfflineAfterSeconds,
-                              @Value("${mock.agent.retention-days:7}") long offlineRetentionDays) {
+                              @Value("${mock.agent.retention-days:7}") long offlineRetentionDays,
+                              @Value("${mock.agent.cleanup.enabled:true}") boolean cleanupEnabled,
+                              @Value("${mock.agent.cleanup.cron:0 40 3 * * *}") String cleanupCron) {
         this.agentStatusRepository = agentStatusRepository;
         this.methodRuleRepository = methodRuleRepository;
         this.projectService = projectService;
         this.jsonSupport = jsonSupport;
         this.configuredOfflineAfterSeconds = configuredOfflineAfterSeconds;
         this.offlineRetentionDays = offlineRetentionDays;
+        this.cleanupEnabled = cleanupEnabled;
+        this.cleanupCron = cleanupCron;
+    }
+
+    /**
+     * 自动清理口径（backlog #10）：与 {@code AgentStatusCleanupScheduler} 读取同一组配置，
+     * retentionDays &lt;= 0 表示关闭按期删除，前端据此提示容量风险。
+     */
+    public AgentRetentionInfo retentionInfo() {
+        return new AgentRetentionInfo(offlineRetentionDays, cleanupEnabled, cleanupCron);
     }
 
     @Transactional
