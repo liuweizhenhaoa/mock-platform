@@ -1,6 +1,7 @@
 package com.example.mockplatform.service;
 
 import com.example.mockplatform.dto.BodyCondition;
+import com.example.mockplatform.dto.FaultInjection;
 import com.example.mockplatform.dto.MatchCondition;
 import com.example.mockplatform.dto.ResponseStep;
 import com.example.mockplatform.entity.Environment;
@@ -12,6 +13,7 @@ import com.example.mockplatform.repository.ProjectRepository;
 import com.example.mockplatform.repository.RuleVersionRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -93,7 +95,18 @@ public class HttpMockService {
         this.ownedTransaction = new TransactionTemplate(transactionManager);
     }
 
+    /**
+     * Serves a mock request without a raw servlet response, i.e. the connection itself can never be
+     * broken. Fault-injecting rules still hit, log and answer with the fault headers, but the caller
+     * receives an empty body instead of a dropped connection. Used by in-process tests and any
+     * transport that cannot touch the socket.
+     */
     public ResponseEntity<byte[]> handle(String projectCode, HttpServletRequest request) {
+        return handle(projectCode, request, null);
+    }
+
+    public ResponseEntity<byte[]> handle(String projectCode, HttpServletRequest request,
+                                         HttpServletResponse servletResponse) {
         long startedAt = System.nanoTime();
         String path = extractPath(request, projectCode);
         String queryString = request.getQueryString();
@@ -234,7 +247,7 @@ public class HttpMockService {
             }
             return dispatch(project, environmentCode, rules, request, method, path, queryString,
                     safeQuery, headers, body, requestBody, startedAt, remoteIp, target,
-                    clientTraceId, tradeBatch);
+                    clientTraceId, tradeBatch, servletResponse);
         }
 
         // Opt-in idempotency: the fingerprint must cover the full (capped) body, not only the
@@ -248,7 +261,7 @@ public class HttpMockService {
                 request.getContentType(), request.getContentLengthLong(), rawBody);
         return dispatchIdempotent(project, environmentCode, idemKey, fingerprint, rules, request,
                 method, path, queryString, safeQuery, headers, body, requestBody, startedAt,
-                remoteIp, target, clientTraceId, tradeBatch);
+                remoteIp, target, clientTraceId, tradeBatch, servletResponse);
     }
 
     private ResponseEntity<byte[]> dispatchIdempotent(Project project, String environmentCode,
@@ -259,7 +272,8 @@ public class HttpMockService {
                                                       String safeQuery, String headers, String body,
                                                       BodyContext requestBody, long startedAt,
                                                       String remoteIp, String target,
-                                                      String clientTraceId, String tradeBatch) {
+                                                      String clientTraceId, String tradeBatch,
+                                                      HttpServletResponse servletResponse) {
         RequestIdempotencyService.AcquireResult result = requestIdempotencyService.acquire(
                 project.getId(), environmentCode, idemKey, fingerprint);
         switch (result.status()) {
@@ -297,11 +311,23 @@ public class HttpMockService {
                     try {
                         response = dispatch(project, environmentCode, rules, request, method, path,
                                 queryString, safeQuery, headers, body, requestBody,
-                                startedAt, remoteIp, target, clientTraceId, tradeBatch);
+                                startedAt, remoteIp, target, clientTraceId, tradeBatch,
+                                servletResponse);
                     } catch (RuntimeException e) {
                         logService.discardDeferredLogs();
                         requestIdempotencyService.release(claim);
                         throw e;
+                    }
+                    if (response.getHeaders().containsKey(FaultInjectionSupport.HEADER)) {
+                        // A broken connection is not an answer worth storing: keep the evidence in
+                        // the log, release the claim, so a retry re-runs the rule (and injects the
+                        // fault again) instead of replaying a response nobody ever received.
+                        ownedTransaction.executeWithoutResult(status -> {
+                            logService.flushDeferredLogs();
+                            requestIdempotencyService.release(claim);
+                        });
+                        return withHeader(response, RequestIdempotencyService.ATTEMPT_HEADER,
+                                String.valueOf(claim.attempt()));
                     }
                     java.util.concurrent.atomic.AtomicReference<ResponseEntity<byte[]>> completed =
                             new java.util.concurrent.atomic.AtomicReference<>();
@@ -354,7 +380,8 @@ public class HttpMockService {
                                             String safeQuery, String headers, String body,
                                             BodyContext requestBody, long startedAt,
                                             String remoteIp, String target,
-                                            String clientTraceId, String tradeBatch) {
+                                            String clientTraceId, String tradeBatch,
+                                            HttpServletResponse servletResponse) {
         String missReason = "NO_RULE";
         // Compatibility fallback: when the only failing condition is the body, the first rule that
         // matches every other condition still answers, so older callers that do not send the new
@@ -366,7 +393,7 @@ public class HttpMockService {
                         requestBody, rules, rule);
                 return respond(project, environmentCode, rule, request, method, path, queryString,
                         headers, body, startedAt, diagnostics, "exact",
-                        clientTraceId, tradeBatch);
+                        clientTraceId, tradeBatch, servletResponse);
             }
             String reason = missReasonFor(rule, request, path, requestBody);
             if ("NO_RULE".equals(missReason) && reason != null) {
@@ -383,7 +410,7 @@ public class HttpMockService {
                     requestBody, rules, fallbackRule);
             return respond(project, environmentCode, fallbackRule, request, method, path, queryString,
                     headers, body, startedAt, diagnostics, "fallback",
-                    clientTraceId, tradeBatch);
+                    clientTraceId, tradeBatch, servletResponse);
         }
 
         String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
@@ -429,7 +456,8 @@ public class HttpMockService {
                                            String method, String path, String queryString,
                                            String headers, String body, long startedAt,
                                            String diagnostics, String matchMode,
-                                           String clientTraceId, String tradeBatch) {
+                                           String clientTraceId, String tradeBatch,
+                                           HttpServletResponse servletResponse) {
         // Reserved before any delay: each matched call consumes exactly one step. Idempotency
         // replays never reach respond(), so replaying a stored response does not advance it.
         ResponseSequenceService.Selection sequence = responseSequenceService.select(rule);
@@ -512,19 +540,97 @@ public class HttpMockService {
             responseHeaders.set(RULE_VERSION_HEADER, String.valueOf(ruleVersion.getVersionNumber()));
         }
 
+        // Fault injection sits at the very end of the hit chain: matching, priority, Case selection,
+        // the reserved sequence step, the template rendering and delayMs all happened already, so a
+        // fault only decides whether the finished response ever reaches the caller.
+        FaultInjection fault = rule.getFaultInjection();
+        int faultHoldMs = 0;
+        if (fault != null) {
+            faultHoldMs = FaultInjectionSupport.holdMsOf(fault);
+            if (faultHoldMs > 0) {
+                try {
+                    Thread.sleep(faultHoldMs);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    String interruptedTrace = logService.recordDetailed(project.getId(), environmentCode,
+                            "HTTP", method + " " + path, true, rule.getId(), rule.getName(),
+                            "FAULT_HOLD_INTERRUPTED",
+                            requestSummary(method, path, queryString), headers, body,
+                            "500 mock fault hold interrupted", elapsedMsCeil(startedAt),
+                            method, path, sanitizeQuery(queryString), diagnostics,
+                            ruleVersion == null ? null : ruleVersion.getId(),
+                            ruleVersion == null ? null : ruleVersion.getVersionNumber(),
+                            request.getRemoteAddr(), clientTraceId, tradeBatch);
+                    return error(HttpStatus.INTERNAL_SERVER_ERROR,
+                            Map.of("matched", true, "message", "Mock fault hold interrupted"),
+                            interruptedTrace);
+                }
+            }
+            // Evidence headers are written before the connection breaks so a caller that reads the
+            // partial response (and the console log below) can tell "mock broke it on purpose" from a
+            // real downstream failure.
+            responseHeaders.set(FaultInjectionSupport.HEADER, fault.mode());
+            responseHeaders.set(FaultInjectionSupport.HOLD_HEADER, String.valueOf(faultHoldMs));
+        }
+
+        byte[] responseBytes = responseBody.getBytes(StandardCharsets.UTF_8);
+        String responseSummary = fault == null
+                ? statusCode + " " + snippet(responseBody)
+                // 000 keeps the console's status badge honest: the caller never got a usable status.
+                : "000 mock 故障注入「" + FaultInjectionSupport.label(fault) + "」：响应头已发出，"
+                        + "响应体（" + responseBytes.length + " 字节）未返回，连接由服务端关闭"
+                        + (faultHoldMs > 0 ? "，先挂起 " + faultHoldMs + " ms" : "");
+
         String traceId = logService.recordDetailed(project.getId(), environmentCode, "HTTP",
                 method + " " + path, true, rule.getId(), rule.getName(), null,
                 requestSummary(method, path, queryString), headers, body,
-                statusCode + " " + snippet(responseBody), elapsedMsCeil(startedAt),
+                responseSummary, elapsedMsCeil(startedAt),
                 method, path, sanitizeQuery(queryString), diagnostics,
                 ruleVersion == null ? null : ruleVersion.getId(),
                 ruleVersion == null ? null : ruleVersion.getVersionNumber(),
                 request.getRemoteAddr(), clientTraceId, tradeBatch);
         responseHeaders.set("X-Mock-Trace-Id", traceId);
 
+        if (fault != null) {
+            if (servletResponse != null) {
+                abortConnection(servletResponse, statusCode, responseHeaders, responseBytes.length);
+                // No body: the response is already committed, so Spring must not append anything.
+                return ResponseEntity.status(statusCode).headers(responseHeaders).body(null);
+            }
+            return ResponseEntity.status(statusCode).headers(responseHeaders).body(new byte[0]);
+        }
+
         return ResponseEntity.status(statusCode)
                 .headers(responseHeaders)
-                .body(responseBody.getBytes(StandardCharsets.UTF_8));
+                .body(responseBytes);
+    }
+
+    /**
+     * Breaks the connection the way a dying downstream does: the status line and the platform
+     * evidence headers are committed, {@code Content-Length} promises a body that never arrives, and
+     * Tomcat closes the socket. Callers therefore see a truncated reply (curl exit 18, browser
+     * {@code TypeError}, Java {@code IOException}) rather than a clean error response.
+     */
+    private void abortConnection(HttpServletResponse servletResponse, int statusCode,
+                                 HttpHeaders headers, int declaredBodyBytes) {
+        servletResponse.setStatus(statusCode);
+        headers.forEach((name, values) -> {
+            if (name == null || name.isBlank() || values == null) {
+                return;
+            }
+            for (String value : values) {
+                servletResponse.addHeader(name, value == null ? "" : value);
+            }
+        });
+        servletResponse.setHeader("Content-Length", String.valueOf(Math.max(1, declaredBodyBytes)));
+        servletResponse.setHeader("Connection", "close");
+        try {
+            // Commit what we have. Any IOException here just means the peer already went away, which
+            // is exactly the behaviour being injected.
+            servletResponse.flushBuffer();
+        } catch (Exception e) {
+            log.debug("Fault injection abort on {} finished with {}", servletResponse, e.getMessage());
+        }
     }
 
     /**

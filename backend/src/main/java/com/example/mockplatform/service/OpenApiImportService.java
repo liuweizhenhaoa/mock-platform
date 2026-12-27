@@ -254,7 +254,11 @@ public class OpenApiImportService {
                     rule.statusCode(), rule.contentType(), rule.responseBody(),
                     rule.responseHeaders(), rule.delayMs(), rule.priority(), rule.enabled(),
                     environmentId, expiresAt, expiresAt == null,
-                    rule.sourceIps(), rule.targetHost(), rule.matchBody(), rule.responseSequence());
+                    rule.sourceIps(), rule.targetHost(), rule.matchBody(), rule.responseSequence(),
+                    // matchConditions already live inside the parsed rule; the fault must survive the
+                    // environment/expiry rewrite too, otherwise an imported 超时 rule would quietly
+                    // become a normal one.
+                    rule.matchConditions(), rule.faultInjection());
         }
         return rule;
     }

@@ -8,6 +8,7 @@ import com.example.mockplatform.dto.BatchResponseRequest;
 import com.example.mockplatform.dto.BatchRulePreviewRequest;
 import com.example.mockplatform.dto.BatchRulePreviewResponse;
 import com.example.mockplatform.dto.BatchUpdateResult;
+import com.example.mockplatform.dto.FaultInjection;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.dto.MatchCondition;
 import com.example.mockplatform.entity.Environment;
@@ -132,7 +133,8 @@ public class HttpRuleBatchService {
                     response == null ? null : response.responseHeaders(),
                     response != null && response.delayMs() != null ? response.delayMs() : 0,
                     priority, enabled, environment.getId(), expiresAt, permanent,
-                    null, null, null, null, conditions);
+                    null, null, null, null, conditions,
+                    response == null ? null : response.faultInjection());
             return List.of(rule);
         }
         if ("interfaces".equals(rangeType) || "interface".equals(rangeType)) {
@@ -178,11 +180,14 @@ public class HttpRuleBatchService {
                 Integer delayMs = spec.delayMs() != null
                         ? spec.delayMs()
                         : (shared != null && shared.delayMs() != null ? shared.delayMs() : 0);
+                FaultInjection fault = spec.faultInjection() != null
+                        ? spec.faultInjection()
+                        : (shared == null ? null : shared.faultInjection());
                 rules.add(new HttpRuleRequest(
                         name, specPath, specMethod, null, null, "NONE", null,
                         statusCode, contentType, responseBody, responseHeaders, delayMs,
                         priority, enabled, environment.getId(), expiresAt, permanent,
-                        null, spec.targetHost(), null, null, conditions));
+                        null, spec.targetHost(), null, null, conditions, fault));
             }
             if (skipped > 0) {
                 warnings.add("已按 方法+路径 去重 " + skipped + " 个重复接口");
@@ -460,10 +465,15 @@ public class HttpRuleBatchService {
         for (HttpMockRule rule : rules) {
             HttpRuleRequest base = ruleService.snapshotOf(rule);
             Integer delayMs = request.delayMs() != null ? request.delayMs() : base.delayMs();
+            // Same "absent keeps the current value" rule as the delay, so a batch 改响应 never quietly
+            // removes an intentional 超时/断连. mode=none normalises to null and clears it for all.
+            FaultInjection fault = request.faultInjection() == null
+                    ? base.faultInjection()
+                    : FaultInjectionSupport.normalize(request.faultInjection());
             proposed.add(withResponse(base, request.statusCode(), contentType,
                     request.responseBody(),
                     request.responseHeaders() != null ? request.responseHeaders() : base.responseHeaders(),
-                    delayMs));
+                    delayMs, fault));
         }
         boolean dryRun = Boolean.TRUE.equals(request.dryRun());
         if (dryRun) {
@@ -471,7 +481,8 @@ public class HttpRuleBatchService {
         }
         String key = normalizeIdempotencyKey(request.idempotencyKey());
         String fingerprint = responseFingerprint(request.ruleIds(), request.statusCode(), contentType,
-                request.responseBody(), request.responseHeaders(), request.delayMs());
+                request.responseBody(), request.responseHeaders(), request.delayMs(),
+                request.faultInjection());
         synchronized (idempotencyMonitor) {
             CachedBatch cached = key == null ? null : liveCache(cacheKey(projectId, "response", key));
             if (cached != null) {
@@ -508,8 +519,10 @@ public class HttpRuleBatchService {
         }
         String first = null;
         for (HttpMockRule rule : rules) {
+            // 故障注入也是「响应」的一部分：一批里有人配了超时、有人正常返回时，统一覆盖值得提醒。
             String signature = rule.getStatusCode() + "|" + rule.getContentType() + "|"
-                    + (rule.getResponseBody() == null ? "" : rule.getResponseBody());
+                    + (rule.getResponseBody() == null ? "" : rule.getResponseBody()) + "|"
+                    + (rule.getFaultInjection() == null ? "none" : rule.getFaultInjection().mode());
             if (first == null) {
                 first = signature;
             } else if (!first.equals(signature)) {
@@ -618,17 +631,17 @@ public class HttpRuleBatchService {
                 base.contentType(), base.responseBody(), base.responseHeaders(), base.delayMs(),
                 base.priority(), base.enabled(), base.environmentId(), base.expiresAt(),
                 base.permanent(), base.sourceIps(), base.targetHost(), base.matchBody(),
-                base.responseSequence(), conditions);
+                base.responseSequence(), conditions, base.faultInjection());
     }
 
     private HttpRuleRequest withResponse(HttpRuleRequest base, int statusCode, String contentType,
                                          String responseBody, Map<String, List<String>> responseHeaders,
-                                         Integer delayMs) {
+                                         Integer delayMs, FaultInjection faultInjection) {
         return new HttpRuleRequest(base.name(), base.path(), base.method(), base.matchHeaders(),
                 base.matchQuery(), base.bodyMatchType(), base.bodyMatchValue(), statusCode,
                 contentType, responseBody, responseHeaders, delayMs, base.priority(), base.enabled(),
                 base.environmentId(), base.expiresAt(), base.permanent(), base.sourceIps(),
-                base.targetHost(), base.matchBody(), null, base.matchConditions());
+                base.targetHost(), base.matchBody(), null, base.matchConditions(), faultInjection);
     }
 
     private HttpRuleRequest withEnvironment(HttpRuleRequest request, Long environmentId) {
@@ -641,7 +654,7 @@ public class HttpRuleBatchService {
                 request.responseBody(), request.responseHeaders(), request.delayMs(),
                 request.priority(), request.enabled(), environmentId, request.expiresAt(),
                 request.permanent(), request.sourceIps(), request.targetHost(), request.matchBody(),
-                request.responseSequence(), request.matchConditions());
+                request.responseSequence(), request.matchConditions(), request.faultInjection());
     }
 
     private String normalizeMethod(String raw) {
@@ -759,7 +772,7 @@ public class HttpRuleBatchService {
 
     private String responseFingerprint(List<Long> ruleIds, Integer statusCode, String contentType,
                                        String responseBody, Map<String, List<String>> headers,
-                                       Integer delayMs) {
+                                       Integer delayMs, FaultInjection faultInjection) {
         Map<String, Object> fp = new LinkedHashMap<>();
         fp.put("ruleIds", ruleIds);
         fp.put("statusCode", statusCode);
@@ -767,6 +780,8 @@ public class HttpRuleBatchService {
         fp.put("responseBody", responseBody);
         fp.put("responseHeaders", headers);
         fp.put("delayMs", delayMs);
+        // Replaying the same idempotency key with a different fault is a different request.
+        fp.put("faultInjection", faultInjection);
         return jsonSupport.write(fp);
     }
 

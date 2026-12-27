@@ -59,7 +59,9 @@ public record ExportBundle(
             /** Optional JSON body field conditions; absent in packs exported before this field. */
             List<BodyCondition> matchBody,
             /** Optional header/query/body operator conditions; absent in older packs. */
-            List<MatchCondition> matchConditions
+            List<MatchCondition> matchConditions,
+            /** Optional 超时/断连 injection; absent in packs exported before this field. */
+            FaultInjection faultInjection
     ) {
     }
 

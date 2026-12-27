@@ -18,6 +18,9 @@ import java.util.List;
  * <p>{@code conditions} is a display-only summary (field/operator, never the response body). It exists
  * so the panel and the console can say <em>why</em> a variant was chosen instead of showing an opaque
  * rule list. Values are truncated; a sensitive header name is replaced by a placeholder.</p>
+ *
+ * <p>{@code fault} is the configured connection-level failure of this Case ({@code timeout} /
+ * {@code reset}); null means the Case answers normally.</p>
  */
 public record MockClientCaseView(
         String name,
@@ -29,5 +32,6 @@ public record MockClientCaseView(
         int statusCode,
         int delayMs,
         List<MockClientConditionView> conditions,
-        MockClientSequenceView sequence) {
+        MockClientSequenceView sequence,
+        String fault) {
 }

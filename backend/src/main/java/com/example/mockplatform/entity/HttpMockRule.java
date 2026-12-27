@@ -1,5 +1,6 @@
 package com.example.mockplatform.entity;
 
+import com.example.mockplatform.dto.FaultInjection;
 import com.example.mockplatform.dto.ResponseSequence;
 import jakarta.persistence.*;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -116,6 +117,16 @@ public class HttpMockRule extends Auditable {
 
     @Column(nullable = false)
     private int delayMs = 0;
+
+    /**
+     * Optional connection-level failure (超时 / 断连) injected after the rule hits and after
+     * {@code delayMs}. Stored as JSON text so rows created before this field keep answering
+     * normally: null simply means "no fault".
+     */
+    @Convert(converter = FaultInjectionConverter.class)
+    @JdbcTypeCode(SqlTypes.LONGVARCHAR)
+    @Column(name = "fault_injection", length = Integer.MAX_VALUE, columnDefinition = "text")
+    private FaultInjection faultInjection;
 
     @Column(nullable = false)
     private int priority = 0;

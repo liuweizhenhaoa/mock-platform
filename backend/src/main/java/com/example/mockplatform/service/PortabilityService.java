@@ -6,6 +6,7 @@ import com.example.mockplatform.dto.BodyCondition;
 import com.example.mockplatform.dto.EnvironmentRequest;
 import com.example.mockplatform.dto.EnvironmentUpdateRequest;
 import com.example.mockplatform.dto.ExportBundle;
+import com.example.mockplatform.dto.FaultInjection;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.dto.ImportError;
 import com.example.mockplatform.dto.ImportPreview;
@@ -138,7 +139,8 @@ public class PortabilityService {
                                 rule.getStatusCode(), rule.getContentType(), rule.getResponseBody(),
                                 rule.getDelayMs(), rule.getPriority(), rule.isEnabled(),
                                 rule.getSourceIps(), matchBodyOf(rule.getMatchBody()),
-                                matchConditionsOf(rule.getMatchConditions())))
+                                matchConditionsOf(rule.getMatchConditions()),
+                                rule.getFaultInjection()))
                         .toList();
         List<ExportBundle.MethodRuleData> methodRules =
                 methodRuleRepository.findByProjectIdOrderByPriorityDescIdAsc(projectId).stream()
@@ -212,7 +214,8 @@ public class PortabilityService {
                         rule.matchHeaders(), rule.matchQuery(), rule.bodyMatchType(),
                         rule.bodyMatchValue(), rule.responseHeaders(), rule.statusCode(),
                         rule.contentType(), rule.responseBody(), rule.delayMs(), rule.priority(),
-                        false, rule.sourceIps(), rule.matchBody(), rule.matchConditions()))
+                        false, rule.sourceIps(), rule.matchBody(), rule.matchConditions(),
+                        rule.faultInjection()))
                 .toList();
         List<ExportBundle.MethodRuleData> methodRules = data.methodRules().stream()
                 .map(rule -> new ExportBundle.MethodRuleData(
@@ -379,7 +382,7 @@ public class PortabilityService {
                     entry.responseBody(), entry.responseHeaders(), entry.delayMs(), entry.priority(),
                     entry.enabled(), environment.getId(), null, true,
                     entry.sourceIps(), entry.targetHost(), entry.matchBody(), null,
-                    entry.matchConditions());
+                    entry.matchConditions(), entry.faultInjection());
             if (action.kind() == Kind.CREATE) {
                 httpRuleService.create(target.getId(), request);
             } else {
@@ -847,10 +850,31 @@ public class PortabilityService {
         List<BodyCondition> matchBody = parseMatchBody(node.get("matchBody"), file, label, errors);
         List<MatchCondition> matchConditions =
                 parseMatchConditions(node.get("matchConditions"), file, label, errors);
+        FaultInjection faultInjection = parseFault(node.get("faultInjection"), file, label, errors);
         return new HttpEntry(file, environment, ruleName, path, method, targetHost, matchHeaders, matchQuery,
                 bodyMatchType, bodyMatchValue, responseHeaders, statusCode, contentType,
                 responseBody == null ? "" : responseBody, delayMs, priority, enabled, sourceIps,
-                matchBody, matchConditions);
+                matchBody, matchConditions, faultInjection);
+    }
+
+    /**
+     * Optional 故障注入 object; older packs omit it. Anything unparseable is reported and dropped
+     * rather than imported: a broken connection setting must never arrive by accident from a typo.
+     */
+    private FaultInjection parseFault(JsonNode node, String file, String label, List<ImportError> errors) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isObject()) {
+            errors.add(new ImportError(file, label, "faultInjection", "必须是对象，例如 {\"mode\":\"reset\"}"));
+            return null;
+        }
+        try {
+            return FaultInjectionSupport.normalize(objectMapper.convertValue(node, FaultInjection.class));
+        } catch (IllegalArgumentException e) {
+            errors.add(new ImportError(file, label, "faultInjection", e.getMessage()));
+            return null;
+        }
     }
 
     /** Optional array of JSON field conditions; older packs simply omit it. */
@@ -1297,7 +1321,10 @@ public class PortabilityService {
                 && Objects.equals(entry.matchBody() == null ? List.of() : entry.matchBody(),
                         matchBodyOf(rule.getMatchBody()))
                 && Objects.equals(entry.matchConditions() == null ? List.of() : entry.matchConditions(),
-                        matchConditionsOf(rule.getMatchConditions()));
+                        matchConditionsOf(rule.getMatchConditions()))
+                // A different 故障注入 is a real difference: without it the preview would claim the
+                // rule is unchanged and skip the update that turns the fault on or off.
+                && Objects.equals(entry.faultInjection(), rule.getFaultInjection());
     }
 
     private boolean methodEquals(MethodEntry entry, MethodMockRule rule) {
@@ -1463,7 +1490,7 @@ public class PortabilityService {
                      Map<String, List<String>> responseHeaders, int statusCode, String contentType,
                      String responseBody, int delayMs, int priority, boolean enabled,
                      String sourceIps, List<BodyCondition> matchBody,
-                     List<MatchCondition> matchConditions) {
+                     List<MatchCondition> matchConditions, FaultInjection faultInjection) {
     }
 
     record MethodEntry(String file, String environment, String className, String methodName,

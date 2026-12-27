@@ -4,6 +4,7 @@ import com.example.mockplatform.common.ConflictException;
 import com.example.mockplatform.common.NotFoundException;
 import com.example.mockplatform.dto.AgentHttpRule;
 import com.example.mockplatform.dto.BodyCondition;
+import com.example.mockplatform.dto.FaultInjection;
 import com.example.mockplatform.dto.HttpRuleCloneRequest;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.dto.MatchCondition;
@@ -159,7 +160,8 @@ public class HttpRuleService {
                 base.bodyMatchType(), base.bodyMatchValue(), base.statusCode(), base.contentType(),
                 base.responseBody(), base.responseHeaders(), base.delayMs(), base.priority(),
                 enabled, environmentId, expiresAt, expiresAt == null, base.sourceIps(), base.targetHost(),
-                base.matchBody(), base.responseSequence(), base.matchConditions());
+                base.matchBody(), base.responseSequence(), base.matchConditions(),
+                base.faultInjection());
         return createInternal(projectId, copy, true,
                 "复制 HTTP 规则「" + source.getName() + "」", ActivityService.ACTION_CREATED);
     }
@@ -306,6 +308,7 @@ public class HttpRuleService {
         rule.setResponseBody(responseBody);
         rule.setResponseHeaders(ResponseHeaderPolicy.validateAndSanitize(request.responseHeaders()));
         rule.setDelayMs(request.delayMs() == null ? 0 : request.delayMs());
+        FaultInjection faultInjection = FaultInjectionSupport.normalize(request.faultInjection());
         rule.setPriority(request.priority() == null ? 0 : request.priority());
         rule.setEnabled(request.enabled() == null || request.enabled());
         ResponseSequence responseSequence = ResponseSequenceSupport.normalize(request.responseSequence());
@@ -334,8 +337,16 @@ public class HttpRuleService {
                     projectService.requireProjectEnvironment(projectId, environmentId),
                     "配置响应序列");
         }
+        if (faultInjection != null) {
+            // Same guard shape as the sequence: an enabled fault must never be saved against a
+            // production environment, while clearing it (null) stays possible for cleanup.
+            ProductionGuard.requireMockAllowed(
+                    projectService.requireProjectEnvironment(projectId, environmentId),
+                    "配置故障注入");
+        }
         rule.setEnvironmentId(environmentId);
         rule.setResponseSequence(responseSequence);
+        rule.setFaultInjection(faultInjection);
     }
 
     /**
@@ -586,7 +597,7 @@ public class HttpRuleService {
                 rule.isEnabled(), rule.getEnvironmentId(), rule.getExpiresAt(),
                 rule.getExpiresAt() == null, rule.getSourceIps(), rule.getTargetHost(),
                 bodyConditions(rule.getMatchBody()), rule.getResponseSequence(),
-                matchConditions(rule.getMatchConditions()));
+                matchConditions(rule.getMatchConditions()), rule.getFaultInjection());
     }
 
     private void applyMatchBody(HttpMockRule rule, HttpRuleRequest request) {

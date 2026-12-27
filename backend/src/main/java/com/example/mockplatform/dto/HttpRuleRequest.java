@@ -53,8 +53,29 @@ public record HttpRuleRequest(
          * Optional operator conditions over header/query/body (equals, contains, regex,
          * exists...). Null/empty keeps the legacy matchers unchanged; all conditions are ANDed.
          */
-        List<MatchCondition> matchConditions
+        List<MatchCondition> matchConditions,
+        /**
+         * Optional connection-level failure (超时 / 断连) applied after the rule hits. Null or
+         * {@code none} answers normally; slow responses keep using {@code delayMs}.
+         */
+        FaultInjection faultInjection
 ) {
+
+    /** Backwards-compatible constructor for callers that do not use fault injection. */
+    public HttpRuleRequest(String name, String path, String method,
+                           Map<String, String> matchHeaders, Map<String, String> matchQuery,
+                           String bodyMatchType, String bodyMatchValue,
+                           Integer statusCode, String contentType, String responseBody,
+                           Map<String, List<String>> responseHeaders, Integer delayMs,
+                           Integer priority, Boolean enabled, Long environmentId, Instant expiresAt,
+                           Boolean permanent, String sourceIps, String targetHost,
+                           List<BodyCondition> matchBody, ResponseSequence responseSequence,
+                           List<MatchCondition> matchConditions) {
+        this(name, path, method, matchHeaders, matchQuery, bodyMatchType, bodyMatchValue,
+                statusCode, contentType, responseBody, responseHeaders, delayMs, priority,
+                enabled, environmentId, expiresAt, permanent, sourceIps, targetHost, matchBody,
+                responseSequence, matchConditions, null);
+    }
 
     /** Backwards-compatible constructor for callers that do not use matchConditions. */
     public HttpRuleRequest(String name, String path, String method,

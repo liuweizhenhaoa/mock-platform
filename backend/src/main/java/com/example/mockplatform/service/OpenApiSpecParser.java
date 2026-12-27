@@ -1,6 +1,7 @@
 package com.example.mockplatform.service;
 
 import com.example.mockplatform.common.ImportException;
+import com.example.mockplatform.dto.FaultInjection;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.dto.ImportError;
 import com.example.mockplatform.dto.MatchCondition;
@@ -232,6 +233,7 @@ public final class OpenApiSpecParser {
             }
             ResponseSequence sequence = sequenceExtension(operation, allNotes);
             List<MatchCondition> matchConditions = matchConditionsExtension(operation, allNotes);
+            FaultInjection fault = faultExtension(operation, allNotes);
             HttpRuleRequest rule = new HttpRuleRequest(
                     name, path, method,
                     matchHeaders, matchQuery,
@@ -239,7 +241,7 @@ public final class OpenApiSpecParser {
                     sample.statusCode(), sample.contentType(), sample.body(),
                     sample.headers().isEmpty() ? null : sample.headers(),
                     0, 0, true, null, null, true, null, null, null,
-                    sequence, matchConditions);
+                    sequence, matchConditions, fault);
             return new ParsedOperation(method + " " + path, method, path, name,
                     "new", "", allNotes.toString(), sample.source(), sample.truncated(), rule);
         } catch (Unsupported e) {
@@ -277,6 +279,31 @@ public final class OpenApiSpecParser {
     }
 
     // ------------------------------------------------------------------ paths
+
+    /**
+     * Reads the platform's 故障注入 extension. Anything unparseable is dropped with a note, exactly
+     * like the sequence extension: an unknown {@code x-mock-fault} in a third-party document must not
+     * make an interface start breaking connections.
+     */
+    private FaultInjection faultExtension(JsonNode operation, StringBuilder notes) {
+        JsonNode node = operation.get("x-mock-fault");
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        try {
+            FaultInjection fault = FaultInjectionSupport.normalize(
+                    textMapper.treeToValue(node, FaultInjection.class));
+            if (fault != null) {
+                appendNote(notes, "已从 x-mock-fault 导入故障注入（"
+                        + FaultInjectionSupport.label(fault)
+                        + (fault.holdMs() == null ? "" : "，挂起 " + fault.holdMs() + " ms") + "）");
+            }
+            return fault;
+        } catch (Exception e) {
+            appendNote(notes, "x-mock-fault 扩展无法解析，已忽略该故障注入");
+            return null;
+        }
+    }
 
     /**
      * Reads the platform extension used by export. Invalid rows are reported in the operation

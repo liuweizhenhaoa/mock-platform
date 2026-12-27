@@ -41,7 +41,9 @@ public record BatchRulePreviewRequest(
             String responseBody,
             Map<String, List<String>> responseHeaders,
             Integer delayMs,
-            String targetHost
+            String targetHost,
+            /** Optional per-interface 故障注入 override; null falls back to the shared response spec. */
+            FaultInjection faultInjection
     ) {
     }
 
@@ -50,7 +52,9 @@ public record BatchRulePreviewRequest(
             String contentType,
             String responseBody,
             Map<String, List<String>> responseHeaders,
-            Integer delayMs
+            Integer delayMs,
+            /** Fault applied to every generated rule; null / {@code none} answers normally. */
+            FaultInjection faultInjection
     ) {
     }
 }

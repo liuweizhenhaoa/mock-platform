@@ -176,7 +176,10 @@ public class MockClientConfigService {
         String name = switchable ? marker : caseLabel(rule.getName());
         return new MockClientCaseView(name, rule.getId(), rule.getPriority(), rule.isEnabled(),
                 conditions.isEmpty() && !switchable, switchable, rule.getStatusCode(), rule.getDelayMs(),
-                conditions, sequenceView(rule));
+                conditions, sequenceView(rule),
+                // Tells the panel "this Case deliberately breaks the connection" so a failing request
+                // is never mistaken for a platform outage.
+                rule.getFaultInjection() == null ? null : rule.getFaultInjection().mode());
     }
 
     /**
