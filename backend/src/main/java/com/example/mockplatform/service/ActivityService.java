@@ -44,6 +44,7 @@ public class ActivityService {
     public static final String ACTION_REQUESTED_DISABLE = "REQUESTED_DISABLE";
     public static final String ACTION_EMERGENCY_STOP = "EMERGENCY_STOP";
     public static final String ACTION_EMERGENCY_RESTORED = "EMERGENCY_RESTORED";
+    public static final String ACTION_ENV_MIGRATED = "ENV_MIGRATED";
 
     private final ActivityEventRepository eventRepository;
     private final EnvironmentRepository environmentRepository;

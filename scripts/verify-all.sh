@@ -455,6 +455,17 @@ else
   tail -40 "$example_log"
 fi
 
+echo "== 环境一键迁移 API (isolated) =="
+# Round-10a delivery, now a permanent gate: isolated backend proving the dryRun preview, the
+# hand-rule move with serving under the new code, conflict reporting and the refusal rules.
+migrate_log="$ROOT/logs/verify-env-migrate.log"
+if bash "$ROOT/scripts/verify-env-migrate.sh" > "$migrate_log" 2>&1; then
+  ok "环境迁移：预览/迁移生效/遮蔽冲突/生产与自身拒绝/幂等 (isolated)"
+else
+  bad "环境迁移：预览/迁移生效/遮蔽冲突/生产与自身拒绝/幂等 (isolated)"
+  tail -40 "$migrate_log"
+fi
+
 echo
 echo "RESULT: PASS=$PASS FAIL=$FAIL"
 if [[ "$FAIL" -ne 0 ]]; then
