@@ -60,7 +60,8 @@ const ACTION_OPTIONS = [
   { value: 'ROLLED_BACK', label: '回滚' },
   { value: 'REQUESTED_DISABLE', label: '停用申请' },
   { value: 'EMERGENCY_STOP', label: '应急全停' },
-  { value: 'EMERGENCY_RESTORED', label: '解除全停' }
+  { value: 'EMERGENCY_RESTORED', label: '解除全停' },
+  { value: 'ENV_MIGRATED', label: '环境迁移' }
 ]
 
 const ACTION_META = Object.fromEntries(ACTION_OPTIONS.map((item) => [item.value, item]))
@@ -210,7 +211,7 @@ function actionLabel(action) {
 
 function actionTag(action) {
   if (['DISABLED', 'EXPIRED', 'DELETED', 'EMERGENCY_STOP'].includes(action)) return 'danger'
-  if (['CREATED', 'RESTORED', 'EMERGENCY_RESTORED'].includes(action)) return 'success'
+  if (['CREATED', 'RESTORED', 'EMERGENCY_RESTORED', 'ENV_MIGRATED'].includes(action)) return 'success'
   if (['REQUESTED_DISABLE', 'ROLLED_BACK'].includes(action)) return 'warning'
   return 'info'
 }
