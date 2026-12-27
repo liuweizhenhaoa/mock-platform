@@ -61,7 +61,12 @@ public record ExportBundle(
             /** Optional header/query/body operator conditions; absent in older packs. */
             List<MatchCondition> matchConditions,
             /** Optional 超时/断连 injection; absent in packs exported before this field. */
-            FaultInjection faultInjection
+            FaultInjection faultInjection,
+            /**
+             * Optional stateful response sequence (mode + steps with per-step delayMs / weight);
+             * absent in packs exported before this field, which import as "no sequence" unchanged.
+             */
+            ResponseSequence responseSequence
     ) {
     }
 

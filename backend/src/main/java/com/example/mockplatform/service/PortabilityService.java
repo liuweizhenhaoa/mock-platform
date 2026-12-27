@@ -17,6 +17,7 @@ import com.example.mockplatform.dto.ProjectCloneRequest;
 import com.example.mockplatform.dto.MqRuleRequest;
 import com.example.mockplatform.dto.MqTopicRequest;
 import com.example.mockplatform.dto.ProjectRequest;
+import com.example.mockplatform.dto.ResponseSequence;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.entity.MethodMockRule;
@@ -140,7 +141,7 @@ public class PortabilityService {
                                 rule.getDelayMs(), rule.getPriority(), rule.isEnabled(),
                                 rule.getSourceIps(), matchBodyOf(rule.getMatchBody()),
                                 matchConditionsOf(rule.getMatchConditions()),
-                                rule.getFaultInjection()))
+                                rule.getFaultInjection(), rule.getResponseSequence()))
                         .toList();
         List<ExportBundle.MethodRuleData> methodRules =
                 methodRuleRepository.findByProjectIdOrderByPriorityDescIdAsc(projectId).stream()
@@ -215,7 +216,7 @@ public class PortabilityService {
                         rule.bodyMatchValue(), rule.responseHeaders(), rule.statusCode(),
                         rule.contentType(), rule.responseBody(), rule.delayMs(), rule.priority(),
                         false, rule.sourceIps(), rule.matchBody(), rule.matchConditions(),
-                        rule.faultInjection()))
+                        rule.faultInjection(), rule.responseSequence()))
                 .toList();
         List<ExportBundle.MethodRuleData> methodRules = data.methodRules().stream()
                 .map(rule -> new ExportBundle.MethodRuleData(
@@ -381,7 +382,7 @@ public class PortabilityService {
                     entry.bodyMatchType(), entry.bodyMatchValue(), entry.statusCode(), entry.contentType(),
                     entry.responseBody(), entry.responseHeaders(), entry.delayMs(), entry.priority(),
                     entry.enabled(), environment.getId(), null, true,
-                    entry.sourceIps(), entry.targetHost(), entry.matchBody(), null,
+                    entry.sourceIps(), entry.targetHost(), entry.matchBody(), entry.responseSequence(),
                     entry.matchConditions(), entry.faultInjection());
             if (action.kind() == Kind.CREATE) {
                 httpRuleService.create(target.getId(), request);
@@ -851,10 +852,36 @@ public class PortabilityService {
         List<MatchCondition> matchConditions =
                 parseMatchConditions(node.get("matchConditions"), file, label, errors);
         FaultInjection faultInjection = parseFault(node.get("faultInjection"), file, label, errors);
+        ResponseSequence responseSequence =
+                parseResponseSequence(node.get("responseSequence"), file, label, errors);
         return new HttpEntry(file, environment, ruleName, path, method, targetHost, matchHeaders, matchQuery,
                 bodyMatchType, bodyMatchValue, responseHeaders, statusCode, contentType,
                 responseBody == null ? "" : responseBody, delayMs, priority, enabled, sourceIps,
-                matchBody, matchConditions, faultInjection);
+                matchBody, matchConditions, faultInjection, responseSequence);
+    }
+
+    /**
+     * Optional 响应序列; older packs omit it and import as "no sequence". Parsed through the same
+     * {@link ResponseSequenceSupport#normalize} the rule editor uses, so step limits (20 步 / 状态码 /
+     * 延迟 / 权重 / 体积) fail the preview with a readable error instead of sneaking through.
+     */
+    private ResponseSequence parseResponseSequence(JsonNode node, String file, String label,
+                                                   List<ImportError> errors) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isObject()) {
+            errors.add(new ImportError(file, label, "responseSequence",
+                    "必须是对象，例如 {\"mode\":\"loop\",\"steps\":[{\"responseBody\":\"1\"}]}"));
+            return null;
+        }
+        try {
+            return ResponseSequenceSupport.normalize(
+                    objectMapper.convertValue(node, ResponseSequence.class));
+        } catch (IllegalArgumentException e) {
+            errors.add(new ImportError(file, label, "responseSequence", e.getMessage()));
+            return null;
+        }
     }
 
     /**
@@ -1324,7 +1351,10 @@ public class PortabilityService {
                         matchConditionsOf(rule.getMatchConditions()))
                 // A different 故障注入 is a real difference: without it the preview would claim the
                 // rule is unchanged and skip the update that turns the fault on or off.
-                && Objects.equals(entry.faultInjection(), rule.getFaultInjection());
+                && Objects.equals(entry.faultInjection(), rule.getFaultInjection())
+                // Same for the 响应序列: an unchanged-looking single response may hide a
+                // stateful sequence that the import has to create, update or clear.
+                && Objects.equals(entry.responseSequence(), rule.getResponseSequence());
     }
 
     private boolean methodEquals(MethodEntry entry, MethodMockRule rule) {
@@ -1490,7 +1520,8 @@ public class PortabilityService {
                      Map<String, List<String>> responseHeaders, int statusCode, String contentType,
                      String responseBody, int delayMs, int priority, boolean enabled,
                      String sourceIps, List<BodyCondition> matchBody,
-                     List<MatchCondition> matchConditions, FaultInjection faultInjection) {
+                     List<MatchCondition> matchConditions, FaultInjection faultInjection,
+                     ResponseSequence responseSequence) {
     }
 
     record MethodEntry(String file, String environment, String className, String methodName,
