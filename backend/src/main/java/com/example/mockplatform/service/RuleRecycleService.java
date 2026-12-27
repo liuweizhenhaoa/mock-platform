@@ -147,13 +147,20 @@ public class RuleRecycleService {
         return expiresAt != null && !expiresAt.isAfter(Instant.now());
     }
 
+    /**
+     * 只翻转 enabled，其余字段（含 matchBody / responseSequence / matchConditions /
+     * faultInjection）原样保留——此前走 19 参构造器把这几类字段悄悄丢掉了，过期规则
+     * 恢复后变成「条件没了、序列没了、故障也没了」的裸规则。
+     */
     private HttpRuleRequest withEnabled(HttpRuleRequest request, boolean enabled) {
         return new HttpRuleRequest(request.name(), request.path(), request.method(),
                 request.matchHeaders(), request.matchQuery(), request.bodyMatchType(),
                 request.bodyMatchValue(), request.statusCode(), request.contentType(),
                 request.responseBody(), request.responseHeaders(), request.delayMs(),
                 request.priority(), enabled, request.environmentId(), request.expiresAt(),
-                request.permanent(), request.sourceIps(), request.targetHost());
+                request.permanent(), request.sourceIps(), request.targetHost(),
+                request.matchBody(), request.responseSequence(), request.matchConditions(),
+                request.faultInjection());
     }
 
     private MethodRuleRequest withEnabled(MethodRuleRequest request, boolean enabled) {
