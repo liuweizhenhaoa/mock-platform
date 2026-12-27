@@ -34,6 +34,13 @@ export const updateBatchConditions = (projectId, payload) =>
 export const updateBatchResponse = (projectId, payload) =>
   api.post(`/projects/${projectId}/http-rules/batch/response`, payload, { timeout: SAVE_TIMEOUT_MS })
 
+// 批量回滚（backlog #5）：applied 批次带 undoBatchId，先预览改前/现在，再执行只还原范围内字段。
+export const previewBatchUndo = (projectId, batchId) =>
+  api.post(`/projects/${projectId}/http-rules/batch/undo/preview`, { batchId }, { timeout: SAVE_TIMEOUT_MS })
+
+export const commitBatchUndo = (projectId, batchId) =>
+  api.post(`/projects/${projectId}/http-rules/batch/undo`, { batchId }, { timeout: SAVE_TIMEOUT_MS })
+
 export const getHttpRuleSequenceState = (ruleId) =>
   api.get(`/http-rules/${ruleId}/sequence`)
 export const resetHttpRuleSequence = (ruleId) =>

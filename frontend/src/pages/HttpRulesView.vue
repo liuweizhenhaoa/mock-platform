@@ -96,6 +96,7 @@ import HitTrendDialog from '../components/HitTrendDialog.vue'
 import BatchMockWizard from '../components/BatchMockWizard.vue'
 import BatchConditionsDialog from '../components/BatchConditionsDialog.vue'
 import BatchResponseDialog from '../components/BatchResponseDialog.vue'
+import BatchUndoDialog from '../components/BatchUndoDialog.vue'
 import {
   exactExceptionPrefix,
   exactExceptionPreview,
@@ -150,6 +151,9 @@ const batchMockVisible = ref(false)
 const batchMockPrefillPrefix = ref('')
 const batchConditionsVisible = ref(false)
 const batchResponseVisible = ref(false)
+// 最近一次已应用的批量改动（可回滚批次）：后端返回 undoBatchId 时才展示回滚入口。
+const lastBatchUndo = ref(null)
+const batchUndoVisible = ref(false)
 const exactExceptionRule = ref(null)
 const exporting = ref(false)
 const diagnosticsVisible = ref(false)
@@ -2841,6 +2845,23 @@ async function refreshAfterBatchChange() {
   await loadRecentLogs()
 }
 
+function onBatchUpdated(data) {
+  if (data?.undoBatchId) {
+    lastBatchUndo.value = { batchId: data.undoBatchId, affected: data.affected ?? 0 }
+  }
+  return refreshAfterBatchChange()
+}
+
+function openBatchUndo() {
+  if (!lastBatchUndo.value) return
+  batchUndoVisible.value = true
+}
+
+function onBatchRolledBack() {
+  lastBatchUndo.value = null
+  return refreshAfterBatchChange()
+}
+
 function switchEnvironmentForWizard(env) {
   if (!env || !project.value) return
   if (env.id === store.currentEnvironmentId) return
@@ -3724,6 +3745,12 @@ function testStatusType(code) {
             <el-button link size="small" type="danger" @click="batchDelete">删除</el-button>
             <el-button link size="small" data-testid="batch-clear-selection" @click="clearRuleSelection">清空选择</el-button>
           </template>
+          <span v-if="lastBatchUndo" class="undo-hint" data-testid="batch-undo-hint">
+            <PtIcon name="refresh" :size="12" />
+            刚完成的批量修改影响 {{ lastBatchUndo.affected }} 条，可回滚这批改动
+            <el-button link size="small" data-testid="batch-open-undo" @click="openBatchUndo">预览回滚</el-button>
+            <el-button link size="small" @click="lastBatchUndo = null">知道了</el-button>
+          </span>
         </div>
 
         <div class="rule-list" v-loading="loading && rules.length > 0">
@@ -5521,7 +5548,7 @@ function testStatusType(code) {
       :project-id="store.currentId"
       :rules="selectedRules"
       :is-production="isProduction"
-      @updated="refreshAfterBatchChange"
+      @updated="onBatchUpdated"
     />
 
     <BatchResponseDialog
@@ -5529,7 +5556,14 @@ function testStatusType(code) {
       :project-id="store.currentId"
       :rules="selectedRules"
       :is-production="isProduction"
-      @updated="refreshAfterBatchChange"
+      @updated="onBatchUpdated"
+    />
+
+    <BatchUndoDialog
+      v-model="batchUndoVisible"
+      :project-id="store.currentId"
+      :batch-id="lastBatchUndo?.batchId || ''"
+      @rolled-back="onBatchRolledBack"
     />
 
     <OpenApiImportDialog
@@ -5725,6 +5759,14 @@ function testStatusType(code) {
   min-height: 28px;
   padding-bottom: var(--pt-space-2);
   border-bottom: 1px solid var(--pt-line-soft);
+}
+
+.undo-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--pt-muted);
 }
 
 .selected-count {
