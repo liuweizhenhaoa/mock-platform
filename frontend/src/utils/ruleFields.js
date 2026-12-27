@@ -40,7 +40,8 @@ export function ipSpecError(value) {
  */
 export const SEQUENCE_MODES = ['last', 'loop', 'random']
 
-export function sequenceStepsError(sequence, contentType = 'application/json') {  if (!sequence) return ''
+export function sequenceStepsError(sequence, contentType = 'application/json') {
+  if (!sequence) return ''
   const steps = Array.isArray(sequence.steps) ? sequence.steps : []
   if (!steps.length) return '响应序列至少需要 1 步'
   if (steps.length > 20) return '响应序列最多 20 步'
