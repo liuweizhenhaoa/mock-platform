@@ -1,6 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { ipSpecError, ipTokenValid, sequenceStepsError } from './ruleFields.js'
+import { SEQUENCE_MODES, ipSpecError, ipTokenValid, sequenceStepsError } from './ruleFields.js'
 
 test('source IP conditions accept the forms the platform parses', () => {
   assert.equal(ipSpecError(''), '')
@@ -26,4 +26,11 @@ test('sequence limits are stated before the server rejects them', () => {
   assert.equal(sequenceStepsError({ steps: [{ responseBody: '{"id":"{{uuid}}"}' }] }), '')
   // Non-JSON responses must not be forced through JSON.parse.
   assert.equal(sequenceStepsError({ steps: [{ responseBody: 'plain', contentType: 'text/plain' }] }), '')
+  assert.equal(sequenceStepsError({ mode: 'random', steps: [{ statusCode: 200, weight: 9 }, { statusCode: 503, weight: 1 }] }), '')
+  assert.equal(sequenceStepsError({ mode: 'random', steps: [{ statusCode: 200 }] }), '')
+  assert.match(sequenceStepsError({ mode: 'shuffle', steps: [{ statusCode: 200 }] }), /只支持 last、loop 或 random/)
+  assert.match(sequenceStepsError({ mode: 'random', steps: [{ weight: 0 }] }), /第 1 步权重需在 1-1000 之间/)
+  assert.match(sequenceStepsError({ mode: 'random', steps: [{ weight: 1 }, { weight: 1001 }] }), /第 2 步权重需在 1-1000 之间/)
+  assert.match(sequenceStepsError({ mode: 'random', steps: [{ weight: 1.5 }] }), /第 1 步权重需在 1-1000 之间/)
+  assert.deepEqual(SEQUENCE_MODES, ['last', 'loop', 'random'])
 })

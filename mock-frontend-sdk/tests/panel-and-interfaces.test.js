@@ -515,3 +515,29 @@ test('the panel sends the env marker itself and never writes business headers', 
   assert.equal(last.headers.get('cookie'), null);
   assert.equal(handle.recentHits()[0].result, 'HIT');
 });
+
+test('a weighted-random sequence is labelled as random rather than as an ordered counter', async () => {
+  const interfaces = [{
+    method: 'POST',
+    path: '/api/pay/charge',
+    displayName: 'POST /api/pay/charge',
+    cases: [
+      {
+        name: 'flaky', ruleId: 61, priority: 10, enabled: true, fallback: false, switchable: true,
+        statusCode: 200, delayMs: 0, conditions: [], sequence: { steps: 3, mode: 'random' }
+      },
+      {
+        name: 'staged', ruleId: 62, priority: 9, enabled: true, fallback: false, switchable: true,
+        statusCode: 200, delayMs: 0, conditions: [], sequence: { steps: 2, mode: 'loop' }
+      }
+    ]
+  }];
+  await withFakeDom(async (document) => {
+    const handle = fakeHandle({ interfaces });
+    const panel = mountPanel(handle, { config: { projectCode: 'PAY' } });
+    const text = collect(document.body.children[0]).map((node) => node.text).join('\n');
+    assert.match(text, /随机 3 步/);
+    assert.match(text, /顺序 2·loop/);
+    panel.unmount();
+  });
+});

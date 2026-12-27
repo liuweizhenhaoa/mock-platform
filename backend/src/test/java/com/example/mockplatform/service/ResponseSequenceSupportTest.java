@@ -30,14 +30,38 @@ class ResponseSequenceSupportTest {
     @Test
     void rejectsInvalidStatusDelayAndMode() {
         assertThatThrownBy(() -> ResponseSequenceSupport.normalize(new ResponseSequence(
-                "random", List.of(new ResponseStep(200, null, "{}", null, null)))))
-                .hasMessageContaining("last");
+                "shuffle", List.of(new ResponseStep(200, null, "{}", null, null)))))
+                .hasMessageContaining("last")
+                .hasMessageContaining("random");
         assertThatThrownBy(() -> ResponseSequenceSupport.normalize(new ResponseSequence(
                 "last", List.of(new ResponseStep(99, null, "{}", null, null)))))
                 .hasMessageContaining("状态码");
         assertThatThrownBy(() -> ResponseSequenceSupport.normalize(new ResponseSequence(
                 "last", List.of(new ResponseStep(200, null, "{}", null, 60001)))))
                 .hasMessageContaining("延迟");
+    }
+
+    @Test
+    void randomModeAcceptsWeightsAndDefaultsMissingOnesToOne() {
+        ResponseSequence normalized = ResponseSequenceSupport.normalize(new ResponseSequence(
+                " RANDOM ", List.of(
+                        new ResponseStep(200, null, "{\"ok\":true}", null, null, 9),
+                        new ResponseStep(503, null, "{\"ok\":false}", null, null, null))));
+        assertThat(normalized.mode()).isEqualTo("random");
+        assertThat(normalized.steps()).hasSize(2);
+        assertThat(ResponseSequenceSupport.weightOf(normalized.steps().get(0))).isEqualTo(9);
+        assertThat(ResponseSequenceSupport.weightOf(normalized.steps().get(1))).isEqualTo(1);
+    }
+
+    @Test
+    void rejectsOutOfRangeWeights() {
+        assertThatThrownBy(() -> ResponseSequenceSupport.normalize(new ResponseSequence(
+                "random", List.of(new ResponseStep(200, null, "{}", null, null, 0)))))
+                .hasMessageContaining("第 1 步权重需在 1-1000 之间");
+        assertThatThrownBy(() -> ResponseSequenceSupport.normalize(new ResponseSequence(
+                "random", List.of(new ResponseStep(200, null, "{}", null, null, 1),
+                        new ResponseStep(200, null, "{}", null, null, 1001)))))
+                .hasMessageContaining("第 2 步权重需在 1-1000 之间");
     }
 
     @Test

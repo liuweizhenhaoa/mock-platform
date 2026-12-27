@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -106,6 +107,69 @@ class ResponseSequenceServiceTest {
         HttpMockRule rule = rule(7L, 9L, null);
         assertThat(service.select(rule)).isNull();
         assertThat(service.state(rule)).containsEntry("configured", false);
+    }
+
+    @Test
+    void randomModeFollowsTheConfiguredWeights() {
+        ResponseSequenceService seeded =
+                new ResponseSequenceService(Duration.ofMinutes(5), 100, new Random(20261227L));
+        HttpMockRule rule = rule(8L, 9L, new ResponseSequence(ResponseSequence.MODE_RANDOM, List.of(
+                new ResponseStep(200, "application/json", "ok", null, null, 3),
+                new ResponseStep(503, "application/json", "down", null, null, 1),
+                new ResponseStep(429, "application/json", "busy", null, null))));
+
+        int ok = 0;
+        int down = 0;
+        int busy = 0;
+        for (int i = 0; i < 10_000; i++) {
+            ResponseSequenceService.Selection selection = seeded.select(rule);
+            assertThat(selection.mode()).isEqualTo("random");
+            assertThat(selection.totalSteps()).isEqualTo(3);
+            switch (selection.step().statusCode()) {
+                case 200 -> ok++;
+                case 503 -> down++;
+                default -> busy++;
+            }
+        }
+        // Weights 3 : 1 : 1 (missing weight counts as 1) out of 10,000 calls.
+        assertThat(ok).isBetween(5800, 6200);
+        assertThat(down).isBetween(1850, 2150);
+        assertThat(busy).isBetween(1850, 2150);
+    }
+
+    @Test
+    void randomModeReportsWeightsAndCallsButNoNextStep() {
+        ResponseSequenceService seeded =
+                new ResponseSequenceService(Duration.ofMinutes(5), 100, new Random(7L));
+        HttpMockRule rule = rule(9L, 9L, new ResponseSequence(ResponseSequence.MODE_RANDOM, List.of(
+                new ResponseStep(200, "application/json", "ok", null, null, 5),
+                new ResponseStep(500, "application/json", "boom", null, null, null))));
+
+        ResponseSequenceService.Selection first = seeded.select(rule);
+        assertThat(first.callNumber()).isEqualTo(1);
+        assertThat(first.mode()).isEqualTo("random");
+        Map<String, Object> state = seeded.state(rule);
+        assertThat(state).containsEntry("configured", true).containsEntry("mode", "random")
+                .containsEntry("steps", 2).containsEntry("calls", 1L)
+                .containsEntry("weights", List.of(5, 1))
+                .doesNotContainKey("nextStep");
+        assertThat(seeded.reset(rule)).containsEntry("calls", 0L)
+                .containsEntry("weights", List.of(5, 1));
+    }
+
+    @Test
+    void singleStepRandomAlwaysAnswersThatStep() {
+        ResponseSequenceService seeded =
+                new ResponseSequenceService(Duration.ofMinutes(5), 100, new Random(3L));
+        HttpMockRule rule = rule(10L, 9L, new ResponseSequence(ResponseSequence.MODE_RANDOM, List.of(
+                new ResponseStep(418, "application/json", "teapot", null, null, 7))));
+
+        for (int i = 0; i < 5; i++) {
+            ResponseSequenceService.Selection selection = seeded.select(rule);
+            assertThat(selection.stepNumber()).isEqualTo(1);
+            assertThat(selection.step().statusCode()).isEqualTo(418);
+        }
+        assertThat(seeded.state(rule)).containsEntry("calls", 5L);
     }
 
     private ResponseSequenceService.Selection select(HttpMockRule rule) {
