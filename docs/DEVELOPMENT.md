@@ -564,7 +564,8 @@ HTTP 规则可配置响应序列（`responseSequence`），同一规则按调用
 - **幂等**：命中故障时不写完成记录而是 `release` 声明，带同一 `Idempotency-Key` 的重试会重新执行规则并再次断开，避免把调用方读不到的响应记成成功。
 - **守卫**：写路径 `ProductionGuard.requireMockAllowed(env, "配置故障注入")`，与响应序列同形——生产环境禁止保存启用的故障规则，清空故障仍可用于收尾；`/mock/**` 在生产环境本就 403。
 - **批量与导入导出**：批量创建的 `response.faultInjection` 与接口清单里每条的 `faultInjection`（单条优先、否则沿用整批）都会落到规则；`POST /http-rules/batch/response` 的 `faultInjection` 缺省即「保持不变」，显式 `{"mode":"none"}` 才清除，`mixedResponses` 的比较签名包含故障模式；OpenAPI 用 `x-mock-fault` 扩展往返，导出包（schemaVersion 2）用 `faultInjection` 字段往返，`httpEquals` 会比较它，因此重复导入不会被误判为「无变化」。
-- **已知边界**：故障是规则粒度，不能只让响应序列的某一步断开；超时挂起会占用一个请求线程（上限 60s），不适合长开在高流量规则上。
+- **挂起并发护栏**：`delayMs` 与 `timeout.holdMs` 都在请求线程里 sleep，单条误配置的高频长挂起规则可能占满 Tomcat 线程池（默认 200）。`HoldConcurrencyGuard`（`mock.fault.hold-max-concurrent`，默认 64，`MOCK_FAULT_HOLD_MAX_CONCURRENT=0` 关闭）给「同时处于挂起状态」的请求数设上限：限内行为与无护栏时完全一致；超限不排队——慢响应立即完整作答、超时故障立即掐断，响应头 `X-Mock-Hold-Throttled: delay|timeout|delay+timeout` 与 `responseSummary` 的「挂起并发已达上限、未挂起直接断开 /（护栏跳过 N ms 挂起）」给出证据；故障行的 `000 ` 前缀不变，日志故障过滤仍然命中。
+- **已知边界**：故障是规则粒度，不能只让响应序列的某一步断开；超时挂起会占用一个请求线程（上限 60s），护栏只防误配置、不做排队削峰，高流量长挂起仍不适合真实联调。
 
 ### 3.10 示例
 
@@ -1307,12 +1308,14 @@ HTTP Mock 支持可选的请求级幂等，**只有显式携带 `Idempotency-Key
 
 - 每次 HTTP/方法/MQ 规则保存生成版本快照（变更摘要、操作人、时间），可对比任意相邻版本并回滚；回滚本身生成新版本。
 - 快照与回收站不保存账号、密码等敏感信息；MQ Topic 删除不进入规则回收站。回收站列表展示删除人、保留天数与规则来源（手工 / 注解，注解含 annotationKey 与 agentId）。
+- HTTP 规则快照按全字段序列化与恢复：`matchBody` / `responseSequence` / `matchConditions` / `faultInjection` 在删除 → 恢复（含过期规则自动停用路径）后逐字段保持一致，恢复出的规则再次删除也不丢失（`RuleRecycleRestoreTest` 钉住）。
 - REST 入口统一在 `/api/projects/{projectId}` 下：`/active-rules`、`/emergency-stop`、`/activity`、`/recycle`、`/rules/{resourceType}/{ruleId}/versions|versions/{versionId}/diff|rollback`。
 
 ### 6.6 项目导入导出包（P0-7）
 
 - 项目导入导出包包含 `schemaVersion` / `exportedAt` / `platformVersion` 以及项目、环境、HTTP/方法规则、MQ Topic 与回复规则；不含账号/审计字段、缓存值、MQ 消息与日志；规则通过环境 code 引用。
 - 当前导出为 `schemaVersion: 2`，新增 `httpRules[].sourceIps`、`methodRules[].targetIps` / `targetAgentIds`，以及方法规则注解保真字段（`source` / `agentId` / `paramTypes` / `methodSignature` / `returnType` / `annotationState` / `annotationConfirmed` / `annotationValueProvided` / `annotationKey` / `lastReportedAt` / `orphanedAt`）；`schemaVersion: 1` 的旧包仍可导入，IP 定向与注解字段按空值处理并在导入说明中提示；不支持的版本返回 400 `UNSUPPORTED_SCHEMA_VERSION`（当前支持 1–2）。
+- HTTP 规则可选字段持续向后兼容（加字段不升 schema）：`faultInjection`、`matchConditions`、`matchBody` 与 `responseSequence`（mode + 每步状态码 / Content-Type / 响应体 / 响应头 / delayMs / weight）随包导出，导入复用编辑器同一套 `ResponseSequenceSupport.normalize` 校验（步数 ≤20、单步 ≤256KB、总量 ≤1MB 等），坏值在 dry-run 里逐条报中文错误而不是悄悄入库；`httpEquals` 的变化比较包含 `responseSequence`，重复导入不误报「无变化」；缺少该字段的旧包按「无序列」导入。项目克隆走同一条链路，序列与故障一并带走（`ResponseSequencePortabilityTest` 钉住往返、旧包、坏值、克隆四类行为）。
 - 仅管理员可导出与导入；dry-run 与 execute 的新增/覆盖/跳过数量一致。
 - 同名项目合并按「环境 code + 规则 name + method/path（方法规则为类名+方法名+参数匹配）」匹配，二次导入全部跳过；新建副本自动生成 `-2` 后缀并标记 `(副本)`。
 - 导入只会新增或覆盖文件内出现的配置，**绝不会删除目标项目中不在文件里的规则、环境或 Topic**；不存在双向同步或镜像语义。
@@ -1538,6 +1541,8 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - `verify-emergency-restore.sh`：应急全停与解除恢复验收。
 - `verify-p09-collaboration.sh`：协作/版本/生效管理验收。
 - `verify-recycle-restore.sh`：回收站恢复验收。
+- `verify-log-replay.sh`：日志重放常备门禁（隔离临时后端）——HTTP 实时重放、故障重放措辞、MQ 重发、METHOD dry-run、批量混合与上限校验。
+- `ui_frontend_trend_smoke.sh` + `verify-frontend-trend-ui.mjs`：近 24h 趋势弹窗 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP）。
 - `verify-http-outbound-e2e.sh`、`verify-large-response-db-e2e.sh`、`verify-rule-templates.sh`、`verify-user-isolation.sh`、`verify-annotation-mock.sh`：见上文各节。
 - `verify-*-ui.mjs`（`verify-annotation-ui.mjs`、`verify-entry-ui.mjs`、`verify-http-outbound-ui.mjs`、`verify-p08-ui.mjs`、`verify-p09-ui.mjs`、`verify-p1-usability-ui.mjs`、`verify-instance-filter-ui.mjs`）：对应的无头浏览器 UI 冒烟脚本。
 - `deploy-clone-container.sh`：常驻容器形态的发布/回滚脚本——候选容器先过健康门禁再切换，失败自动回退旧容器（§1.10）。
