@@ -133,7 +133,7 @@ mock-platform/
 | 方法 Mock | 探针拦截指定类/方法的静态或实例调用，按参数文本匹配并返回 JSON；支持定向下发 | [探针接入 §3.3](docs/USER_GUIDE.md#33-探针接入业务-java-应用) |
 | 条件匹配 | 旧 Header/Query/Body 语义不变；新增 `matchConditions`（Header/Query/Body + equals/notEquals/contains/regex/exists/notExists，AND 组合）与 `matchBody` 字段算子 | [条件匹配 §4.1](docs/USER_GUIDE.md#41-路径方法与条件匹配) |
 | 模板变量 | `{{random.uuid}}`、`{{random.int:a:b}}`、`{{now}}`、`{{seq}}`、`{{request.*}}`（含 pathvar/query/header/body）按调用渲染 | [模板变量 §4.2](docs/USER_GUIDE.md#42-响应模板变量) |
-| 响应序列 | 同一规则按调用次序返回不同步骤，支持 `last`/`loop`、每步延迟、计数查询与重置 | [响应序列 §4.3](docs/USER_GUIDE.md#43-有状态响应序列) |
+| 响应序列 | 同一规则按调用次序返回不同步骤，支持 `last`/`loop`/`random`（每步权重 1–1000 加权随机）、每步延迟、计数查询与重置 | [响应序列 §4.3](docs/USER_GUIDE.md#43-有状态响应序列) |
 | OpenAPI 导入/导出 | 支持 OpenAPI 3.x / Swagger 2 / Postman 导入；导出 OpenAPI 3.0.3，兼容信息写入 `x-mock-*` 扩展 | [导入 §5.1](docs/USER_GUIDE.md#51-openapi--postman-导入) · [导出 §5.2](docs/USER_GUIDE.md#52-openapi--postman-导出) |
 | Postman | 导入 Collection v2.1 请求与示例；导出 Collection v2.1，自动带 `X-Mock-Env` 与 baseUrl 变量 | [导入 §5.1](docs/USER_GUIDE.md#51-openapi--postman-导入) · [导出 §5.2](docs/USER_GUIDE.md#52-openapi--postman-导出) |
 | OpenAPI 覆盖率 | 上传文档对比当前环境规则，逐操作标记 covered/missing/disabled/expired/unsupported 并给出百分比 | [覆盖率 §5.3](docs/USER_GUIDE.md#53-openapi-覆盖率) |

@@ -539,14 +539,14 @@ curl -i -X POST http://127.0.0.1:8081/mock/<project>/pay \
 
 HTTP 规则可配置响应序列（`responseSequence`），同一规则按调用次序返回不同状态/响应体，用于模拟处理中 → 完成、轮询等场景。
 
-- **模式**：`last`（默认，最后一步执行完后保持最后一步）/ `loop`（循环）。
-- **步骤字段**：`statusCode`、`contentType`、`responseBody`、`responseHeaders`、`delayMs`（步骤延迟优先于规则延迟）。
-- **限制**：最多 20 步；状态码 100–599；单步响应体 ≤256KB、合计 ≤1MB；Content-Type ≤128 字符；延迟 0–60000ms。
-- **计数状态**：内存态按 `(environmentId, ruleId)` 保存，默认 TTL 24 小时、最多 10000 个计数器；重启或多实例不共享，重启归零。
-- **推进语义**：命中在延迟前消耗一步；幂等重放不推进序列。
-- **响应头**：额外返回 `X-Mock-Sequence-Step`、`X-Mock-Sequence-Total`、`X-Mock-Sequence-Calls`、`X-Mock-Sequence-Mode`。
-- **API**：`GET /api/http-rules/{ruleId}/sequence` 查看当前计数；`POST /api/http-rules/{ruleId}/sequence/reset` 重置。
-- 生产环境不能保存启用的序列规则；导出为 `x-mock-sequence` 扩展并带警告。
+- **模式**：`last`（默认，最后一步执行完后保持最后一步）/ `loop`（循环）/ `random`（每次命中按步骤权重随机抽一步）。
+- **步骤字段**：`statusCode`、`contentType`、`responseBody`、`responseHeaders`、`delayMs`（步骤延迟优先于规则延迟）、`weight`（仅 `random` 模式生效，整数 1–1000，缺省按 1）。
+- **限制**：最多 20 步；状态码 100–599；单步响应体 ≤256KB、合计 ≤1MB；Content-Type ≤128 字符；延迟 0–60000ms；权重 1–1000。
+- **计数状态**：内存态按 `(environmentId, ruleId)` 保存，默认 TTL 24 小时、最多 10000 个计数器；重启或多实例不共享，重启归零。`random` 模式的状态返回 `weights` 数组、不返回 `nextStep`。
+- **推进语义**：命中在延迟前消耗一步（`random` 模式按权重抽取并计数）；幂等重放不推进序列。
+- **响应头**：额外返回 `X-Mock-Sequence-Step`、`X-Mock-Sequence-Total`、`X-Mock-Sequence-Calls`、`X-Mock-Sequence-Mode`（`random` 模式下为 `random`，Step 为本次抽中的步骤序号）。
+- **API**：`GET /api/http-rules/{ruleId}/sequence` 查看当前计数；`POST /api/http-rules/{ruleId}/sequence/reset` 重置（保留权重配置）。
+- 生产环境不能保存启用的序列规则；导出为 `x-mock-sequence` 扩展并带警告（含 `weight` 字段）。
 
 ### 3.9 延迟、有效期与提示
 
@@ -1589,7 +1589,7 @@ curl -b /tmp/mock-platform.cookie http://localhost:8081/api/projects
 - 同名项目合并按「环境 code + 规则 name + method/path（方法规则为类名+方法名+参数匹配）」匹配；副本模式自动追加 `-2` 等后缀，重复导入前请先确认目标项目。
 - 前端生产包约 1.20MB（gzip 395KB），Vite 仅提示 chunk 过大，未做代码分包；不影响 MVP 使用。
 - HTTP 请求体按需读取：先读 4KB 日志预览；仅当当前环境存在 body 规则时才继续读取到 1MB 上限。无 body 规则的大请求不会整包缓冲。
-- 响应序列是进程内状态：重启或多实例不共享，重启后计数归零；导出/导入和 Postman 无法表达有状态序列。
+- 响应序列的运行期计数是进程内状态：重启或多实例不共享，重启后计数归零；序列配置（含加权随机的 `weight`）随规则保存并可用 OpenAPI `x-mock-sequence` 导出/导入，但 Postman 导出无法表达有状态序列。
 - 出站 HTTP 拦截不支持 JDK `java.net.http.HttpClient`；自定义传输层/在织入点前改写 URI 的客户端不覆盖。
 - 流量录制默认关闭，需探针显式 `recordEnabled=true` + 平台环境开关两把钥匙；纯文本请求/响应体不脱敏，二进制/超大 body 跳过或截断；录制数据只保留在平台库内且默认 1 小时过期。
 - 平台与探针之间没有凭证校验；不要直接暴露 `/mock/**`、`/api/agent/**` 到公网。
