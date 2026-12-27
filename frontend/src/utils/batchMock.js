@@ -813,3 +813,44 @@ export function buildSuccessCurl({ method = 'GET', url = '', envCode = 'dev', co
   }
   return lines.join('\n')
 }
+
+// ------------------------------------------------- 模板复用（backlog #5：从已有规则整套套用）
+// 条件行的套用直接复用上方既有的 conditionRowsFromRule / parseMatchConditions。
+
+/** 读接口把 faultInjection / responseSequence 序列化成 JSON 文本；对象取值时统一解析。 */
+export function parseRuleObjectField(value) {
+  if (value == null) return null
+  if (typeof value !== 'string') return typeof value === 'object' ? value : null
+  try {
+    const parsed = JSON.parse(value)
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch (error) {
+    return null
+  }
+}
+
+/** 反推统一响应表单：状态码 / 响应体 / 响应方式（slow 秒数与 timeout 挂起时长），并提示是否带响应序列。 */
+export function responsePatchFromRule(rule, { defaultHoldMs = 15000 } = {}) {
+  const fault = parseRuleObjectField(rule?.faultInjection)
+  const delayMs = Number(rule?.delayMs) || 0
+  let preset = 'normal'
+  let seconds = null
+  let holdMs = null
+  if (fault?.mode === 'timeout') {
+    preset = 'timeout'
+    holdMs = Number(fault.holdMs) || defaultHoldMs
+  } else if (fault?.mode === 'reset') {
+    preset = 'reset'
+  } else if (delayMs > 0) {
+    preset = 'slow'
+    seconds = Math.round((delayMs / 1000) * 10) / 10
+  }
+  return {
+    statusCode: rule?.statusCode ?? null,
+    body: typeof rule?.responseBody === 'string' ? rule.responseBody : '',
+    preset,
+    seconds,
+    holdMs,
+    hasSequence: Boolean(parseRuleObjectField(rule?.responseSequence)?.steps?.length)
+  }
+}

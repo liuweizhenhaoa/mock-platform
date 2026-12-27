@@ -5,6 +5,7 @@ import { ElMessage, ElMessageBox } from '../element'
 import { listLogs } from '../api/logs'
 import {
   createBatchHttpRules,
+  listHttpRules,
   previewBatchHttpRules,
   previewOpenApiImport
 } from '../api/httpRules'
@@ -20,6 +21,7 @@ import {
   buildSuccessCurl,
   buildSummaryItems,
   conditionChips,
+  conditionRowsFromRule,
   conditionRowsPayload,
   conditionsSummary,
   conflictDescription,
@@ -37,6 +39,7 @@ import {
   normalizePrefixInput,
   primaryActionLabel,
   responseModeSummary,
+  responsePatchFromRule,
   step1Blocker,
   step2Blocker,
   validateConditionRows,
@@ -103,6 +106,11 @@ const selectedOpenApiKeys = ref([])
 const selectedRecordedKeys = ref([])
 const strategy = ref('uniform')
 const conditionRows = ref([])
+// 模板复用（backlog #5）：统一条件 / 统一响应都可以先从当前环境的已有规则整套套用。
+const reuseRules = ref([])
+const reuseRulesLoaded = ref(false)
+const conditionReuseRuleId = ref(null)
+const responseReuseRuleId = ref(null)
 const uniformStatusCode = ref(DEFAULT_STATUS_CODE)
 const uniformBody = ref(DEFAULT_UNIFORM_BODY)
 /**
@@ -1005,6 +1013,64 @@ function conditionForDisplay(rule) {
   }
   return '无统一条件'
 }
+
+// ---------------------------------------------------------------- 模板复用（已有规则一键套用）
+
+async function loadReuseRules() {
+  if (!props.projectId || reuseRulesLoaded.value) return
+  try {
+    const { data } = await listHttpRules(props.projectId)
+    reuseRules.value = Array.isArray(data) ? data : []
+    reuseRulesLoaded.value = true
+  } catch (error) {
+    reuseRules.value = []
+  }
+}
+
+watch(
+  () => [props.modelValue, step.value],
+  ([open, currentStep]) => {
+    if (open && currentStep === 2) {
+      conditionReuseRuleId.value = null
+      responseReuseRuleId.value = null
+      loadReuseRules()
+    }
+  }
+)
+
+const reusableRuleOptions = computed(() => {
+  const envId = environmentId.value
+  return reuseRules.value
+    .filter((rule) => (envId == null ? true : rule.environmentId === envId))
+    .map((rule) => ({ id: rule.id, label: `#${rule.id} ${rule.method} ${rule.path} · ${rule.name}` }))
+})
+
+function applyConditionReuse(ruleId) {
+  if (!ruleId) return
+  const rule = reuseRules.value.find((item) => item.id === ruleId)
+  if (!rule) return
+  const rows = conditionRowsFromRule(rule)
+  conditionRows.value = rows
+  ElMessage.success(rows.length
+    ? `已套用「${rule.name}」的 ${rows.length} 个条件`
+    : `已套用：「${rule.name}」没有附加条件，当前条件已清空`)
+}
+
+function applyResponseReuse(ruleId) {
+  if (!ruleId) return
+  const rule = reuseRules.value.find((item) => item.id === ruleId)
+  if (!rule) return
+  const patch = responsePatchFromRule(rule, { defaultHoldMs: DEFAULT_FAULT_HOLD_MS })
+  if (patch.statusCode != null) uniformStatusCode.value = patch.statusCode
+  const formatted = patch.body ? formatJsonBody(patch.body) : { ok: false }
+  uniformBody.value = formatted.ok ? formatted.text : (patch.body || DEFAULT_UNIFORM_BODY)
+  responsePreset.value = patch.preset
+  if (patch.preset === 'slow' && patch.seconds != null) slowSeconds.value = patch.seconds
+  if (patch.preset === 'timeout' && patch.holdMs != null) timeoutHoldMs.value = patch.holdMs
+  ElMessage.success(patch.hasSequence
+    ? `已套用「${rule.name}」的响应（响应序列不进批量向导，保持逐次返回）`
+    : `已套用「${rule.name}」的响应`)
+}
 </script>
 
 <template>
@@ -1423,6 +1489,24 @@ function conditionForDisplay(rule) {
                   <div class="section-title">统一条件（可选）</div>
                   <p class="hint-text section-sub">多个条件之间是 AND 关系；条件不满足时返回 404 NO_RULE。</p>
                 </div>
+                <el-select
+                  v-model="conditionReuseRuleId"
+                  size="small"
+                  clearable
+                  filterable
+                  placeholder="从已有规则复用条件"
+                  class="reuse-select"
+                  data-testid="batch-reuse-conditions"
+                  :disabled="isProductionEnv"
+                  @change="applyConditionReuse"
+                >
+                  <el-option
+                    v-for="opt in reusableRuleOptions"
+                    :key="opt.id"
+                    :label="opt.label"
+                    :value="opt.id"
+                  />
+                </el-select>
                 <el-dropdown trigger="click" :disabled="isProductionEnv" @command="addCondition">
                   <el-button size="small" data-testid="batch-add-condition" :disabled="isProductionEnv">
                     添加条件
@@ -1536,6 +1620,28 @@ function conditionForDisplay(rule) {
 
               <!-- A 统一响应体 -->
               <div v-if="strategy === 'uniform'" class="strategy-body">
+                <div class="reuse-row">
+                  <span class="field-label reuse-label">从已有规则复用响应</span>
+                  <el-select
+                    v-model="responseReuseRuleId"
+                    size="small"
+                    clearable
+                    filterable
+                    placeholder="选择一条当前环境的规则"
+                    class="reuse-select"
+                    data-testid="batch-reuse-response"
+                    :disabled="isProductionEnv"
+                    @change="applyResponseReuse"
+                  >
+                    <el-option
+                      v-for="opt in reusableRuleOptions"
+                      :key="opt.id"
+                      :label="opt.label"
+                      :value="opt.id"
+                    />
+                  </el-select>
+                  <span class="hint-text">整套套用状态码 / 响应体 / 响应方式，套完仍可继续编辑</span>
+                </div>
                 <div class="two-col compact-gap">
                   <div class="field-block">
                     <label class="field-label">状态码</label>
@@ -2118,6 +2224,31 @@ function conditionForDisplay(rule) {
 }
 
 .section-sub {
+  margin: 0;
+}
+
+.reuse-select {
+  width: 232px;
+  flex: none;
+}
+
+.reuse-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border: 1px dashed var(--pt-line-soft);
+  border-radius: var(--pt-r-sm, 8px);
+  background: var(--pt-panel-2);
+}
+
+.reuse-row .reuse-label {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.reuse-row .hint-text {
   margin: 0;
 }
 

@@ -21,6 +21,7 @@ import {
   normalizePrefixInput,
   primaryActionLabel,
   responseModeSummary,
+  responsePatchFromRule,
   singleRulePathError,
   step1Blocker,
   step2Blocker,
@@ -486,5 +487,36 @@ describe('interfaceUnderPrefix matches real hierarchy only', () => {
     expect(interfaceUnderPrefix('', '/api/pay')).toBe(false)
     expect(interfaceUnderPrefix('/api/pay/x', '')).toBe(false)
     expect(interfaceUnderPrefix('/api/pay/x', '/api/pay/')).toBe(true)
+  })
+})
+
+describe('response reuse patch from stored rules (模板复用)', () => {
+  it('maps normal / slow / timeout / reset back into the uniform response form', () => {
+    expect(responsePatchFromRule({ statusCode: 200, responseBody: '{"a":1}', delayMs: 0 }))
+      .toMatchObject({ statusCode: 200, body: '{"a":1}', preset: 'normal', seconds: null, holdMs: null })
+    expect(responsePatchFromRule({ statusCode: 201, responseBody: '{}', delayMs: 3500 }))
+      .toMatchObject({ statusCode: 201, preset: 'slow', seconds: 3.5 })
+    expect(responsePatchFromRule({ statusCode: 200, responseBody: '{}', faultInjection: '{"mode":"timeout","holdMs":9000}' }))
+      .toMatchObject({ preset: 'timeout', holdMs: 9000 })
+    expect(responsePatchFromRule({ statusCode: 200, responseBody: '{}', faultInjection: { mode: 'reset' } }))
+      .toMatchObject({ preset: 'reset' })
+  })
+
+  it('falls back to the default hold and keeps faults ahead of delays', () => {
+    expect(responsePatchFromRule(
+      { statusCode: 200, delayMs: 5000, faultInjection: '{"mode":"timeout"}' },
+      { defaultHoldMs: 15000 }
+    )).toMatchObject({ preset: 'timeout', holdMs: 15000 })
+  })
+
+  it('flags rules carrying a response sequence so the wizard can say it will not be reused', () => {
+    expect(responsePatchFromRule({ statusCode: 200, responseSequence: JSON.stringify({ mode: 'loop', steps: [{}, {}] }) }))
+      .toMatchObject({ preset: 'normal', hasSequence: true })
+    expect(responsePatchFromRule({ statusCode: 200, responseSequence: null })).toMatchObject({ hasSequence: false })
+  })
+
+  it('tolerates blank or broken serialized fields', () => {
+    expect(responsePatchFromRule({})).toMatchObject({ statusCode: null, body: '', preset: 'normal', hasSequence: false })
+    expect(responsePatchFromRule({ faultInjection: '坏JSON', delayMs: 'x' })).toMatchObject({ preset: 'normal' })
   })
 })
