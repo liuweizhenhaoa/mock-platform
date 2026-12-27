@@ -35,13 +35,18 @@ export function ipSpecError(value) {
 /**
  * The platform's sequence limits, stated the way the editor has to state them: the step count, the
  * per-step ranges and the JSON shape are all enforced server-side too, so the wording here must not
- * promise something the server will reject.
+ * promise something the server will reject. `random` mode reads each step's weight (1-1000, a
+ * missing weight counts as 1), so out-of-range weights are rejected here before the server says so.
  */
+export const SEQUENCE_MODES = ['last', 'loop', 'random']
+
 export function sequenceStepsError(sequence, contentType = 'application/json') {
   if (!sequence) return ''
   const steps = Array.isArray(sequence.steps) ? sequence.steps : []
   if (!steps.length) return '响应序列至少需要 1 步'
   if (steps.length > 20) return '响应序列最多 20 步'
+  const mode = String(sequence.mode || 'last')
+  if (!SEQUENCE_MODES.includes(mode)) return '响应序列模式只支持 last、loop 或 random'
   for (let index = 0; index < steps.length; index += 1) {
     const step = steps[index] || {}
     if (step.statusCode != null && (step.statusCode < 100 || step.statusCode > 599)) {
@@ -49,6 +54,12 @@ export function sequenceStepsError(sequence, contentType = 'application/json') {
     }
     if (step.delayMs != null && (step.delayMs < 0 || step.delayMs > 60000)) {
       return `第 ${index + 1} 步延迟需在 0-60000 ms 之间`
+    }
+    if (step.weight != null) {
+      const weight = Number(step.weight)
+      if (!Number.isInteger(weight) || weight < 1 || weight > 1000) {
+        return `第 ${index + 1} 步权重需在 1-1000 之间`
+      }
     }
     const text = (step.responseBody || '').trim()
     const stepContentType = step.contentType || contentType || ''

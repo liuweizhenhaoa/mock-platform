@@ -221,14 +221,33 @@ const testBodyJson = jsonFormat.bind(
 
 const sequenceSteps = computed(() => form.responseSequence?.steps || [])
 const sequenceEnabled = computed(() => sequenceSteps.value.length > 0)
-const sequenceModeLabel = computed(() =>
-  form.responseSequence?.mode === 'loop' ? '循环' : '固定最后一步')
+const sequenceModeLabel = computed(() => {
+  const mode = form.responseSequence?.mode
+  if (mode === 'loop') return '循环'
+  if (mode === 'random') return '加权随机'
+  return '固定最后一步'
+})
 const sequenceError = computed(() => sequenceStepsError(form.responseSequence, form.contentType))
 const sequenceRuntimeLabel = computed(() => {
   const state = sequenceState.value
   if (!state?.configured) return '尚未产生调用计数'
+  if (state.mode === 'random' || form.responseSequence?.mode === 'random') {
+    return `已调用 ${state.calls} 次 · 按权重随机抽取`
+  }
   return `已调用 ${state.calls} 次 · 下一步第 ${state.nextStep} / ${state.steps} 步`
 })
+const sequenceWeightTotal = computed(() =>
+  sequenceSteps.value.reduce((sum, step) => sum + sequenceStepWeight(step), 0))
+
+function sequenceStepWeight(step) {
+  const weight = Number(step?.weight)
+  return Number.isFinite(weight) && weight >= 1 ? weight : 1
+}
+
+function sequenceWeightPercent(step) {
+  const total = sequenceWeightTotal.value
+  return total ? Math.round((sequenceStepWeight(step) / total) * 100) : 0
+}
 
 function currentResponseAsStep() {
   let headers = null
@@ -242,7 +261,8 @@ function currentResponseAsStep() {
     contentType: form.contentType || 'application/json',
     responseBody: form.responseBody || '',
     responseHeaders: headers,
-    delayMs: form.delayMs || 0
+    delayMs: form.delayMs || 0,
+    weight: 1
   }
 }
 
@@ -273,7 +293,8 @@ function addSequenceStep() {
     contentType: source.contentType || form.contentType,
     responseBody: source.responseBody ?? form.responseBody,
     responseHeaders: source.responseHeaders ? { ...source.responseHeaders } : null,
-    delayMs: source.delayMs ?? form.delayMs
+    delayMs: source.delayMs ?? form.delayMs,
+    weight: source.weight ?? 1
   })
 }
 
@@ -320,7 +341,9 @@ async function resetSequenceCounter() {
   try {
     const { data } = await resetHttpRuleSequence(editingId.value)
     sequenceState.value = data
-    ElMessage.success('调用计数已清零，下一次请求从第 1 步开始')
+    ElMessage.success(form.responseSequence?.mode === 'random'
+      ? '调用计数已清零，下一次请求重新按权重抽取'
+      : '调用计数已清零，下一次请求从第 1 步开始')
   } catch (error) {
     ElMessage.error(error.response?.data?.message || '重置调用计数失败')
   }
@@ -330,6 +353,16 @@ watch(
   () => form.responseSequence,
   () => { errors.sequence = '' },
   { deep: true }
+)
+
+watch(
+  () => form.responseSequence?.mode,
+  (mode) => {
+    if (mode !== 'random') return
+    for (const step of sequenceSteps.value) {
+      if (step.weight == null) step.weight = 1
+    }
+  }
 )
 
 const project = computed(() => store.currentProject)
@@ -4419,7 +4452,7 @@ function testStatusType(code) {
                       <template #title>
                         <span class="collapse-title">
                           有状态响应序列
-                          <em>按调用次序返回不同响应；状态码 / 延迟 / 响应体均可覆盖</em>
+                          <em>按次序或权重返回不同响应；状态码 / 延迟 / 响应体均可覆盖</em>
                         </span>
                         <span class="collapse-meta">
                           {{ sequenceEnabled ? `${sequenceSteps.length} 步 · ${sequenceModeLabel}` : '未启用' }}
@@ -4440,6 +4473,7 @@ function testStatusType(code) {
                               <el-radio-group v-model="form.responseSequence.mode" size="small" :disabled="isProduction">
                                 <el-radio-button value="last">固定最后一步</el-radio-button>
                                 <el-radio-button value="loop">循环</el-radio-button>
+                                <el-radio-button value="random">加权随机</el-radio-button>
                               </el-radio-group>
                             </div>
                             <div class="sequence-toolbar-row">
@@ -4461,8 +4495,14 @@ function testStatusType(code) {
                             <div v-for="(step, index) in sequenceSteps" :key="`seq-${index}`" class="sequence-step">
                               <div class="sequence-step-head">
                                 <span class="sequence-step-no">第 {{ index + 1 }} 步</span>
-                                <span v-if="index === 0" class="sequence-step-tag">首次命中</span>
-                                <span v-if="index === sequenceSteps.length - 1" class="sequence-step-tag">
+                                <span v-if="form.responseSequence.mode === 'random'" class="sequence-step-tag">
+                                  权重 {{ sequenceStepWeight(step) }} · 约 {{ sequenceWeightPercent(step) }}%
+                                </span>
+                                <span v-else-if="index === 0" class="sequence-step-tag">首次命中</span>
+                                <span
+                                  v-if="form.responseSequence.mode !== 'random' && index === sequenceSteps.length - 1"
+                                  class="sequence-step-tag"
+                                >
                                   {{ form.responseSequence.mode === 'loop' ? '循环节点' : '最终响应' }}
                                 </span>
                                 <div class="sequence-step-actions">
@@ -4511,6 +4551,17 @@ function testStatusType(code) {
                                 <el-form-item label="Content-Type">
                                   <el-input v-model="step.contentType" class="mono" :disabled="isProduction" />
                                 </el-form-item>
+                                <el-form-item v-if="form.responseSequence.mode === 'random'" label="权重">
+                                  <el-input-number
+                                    v-model="step.weight"
+                                    :min="1"
+                                    :max="1000"
+                                    :step="1"
+                                    step-strictly
+                                    class="full"
+                                    :disabled="isProduction"
+                                  />
+                                </el-form-item>
                               </div>
                               <el-form-item label="响应体">
                                 <el-input
@@ -4534,8 +4585,9 @@ function testStatusType(code) {
                           </div>
                           <p class="field-hint">
                             状态码 / 延迟留空时沿用上方基础配置；响应体按步骤原样返回，留空即空响应体。
-                            单步响应体最多 256KB、总计 1MB，最多 20 步。计数按「规则 + 环境」隔离，
-                            空闲 24 小时后自动过期；重启服务或多实例部署时计数不共享。
+                            单步响应体最多 256KB、总计 1MB，最多 20 步。加权随机模式下按步骤权重（1-1000，
+                            默认 1）随机抽取一步，权重越大越常返回，适合模拟 90% 成功 / 10% 失败等概率场景。
+                            计数按「规则 + 环境」隔离，空闲 24 小时后自动过期；重启服务或多实例部署时计数不共享。
                             生产环境只能查看或清除序列，不能保存启用中的序列。
                           </p>
                         </template>

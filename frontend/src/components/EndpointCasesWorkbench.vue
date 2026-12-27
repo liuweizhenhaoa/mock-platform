@@ -286,12 +286,13 @@ const MODES = [
   }
 ]
 const SEQUENCE_LIMITS = [
-  '最多 20 步，模式只有「固定最后一步」和「循环」',
+  '最多 20 步，模式支持「固定最后一步」「循环」和「加权随机」',
+  '加权随机按步骤权重（1-1000，默认 1）抽取一步，权重越大越常返回',
   '步骤计数只在内存里：平台重启后从第 1 步重新开始',
   '多实例部署时游标不共享，同一个 Case 在不同机器上可能不同步',
   '游标按规则共享，不区分环境和调用方（每人独立游标本期没有）',
-  '规则默认 24 小时过期；顺序场景通常要留久一点，可在有效期里选',
-  '生产环境禁止启用带顺序序列的规则'
+  '规则默认 24 小时过期；顺序/随机场景通常要留久一点，可在有效期里选',
+  '生产环境禁止启用带响应序列的规则'
 ]
 const STEP_BODY = '{\n  "step": 1\n}'
 
@@ -501,7 +502,8 @@ function currentStepAsSequence() {
     statusCode: Number(draft.statusCode) || 200,
     contentType: draft.contentType || 'application/json',
     responseBody: draft.responseBody || STEP_BODY,
-    delayMs: Number(draft.delayMs) || 0
+    delayMs: Number(draft.delayMs) || 0,
+    weight: 1
   }
 }
 
@@ -521,8 +523,16 @@ function addSequenceStep() {
     statusCode: last.statusCode ?? 200,
     contentType: last.contentType || draft.contentType,
     responseBody: last.responseBody || STEP_BODY,
-    delayMs: last.delayMs ?? 0
+    delayMs: last.delayMs ?? 0,
+    weight: last.weight ?? 1
   })
+}
+
+function onSequenceModeChange(mode) {
+  if (mode !== 'random') return
+  for (const step of draft.sequence?.steps || []) {
+    if (step.weight == null) step.weight = 1
+  }
 }
 
 function removeSequenceStep(index) {
@@ -680,7 +690,8 @@ function applyDefaultResponseStep() {
     statusCode: Number(draft.statusCode) || 200,
     contentType: draft.contentType,
     responseBody: draft.responseBody || STEP_BODY,
-    delayMs: 0
+    delayMs: 0,
+    weight: 1
   })
 }
 
@@ -916,12 +927,15 @@ async function resetSequence() {
     return
   }
   const state = sequenceState.value
+  const random = state?.mode === 'random' || activeCase.value?.sequence?.mode === 'random'
   const detail = state?.configured
-    ? `当前已调用 ${state.calls} 次，下一步第 ${state.nextStep} / ${state.steps} 步。`
+    ? (random
+      ? `当前已调用 ${state.calls} 次，按权重随机抽取（共 ${state.steps} 步）。`
+      : `当前已调用 ${state.calls} 次，下一步第 ${state.nextStep} / ${state.steps} 步。`)
     : '平台还没有这条规则的调用计数。'
   const ok = await confirmAction(
-    `${detail}清零后下一次请求从第 1 步开始；计数只在内存里，多实例部署时只清当前实例。`,
-    '重置顺序序列计数',
+    `${detail}${random ? '清零后下一次请求重新按权重抽取' : '清零后下一次请求从第 1 步开始'}；计数只在内存里，多实例部署时只清当前实例。`,
+    random ? '重置加权随机计数' : '重置顺序序列计数',
     { type: 'warning', confirmButtonText: '清零' }
   )
   if (!ok) return
@@ -1505,10 +1519,12 @@ function refreshAll() {
         </div>
 
         <div v-if="activeCase.sequence" class="side-block">
-          <div class="side-title">顺序序列</div>
+          <div class="side-title">{{ activeCase.sequence.mode === 'random' ? '加权随机响应' : '顺序序列' }}</div>
           <p class="side-text">
             {{ sequenceState?.configured
-              ? `已调用 ${sequenceState.calls} 次 · 下一步第 ${sequenceState.nextStep} / ${sequenceState.steps} 步`
+              ? (sequenceState.mode === 'random'
+                ? `已调用 ${sequenceState.calls} 次 · 按权重随机抽取`
+                : `已调用 ${sequenceState.calls} 次 · 下一步第 ${sequenceState.nextStep} / ${sequenceState.steps} 步`)
               : (sequenceLoading ? '正在读取调用计数…' : '尚未产生调用计数') }}
           </p>
           <ul class="side-limits">
@@ -1649,16 +1665,26 @@ function refreshAll() {
                 :disabled="isProduction"
                 @change="toggleSequence"
               />
-              <span>按顺序序列（同一 Case 依次返回不同响应）</span>
+              <span>按顺序序列（同一 Case 依次或按权重返回不同响应）</span>
             </label>
             <div v-if="draft.sequenceOn" class="dlg-seq">
-              <el-radio-group v-model="draft.sequence.mode" size="small">
+              <el-radio-group v-model="draft.sequence.mode" size="small" @change="onSequenceModeChange">
                 <el-radio-button value="last">走完停在最后一步</el-radio-button>
                 <el-radio-button value="loop">循环</el-radio-button>
+                <el-radio-button value="random">加权随机</el-radio-button>
               </el-radio-group>
               <div v-for="(step, index) in draft.sequence.steps" :key="index" class="dlg-seq-step">
                 <span class="dlg-seq-no">{{ index + 1 }}</span>
                 <el-input-number v-model="step.statusCode" size="small" :min="100" :max="599" controls-position="right" />
+                <el-input-number
+                  v-if="draft.sequence.mode === 'random'"
+                  v-model="step.weight"
+                  size="small"
+                  :min="1"
+                  :max="1000"
+                  controls-position="right"
+                  title="权重 1-1000，越大越常返回"
+                />
                 <el-input v-model="step.responseBody" size="small" class="mono" placeholder='{"step": 1}' />
                 <el-button size="small" text @click="removeSequenceStep(index)">删除</el-button>
               </div>
@@ -1682,7 +1708,7 @@ function refreshAll() {
               </ul>
             </div>
             <small v-else class="dlg-hint">
-              顺序场景不是 Case：一次调用依次返回多个响应，继续用平台的 responseSequence，不需要切 Case。
+              顺序/随机场景不是 Case：一次调用依次或按权重返回多个响应之一，继续用平台的 responseSequence，不需要切 Case。
             </small>
           </div>
 
