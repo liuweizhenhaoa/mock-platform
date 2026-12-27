@@ -262,7 +262,10 @@ export function mountPanel(handle, state) {
           }
         }
         if (mockCase.sequence) {
-          chip(meta, `顺序 ${mockCase.sequence.steps}·${mockCase.sequence.mode}`);
+          const label = mockCase.sequence.mode === 'random'
+            ? `随机 ${mockCase.sequence.steps} 步`
+            : `顺序 ${mockCase.sequence.steps}·${mockCase.sequence.mode}`;
+          chip(meta, label);
         }
         item.appendChild(meta);
       }

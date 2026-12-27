@@ -18,7 +18,7 @@ export interface PlatformMockCaseCondition {
   value: string;
 }
 
-/** `mode` is `last`/`loop`; the counter is per platform instance and resets on restart. */
+/** `mode` is `last`/`loop`/`random`; the counter is per platform instance and resets on restart. */
 export interface PlatformMockSequence {
   steps: number;
   mode: string;
