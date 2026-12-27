@@ -3,6 +3,8 @@
  * vitest and reused by the wizard / list batch dialogs.
  */
 
+import { describeFault, faultInjectionError } from './ruleFields.js'
+
 export const DEFAULT_UNIFORM_BODY = '{"code":0,"message":"ok","data":{}}'
 export const DEFAULT_STATUS_CODE = 200
 export const ROOT_CATCH_ALL_MESSAGE = '不支持根级通配，会吞掉整站所有接口'
@@ -538,7 +540,9 @@ export function buildPreviewPayload(state = {}) {
     contentType: 'application/json',
     responseBody: strategy === 'uniform' ? uniformBody : DEFAULT_UNIFORM_BODY,
     responseHeaders: null,
-    delayMs: 0
+    // 「响应方式」是整批共用的：服务端把 sharedResponse 的 faultInjection 落到每条新规则上。
+    delayMs: Number(state.delayMs) || 0,
+    faultInjection: state.faultInjection || null
   }
   const range = rangeType === 'prefix'
     ? { type: 'prefix', pathPrefix: state.normalizedPrefix || state.pathPrefix || '' }
@@ -603,7 +607,9 @@ export function step2Blocker({
   selectedInterfaces = [],
   strategy = 'uniform',
   conditionRows = [],
-  uniformBody = DEFAULT_UNIFORM_BODY
+  uniformBody = DEFAULT_UNIFORM_BODY,
+  delayMs = 0,
+  faultInjection = null
 } = {}) {
   if (isProduction) return '生产环境禁止 Mock：不会生成或启用任何规则'
   const conditionResult = validateConditionRows(conditionRows)
@@ -612,6 +618,11 @@ export function step2Blocker({
     const jsonError = validateResponseBodyJson(uniformBody)
     if (jsonError) return jsonError
   }
+  // 「响应方式」和响应体同级：配错就地拦下，而不是等服务端 400 再回来说。
+  const faultError = faultInjectionError(faultInjection)
+  if (faultError) return faultError
+  const delay = Number(delayMs) || 0
+  if (delay < 0 || delay > 60000) return '响应延迟需在 0-60000 ms 之间'
   if (strategy === 'openapi') {
     if (rangeType !== 'interfaces' || !selectedInterfaces.some((item) => item.source === 'openapi')) {
       return '按 OpenAPI 文档批量生成需先在「选接口清单」勾选来自文档的接口'
@@ -649,6 +660,17 @@ export function primaryActionLabel(count, enabled) {
     : `生成并保存为草稿（${count} 条）`
 }
 
+/**
+ * 「响应方式」一句话摘要：确认页和 diff 都读它，保证预览说的与最终写进规则的字段一致
+ * （延迟落 `delayMs`，超时 / 断连落 `faultInjection`，两者界面上只会二选一）。
+ */
+export function responseModeSummary(state = {}) {
+  const delayMs = Number(state.delayMs) || 0
+  const faultText = describeFault(state.faultInjection || null)
+  if (faultText) return delayMs > 0 ? `${faultText} · 另延迟 ${delayMs} ms` : faultText
+  return delayMs > 0 ? `慢 ${delayMs} ms 后正常返回` : '正常返回'
+}
+
 export function buildSummaryItems(state = {}, preview = null) {
   const rangeType = state.rangeType === 'interfaces' ? 'interfaces' : 'prefix'
   const wildcard = state.prefixResult?.wildcard || wildcardPathForPrefix(state.normalizedPrefix || '')
@@ -669,6 +691,7 @@ export function buildSummaryItems(state = {}, preview = null) {
     { key: 'method', label: '方法', value: normalizeMethodValue(state.method || 'ANY') },
     { key: 'conditions', label: '匹配条件', value: conditionsSummary(state.conditionRows || []) },
     { key: 'strategy', label: '响应策略', value: responseStrategyLabel(state.strategy || 'uniform') },
+    { key: 'responseMode', label: '响应方式', value: responseModeSummary(state) },
     { key: 'expiry', label: '生效期', value: expiryLabel(state.expiryMode || 'permanent', state.customExpiresAt) },
     { key: 'name', label: '规则名称', value: cleanText(state.ruleName) || defaultName },
     {

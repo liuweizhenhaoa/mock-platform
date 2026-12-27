@@ -40,8 +40,7 @@ export function ipSpecError(value) {
  */
 export const SEQUENCE_MODES = ['last', 'loop', 'random']
 
-export function sequenceStepsError(sequence, contentType = 'application/json') {
-  if (!sequence) return ''
+export function sequenceStepsError(sequence, contentType = 'application/json') {  if (!sequence) return ''
   const steps = Array.isArray(sequence.steps) ? sequence.steps : []
   if (!steps.length) return '响应序列至少需要 1 步'
   if (steps.length > 20) return '响应序列最多 20 步'
@@ -71,5 +70,78 @@ export function sequenceStepsError(sequence, contentType = 'application/json') {
       }
     }
   }
+  return ''
+}
+
+/**
+ * 故障注入（超时 / 断连）的取值范围与服务端 `FaultInjectionSupport` 保持一致：慢响应仍然只用现成的
+ * `delayMs` 字段表达，避免「延迟」出现两个互相覆盖的入口；超时 / 断连才是新增的 `faultInjection`。
+ */
+export const FAULT_MODES = ['none', 'timeout', 'reset']
+export const DEFAULT_FAULT_HOLD_MS = 15000
+export const MIN_FAULT_HOLD_MS = 1000
+export const MAX_FAULT_HOLD_MS = 60000
+
+/** 四个傻瓜预设：底层是 delayMs + faultInjection 两个字段，界面上只让新手做一次选择。 */
+export const RESPONSE_PRESETS = [
+  { value: 'normal', label: '正常', hint: '命中后立即原样返回响应体' },
+  { value: 'slow', label: '慢 N 秒', hint: '命中后先等待，再正常返回响应体' },
+  { value: 'timeout', label: '超时', hint: '连接挂起一段时间后中断，调用方通常先触发自己的超时' },
+  { value: 'reset', label: '断连', hint: '立即中断连接，调用方收不到完整响应' }
+]
+
+/** 当前配置对应哪个预设；故障优先，其次才是延迟。 */
+export function responsePresetOf(delayMs, fault) {
+  const mode = String(fault?.mode || 'none')
+  if (mode === 'timeout' || mode === 'reset') return mode
+  return Number(delayMs) > 0 ? 'slow' : 'normal'
+}
+
+/** 超时预设实际挂起多久（毫秒）；未填时用默认 15 秒。 */
+export function faultHoldMs(fault) {
+  const hold = Number(fault?.holdMs)
+  return Number.isFinite(hold) && hold > 0 ? hold : DEFAULT_FAULT_HOLD_MS
+}
+
+/**
+ * 选择一个预设就写一次明确的结果：`slow` 只改 `delayMs`，`timeout` / `reset` 只改 `faultInjection`
+ * 并把延迟清回 0，这样「先延迟再断连」不会在界面上悄悄叠加。返回要写回的字段，调用方负责赋值。
+ */
+export function responsePresetPatch(preset, { seconds = 3, holdMs = DEFAULT_FAULT_HOLD_MS, delayMs = 0 } = {}) {
+  if (preset === 'slow') {
+    const safeSeconds = Number.isFinite(Number(seconds)) ? Math.max(0, Math.min(60, Number(seconds))) : 0
+    return { delayMs: Math.round(safeSeconds * 1000), faultInjection: null }
+  }
+  if (preset === 'timeout') {
+    const hold = Number.isFinite(Number(holdMs)) ? Number(holdMs) : DEFAULT_FAULT_HOLD_MS
+    return { delayMs: 0, faultInjection: { mode: 'timeout', holdMs: Math.round(hold) } }
+  }
+  if (preset === 'reset') {
+    return { delayMs: 0, faultInjection: { mode: 'reset', holdMs: null } }
+  }
+  if (preset === 'normal') {
+    return { delayMs: 0, faultInjection: null }
+  }
+  // 未知取值：保持原样，只把故障字段清掉，避免把非法模式写进请求。
+  return { delayMs, faultInjection: null }
+}
+
+export function faultInjectionError(fault) {
+  if (!fault || !fault.mode || fault.mode === 'none') return ''
+  if (!FAULT_MODES.includes(fault.mode)) return '故障注入只支持 正常 / 超时 / 断连'
+  if (fault.mode === 'timeout') {
+    const hold = fault.holdMs == null ? DEFAULT_FAULT_HOLD_MS : Number(fault.holdMs)
+    if (!Number.isFinite(hold) || hold < MIN_FAULT_HOLD_MS || hold > MAX_FAULT_HOLD_MS) {
+      return `超时挂起时长需在 ${MIN_FAULT_HOLD_MS}-${MAX_FAULT_HOLD_MS} 毫秒之间`
+    }
+  }
+  return ''
+}
+
+/** 一句话说明「调用方会碰到什么」，规则列表、编辑器和批量向导共用同一份措辞。 */
+export function describeFault(fault) {
+  if (!fault || !fault.mode || fault.mode === 'none') return ''
+  if (fault.mode === 'timeout') return `超时（挂起 ${faultHoldMs(fault)} ms 后中断连接）`
+  if (fault.mode === 'reset') return '断连（立即中断连接，无完整响应）'
   return ''
 }

@@ -18,6 +18,7 @@ import {
   isWildcardRulePath,
   normalizePrefixInput,
   primaryActionLabel,
+  responseModeSummary,
   singleRulePathError,
   step1Blocker,
   step2Blocker,
@@ -322,7 +323,7 @@ describe('batchMock wizard gates, summaries and curl', () => {
     })).toBe('')
   })
 
-  it('builds the 8 summary items and action labels', () => {
+  it('builds the 9 summary items and action labels', () => {
     const items = buildSummaryItems({
       environmentLabel: 'dev (dev)',
       rangeType: 'prefix',
@@ -335,16 +336,56 @@ describe('batchMock wizard gates, summaries and curl', () => {
       ruleName: '',
       enabled: true
     }, { count: 1 })
-    expect(items).toHaveLength(8)
+    expect(items).toHaveLength(9)
     expect(items.map((item) => item.label)).toEqual([
-      '环境', '路径前缀', '方法', '匹配条件', '响应策略', '生效期', '规则名称', '预计生成条数'
+      '环境', '路径前缀', '方法', '匹配条件', '响应策略', '响应方式', '生效期', '规则名称', '预计生成条数'
     ])
+    // 不选就是正常返回：确认页必须能把这一点说清楚，否则没人敢批。
+    expect(items[5].value).toBe('正常返回')
     expect(items[1].value).toContain('/api/pay/**')
     expect(items[1].badge).toBe('通配')
-    expect(items[6].value).toBe('/api/pay 前缀 Mock')
-    expect(items[7].badge).toBe('启用')
+    expect(items[7].value).toBe('/api/pay 前缀 Mock')
+    expect(items[8].badge).toBe('启用')
     expect(primaryActionLabel(3, true)).toBe('生成并启用 3 条规则')
     expect(primaryActionLabel(3, false)).toBe('生成并保存为草稿（3 条）')
+  })
+
+  it('states the 响应方式 the batch will actually write', () => {
+    expect(responseModeSummary({})).toBe('正常返回')
+    expect(responseModeSummary({ delayMs: 2500 })).toBe('慢 2500 ms 后正常返回')
+    expect(responseModeSummary({ faultInjection: { mode: 'reset' } })).toBe('断连（立即中断连接，无完整响应）')
+    expect(responseModeSummary({ faultInjection: { mode: 'timeout', holdMs: 8000 } }))
+      .toBe('超时（挂起 8000 ms 后中断连接）')
+    // 超时挂起时长缺失时按默认 15s 说，而不是显示 undefined。
+    expect(responseModeSummary({ faultInjection: { mode: 'timeout' } })).toContain('15000 ms')
+  })
+
+  it('carries the 响应方式 into the preview payload and blocks an illegal one', () => {
+    const payload = buildPreviewPayload({
+      environmentId: 1,
+      method: 'ANY',
+      rangeType: 'prefix',
+      normalizedPrefix: '/api/pay',
+      prefixResult: normalizePrefixInput('/api/pay'),
+      strategy: 'uniform',
+      conditionRows: [],
+      uniformBody: DEFAULT_UNIFORM_BODY,
+      delayMs: 0,
+      faultInjection: { mode: 'timeout', holdMs: 8000 }
+    })
+    expect(payload.response.faultInjection).toEqual({ mode: 'timeout', holdMs: 8000 })
+    expect(payload.response.delayMs).toBe(0)
+    // 不选就不下发：服务端读到缺省会保留每条规则原有的故障配置。
+    expect(buildPreviewPayload({ environmentId: 1, rangeType: 'prefix', conditionRows: [] }).response.faultInjection)
+      .toBeNull()
+
+    const base = { isProduction: false, conditionRows: [], uniformBody: DEFAULT_UNIFORM_BODY }
+    expect(step2Blocker(base)).toBe('')
+    expect(step2Blocker({ ...base, faultInjection: { mode: 'timeout', holdMs: 500 } }))
+      .toContain('1000-60000')
+    expect(step2Blocker({ ...base, faultInjection: { mode: 'explode' } }))
+      .toContain('故障注入')
+    expect(step2Blocker({ ...base, delayMs: 90000 })).toContain('0-60000')
   })
 
   it('builds a success curl with X-Mock-Env and condition headers/query', () => {

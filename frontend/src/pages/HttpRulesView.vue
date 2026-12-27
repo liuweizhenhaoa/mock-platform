@@ -41,7 +41,18 @@ import {
   matchOrderPreview,
   shadowPreview
 } from '../utils/rulePrecedence'
-import { ipSpecError, sequenceStepsError } from '../utils/ruleFields'
+import {
+  MAX_FAULT_HOLD_MS,
+  MIN_FAULT_HOLD_MS,
+  RESPONSE_PRESETS,
+  describeFault,
+  faultHoldMs,
+  faultInjectionError,
+  ipSpecError,
+  responsePresetOf,
+  responsePresetPatch,
+  sequenceStepsError
+} from '../utils/ruleFields'
 import { envSwitchTarget } from '../utils/envRoute'
 import {
   httpRuleFilterQuery,
@@ -155,7 +166,8 @@ const errors = reactive({
   sourceIps: '',
   targetHost: '',
   responseBody: '',
-  sequence: ''
+  sequence: '',
+  fault: ''
 })
 const sequenceState = ref(null)
 const sequenceStateLoading = ref(false)
@@ -174,6 +186,7 @@ const form = reactive({
   responseBody: '{\n  "ok": true\n}',
   responseSequence: null,
   delayMs: 0,
+  faultInjection: null,
   priority: 0,
   enabled: true,
   environmentId: null
@@ -247,6 +260,54 @@ function sequenceStepWeight(step) {
 function sequenceWeightPercent(step) {
   const total = sequenceWeightTotal.value
   return total ? Math.round((sequenceStepWeight(step) / total) * 100) : 0
+}
+
+/**
+ * 「正常 / 慢 N 秒 / 超时 / 断连」四个预设只是两个真实字段的可读视图：延迟仍写 `delayMs`，超时/断连写
+ * `faultInjection`。当前选中项由表单反推，所以从列表、模板或导入打开一条规则时不需要额外同步。
+ */
+const responsePreset = computed(() => responsePresetOf(form.delayMs, form.faultInjection))
+const faultText = computed(() => describeFault(form.faultInjection))
+const faultError = computed(() => faultInjectionError(form.faultInjection))
+const slowSeconds = computed({
+  // 反推秒数时保留到 0.01s，这样从「更多设置」里填过 1200ms 这类非整秒延迟的规则不会被四舍五入改掉。
+  get: () => Math.round((Number(form.delayMs) || 0) / 10) / 100,
+  set: (value) => {
+    const seconds = Number.isFinite(Number(value)) ? Number(value) : 0
+    form.delayMs = Math.round(Math.max(0, Math.min(60, seconds)) * 1000)
+  }
+})
+const timeoutHoldMs = computed({
+  get: () => faultHoldMs(form.faultInjection),
+  set: (value) => {
+    const hold = Number.isFinite(Number(value)) ? Number(value) : 0
+    form.faultInjection = {
+      mode: 'timeout',
+      holdMs: Math.max(MIN_FAULT_HOLD_MS, Math.min(MAX_FAULT_HOLD_MS, Math.round(hold)))
+    }
+  }
+})
+
+const faultPresetLabel = computed(() => {
+  if (responsePreset.value === 'slow') return `慢 ${slowSeconds.value || 0} 秒`
+  if (responsePreset.value === 'timeout') return `超时（挂起 ${timeoutHoldMs.value} ms）`
+  if (responsePreset.value === 'reset') return '立即断连'
+  return '正常返回'
+})
+
+function applyResponsePreset(preset) {
+  if (isProduction.value) {
+    ElMessage.warning('生产环境禁止配置故障注入')
+    return
+  }
+  // 选「慢 N 秒」时若还没设过延迟，给一个 3 秒的起点，否则点完又跳回「正常」。
+  const patch = responsePresetPatch(preset, {
+    seconds: slowSeconds.value || 3,
+    holdMs: timeoutHoldMs.value
+  })
+  form.delayMs = patch.delayMs
+  form.faultInjection = patch.faultInjection
+  errors.fault = ''
 }
 
 function currentResponseAsStep() {
@@ -443,6 +504,11 @@ const previewHeaders = computed(() => {
     rows.unshift(`Content-Type: ${form.contentType}`)
   }
   if (form.delayMs > 0) rows.push(`（平台延迟 ${form.delayMs} ms 后返回）`)
+  if (responsePreset.value === 'timeout') {
+    rows.push(`（挂起 ${timeoutHoldMs.value} ms 后中断连接，X-Mock-Fault: timeout）`)
+  } else if (responsePreset.value === 'reset') {
+    rows.push('（立即中断连接，X-Mock-Fault: reset，响应体不会发出）')
+  }
   return rows
 })
 const previewCurl = computed(() => buildCurlForForm())
@@ -1524,6 +1590,7 @@ async function openCreate(skipGuard = false, options = {}) {
     responseBody: '{\n  "ok": true\n}',
     responseSequence: null,
     delayMs: 0,
+    faultInjection: null,
     priority: 0,
     enabled: true,
     environmentId: store.currentEnvironmentId ?? environments.value[0]?.id ?? null
@@ -1603,6 +1670,7 @@ function applyMinimalExample() {
   form.contentType = 'application/json'
   form.responseBody = '{\n  "ok": true,\n  "paid": true\n}'
   form.delayMs = 0
+  form.faultInjection = null
   form.priority = 0
   form.enabled = true
   errors.path = ''
@@ -1754,6 +1822,7 @@ function applyTemplate(id) {
     responseBody: payload.responseBody || '{\n  "ok": true\n}',
     responseSequence: payload.responseSequence || null,
     delayMs: payload.delayMs ?? 0,
+    faultInjection: payload.faultInjection || null,
     priority: payload.priority ?? 0,
     enabled: true,
     environmentId: form.environmentId
@@ -1922,6 +1991,7 @@ async function openImportedRuleAsDraft(row) {
     responseBody: rule.responseBody || '',
     responseSequence: rule.responseSequence || null,
     delayMs: rule.delayMs ?? 0,
+    faultInjection: rule.faultInjection || null,
     priority: rule.priority ?? 0,
     enabled: true,
     environmentId: rule.environmentId ?? form.environmentId
@@ -1969,6 +2039,7 @@ async function saveAsTemplate() {
       responseBody: payload.responseBody,
       responseSequence: payload.responseSequence,
       delayMs: payload.delayMs,
+      faultInjection: payload.faultInjection || null,
       priority: payload.priority,
       matchHeaders: payload.matchHeaders,
       matchQuery: payload.matchQuery,
@@ -2053,6 +2124,10 @@ function openEdit(rule, options = {}) {
   moreOpen.value = []
   matchOpen.value = hasMatchConditions.value ? ['match'] : []
   responseMoreOpen.value = responseHeaderRows.value.length ? ['response-headers'] : []
+  if (rule.faultInjection || Number(rule.delayMs) > 0) {
+    // 打开一条会制造故障的规则时必须先看见它，否则改完响应体保存就等于悄悄上线了一个断连规则。
+    responseMoreOpen.value = [...responseMoreOpen.value, 'fault']
+  }
   if (rule.responseSequence?.steps?.length) {
     responseMoreOpen.value = [...responseMoreOpen.value, 'sequence']
     sequenceState.value = null
@@ -2134,6 +2209,7 @@ function clearErrors() {
   errors.targetHost = ''
   errors.responseBody = ''
   errors.sequence = ''
+  errors.fault = ''
 }
 
 /**
@@ -2249,6 +2325,7 @@ async function validate() {
     errors.responseBody = `响应体 ${(previewBytes.value / 1048576).toFixed(1)}MB 超过 10MB 上限，请精简后再保存`
   }
   if (sequenceError.value) errors.sequence = sequenceError.value
+  if (faultError.value) errors.fault = faultError.value
   const sourceIpError = ipSpecError(form.sourceIps)
   if (sourceIpError) errors.sourceIps = sourceIpError
   const targetHostIssue = targetHostError(form.targetHost)
@@ -2256,7 +2333,7 @@ async function validate() {
 
   const basicError = errors.path || errors.environmentId
   const contentError = errors.bodyMatchValue || errors.matchBody || errors.matchConditions
-    || errors.sourceIps || errors.targetHost || errors.responseBody || errors.sequence
+    || errors.sourceIps || errors.targetHost || errors.responseBody || errors.sequence || errors.fault
   if (!basicError && !contentError) return true
 
   await revealValidationError()
@@ -3517,6 +3594,12 @@ function testStatusType(code) {
                 >通配</span>
                 <span v-if="rule.sourceIps" class="rule-flag" :title="`来源 IP：${rule.sourceIps}`">IP</span>
                 <span v-if="rule.targetHost" class="rule-flag" :title="`出站目标：${rule.targetHost}`">出站</span>
+                <span
+                  v-if="rule.faultInjection"
+                  class="rule-flag danger"
+                  data-testid="rule-fault-flag"
+                  :title="`故障注入：${describeFault(rule.faultInjection)}`"
+                >{{ rule.faultInjection.mode === 'timeout' ? '超时' : '断连' }}</span>
                 <span v-if="isExpired(rule)" class="rule-flag danger">过期</span>
                 <span v-else-if="isTemplateRule(rule)" class="rule-flag warn" title="停用模板，不参与命中">模板</span>
                 <span v-else-if="!rule.enabled" class="rule-flag">停用</span>
@@ -3950,7 +4033,7 @@ function testStatusType(code) {
                   <div class="view-block">
                     <span class="view-label">返回</span>
                     <p class="view-strong">{{ form.statusCode }} · {{ form.contentType || '未设置 Content-Type' }}</p>
-                    <p class="muted">{{ previewBytes }} B<template v-if="form.delayMs > 0"> · 延迟 {{ form.delayMs }} ms</template></p>
+                    <p class="muted">{{ previewBytes }} B<template v-if="form.delayMs > 0"> · 延迟 {{ form.delayMs }} ms</template><template v-if="faultText"> · {{ faultText }}</template></p>
                   </div>
                   <div class="view-block">
                     <span class="view-label">优先级 / 有效期</span>
@@ -4448,6 +4531,95 @@ function testStatusType(code) {
                         </div>
                       </div>
                     </el-collapse-item>
+                    <el-collapse-item name="fault">
+                      <template #title>
+                        <span class="collapse-title">
+                          故障注入
+                          <em>模拟下游变慢 / 超时 / 断连，只影响命中本规则的请求</em>
+                        </span>
+                        <span class="collapse-meta">{{ faultPresetLabel }}</span>
+                      </template>
+                      <div class="fault-block">
+                        <div class="fault-presets" role="group" aria-label="响应方式预设">
+                          <button
+                            v-for="preset in RESPONSE_PRESETS"
+                            :key="preset.value"
+                            type="button"
+                            class="fault-preset"
+                            :class="{ 'is-active': responsePreset === preset.value }"
+                            :disabled="isProduction"
+                            :aria-pressed="responsePreset === preset.value"
+                            :data-testid="`fault-preset-${preset.value}`"
+                            @click="applyResponsePreset(preset.value)"
+                          >
+                            <b>{{ preset.label }}</b>
+                            <small>{{ preset.hint }}</small>
+                          </button>
+                        </div>
+                        <div v-if="responsePreset === 'slow'" class="fault-detail">
+                          <el-form-item label="慢多久（秒）">
+                            <div class="unit-input">
+                              <el-input-number
+                                v-model="slowSeconds"
+                                :min="0"
+                                :max="60"
+                                :step="0.5"
+                                :precision="2"
+                                controls-position="right"
+                                class="full"
+                                :disabled="isProduction"
+                                data-testid="fault-slow-seconds"
+                              />
+                              <span class="unit-input-suffix">s</span>
+                            </div>
+                          </el-form-item>
+                          <p class="field-hint">
+                            命中后等待 {{ form.delayMs || 0 }} ms 再返回上面的响应体；状态码和内容都不变，
+                            适合验证调用方的 loading 与重试。
+                          </p>
+                        </div>
+                        <div v-else-if="responsePreset === 'timeout'" class="fault-detail">
+                          <el-form-item label="挂起多久（ms）">
+                            <div class="unit-input">
+                              <el-input-number
+                                v-model="timeoutHoldMs"
+                                :min="MIN_FAULT_HOLD_MS"
+                                :max="MAX_FAULT_HOLD_MS"
+                                :step="1000"
+                                controls-position="right"
+                                class="full"
+                                :disabled="isProduction"
+                                data-testid="fault-timeout-hold"
+                              />
+                              <span class="unit-input-suffix">ms</span>
+                            </div>
+                          </el-form-item>
+                          <p class="field-hint">
+                            连接保持 {{ timeoutHoldMs }} ms 不出结果，然后由平台中断。大多数调用方自己的超时
+                            （常见 3–10 秒）会先到期，于是看到「请求超时」；超过调用方超时才会看到断连。
+                          </p>
+                        </div>
+                        <div v-else-if="responsePreset === 'reset'" class="fault-detail">
+                          <p class="field-hint">
+                            命中后立即中断连接：响应头会带上平台的证据头（X-Mock-Fault: reset），
+                            响应体不会发出。curl 报「transfer closed」，浏览器 fetch 直接 reject，
+                            Java / OkHttp 抛 IOException，等同于下游被拔线。
+                          </p>
+                        </div>
+                        <p class="field-hint">
+                          谁会中招：只有命中这条规则的请求（同样的方法、路径与条件；多 Case 时就是切到这个
+                          Case 的那次请求）。未命中的请求、其他规则和其他环境完全不受影响。
+                          故障发生在「规则命中之后、响应返回之前」，所以响应序列照常前进一步、日志照常记为命中，
+                          并带上 X-Mock-Fault 与 X-Mock-Trace-Id。默认「正常」，不选就绝不会误伤。
+                        </p>
+                        <p v-if="responsePreset !== 'normal' && sequenceEnabled" class="field-hint">
+                          与响应序列同时开启：每次命中仍消耗一步，但被这一步选中的响应体不会送达调用方。
+                          想「第 1 次正常、第 2 次断连」请改用条件或新建规则分开配。
+                        </p>
+                        <p v-if="errors.fault" class="field-error">{{ errors.fault }}</p>
+                        <p v-if="isProduction" class="field-hint">生产环境禁止故障注入，只能查看与清除。</p>
+                      </div>
+                    </el-collapse-item>
                     <el-collapse-item name="sequence">
                       <template #title>
                         <span class="collapse-title">
@@ -4838,6 +5010,7 @@ function testStatusType(code) {
                     <span>{{ form.contentType || '未设置 Content-Type' }}</span>
                     <span>{{ previewBytes }} B</span>
                     <span v-if="form.delayMs > 0">延迟 {{ form.delayMs }} ms</span>
+                    <span v-if="faultText" class="fault-chip">{{ faultText }}</span>
                   </div>
                   <div v-if="previewHeaders.length" class="preview-headers">
                     <div v-for="line in previewHeaders" :key="line" class="mono">{{ line }}</div>
@@ -6393,6 +6566,68 @@ function testStatusType(code) {
   display: grid;
   grid-template-columns: 132px minmax(0, 1fr);
   gap: 10px;
+}
+
+.fault-block {
+  display: grid;
+  gap: 10px;
+}
+
+.fault-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.fault-preset {
+  display: grid;
+  gap: 4px;
+  padding: 9px 11px;
+  text-align: left;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: var(--pt-r-sm);
+  background: var(--pt-panel-2);
+  color: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.fault-preset b {
+  font-size: 13px;
+}
+
+.fault-preset small {
+  color: var(--pt-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.fault-preset:hover:not(:disabled) {
+  border-color: var(--pt-line);
+}
+
+.fault-preset.is-active {
+  border-color: var(--pt-accent);
+  background: var(--pt-accent-soft, var(--pt-panel-2));
+}
+
+.fault-preset:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.fault-detail {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--pt-line-soft);
+  background: var(--pt-panel-2);
+  border-radius: var(--pt-r-sm);
+}
+
+.fault-chip {
+  color: var(--pt-danger);
+  font-weight: 600;
 }
 
 .sequence-block {

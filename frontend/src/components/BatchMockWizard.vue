@@ -35,11 +35,20 @@ import {
   makeConditionRow,
   normalizePrefixInput,
   primaryActionLabel,
+  responseModeSummary,
   step1Blocker,
   step2Blocker,
   validateConditionRows,
   validateResponseBodyJson
 } from '../utils/batchMock'
+import {
+  DEFAULT_FAULT_HOLD_MS,
+  MAX_FAULT_HOLD_MS,
+  MIN_FAULT_HOLD_MS,
+  RESPONSE_PRESETS,
+  faultInjectionError,
+  responsePresetPatch
+} from '../utils/ruleFields'
 import PtBadge from './ui/PtBadge.vue'
 import PtIcon from './ui/PtIcon.vue'
 
@@ -95,6 +104,22 @@ const strategy = ref('uniform')
 const conditionRows = ref([])
 const uniformStatusCode = ref(DEFAULT_STATUS_CODE)
 const uniformBody = ref(DEFAULT_UNIFORM_BODY)
+/**
+ * 「响应方式」预设：一次选择作用到本批全部规则，默认「正常」。底层拆成 `delayMs` + `faultInjection`
+ * 两个真实字段（与规则编辑器共用 responsePresetPatch），预览、确认页与最终写入说的是同一件事。
+ */
+const responsePreset = ref('normal')
+const slowSeconds = ref(3)
+const timeoutHoldMs = ref(DEFAULT_FAULT_HOLD_MS)
+const responseModePatch = computed(() => responsePresetPatch(responsePreset.value, {
+  seconds: slowSeconds.value,
+  holdMs: timeoutHoldMs.value
+}))
+const responseModeText = computed(() => responseModeSummary({
+  delayMs: responseModePatch.value.delayMs,
+  faultInjection: responseModePatch.value.faultInjection
+}))
+const responseModeBlocked = computed(() => faultInjectionError(responseModePatch.value.faultInjection))
 const expiryMode = ref('permanent')
 const customExpiresAt = ref(null)
 const ruleName = ref('')
@@ -203,7 +228,9 @@ const step2Message = computed(() => {
     selectedInterfaces: selectedInterfaces.value,
     strategy: strategy.value,
     conditionRows: conditionRows.value,
-    uniformBody: uniformBody.value
+    uniformBody: uniformBody.value,
+    delayMs: responseModePatch.value.delayMs,
+    faultInjection: responseModePatch.value.faultInjection
   })
   return base || expiryBlockedReason.value
 })
@@ -261,6 +288,8 @@ const previewPayload = computed(() => {
     strategy: strategy.value,
     uniformStatusCode: uniformStatusCode.value,
     uniformBody: uniformBody.value,
+    delayMs: responseModePatch.value.delayMs,
+    faultInjection: responseModePatch.value.faultInjection,
     ruleName: ruleName.value,
     priority: 0,
     enabled: enabledAfterCreate.value,
@@ -278,6 +307,8 @@ const summaryItems = computed(() => buildSummaryItems({
   method: method.value,
   conditionRows: conditionRows.value,
   strategy: strategy.value,
+  delayMs: responseModePatch.value.delayMs,
+  faultInjection: responseModePatch.value.faultInjection,
   expiryMode: expiryMode.value,
   customExpiresAt: customExpiresAt.value,
   ruleName: ruleName.value,
@@ -336,6 +367,7 @@ const isDirty = computed(() => step.value < 4 && (
   || strategy.value !== 'uniform'
   || uniformBody.value !== DEFAULT_UNIFORM_BODY
   || uniformStatusCode.value !== DEFAULT_STATUS_CODE
+  || responsePreset.value !== 'normal'
   || expiryMode.value !== 'permanent'
   || Boolean(customExpiresAt.value)
   || enabledAfterCreate.value === false
@@ -375,6 +407,7 @@ watch(
     environmentId, method, rangeType, prefixInput,
     selectedOpenApiKeys, selectedRecordedKeys,
     strategy, conditionRows, uniformStatusCode, uniformBody,
+    responsePreset, slowSeconds, timeoutHoldMs,
     expiryMode, customExpiresAt, ruleName, enabledAfterCreate
   ],
   () => {
@@ -420,6 +453,9 @@ function resetWizard(options = {}) {
   conditionRows.value = []
   uniformStatusCode.value = DEFAULT_STATUS_CODE
   uniformBody.value = DEFAULT_UNIFORM_BODY
+  responsePreset.value = 'normal'
+  slowSeconds.value = 3
+  timeoutHoldMs.value = DEFAULT_FAULT_HOLD_MS
   expiryMode.value = 'permanent'
   customExpiresAt.value = null
   ruleName.value = ''
@@ -830,6 +866,20 @@ function buildSampleBody(conditions) {
   return Object.keys(root).length ? JSON.stringify(root) : ''
 }
 
+/**
+ * 「断连 / 超时」预设下调用失败正是预期结果，别让它看起来像平台坏了；其余情况仍照实报错。
+ */
+function faultExpectedNote(error) {
+  const message = error?.message || '网络异常'
+  if (responsePreset.value === 'reset') {
+    return `连接被平台中断（${message}）——这正是「断连」预设要让调用方遇到的现象：响应头已发出、响应体未返回。`
+  }
+  if (responsePreset.value === 'timeout') {
+    return `等待超时或连接中断（${message}）——这是「超时」预设的预期现象：平台挂起 ${timeoutHoldMs.value} ms 后中断。`
+  }
+  return `调用失败：${message}。可在本地执行上方 curl 排查。`
+}
+
 async function runResultTest() {
   const rule = primaryCreateRule.value
   if (!rule || !resultEnabled.value || testing.value) return
@@ -872,6 +922,7 @@ async function runResultTest() {
       delayMs: response.headers['x-mock-delay-ms'] || '',
       matchMode: response.headers['x-mock-match-mode'] || '',
       mockResult: response.headers['x-mock-result'] || '',
+      fault: response.headers['x-mock-fault'] || '',
       error: ''
     }
   } catch (error) {
@@ -880,7 +931,8 @@ async function runResultTest() {
       durationMs: Math.round(performance.now() - startedAt),
       body: '',
       ruleId: '',
-      error: `调用失败：${error?.message || '网络异常'}。可在本地执行上方 curl 排查。`
+      fault: responsePreset.value === 'timeout' || responsePreset.value === 'reset' ? responsePreset.value : '',
+      error: faultExpectedNote(error)
     }
   } finally {
     testing.value = false
@@ -1558,6 +1610,60 @@ function conditionForDisplay(rule) {
                   </div>
                 </template>
               </div>
+              <div class="field-block response-mode-block">
+                <label class="field-label">响应方式（默认正常）</label>
+                <div class="strategy-grid resp-presets" role="radiogroup" aria-label="响应方式预设">
+                  <button
+                    v-for="preset in RESPONSE_PRESETS"
+                    :key="preset.value"
+                    type="button"
+                    role="radio"
+                    class="strategy-card"
+                    :class="{ active: responsePreset === preset.value }"
+                    :aria-checked="responsePreset === preset.value"
+                    :data-testid="`batch-response-${preset.value}`"
+                    :disabled="isProductionEnv"
+                    @click="responsePreset = preset.value"
+                  >
+                    <span class="strategy-radio" aria-hidden="true" />
+                    <span class="strategy-text">
+                      <b>{{ preset.label }}</b>
+                      <small>{{ preset.hint }}</small>
+                    </span>
+                  </button>
+                </div>
+                <div v-if="responsePreset === 'slow'" class="resp-detail">
+                  <el-input-number
+                    v-model="slowSeconds"
+                    :min="0"
+                    :max="60"
+                    :step="0.5"
+                    :precision="2"
+                    controls-position="right"
+                    :disabled="isProductionEnv"
+                    data-testid="batch-slow-seconds"
+                  />
+                  <span class="resp-unit">秒后再返回（{{ responseModePatch.delayMs }} ms）</span>
+                </div>
+                <div v-else-if="responsePreset === 'timeout'" class="resp-detail">
+                  <el-input-number
+                    v-model="timeoutHoldMs"
+                    :min="MIN_FAULT_HOLD_MS"
+                    :max="MAX_FAULT_HOLD_MS"
+                    :step="1000"
+                    controls-position="right"
+                    :disabled="isProductionEnv"
+                    data-testid="batch-timeout-hold"
+                  />
+                  <span class="resp-unit">ms 挂起后中断连接</span>
+                </div>
+                <p v-if="responseModeBlocked" class="inline-error">{{ responseModeBlocked }}</p>
+                <p v-else class="hint-text">
+                  本批 {{ rangeCount }} 条规则都会带上「{{ responseModeText }}」。只有命中这些规则的请求会中招，
+                  其他规则、其他环境和未命中的请求不受影响；超时 / 断连发生在「规则命中之后、响应返回之前」，
+                  响应体不会发出，但日志仍记为命中并带 X-Mock-Fault 证据头。默认「正常」，不选就绝不会误伤。
+                </p>
+              </div>
             </section>
 
             <section class="section-card">
@@ -1829,6 +1935,7 @@ function conditionForDisplay(rule) {
                   <span>耗时 {{ resultTest.durationMs }} ms</span>
                   <span>命中规则 {{ resultTest.ruleId ? `#${resultTest.ruleId}` : '未命中' }}</span>
                   <span v-if="resultTest.mockResult">结果 {{ resultTest.mockResult }}</span>
+                <span v-if="resultTest.fault">故障注入 {{ resultTest.fault }}</span>
                 </div>
                 <pre class="code-block">{{ readableBody(resultTest.body) }}</pre>
               </template>
@@ -2576,6 +2683,30 @@ function conditionForDisplay(rule) {
   margin-top: 8px;
 }
 
+/* 「响应方式」预设沿用 strategy-card 的视觉，只是四列 + 更紧凑的下边距。 */
+.response-mode-block {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--pt-line-soft);
+}
+
+.resp-presets {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-bottom: 8px;
+}
+
+.resp-detail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.resp-unit {
+  font-size: 11px;
+  color: var(--pt-muted);
+}
+
 .expiry-picker {
   margin-top: 8px;
   width: 100%;
@@ -2880,6 +3011,11 @@ function conditionForDisplay(rule) {
 
   .strategy-grid {
     grid-template-columns: 1fr;
+  }
+
+  /* 四个响应方式预设竖排会很高，窄屏仍保持两列。 */
+  .resp-presets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .summary-grid {

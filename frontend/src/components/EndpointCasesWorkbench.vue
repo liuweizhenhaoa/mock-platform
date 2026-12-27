@@ -48,7 +48,18 @@ import {
   withoutCaseMarker
 } from '../utils/endpointCases'
 import { isTemplateRule } from '../utils/rulePrecedence'
-import { ipSpecError, sequenceStepsError } from '../utils/ruleFields'
+import {
+  MAX_FAULT_HOLD_MS,
+  MIN_FAULT_HOLD_MS,
+  RESPONSE_PRESETS,
+  describeFault,
+  faultHoldMs,
+  faultInjectionError,
+  ipSpecError,
+  responsePresetOf,
+  responsePresetPatch,
+  sequenceStepsError
+} from '../utils/ruleFields'
 import { confirmAction } from '../utils/confirm'
 import { exampleMockUrl } from '../utils/endpoint'
 import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload } from '../utils/expiry'
@@ -405,6 +416,7 @@ function blankDraft() {
     contentType: 'application/json',
     responseBody: '{\n  "ok": true\n}',
     delayMs: 0,
+    faultInjection: null,
     priority: 10,
     enabled: true,
     queryRows: [],
@@ -421,6 +433,55 @@ function resetDraft() {
   Object.assign(draft, blankDraft())
   dialogError.value = ''
   advancedPanels.value = []
+}
+
+const FAULT_SHORT_LABEL = { timeout: '超时', reset: '断连' }
+
+function faultBadgeText(fault) {
+  return FAULT_SHORT_LABEL[String(fault?.mode || '')] || ''
+}
+
+/**
+ * Case 弹窗里的「响应方式」：与规则编辑器同一套预设，只是尺寸更紧凑。底层仍是 `delayMs` +
+ * `faultInjection` 两个字段，所以从「按规则」视图、SDK 或导入进来的规则不会丢配置。
+ */
+const draftResponsePreset = computed(() => responsePresetOf(draft.delayMs, draft.faultInjection))
+const draftSlowSeconds = computed({
+  get: () => Math.round((Number(draft.delayMs) || 0) / 10) / 100,
+  set: (value) => {
+    const seconds = Number.isFinite(Number(value)) ? Number(value) : 0
+    draft.delayMs = Math.round(Math.max(0, Math.min(60, seconds)) * 1000)
+  }
+})
+const draftTimeoutHoldMs = computed({
+  get: () => faultHoldMs(draft.faultInjection),
+  set: (value) => {
+    const hold = Number.isFinite(Number(value)) ? Number(value) : 0
+    draft.faultInjection = {
+      mode: 'timeout',
+      holdMs: Math.max(MIN_FAULT_HOLD_MS, Math.min(MAX_FAULT_HOLD_MS, Math.round(hold)))
+    }
+  }
+})
+
+const draftFaultHint = computed(() => {
+  if (draftResponsePreset.value === 'slow') return '命中后先等待，再照常返回上面的响应体，用来验证 loading 与重试。'
+  if (draftResponsePreset.value === 'timeout') return '连接挂住不出结果再中断，调用方通常会先触发自己的超时；响应头带 X-Mock-Fault: timeout。'
+  if (draftResponsePreset.value === 'reset') return '立即中断连接，响应体不会发出：fetch 直接 reject、curl 报 transfer closed；证据头 X-Mock-Fault: reset。'
+  return '命中后立即原样返回响应体，不做任何破坏。'
+})
+
+function applyDraftResponsePreset(preset) {
+  if (props.isProduction) {
+    ElMessage.warning('生产环境禁止配置故障注入')
+    return
+  }
+  const patch = responsePresetPatch(preset, {
+    seconds: draftSlowSeconds.value || 3,
+    holdMs: draftTimeoutHoldMs.value
+  })
+  draft.delayMs = patch.delayMs
+  draft.faultInjection = patch.faultInjection
 }
 
 function openCreateCase(endpoint = null) {
@@ -470,6 +531,7 @@ function openEditCase(entry, { edit = true } = {}) {
     contentType: original.contentType || 'application/json',
     responseBody: original.responseBody || '',
     delayMs: Number(original.delayMs || 0),
+    faultInjection: original.faultInjection || null,
     priority: Number(original.priority || 0),
     enabled: original.enabled !== false,
     queryRows,
@@ -579,6 +641,7 @@ function buildDraftPayload() {
     contentType: draft.contentType || 'application/json',
     responseBody: steps.length ? '' : draft.responseBody,
     delayMs: Number(draft.delayMs) || 0,
+    faultInjection: draft.faultInjection || null,
     priority: Number(draft.priority) || 0,
     enabled: draft.enabled !== false,
     environmentId: draft.environmentId ?? environmentId.value,
@@ -626,6 +689,8 @@ const draftProblems = computed(() => {
   }
   const sequenceError = sequenceStepsError(draft.sequenceOn ? draft.sequence : null, draft.contentType)
   if (sequenceError) out.push({ field: 'sequence', text: sequenceError })
+  const faultError = faultInjectionError(draft.faultInjection)
+  if (faultError) out.push({ field: 'fault', text: faultError })
   if (!draft.sequenceOn && draft.responseBody && String(draft.contentType || '').includes('json')
     && !draft.responseBody.includes('{{')) {
     try {
@@ -1307,6 +1372,12 @@ function refreshAll() {
             <PtBadge v-if="!entry.enabled" tone="neutral">已停用</PtBadge>
             <PtBadge v-else-if="entry.expired" tone="danger">已过期</PtBadge>
             <PtBadge v-if="entry.sequence" tone="purple">{{ entry.sequence.steps }} 步序列</PtBadge>
+            <PtBadge
+              v-if="entry.fault"
+              tone="danger"
+              data-testid="ecw-case-fault"
+              :title="`故障注入：${describeFault(entry.fault)}`"
+            >{{ faultBadgeText(entry.fault) }}</PtBadge>
             <PtBadge v-if="hasAdvancedConditions(entry.rule)" tone="neutral">含高级条件</PtBadge>
             <span class="case-row-meta mono">#{{ entry.id }} · pri {{ entry.priority }} · {{ entry.statusCode }}</span>
           </div>
@@ -1655,6 +1726,58 @@ function refreshAll() {
               <el-button size="small" text :disabled="draft.sequenceOn" @click="formatDraftBody">格式化 JSON</el-button>
               <small v-if="draftProblem('responseBody')" class="dlg-err">{{ draftProblem('responseBody').text }}</small>
             </div>
+          </div>
+
+          <div class="dlg-field">
+            <label>响应方式</label>
+            <div class="dlg-fault-presets" role="group" aria-label="响应方式预设">
+              <button
+                v-for="preset in RESPONSE_PRESETS"
+                :key="preset.value"
+                type="button"
+                class="dlg-fault-preset"
+                :class="{ 'is-active': draftResponsePreset === preset.value }"
+                :aria-pressed="draftResponsePreset === preset.value"
+                :title="preset.hint"
+                :disabled="isProduction"
+                :data-testid="`case-response-${preset.value}`"
+                @click="applyDraftResponsePreset(preset.value)"
+              >
+                {{ preset.label }}
+              </button>
+            </div>
+            <div v-if="draftResponsePreset === 'slow'" class="dlg-inline dlg-fault-detail">
+              <el-input-number
+                v-model="draftSlowSeconds"
+                size="small"
+                :min="0"
+                :max="60"
+                :step="0.5"
+                :precision="2"
+                controls-position="right"
+                :disabled="isProduction"
+                data-testid="case-slow-seconds"
+              />
+              <span class="dlg-unit">秒后再返回（{{ draft.delayMs || 0 }} ms）</span>
+            </div>
+            <div v-else-if="draftResponsePreset === 'timeout'" class="dlg-inline dlg-fault-detail">
+              <el-input-number
+                v-model="draftTimeoutHoldMs"
+                size="small"
+                :min="MIN_FAULT_HOLD_MS"
+                :max="MAX_FAULT_HOLD_MS"
+                :step="1000"
+                controls-position="right"
+                :disabled="isProduction"
+                data-testid="case-timeout-hold"
+              />
+              <span class="dlg-unit">ms 挂起后中断连接</span>
+            </div>
+            <small v-if="draftProblem('fault')" class="dlg-err">{{ draftProblem('fault').text }}</small>
+            <small v-else class="dlg-hint">
+              {{ draftFaultHint }} 只有切到这个 Case 的请求会中招，其他 Case 和未命中的请求完全不受影响；
+              故障发生在「命中之后、返回之前」，所以序列照常前进一步、日志照常记为命中。默认「正常」，生产环境禁止。
+            </small>
           </div>
 
           <div class="dlg-field">
@@ -2586,6 +2709,45 @@ function refreshAll() {
   align-items: center;
   gap: var(--pt-space-2);
   flex-wrap: wrap;
+}
+
+/* 「响应方式」预设：紧凑的胶囊按钮，避免小弹窗里再塞一组卡片。 */
+.dlg-fault-presets {
+  display: flex;
+  gap: var(--pt-space-1);
+  flex-wrap: wrap;
+}
+
+.dlg-fault-preset {
+  padding: 4px 10px;
+  font-size: var(--pt-font-xs);
+  color: var(--pt-muted);
+  background: var(--pt-panel-2);
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.dlg-fault-preset:hover:not(:disabled) {
+  border-color: var(--pt-line-hover);
+  color: var(--pt-text);
+}
+
+.dlg-fault-preset.is-active {
+  border-color: var(--pt-accent-line);
+  background: var(--pt-accent-soft);
+  color: var(--pt-accent-text);
+  font-weight: 700;
+}
+
+.dlg-fault-preset:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.dlg-fault-detail {
+  margin-top: 2px;
 }
 
 .dlg-method {

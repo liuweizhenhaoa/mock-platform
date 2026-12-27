@@ -8,6 +8,14 @@ import {
   formatJsonBody,
   validateResponseBodyJson
 } from '../utils/batchMock'
+import {
+  DEFAULT_FAULT_HOLD_MS,
+  MAX_FAULT_HOLD_MS,
+  MIN_FAULT_HOLD_MS,
+  describeFault,
+  faultInjectionError,
+  faultHoldMs
+} from '../utils/ruleFields'
 import PtIcon from './ui/PtIcon.vue'
 
 const props = defineProps({
@@ -25,6 +33,12 @@ const visible = computed({
 
 const statusCode = ref(DEFAULT_STATUS_CODE)
 const responseBody = ref(DEFAULT_UNIFORM_BODY)
+/**
+ * 批量改响应默认不碰「响应方式」：服务端对 `faultInjection` 用的是「缺省即保持各规则现状」，
+ * 所以这里只有显式选择 normal / timeout / reset 才会下发字段，避免一次改响应悄悄清掉了别人的断连测试。
+ */
+const faultMode = ref('keep')
+const timeoutHoldMs = ref(DEFAULT_FAULT_HOLD_MS)
 const dryRun = ref(null)
 const dryRunLoading = ref(false)
 const dryRunError = ref('')
@@ -51,15 +65,34 @@ const statusError = computed(() => {
 })
 const affectedCount = computed(() =>
   dryRun.value?.affected ?? ruleIds.value.length)
+const faultInjectionValue = computed(() => {
+  if (faultMode.value === 'none') return { mode: 'none' }
+  if (faultMode.value === 'timeout') return { mode: 'timeout', holdMs: faultHoldMs({ holdMs: timeoutHoldMs.value }) }
+  if (faultMode.value === 'reset') return { mode: 'reset', holdMs: null }
+  return null
+})
+const faultError = computed(() => faultInjectionError(faultInjectionValue.value))
+const FAULT_MODE_LABELS = { keep: '保持不变', none: '正常返回', timeout: '超时', reset: '断连' }
+const faultModeLabel = computed(() => FAULT_MODE_LABELS[faultMode.value] || faultMode.value)
+const faultModeHint = computed(() => {
+  if (faultMode.value === 'none') return '清除这批规则现有的超时 / 断连配置，命中后立即正常返回响应体。'
+  if (faultMode.value === 'timeout') {
+    return `${describeFault(faultInjectionValue.value)}：调用方通常先触发自己的超时报错，日志仍记为命中。`
+  }
+  if (faultMode.value === 'reset') {
+    return `${describeFault(faultInjectionValue.value)}：响应头带上 X-Mock-Fault 后连接即断，fetch / curl 直接报错。`
+  }
+  return '默认不动这批规则各自的超时 / 断连配置，延迟（delayMs）同样保持不变。'
+})
 const mixedResponses = computed(() => dryRun.value?.mixedResponses === true)
 const canDryRun = computed(() =>
   !props.isProduction && props.projectId != null
-  && ruleIds.value.length > 0 && !jsonError.value && !statusError.value)
+  && ruleIds.value.length > 0 && !jsonError.value && !statusError.value && !faultError.value)
 const canCommit = computed(() =>
   canDryRun.value && !dryRunLoading.value && Boolean(dryRun.value) && !submitting.value)
 
 const responseChangedSignature = computed(() =>
-  `${statusCode.value}|${responseBody.value}`)
+  `${statusCode.value}|${responseBody.value}|${faultMode.value}|${timeoutHoldMs.value}`)
 
 watch(
   () => props.modelValue,
@@ -90,6 +123,8 @@ onBeforeUnmount(() => {
 function reset() {
   statusCode.value = DEFAULT_STATUS_CODE
   responseBody.value = DEFAULT_UNIFORM_BODY
+  faultMode.value = 'keep'
+  timeoutHoldMs.value = DEFAULT_FAULT_HOLD_MS
   dryRun.value = null
   dryRunError.value = ''
   dryRunLoading.value = false
@@ -112,6 +147,8 @@ function payload(dryRunFlag, extra = {}) {
     statusCode: Number(statusCode.value),
     contentType: 'application/json',
     responseBody: responseBody.value,
+    // 「保持不变」时字段干脆不发：服务端把缺省读成「保留这条规则原本的故障注入」。
+    ...(faultInjectionValue.value ? { faultInjection: faultInjectionValue.value } : {}),
     dryRun: dryRunFlag,
     ...extra
   }
@@ -174,6 +211,10 @@ async function confirmCommit() {
     ElMessage.warning(jsonError.value)
     return
   }
+  if (faultError.value) {
+    ElMessage.warning(faultError.value)
+    return
+  }
   if (!dryRun.value) {
     ElMessage.warning(dryRunError.value || '请等待预检完成')
     return
@@ -233,7 +274,7 @@ function close() {
       </div>
 
       <p class="lead">
-        将覆盖 {{ affectedCount }} 条规则的响应状态码与响应体，保存后立即生效。匹配条件保持不变。
+        将覆盖 {{ affectedCount }} 条规则的响应状态码与响应体，保存后立即生效。匹配条件与「响应方式」默认保持不变。
       </p>
 
       <div class="two-col">
@@ -277,6 +318,35 @@ function close() {
         <p v-if="jsonError" class="inline-error">{{ jsonError }}</p>
       </div>
 
+      <div class="field-block">
+        <label class="field-label">响应方式（慢 / 超时 / 断连）</label>
+        <el-radio-group
+          v-model="faultMode"
+          size="small"
+          data-testid="batch-response-fault"
+          :disabled="isProduction || submitting"
+        >
+          <el-radio-button value="keep">保持不变</el-radio-button>
+          <el-radio-button value="none">全部改为正常</el-radio-button>
+          <el-radio-button value="timeout">超时</el-radio-button>
+          <el-radio-button value="reset">断连</el-radio-button>
+        </el-radio-group>
+        <div v-if="faultMode === 'timeout'" class="fault-hold">
+          <el-input-number
+            v-model="timeoutHoldMs"
+            :min="MIN_FAULT_HOLD_MS"
+            :max="MAX_FAULT_HOLD_MS"
+            :step="1000"
+            controls-position="right"
+            :disabled="isProduction || submitting"
+            data-testid="batch-response-timeout-hold"
+          />
+          <span class="hint-inline">ms 挂起后中断连接</span>
+        </div>
+        <p v-if="faultError" class="inline-error">{{ faultError }}</p>
+        <p v-else class="hint-text">{{ faultModeHint }}</p>
+      </div>
+
       <div v-if="dryRunError" class="dry-run-error">
         <span>预检失败：{{ dryRunError }}</span>
         <el-button link type="primary" size="small" @click="runDryRun">重试预检</el-button>
@@ -292,13 +362,14 @@ function close() {
           type="warning"
           show-icon
           :closable="false"
-          :title="`所选 ${affectedCount} 条规则当前的状态码或响应体不一致`"
-          description="继续保存会把这些规则的响应统一覆盖为上面这套状态码与响应体，匹配条件保持不变。"
+          :title="`所选 ${affectedCount} 条规则当前的状态码、响应体或响应方式不一致`"
+          description="继续保存会把这些规则的响应统一覆盖为上面这套状态码与响应体，并按上面的选择处理超时 / 断连；匹配条件保持不变。"
         />
         <div v-else class="dry-run-card">
           <PtIcon name="check" :size="14" />
           <span>
-            所选 {{ affectedCount }} 条规则当前响应一致；保存后将统一覆盖为状态码 {{ statusCode }} 与上方 JSON 响应体。
+            所选 {{ affectedCount }} 条规则当前响应一致；保存后将统一覆盖为状态码 {{ statusCode }}、上方 JSON
+            响应体，响应方式{{ faultMode === 'keep' ? '保持不变' : `改为「${faultModeLabel}」` }}。
           </span>
         </div>
       </template>
@@ -320,6 +391,7 @@ function close() {
           <template v-if="!ruleIds.length">至少选择 1 条规则后可修改</template>
           <template v-else-if="statusError">{{ statusError }}</template>
           <template v-else-if="jsonError">{{ jsonError }}</template>
+          <template v-else-if="faultError">{{ faultError }}</template>
           <template v-else-if="isProduction">生产环境禁止写入</template>
           <template v-else>匹配条件保持不变</template>
         </span>
@@ -409,6 +481,18 @@ function close() {
   margin: 6px 0 0;
   font-size: 12px;
   line-height: 1.6;
+  color: var(--pt-muted);
+}
+
+.fault-hold {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.hint-inline {
+  font-size: 12px;
   color: var(--pt-muted);
 }
 

@@ -262,6 +262,8 @@ export function describeCase(rule, now = Date.now()) {
     priority: Number(rule.priority || 0),
     statusCode: Number(rule.statusCode || 200),
     delayMs: Number(rule.delayMs || 0),
+    /** 超时 / 断连配置原样带出（null 即正常）；措辞由调用方的 describeFault 负责，避免这里再造一份。 */
+    fault: rule.faultInjection || null,
     conditions: businessConditions(rule),
     sequence: sequenceInfoOf(rule),
     updatedBy: rule.updatedBy || rule.createdBy || '',
