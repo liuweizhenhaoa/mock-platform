@@ -4,7 +4,7 @@
   "envCode": "dev",
   "caseName": "",
   "platformBase": "",
-  "paths": ["/api/search", "/api/users/1", "/pay"],
+  "paths": ["/api/search", "/api/users/1"],
   "excludePaths": ["/api/real-only"],
   "refreshIntervalMs": 30000,
   "fallbackOn404": true,
