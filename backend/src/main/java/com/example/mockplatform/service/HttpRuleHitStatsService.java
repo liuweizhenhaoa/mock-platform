@@ -51,6 +51,8 @@ public class HttpRuleHitStatsService {
     /** Chunk size so a large rule list cannot build one enormous {@code in} clause. */
     private static final int CHUNK = 200;
     private static final int QUERY_TEXT_LIMIT = 200;
+    /** Enough of the response summary for the console's fault-label regex to match on. */
+    private static final int SUMMARY_TEXT_LIMIT = 240;
     private static final int CASE_TEXT_LIMIT = 80;
     private static final Pattern LEADING_STATUS = Pattern.compile("^(\\d{3})\\b");
 
@@ -79,6 +81,7 @@ public class HttpRuleHitStatsService {
         MissGroups misses = readPaths(projectId, environmentCode, since);
         List<PathAggregate> paths = misses.entries();
         Map<Long, HttpMockRule> knownRules = findRules(counted);
+        Map<Long, Long> faultsByRule = readFaults(projectId, environmentCode, since);
 
         // A hit whose rule was deleted since belongs to no card, so it cannot be part of a total the
         // reader is supposed to reconcile with the cards below it. It stays visible as its own metric.
@@ -95,6 +98,11 @@ public class HttpRuleHitStatsService {
         Map<Long, Map<String, Object>> evidence = readEvidence(evidenceIds);
 
         long totalHits = rules.stream().mapToLong(RuleAggregate::hits).sum();
+        // Fault counts follow the same orphan policy as hits: only counts owned by a visible card add
+        // to the headline, so the bar reconciles with the cards underneath it.
+        long totalFaults = rules.stream()
+                .mapToLong(rule -> faultsByRule.getOrDefault(rule.ruleId, 0L))
+                .sum();
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("generatedAt", Instant.now().toString());
@@ -104,16 +112,33 @@ public class HttpRuleHitStatsService {
         Map<String, Object> totals = new LinkedHashMap<>();
         totals.put("hits", totalHits);
         totals.put("misses", misses.total());
+        totals.put("faults", totalFaults);
         totals.put("rulesWithHits", rules.size());
         totals.put("pathsWithMisses", paths.size());
         totals.put("orphanRules", orphans.size());
         totals.put("orphanHits", orphanHits);
         result.put("totals", totals);
-        result.put("rules", ruleViews(rules, evidence, knownRules));
-        result.put("endpoints", endpointViews(rules, evidence, knownRules));
+        result.put("rules", ruleViews(rules, evidence, knownRules, faultsByRule));
+        result.put("endpoints", endpointViews(rules, evidence, knownRules, faultsByRule));
         result.put("paths", pathViews(paths, evidence));
         result.put("pathGroupsTruncated", misses.truncated());
         return result;
+    }
+
+    /**
+     * Fault-injected hit counts per rule inside the window. The pattern comes from the writer's own
+     * prefix constant, so 「被故障注入拦截」 means exactly the rows whose summary starts with
+     * {@code 000 mock 故障注入}.
+     */
+    private Map<Long, Long> readFaults(Long projectId, String environmentCode, Instant since) {
+        Map<Long, Long> faults = new LinkedHashMap<>();
+        for (Object[] row : logRepository.faultCountsByRule(projectId, "HTTP", environmentCode, since,
+                HttpMockService.FAULT_SUMMARY_PREFIX + "%")) {
+            if (row[0] instanceof Long ruleId) {
+                faults.put(ruleId, number(row[1]));
+            }
+        }
+        return faults;
     }
 
     private List<RuleAggregate> readRules(Long projectId, String environmentCode, Instant since) {
@@ -170,7 +195,8 @@ public class HttpRuleHitStatsService {
 
     private List<Map<String, Object>> ruleViews(List<RuleAggregate> rules,
                                                 Map<Long, Map<String, Object>> evidence,
-                                                Map<Long, HttpMockRule> knownRules) {
+                                                Map<Long, HttpMockRule> knownRules,
+                                                Map<Long, Long> faultsByRule) {
         List<Map<String, Object>> views = new ArrayList<>();
         for (RuleAggregate rule : rules) {
             HttpMockRule entity = knownRules.get(rule.ruleId);
@@ -185,6 +211,7 @@ public class HttpRuleHitStatsService {
             entry.put("endpointKey", endpointKey(entity));
             entry.put("ruleName", entity.getName());
             entry.put("hits", rule.hits);
+            entry.put("faults", faultsByRule.getOrDefault(rule.ruleId, 0L));
             entry.put("lastHitAt", text(rule.lastHitAt));
             entry.putAll(evidenceView(rule.lastLogId, evidence, entity));
             views.add(entry);
@@ -198,7 +225,8 @@ public class HttpRuleHitStatsService {
      */
     private List<Map<String, Object>> endpointViews(List<RuleAggregate> rules,
                                                     Map<Long, Map<String, Object>> evidence,
-                                                    Map<Long, HttpMockRule> knownRules) {
+                                                    Map<Long, HttpMockRule> knownRules,
+                                                    Map<Long, Long> faultsByRule) {
         Map<String, EndpointAggregate> grouped = new LinkedHashMap<>();
         for (RuleAggregate rule : rules) {
             HttpMockRule entity = knownRules.get(rule.ruleId);
@@ -211,6 +239,7 @@ public class HttpRuleHitStatsService {
             EndpointAggregate entry = grouped.computeIfAbsent(key,
                     ignored -> new EndpointAggregate(key, entity.getMethod(), entity.getPath()));
             entry.hits += rule.hits;
+            entry.faults += faultsByRule.getOrDefault(rule.ruleId, 0L);
             if (entry.lastLogId == null || rule.lastLogId > entry.lastLogId) {
                 entry.lastHitAt = rule.lastHitAt;
                 entry.lastRuleId = rule.ruleId;
@@ -224,6 +253,7 @@ public class HttpRuleHitStatsService {
             view.put("method", entry.method);
             view.put("path", entry.path);
             view.put("hits", entry.hits);
+            view.put("faults", entry.faults);
             view.put("lastHitAt", text(entry.lastHitAt));
             view.put("lastRuleId", entry.lastRuleId);
             // The interface's newest hit is that rule's newest row, so one id serves both views.
@@ -275,6 +305,9 @@ public class HttpRuleHitStatsService {
         out.put("lastRequestQuery", row == null ? null : row.get("query"));
         out.put("lastCaseHeader", askedCase);
         out.put("lastStatus", row == null ? null : row.get("status"));
+        // The raw (truncated) summary travels so the console's own fault regex — the same one the log
+        // page uses — can label 「超时/断连」 here without restating the marker text server-side.
+        out.put("lastSummary", row == null ? null : row.get("summary"));
         out.put("lastDurationMs", row == null ? null : row.get("durationMs"));
         out.put("lastCaseName", answerer == null ? null : MockCaseMarker.caseNameOf(answerer, jsonSupport));
         // Claimed is the marker test the rule itself put on the request (legacy values match as
@@ -298,6 +331,8 @@ public class HttpRuleHitStatsService {
                         : LogSanitizer.truncate(String.valueOf(row[6]), QUERY_TEXT_LIMIT));
                 entry.put("caseHeader", caseHeaderOf(row[7] == null ? null : String.valueOf(row[7])));
                 entry.put("status", leadingStatus(row[8] == null ? null : String.valueOf(row[8])));
+                entry.put("summary", row[8] == null ? null
+                        : LogSanitizer.truncate(String.valueOf(row[8]), SUMMARY_TEXT_LIMIT));
                 entry.put("durationMs", row[9]);
                 byId.put((Long) row[0], entry);
             }
@@ -429,6 +464,7 @@ public class HttpRuleHitStatsService {
         private final String method;
         private final String path;
         private long hits;
+        private long faults;
         private Instant lastHitAt;
         private Long lastRuleId;
         private Long lastLogId;

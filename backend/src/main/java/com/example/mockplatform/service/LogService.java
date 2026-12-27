@@ -110,6 +110,17 @@ public class LogService {
                                      Long ruleId, String path, String tradeBatch,
                                      String headerName, String headerValue,
                                      int page, int size) {
+        return query(projectId, type, matched, environment, instanceId, traceId, ruleId, path,
+                tradeBatch, headerName, headerValue, null, page, size);
+    }
+
+    /** Same query with the additive 「只看故障注入」 flag (matched rows carrying the fault summary marker). */
+    @Transactional(readOnly = true)
+    public Page<InvocationLog> query(Long projectId, String type, Boolean matched,
+                                     String environment, String instanceId, String traceId,
+                                     Long ruleId, String path, String tradeBatch,
+                                     String headerName, String headerValue, Boolean fault,
+                                     int page, int size) {
         projectService.get(projectId);
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)),
                 Sort.by(Sort.Direction.DESC, "id"));
@@ -121,7 +132,8 @@ public class LogService {
         String normalizedBatch = normalizeTradeBatch(tradeBatch);
         String headerNeedle = normalizeHeaderNeedle(headerName, headerValue);
         Page<InvocationLog> result = logRepository.search(projectId, normalizedType, matched,
-                normalizedEnvironment, normalizedInstance, normalizedTrace, normalizedBatch,
+                normalizeFaultPattern(fault), normalizedEnvironment, normalizedInstance,
+                normalizedTrace, normalizedBatch,
                 headerNeedle, ruleId, normalizePathPattern(path), pageable);
         result.getContent().forEach(this::enrichOwner);
         return result;
@@ -172,6 +184,17 @@ public class LogService {
                                            String traceId, Long ruleId, String path,
                                            String tradeBatch, String headerName, String headerValue,
                                            int page, int size) {
+        return queryScoped(projectId, type, matched, environments, instanceId, traceId, ruleId,
+                path, tradeBatch, headerName, headerValue, null, page, size);
+    }
+
+    /** Scoped variant with the additive 「只看故障注入」 flag. */
+    @Transactional(readOnly = true)
+    public Page<InvocationLog> queryScoped(Long projectId, String type, Boolean matched,
+                                           List<String> environments, String instanceId,
+                                           String traceId, Long ruleId, String path,
+                                           String tradeBatch, String headerName, String headerValue,
+                                           Boolean fault, int page, int size) {
         projectService.get(projectId);
         Pageable pageable = PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 200)),
                 Sort.by(Sort.Direction.DESC, "id"));
@@ -184,7 +207,8 @@ public class LogService {
         String normalizedBatch = normalizeTradeBatch(tradeBatch);
         String headerNeedle = normalizeHeaderNeedle(headerName, headerValue);
         Page<InvocationLog> result = logRepository.searchScoped(projectId, normalizedType, matched,
-                environments, normalizedInstance, normalizedTrace, normalizedBatch, headerNeedle,
+                normalizeFaultPattern(fault), environments, normalizedInstance, normalizedTrace,
+                normalizedBatch, headerNeedle,
                 ruleId, normalizePathPattern(path), pageable);
         result.getContent().forEach(this::enrichOwner);
         return result;
@@ -226,6 +250,16 @@ public class LogService {
                             String environment, String instanceId, String traceId,
                             Long ruleId, String path, String tradeBatch,
                             String headerName, String headerValue) {
+        return export(projectId, type, matched, environment, instanceId, traceId, ruleId, path,
+                tradeBatch, headerName, headerValue, null);
+    }
+
+    /** Export with the additive 「只看故障注入」 flag, so the CSV matches what the filtered list shows. */
+    @Transactional(readOnly = true)
+    public LogExport export(Long projectId, String type, Boolean matched,
+                            String environment, String instanceId, String traceId,
+                            Long ruleId, String path, String tradeBatch,
+                            String headerName, String headerValue, Boolean fault) {
         projectService.get(projectId);
         Pageable pageable = PageRequest.of(0, EXPORT_LIMIT + 1,
                 Sort.by(Sort.Direction.DESC, "id"));
@@ -237,7 +271,8 @@ public class LogService {
         String normalizedBatch = normalizeTradeBatch(tradeBatch);
         String headerNeedle = normalizeHeaderNeedle(headerName, headerValue);
         return toExport(logRepository.search(projectId, normalizedType, matched,
-                normalizedEnvironment, normalizedInstance, normalizedTrace, normalizedBatch,
+                normalizeFaultPattern(fault), normalizedEnvironment, normalizedInstance,
+                normalizedTrace, normalizedBatch,
                 headerNeedle, ruleId, normalizePathPattern(path), pageable).getContent());
     }
 
@@ -274,6 +309,16 @@ public class LogService {
                                   List<String> environments, String instanceId, String traceId,
                                   Long ruleId, String path, String tradeBatch,
                                   String headerName, String headerValue) {
+        return exportScoped(projectId, type, matched, environments, instanceId, traceId, ruleId,
+                path, tradeBatch, headerName, headerValue, null);
+    }
+
+    /** Scoped export with the additive 「只看故障注入」 flag. */
+    @Transactional(readOnly = true)
+    public LogExport exportScoped(Long projectId, String type, Boolean matched,
+                                  List<String> environments, String instanceId, String traceId,
+                                  Long ruleId, String path, String tradeBatch,
+                                  String headerName, String headerValue, Boolean fault) {
         projectService.get(projectId);
         if (environments == null || environments.isEmpty()) {
             return new LogExport(List.of(), false);
@@ -286,8 +331,18 @@ public class LogService {
         String normalizedBatch = normalizeTradeBatch(tradeBatch);
         String headerNeedle = normalizeHeaderNeedle(headerName, headerValue);
         return toExport(logRepository.searchScoped(projectId, normalizedType, matched,
-                environments, normalizedInstance, normalizedTrace, normalizedBatch, headerNeedle,
+                normalizeFaultPattern(fault), environments, normalizedInstance, normalizedTrace,
+                normalizedBatch, headerNeedle,
                 ruleId, normalizePathPattern(path), pageable).getContent());
+    }
+
+    /**
+     * Maps the 「只看故障注入」 flag to the LIKE pattern over the summary written by HttpMockService.
+     * The prefix constant lives with the writer so filter, stats and trend can never disagree about
+     * what counts as an injected fault.
+     */
+    static String normalizeFaultPattern(Boolean fault) {
+        return Boolean.TRUE.equals(fault) ? HttpMockService.FAULT_SUMMARY_PREFIX + "%" : null;
     }
 
     private static String normalizeInstanceId(String instanceId) {

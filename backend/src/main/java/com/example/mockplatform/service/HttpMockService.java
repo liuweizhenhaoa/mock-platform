@@ -41,6 +41,13 @@ import java.util.Map;
 public class HttpMockService {
 
     /**
+     * Every fault-injected response is logged with a summary starting with this prefix. Aggregations
+     * (hit-stats, trend, the log page's 故障注入 filter) match on it instead of restating the text, so
+     * the writer and the readers can never drift apart.
+     */
+    public static final String FAULT_SUMMARY_PREFIX = "000 mock 故障注入";
+
+    /**
      * Request bodies up to 1 MiB may participate in body matching. The reader keeps at most
      * one extra byte so an oversized body can be classified without buffering it all.
      */
@@ -577,7 +584,7 @@ public class HttpMockService {
         String responseSummary = fault == null
                 ? statusCode + " " + snippet(responseBody)
                 // 000 keeps the console's status badge honest: the caller never got a usable status.
-                : "000 mock 故障注入「" + FaultInjectionSupport.label(fault) + "」：响应头已发出，"
+                : FAULT_SUMMARY_PREFIX + "「" + FaultInjectionSupport.label(fault) + "」：响应头已发出，"
                         + "响应体（" + responseBytes.length + " 字节）未返回，连接由服务端关闭"
                         + (faultHoldMs > 0 ? "，先挂起 " + faultHoldMs + " ms" : "");
 

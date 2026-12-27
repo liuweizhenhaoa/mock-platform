@@ -17,6 +17,7 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
     @Query("select l from InvocationLog l where l.projectId = :projectId "
             + "and (:type is null or l.type = :type) "
             + "and (:matched is null or l.matched = :matched) "
+            + "and (:faultPattern is null or l.responseSummary like :faultPattern) "
             + "and (:environment is null or l.environment = :environment) "
             + "and (:instanceId is null or l.instanceId = :instanceId) "
             + "and (:traceId is null or l.traceId = :traceId or l.clientTraceId = :traceId) "
@@ -28,6 +29,7 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
     Page<InvocationLog> search(@Param("projectId") Long projectId,
                                @Param("type") String type,
                                @Param("matched") Boolean matched,
+                               @Param("faultPattern") String faultPattern,
                                @Param("environment") String environment,
                                @Param("instanceId") String instanceId,
                                @Param("traceId") String traceId,
@@ -40,6 +42,7 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
     @Query("select l from InvocationLog l where l.projectId = :projectId "
             + "and (:type is null or l.type = :type) "
             + "and (:matched is null or l.matched = :matched) "
+            + "and (:faultPattern is null or l.responseSummary like :faultPattern) "
             + "and l.environment in :environments "
             + "and (:instanceId is null or l.instanceId = :instanceId) "
             + "and (:traceId is null or l.traceId = :traceId or l.clientTraceId = :traceId) "
@@ -51,6 +54,7 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
     Page<InvocationLog> searchScoped(@Param("projectId") Long projectId,
                                      @Param("type") String type,
                                      @Param("matched") Boolean matched,
+                                     @Param("faultPattern") String faultPattern,
                                      @Param("environments") List<String> environments,
                                      @Param("instanceId") String instanceId,
                                      @Param("traceId") String traceId,
@@ -129,6 +133,79 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
                                     @Param("type") String type,
                                     @Param("environment") String environment,
                                     @Param("since") Instant since);
+
+    /**
+     * Per-rule counts of fault-injected answers (response summary starts with the platform's
+     * {@code 000 mock 故障注入} marker) inside a window, same grouping contract as
+     * {@link #hitCountsByRule}: faults are still hits, this just says how many of them were injected.
+     */
+    @Query("select l.ruleId, count(l.id) from InvocationLog l "
+            + "where l.projectId = :projectId and l.type = :type and l.matched = true "
+            + "and l.ruleId is not null and l.environment = :environment and l.createdAt >= :since "
+            + "and l.responseSummary like :faultPattern "
+            + "group by l.ruleId")
+    List<Object[]> faultCountsByRule(@Param("projectId") Long projectId,
+                                     @Param("type") String type,
+                                     @Param("environment") String environment,
+                                     @Param("since") Instant since,
+                                     @Param("faultPattern") String faultPattern);
+
+    /**
+     * Hit rows folded into (UTC year, month, day, hour, minute, ruleId) buckets. The trend chart needs
+     * one scan instead of one query per bucket, and {@code extract} keeps the statement portable
+     * (Hibernate translates it per dialect) the way the retention queries do. The id list is required
+     * and computed by the service (rules with hits in the window, or the drilled subset), so no null
+     * {@code in} predicate ever reaches the database.
+     */
+    @Query("select extract(year from l.createdAt), extract(month from l.createdAt), extract(day from l.createdAt), "
+            + "extract(hour from l.createdAt), extract(minute from l.createdAt), l.ruleId, count(l.id) "
+            + "from InvocationLog l "
+            + "where l.projectId = :projectId and l.type = :type and l.matched = true "
+            + "and l.ruleId is not null and l.environment = :environment and l.createdAt >= :since "
+            + "and l.ruleId in :ruleIds "
+            + "group by extract(year from l.createdAt), extract(month from l.createdAt), extract(day from l.createdAt), "
+            + "extract(hour from l.createdAt), extract(minute from l.createdAt), l.ruleId")
+    List<Object[]> hitBucketsByMinute(@Param("projectId") Long projectId,
+                                      @Param("type") String type,
+                                      @Param("environment") String environment,
+                                      @Param("since") Instant since,
+                                      @Param("ruleIds") List<Long> ruleIds);
+
+    /** Same buckets as {@link #hitBucketsByMinute}, limited to fault-injected answers. */
+    @Query("select extract(year from l.createdAt), extract(month from l.createdAt), extract(day from l.createdAt), "
+            + "extract(hour from l.createdAt), extract(minute from l.createdAt), l.ruleId, count(l.id) "
+            + "from InvocationLog l "
+            + "where l.projectId = :projectId and l.type = :type and l.matched = true "
+            + "and l.ruleId is not null and l.environment = :environment and l.createdAt >= :since "
+            + "and l.ruleId in :ruleIds and l.responseSummary like :faultPattern "
+            + "group by extract(year from l.createdAt), extract(month from l.createdAt), extract(day from l.createdAt), "
+            + "extract(hour from l.createdAt), extract(minute from l.createdAt), l.ruleId")
+    List<Object[]> faultBucketsByMinute(@Param("projectId") Long projectId,
+                                        @Param("type") String type,
+                                        @Param("environment") String environment,
+                                        @Param("since") Instant since,
+                                        @Param("ruleIds") List<Long> ruleIds,
+                                        @Param("faultPattern") String faultPattern);
+
+    /**
+     * Miss rows folded into (UTC year, month, day, hour, minute) buckets for the listed concrete paths.
+     * Paths are exact request URLs (a miss carries no rule), so the service passes the URLs it already
+     * grouped in {@link #missCountsByPath}; rows without a stored path stay outside the trend, matching
+     * the workbench, which can only link what it can name.
+     */
+    @Query("select extract(year from l.createdAt), extract(month from l.createdAt), extract(day from l.createdAt), "
+            + "extract(hour from l.createdAt), extract(minute from l.createdAt), count(l.id) "
+            + "from InvocationLog l "
+            + "where l.projectId = :projectId and l.type = :type and l.matched = false "
+            + "and l.environment = :environment and l.createdAt >= :since "
+            + "and l.requestPath in :paths "
+            + "group by extract(year from l.createdAt), extract(month from l.createdAt), extract(day from l.createdAt), "
+            + "extract(hour from l.createdAt), extract(minute from l.createdAt)")
+    List<Object[]> missBucketsByMinute(@Param("projectId") Long projectId,
+                                       @Param("type") String type,
+                                       @Param("environment") String environment,
+                                       @Param("since") Instant since,
+                                       @Param("paths") List<String> paths);
 
     /**
      * The columns the evidence panel needs, without the request/response bodies and the candidate-rule

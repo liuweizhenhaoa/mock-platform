@@ -7,6 +7,7 @@ import com.example.mockplatform.security.AccessLevel;
 import com.example.mockplatform.security.ProjectGuard;
 import com.example.mockplatform.service.HttpRuleHitStatsService;
 import com.example.mockplatform.service.HttpRuleService;
+import com.example.mockplatform.service.HitTrendService;
 import com.example.mockplatform.service.ResponseSequenceService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -24,14 +25,17 @@ public class HttpRuleController {
     private final ProjectGuard projectGuard;
     private final ResponseSequenceService sequenceService;
     private final HttpRuleHitStatsService hitStatsService;
+    private final HitTrendService hitTrendService;
 
     public HttpRuleController(HttpRuleService ruleService, ProjectGuard projectGuard,
                               ResponseSequenceService sequenceService,
-                              HttpRuleHitStatsService hitStatsService) {
+                              HttpRuleHitStatsService hitStatsService,
+                              HitTrendService hitTrendService) {
         this.ruleService = ruleService;
         this.projectGuard = projectGuard;
         this.sequenceService = sequenceService;
         this.hitStatsService = hitStatsService;
+        this.hitTrendService = hitTrendService;
     }
 
     @GetMapping("/projects/{projectId}/http-rules")
@@ -70,6 +74,51 @@ public class HttpRuleController {
         }
         projectGuard.requireEnvironmentByCodeForRead(projectId, code);
         return hitStatsService.stats(projectId, code, hours);
+    }
+
+    /**
+     * Zero-filled hit/miss/fault buckets over the window, for the workbench trend panels. Read-guarded
+     * exactly like {@code /hit-stats} — same environment access, nothing a private environment's owner
+     * could not already see. Drill filters ({@code ruleIds}/{@code paths}) are optional lists capped
+     * by the service's own bound.
+     */
+    @GetMapping("/projects/{projectId}/http-rules/hit-trend")
+    public Map<String, Object> hitTrend(@PathVariable Long projectId,
+                                        @RequestParam(required = false) String environment,
+                                        @RequestParam(required = false) Long environmentId,
+                                        @RequestParam(defaultValue = "hour") String granularity,
+                                        @RequestParam(required = false) Integer hours,
+                                        @RequestParam(required = false) List<Long> ruleIds,
+                                        @RequestParam(required = false) List<String> paths) {
+        String code = environment == null || environment.isBlank() ? null : environment.trim();
+        if (code == null && environmentId != null) {
+            code = projectGuard.requireEnvironment(environmentId).getCode();
+        }
+        if (code == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "environment is required");
+        }
+        boolean minute = "minute".equalsIgnoreCase(granularity.trim());
+        if (!minute && !"hour".equalsIgnoreCase(granularity.trim())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "granularity must be hour or minute");
+        }
+        if (hours != null && (hours < HttpRuleHitStatsService.MIN_WINDOW_HOURS
+                || hours > HttpRuleHitStatsService.MAX_WINDOW_HOURS)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "hours must be between " + HttpRuleHitStatsService.MIN_WINDOW_HOURS
+                            + " and " + HttpRuleHitStatsService.MAX_WINDOW_HOURS);
+        }
+        if (ruleIds != null && ruleIds.size() > HitTrendService.MAX_FILTER_SIZE) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "ruleIds 最多 " + HitTrendService.MAX_FILTER_SIZE + " 个");
+        }
+        if (paths != null && paths.size() > HitTrendService.MAX_FILTER_SIZE) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "paths 最多 " + HitTrendService.MAX_FILTER_SIZE + " 条");
+        }
+        projectGuard.requireEnvironmentByCodeForRead(projectId, code);
+        return hitTrendService.trend(projectId, code, minute,
+                hours == null ? HttpRuleHitStatsService.DEFAULT_WINDOW_HOURS : hours, ruleIds, paths);
     }
 
     @PostMapping("/projects/{projectId}/http-rules")
