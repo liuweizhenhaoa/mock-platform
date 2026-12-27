@@ -58,6 +58,8 @@ import {
   FAULT_SAMPLE_PATH,
   buildCurlCommand,
   buildFaultSampleRequest,
+  faultBatchEnableConfirmText,
+  faultEnableConfirmText,
   faultFromLog,
   faultSampleHint,
   faultSaveConfirmText,
@@ -1810,6 +1812,15 @@ async function toggleCurrentRuleEnabled() {
     ElMessage.warning('生产环境禁止启用 Mock 规则')
     return
   }
+  // 列表开关直接启用带故障的规则，也要走和编辑器保存同一套轻确认：
+  // 先说清「命中的请求收不到响应体」是预期效果，再动手。
+  if (!rule.enabled && isFaultActive(rule.faultInjection)) {
+    if (!(await confirmAction(
+      faultEnableConfirmText(rule.faultInjection, rule.name || `#${rule.id}`),
+      '本规则会制造超时 / 断连',
+      { type: 'warning', confirmButtonText: '确认启用', cancelButtonText: '取消' }
+    ))) return
+  }
   try {
     await updateHttpRule(rule.id, { ...rule, enabled: !rule.enabled })
     await loadRules()
@@ -2887,6 +2898,19 @@ async function batchSetEnabled(enabled) {
     '批量操作',
     { type: 'warning' }
   ))) return
+  // 批量启用里混着故障规则时，同屏再确认一次（与单条开关、编辑器保存共用一套文案逻辑）。
+  if (enabled) {
+    const faultRules = selectedRules.value.filter(
+      (rule) => !rule.enabled && isFaultActive(rule.faultInjection)
+    )
+    if (faultRules.length) {
+      if (!(await confirmAction(
+        faultBatchEnableConfirmText(faultRules),
+        '本批规则会制造超时 / 断连',
+        { type: 'warning', confirmButtonText: '确认启用', cancelButtonText: '返回调整' }
+      ))) return
+    }
+  }
   for (const rule of selectedRules.value) {
     if (rule.enabled === enabled) continue
     await updateHttpRule(rule.id, { ...rule, enabled })

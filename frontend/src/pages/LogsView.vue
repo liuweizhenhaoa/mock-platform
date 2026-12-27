@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from '../element'
 import { useProjectStore } from '../store/project'
 import { useDeepLinkStore } from '../store/deepLink'
-import { getLog, listLogs, exportLogs } from '../api/logs'
+import { getLog, listLogs, exportLogs, replayLogs } from '../api/logs'
 import { describeApiError } from '../api/client'
 import { disableRule as apiDisableRule, enableRule, requestDisable } from '../api/collaboration'
 import { backendBaseUrl } from '../utils/endpoint'
@@ -19,6 +19,7 @@ import {
 import { extractBatchNo, resolveLogPrefill } from '../utils/deepLink'
 import { missReasonText } from '../utils/missReason'
 import { buildCurlCommand, faultBadgeTitle, faultFromLog } from '../utils/faultLog'
+import { describeReplayRow, replayActionLabel, summarizeReplayResults } from '../utils/logReplay'
 import { confirmAction, promptAction } from '../utils/confirm'
 import { useListSelection } from '../composables/useListSelection'
 import PageHeader from '../components/ui/PageHeader.vue'
@@ -562,6 +563,100 @@ function replay() {
   })
 }
 
+// —— 一键重放（R4）：HTTP 走真实链路、MQ 重新发布、方法按当前规则推演 ——
+const replayVisible = ref(false)
+const replayLoading = ref(false)
+const replayRows = ref([])
+const replayScope = ref('')
+const batchMode = ref(false)
+const batchIds = ref(new Set())
+const batchCount = computed(() => batchIds.value.size)
+
+function toggleBatchMode() {
+  batchMode.value = !batchMode.value
+  if (!batchMode.value) batchIds.value = new Set()
+}
+
+function toggleBatchId(row) {
+  const key = String(row.id)
+  const next = new Set(batchIds.value)
+  if (next.has(key)) {
+    next.delete(key)
+  } else {
+    if (next.size >= 50) {
+      ElMessage.warning('单次最多重放 50 条，先取消一部分再选')
+      return
+    }
+    next.add(key)
+  }
+  batchIds.value = next
+}
+
+function isBatchChecked(row) {
+  return batchIds.value.has(String(row.id))
+}
+
+const replayPrepared = computed(() =>
+  replayRows.value.map((row) => ({ raw: row, view: describeReplayRow(row) }))
+)
+
+async function runReplay(logIds, scopeLabel) {
+  if (!store.currentId || !logIds.length) return
+  replayScope.value = scopeLabel
+  replayVisible.value = true
+  replayLoading.value = true
+  replayRows.value = []
+  try {
+    const { data } = await replayLogs(store.currentId, logIds)
+    replayRows.value = data.results || []
+    const stats = summarizeReplayResults(replayRows.value)
+    if (stats.replayed) {
+      ElMessage.success(`重放完成：${stats.replayed} 条已执行，${stats.refused} 条给出原因`)
+    } else {
+      ElMessage.info(`本批 ${stats.total} 条都不可重放，原因和下一步见弹窗`)
+    }
+    // 实时重放会新增调用日志，让列表与证据链保持同步。
+    await load()
+  } catch (error) {
+    replayVisible.value = false
+    ElMessage.error(describeApiError(error, '重放失败'))
+  } finally {
+    replayLoading.value = false
+  }
+}
+
+function replayDetail() {
+  if (!detail.value) return
+  runReplay([detail.value.id], `${detail.value.type} · ${detail.value.target || '#' + detail.value.id}`)
+}
+
+function replaySelected() {
+  if (!batchCount.value) return
+  runReplay([...batchIds.value].map(Number), `批量 ${batchCount.value} 条`)
+  batchMode.value = false
+  batchIds.value = new Set()
+}
+
+/** 跳转到本次重放留下的新日志（按 traceId 过滤当前列表）。 */
+function viewReplayTrace(view) {
+  replayVisible.value = false
+  if (view.traceId) filterByTrace(view.traceId)
+}
+
+function viewReplayTopic(view) {
+  if (!view.topicId) return
+  router.push({
+    path: sectionPath('mq'),
+    query: { topicId: String(view.topicId), msg: '1', returnTo: origin.value }
+  })
+}
+
+const REPLAY_BADGE_TONES = { success: 'ok', warning: 'warn', danger: 'danger', info: 'neutral' }
+
+function replayBadgeTone(tone) {
+  return REPLAY_BADGE_TONES[tone] || 'neutral'
+}
+
 function editRule() {
   if (!detail.value) return
   const section = detail.value.type === 'METHOD' ? 'method-rules' : 'http-rules'
@@ -822,6 +917,32 @@ async function applyDisable() {
             <el-button size="small" @click="clearFilters">清空筛选</el-button>
             <el-button size="small" text @click="copyFilterLink">复制筛选链接</el-button>
           </div>
+          <div class="log-replay-bar">
+            <el-button
+              size="small"
+              :type="batchMode ? 'primary' : 'default'"
+              plain
+              :disabled="!logs.length"
+              @click="toggleBatchMode"
+            >
+              {{ batchMode ? '退出批量重放' : '批量重放' }}
+            </el-button>
+            <template v-if="batchMode">
+              <span class="log-replay-count">已选 {{ batchCount }} / 50</span>
+              <el-button
+                size="small"
+                type="primary"
+                :disabled="!batchCount"
+                :loading="replayLoading"
+                @click="replaySelected"
+              >
+                重放选中 {{ batchCount }} 条
+              </el-button>
+            </template>
+          </div>
+          <p v-if="batchMode" class="log-filter-hint">
+            勾选后一键重放：HTTP 走真实链路并新增日志，MQ 向原主题重新发布，方法记录按当前规则推演（不产生日志）；不可重放的会给出原因和下一步。
+          </p>
           <p class="log-filter-hint">输入后约 0.3 秒自动筛选，回车立即生效；条件已同步到地址栏，刷新可恢复。</p>
         </div>
 
@@ -847,9 +968,17 @@ async function applyDisable() {
               :class="{ 'is-active': String(selection.selectedId.value) === String(row.id) }"
               role="button"
               tabindex="0"
-              @click="openDetail(row)"
-              @keydown.enter.prevent="openDetail(row)"
+              @click="batchMode ? toggleBatchId(row) : openDetail(row)"
+              @keydown.enter.prevent="batchMode ? toggleBatchId(row) : openDetail(row)"
             >
+              <el-checkbox
+                v-if="batchMode"
+                class="log-replay-check"
+                :model-value="isBatchChecked(row)"
+                @click.stop
+                @keydown.stop
+                @change="toggleBatchId(row)"
+              />
               <span class="log-type-dot" :class="`is-${row.type.toLowerCase()}`" aria-hidden="true" />
               <span class="md-item-main">
                 <span class="md-item-title">
@@ -929,7 +1058,10 @@ async function applyDisable() {
         </header>
 
         <div class="md-detail-actions log-detail-actions">
-          <el-button v-if="detail.type === 'HTTP'" size="small" @click="replay">重放请求</el-button>
+          <el-button size="small" type="primary" plain :loading="replayLoading" @click="replayDetail">
+            {{ replayActionLabel(detail.type) }}
+          </el-button>
+          <el-button v-if="detail.type === 'HTTP'" size="small" @click="replay">改参重放（调试台）</el-button>
           <el-button v-if="detail.type === 'HTTP'" size="small" @click="copyCurl">复制 curl</el-button>
           <el-button
             v-if="detail.type === 'HTTP' || detail.type === 'METHOD'"
@@ -1206,6 +1338,68 @@ async function applyDisable() {
         </div>
       </section>
     </div>
+
+    <el-dialog v-model="replayVisible" :title="`重放结果 · ${replayScope}`" width="680px">
+      <LoadingSkeleton v-if="replayLoading" :rows="4" />
+      <template v-else>
+        <p class="replay-note">
+          HTTP 真实走 Mock 链路，会留下新日志与证据头；MQ 向原主题重新发布消息；方法记录按当前规则推演，不产生新日志。
+        </p>
+        <div
+          v-for="(item, index) in replayPrepared"
+          :key="index"
+          class="replay-row"
+          :class="`is-${item.view.tone}`"
+        >
+          <div class="replay-row-head">
+            <PtBadge :tone="replayBadgeTone(item.view.tone)">{{ item.raw.type }}</PtBadge>
+            <strong class="replay-row-title">{{ item.view.title }}</strong>
+            <span class="mono replay-row-target">{{ item.raw.target || ('#' + item.raw.logId) }}</span>
+          </div>
+          <dl class="replay-lines">
+            <div v-for="(entry, i) in item.view.lines" :key="i" class="replay-line">
+              <dt>{{ entry.label }}</dt>
+              <dd class="mono">{{ entry.value }}</dd>
+            </div>
+          </dl>
+          <div v-if="item.view.candidates && item.view.candidates.length" class="replay-candidates">
+            <div
+              v-for="candidate in item.view.candidates"
+              :key="candidate.ruleId"
+              class="replay-candidate"
+              :class="{ 'is-matched': candidate.matched }"
+            >
+              <span class="mono">#{{ candidate.ruleId }}</span>
+              <span>{{ candidate.ruleName }}</span>
+              <PtBadge :tone="candidate.matched ? 'ok' : 'danger'">{{ candidate.matched ? '将命中' : '不命中' }}</PtBadge>
+              <span v-if="candidate.failedConditions && candidate.failedConditions.length" class="replay-candidate-reason">
+                {{ candidate.failedConditions[0].message }}
+              </span>
+              <el-button
+                v-if="candidate.ruleId && ['METHOD'].includes(String(item.raw.type))"
+                link
+                type="primary"
+                size="small"
+                @click="router.push({ path: sectionPath('method-rules'), query: { editRuleId: candidate.ruleId, returnTo: origin } })"
+              >
+                编辑规则
+              </el-button>
+            </div>
+          </div>
+          <div class="replay-row-actions">
+            <el-button v-if="item.view.traceId" link type="primary" size="small" @click="viewReplayTrace(item.view)">
+              查看本次重放的新日志
+            </el-button>
+            <el-button v-if="item.view.topicId" link type="primary" size="small" @click="viewReplayTopic(item.view)">
+              到 MQ 工作台看消息
+            </el-button>
+          </div>
+        </div>
+      </template>
+      <template #footer>
+        <el-button size="small" @click="replayVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -1897,6 +2091,124 @@ async function applyDisable() {
     margin-left: 0;
   }
 }
+
+/* —— 一键重放（R4）—— */
+.log-replay-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-2);
+  margin-top: var(--pt-space-2);
+}
+
+.log-replay-count {
+  font-size: var(--pt-font-xs);
+  color: var(--pt-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.log-replay-check {
+  align-self: center;
+  flex: none;
+}
+
+.replay-note {
+  margin: 0 0 var(--pt-space-3);
+  font-size: var(--pt-font-xs);
+  color: var(--pt-faint);
+  line-height: 1.6;
+}
+
+.replay-row {
+  border: 1px solid var(--pt-border, rgba(15, 23, 42, 0.1));
+  border-radius: var(--pt-radius-md, 10px);
+  padding: var(--pt-space-3);
+  margin-bottom: var(--pt-space-3);
+  background: var(--pt-surface, transparent);
+}
+
+.replay-row.is-success {
+  border-color: rgba(22, 163, 74, 0.35);
+}
+
+.replay-row.is-warning {
+  border-color: rgba(217, 119, 6, 0.4);
+}
+
+.replay-row-head {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-2);
+  flex-wrap: wrap;
+  margin-bottom: var(--pt-space-2);
+}
+
+.replay-row-title {
+  font-size: var(--pt-font-sm, 13px);
+}
+
+.replay-row-target {
+  margin-left: auto;
+  font-size: var(--pt-font-xs);
+  color: var(--pt-faint);
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.replay-lines {
+  margin: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.replay-line {
+  display: grid;
+  grid-template-columns: 96px 1fr;
+  gap: var(--pt-space-2);
+  font-size: var(--pt-font-xs);
+}
+
+.replay-line dt {
+  color: var(--pt-faint);
+}
+
+.replay-line dd {
+  margin: 0;
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+
+.replay-candidates {
+  margin-top: var(--pt-space-2);
+  display: grid;
+  gap: 6px;
+}
+
+.replay-candidate {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-2);
+  font-size: var(--pt-font-xs);
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.04);
+}
+
+.replay-candidate.is-matched {
+  background: rgba(22, 163, 74, 0.1);
+}
+
+.replay-candidate-reason {
+  color: var(--pt-faint);
+}
+
+.replay-row-actions {
+  display: flex;
+  gap: var(--pt-space-2);
+  margin-top: var(--pt-space-2);
+}
+
 
 @media (max-width: 760px) {
   .detail-grid,

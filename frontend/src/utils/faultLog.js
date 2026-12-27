@@ -58,6 +58,22 @@ export function faultSaveConfirmText(fault, ruleName = '') {
   return `${impact}其他规则、未命中的请求不受影响。确认按故障效果保存？`
 }
 
+/**
+ * 规则列表开关「启用」故障规则时的轻确认：与编辑器保存同一套影响描述，
+ * 只把落点从「保存」换成「启用即刻生效」。
+ */
+export function faultEnableConfirmText(fault, ruleName = '') {
+  const saveText = faultSaveConfirmText(fault, ruleName)
+  return saveText ? saveText.replace('确认按故障效果保存？', '启用后即刻生效，确认启用？') : ''
+}
+
+/** 批量启用里混入故障规则时的汇总文案（rules 只需 name / id / faultInjection）。 */
+export function faultBatchEnableConfirmText(rules) {
+  if (!rules || !rules.length) return ''
+  const names = rules.map((rule) => `「${rule.name || `#${rule.id}`}」`).join('、')
+  return `本批 ${rules.length} 条规则带故障注入（${names}）：启用后命中的请求将收不到响应体（超时/断连是预期效果），其他规则与未命中请求不受影响。确认启用？`
+}
+
 export function isFaultActive(fault) {
   return Boolean(fault && (fault.mode === 'timeout' || fault.mode === 'reset'))
 }

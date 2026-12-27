@@ -5,6 +5,8 @@ import {
   buildCurlCommand,
   buildFaultSampleRequest,
   faultBadgeTitle,
+  faultBatchEnableConfirmText,
+  faultEnableConfirmText,
   faultFromLog,
   faultFromSummary,
   faultSampleHint,
@@ -160,4 +162,29 @@ test('round-2 preset fields still agree with the sample payloads', () => {
   assert.equal(responsePresetOf(800, null), 'slow')
   assert.equal(faultHoldMs({ mode: 'timeout' }), DEFAULT_FAULT_HOLD_MS)
   assert.equal(responsePresetPatch('timeout', { holdMs: 9000 }).delayMs, 0)
+})
+
+test('list-toggle enable confirm reuses the editor save wording logic', () => {
+  // 与 faultSaveConfirmText 同一影响描述，只把落点换成「启用即刻生效」。
+  const text = faultEnableConfirmText({ mode: 'reset' }, 'broken')
+  assert.ok(text)
+  assert.match(text, /「broken」的请求将收不到响应体/)
+  assert.match(text, /启用后即刻生效，确认启用？/)
+  assert.ok(!text.includes('确认按故障效果保存'))
+  assert.equal(faultEnableConfirmText({ mode: 'none' }, 'x'), '')
+  assert.equal(faultEnableConfirmText(null, 'x'), '')
+  const timeout = faultEnableConfirmText({ mode: 'timeout', holdMs: 2000 }, 'slow-kill')
+  assert.match(timeout, /先挂起 2000 ms/)
+})
+
+test('batch enable confirm names every fault rule in the batch', () => {
+  assert.equal(faultBatchEnableConfirmText([]), '')
+  assert.equal(faultBatchEnableConfirmText(null), '')
+  const text = faultBatchEnableConfirmText([
+    { id: 1, name: 'a-timeout', faultInjection: { mode: 'timeout' } },
+    { id: 2, name: '', faultInjection: { mode: 'reset' } }
+  ])
+  assert.match(text, /本批 2 条规则带故障注入/)
+  assert.match(text, /「a-timeout」、「#2」/)
+  assert.match(text, /确认启用？/)
 })

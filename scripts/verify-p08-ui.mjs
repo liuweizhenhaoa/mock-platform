@@ -259,7 +259,7 @@ result.logDetail = await evaluate(`(() => {
     actions: [...drawer.querySelectorAll('button')].map((b) => b.innerText.trim()).filter(Boolean),
     candidates: drawer.querySelectorAll('.candidate').length,
     hasPathCondition: drawer.innerText.includes('PATH'),
-    hasReplay: [...drawer.querySelectorAll('button')].some((b) => b.innerText.includes('重放请求')),
+    hasReplay: [...drawer.querySelectorAll('button')].some((b) => b.innerText.includes('改参重放')),
     hasCurl: [...drawer.querySelectorAll('button')].some((b) => b.innerText.includes('复制 curl')),
     hasCandidateEdit: [...drawer.querySelectorAll('button')].some((b) => b.innerText.includes('编辑规则'))
   }
@@ -272,7 +272,7 @@ await shot('04-log-detail')
 
 await evaluate(`(() => {
   const drawer = document.querySelector('.el-drawer')
-  const button = [...drawer.querySelectorAll('button')].find((b) => b.innerText.includes('重放请求'))
+  const button = [...drawer.querySelectorAll('button')].find((b) => b.innerText.includes('改参重放'))
   button.click()
   return true
 })()`)
