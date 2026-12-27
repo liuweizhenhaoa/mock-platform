@@ -173,7 +173,8 @@ test('readLogFilters restores every field and accepts the batch alias', () => {
     headerValue: 'v',
     instanceId: 'node-b',
     path: '/x',
-    ruleId: '12'
+    ruleId: '12',
+    fault: false
   })
   assert.deepEqual(readLogFilters({ type: 'INVALID', matched: '1' }).type, '')
   assert.equal(readLogFilters({ matched: '1' }).matched, '')
@@ -208,4 +209,29 @@ test('sameLogFilterQuery normalizes aliases, order and empty state', () => {
   assert.equal(sameLogFilterQuery({ id: 1, path: '/pay' }, { path: '/other' }), false)
   assert.equal(sameLogFilterQuery({ id: 1 }, { path: '' }), true)
   assert.equal(sameLogFilterQuery({ batch: 'B1' }, {}), false)
+})
+
+test('fault filter is opt-in only: true keeps, anything else drops', () => {
+  assert.deepEqual(listLogParams({ fault: true, page: 0, size: 20 }), {
+    fault: true,
+    page: 0,
+    size: 20
+  })
+  assert.deepEqual(exportLogParams({ fault: 'true' }), { fault: true })
+  assert.equal('fault' in listLogParams({ fault: false }), false)
+  assert.equal('fault' in listLogParams({ fault: '' }), false)
+  assert.equal('fault' in exportLogParams({ fault: 'false' }), false)
+})
+
+test('fault survives the route-query round trip and merge cleanup', () => {
+  assert.deepEqual(logFilterQuery({ fault: true }), { fault: 'true' })
+  assert.deepEqual(logFilterQuery({ fault: false }), {})
+  assert.equal(readLogFilters({ fault: 'true' }).fault, true)
+  assert.equal(readLogFilters({ fault: '1' }).fault, false)
+  assert.equal(readLogFilters({}).fault, false)
+  assert.equal(sameLogFilterQuery({ fault: 'true' }, { fault: true }), true)
+  assert.equal(sameLogFilterQuery({ fault: 'true' }, {}), false)
+  // merge 必须清掉旧页面上残留的 fault，再写入新筛选。
+  assert.deepEqual(mergeLogFilterQuery({ fault: 'true', id: 7 }, {}), { id: 7 })
+  assert.deepEqual(mergeLogFilterQuery({ id: 7 }, { fault: true }), { id: 7, fault: 'true' })
 })

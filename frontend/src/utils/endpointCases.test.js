@@ -402,6 +402,30 @@ test('the 24h rows become the card and Case numbers without inventing any', () =
   assert.equal(Object.values(index.byRule).reduce((sum, row) => sum + row.hits, 0), index.totals.hits)
 })
 
+test('fault-injected counts ride the same fold and old payloads still default to zero', () => {
+  const faulted = stats({
+    totals: { hits: 4, misses: 3, faults: 2, rulesWithHits: 2, pathsWithMisses: 2, orphanRules: 0, orphanHits: 0 },
+    rules: [{
+      ruleId: 32,
+      hits: 3,
+      faults: 2,
+      lastSummary: '000 mock 故障注入「连接断开」：响应头已发出，响应体（21 字节）未返回，连接由服务端关闭'
+    }],
+    endpoints: [{
+      key: 'POST /api/pay', method: 'POST', path: '/api/pay', hits: 4, faults: 2, lastRuleId: 32, lastLogId: 900
+    }]
+  })
+  const index = indexHitStats(faulted)
+  assert.equal(index.totals.faults, 2)
+  const pay = groupByEndpoint([rule({ id: 31, name: 'pay-default', priority: 0 })], { environmentId: 7, now: NOW })[0]
+  assert.equal(endpointUsage(index, pay).faults, 2)
+  assert.equal(ruleUsage(index, 32).faults, 2)
+  // 旧 payload 没有 faults 字段时按 0 折叠，卡片不能渲染出 undefined。
+  const legacy = indexHitStats(stats())
+  assert.equal(legacy.totals.faults, 0)
+  assert.equal(endpointUsage(legacy, pay).faults, 0)
+})
+
 test('the card names whoever answered its newest hit, and only calls it 兜底 when it is', () => {
   const card = groupByEndpoint([
     rule({ id: 31, name: 'pay-default', priority: 0 }),

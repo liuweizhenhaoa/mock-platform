@@ -49,6 +49,10 @@ function filterParams(filters) {
   if (filters.path) {
     params.path = filters.path
   }
+  // 故障注入只看「是」：fault=true 过滤被超时/断连拦截的行，false 与未勾选一样不过滤。
+  if (filters.fault === true || filters.fault === 'true') {
+    params.fault = true
+  }
   return params
 }
 
@@ -62,7 +66,8 @@ export const LOG_FILTER_QUERY_KEYS = [
   'headerValue',
   'instanceId',
   'path',
-  'ruleId'
+  'ruleId',
+  'fault'
 ]
 
 const LOG_TYPES = ['HTTP', 'METHOD', 'MQ', 'CACHE']
@@ -100,6 +105,10 @@ export function logFilterQuery(filters = {}) {
   const ruleId = textOf(filters.ruleId)
   if (ruleId) query.ruleId = ruleId
 
+  if (filters.fault === true || filters.fault === 'true') {
+    query.fault = 'true'
+  }
+
   return query
 }
 
@@ -116,7 +125,8 @@ export function readLogFilters(query = {}) {
     headerValue: textOf(query?.headerValue),
     instanceId: textOf(query?.instanceId),
     path: textOf(query?.path),
-    ruleId: textOf(query?.ruleId)
+    ruleId: textOf(query?.ruleId),
+    fault: textOf(query?.fault) === 'true'
   }
 }
 

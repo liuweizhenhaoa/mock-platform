@@ -92,6 +92,7 @@ import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import ProductionMockAlert from '../components/ui/ProductionMockAlert.vue'
 import EndpointCasesWorkbench from '../components/EndpointCasesWorkbench.vue'
+import HitTrendDialog from '../components/HitTrendDialog.vue'
 import BatchMockWizard from '../components/BatchMockWizard.vue'
 import BatchConditionsDialog from '../components/BatchConditionsDialog.vue'
 import BatchResponseDialog from '../components/BatchResponseDialog.vue'
@@ -3122,10 +3123,11 @@ function openRuleLogs(rule) {
 }
 
 /**
- * The Case workbench's 「看证据 / 看未命中请求」: the logs page already reads these filters from the
- * address bar, so the evidence is one click away without inventing a second log view. A wildcard card
- * cannot link a literal pattern (the platform filters by contains over the concrete URL), so it links
- * the static prefix instead and says nothing rather than showing an empty list.
+ * The Case workbench's 「看证据 / 看未命中请求」 and the trend dialog's drill chips: the logs page
+ * already reads these filters from the address bar, so the evidence is one click away without
+ * inventing a second log view. A wildcard card cannot link a literal pattern (the platform filters
+ * by contains over the concrete URL), so it links the static prefix instead and says nothing rather
+ * than showing an empty list.
  */
 function openCaseEvidenceLogs(payload = {}) {
   const query = {
@@ -3134,7 +3136,11 @@ function openCaseEvidenceLogs(payload = {}) {
   }
   if (payload.ruleId) {
     query.ruleId = payload.ruleId
-  } else {
+  }
+  if (payload.fault) {
+    query.fault = 'true'
+  }
+  if (payload.matched === false || payload.matched === 'false') {
     query.matched = 'false'
     const prefix = String(payload.path || '').replace(/[*{].*$/, '')
     if (prefix.length > 1) query.path = prefix
@@ -3147,12 +3153,32 @@ function openCaseEvidenceLogs(payload = {}) {
   })
 }
 
+/** 规则行 / Case 行的「时间趋势」：弹窗按同一批 ruleIds/paths 拉桶，下钻再走上面的日志路由约定。 */
+const trendDialog = reactive({ visible: false, title: '', ruleIds: [], paths: [] })
+
+function openRuleTrend(rule) {
+  if (!rule) return
+  trendDialog.title = `${rule.method || 'ANY'} ${rule.path || rule.name || `#${rule.id}`}`
+  trendDialog.ruleIds = rule.id ? [rule.id] : []
+  trendDialog.paths = []
+  trendDialog.visible = true
+}
+
+/** Case 工作台卡片 / Case 行共用的趋势入口：弹窗只收标题与下钻条件，取数在组件内。 */
+function openCasesTrend(payload = {}) {
+  trendDialog.title = String(payload.title || '时间趋势')
+  trendDialog.ruleIds = Array.isArray(payload.ruleIds) ? payload.ruleIds : []
+  trendDialog.paths = Array.isArray(payload.paths) ? payload.paths : []
+  trendDialog.visible = true
+}
+
 function onRowCommand(command, rule) {
   if (command === 'exact-exception') openExactException(rule)
   else if (command === 'copy-url') copyMockUrl(rule)
   else if (command === 'copy-curl') copyCurl(rule)
   else if (command === 'copy-fetch') copyFetch(rule)
   else if (command === 'logs') openRuleLogs(rule)
+  else if (command === 'trend') openRuleTrend(rule)
   else if (command === 'debug') openDebug(rule)
   else if (command === 'history') openVersionTab()
   else if (command === 'clone') cloneRule(rule)
@@ -3577,6 +3603,16 @@ function testStatusType(code) {
       </template>
     </el-alert>
 
+    <HitTrendDialog
+      v-model="trendDialog.visible"
+      :project-id="store.currentId"
+      :environment="currentEnvironment?.code || ''"
+      :title="trendDialog.title"
+      :rule-ids="trendDialog.ruleIds"
+      :paths="trendDialog.paths"
+      @open-logs="openCaseEvidenceLogs"
+    />
+
     <EmptyState
       v-if="!project"
       title="还没有可用的项目"
@@ -3599,6 +3635,7 @@ function testStatusType(code) {
       @refresh="loadRules"
       @open-rule="openRuleFromCases"
       @open-logs="openCaseEvidenceLogs"
+      @open-trend="openCasesTrend"
       @edit-rule="(rule) => openEdit(rule, { editing: true })"
     />
 
@@ -3780,6 +3817,7 @@ function testStatusType(code) {
                           <small>为某个接口单独建精确规则</small>
                         </div>
                       </el-dropdown-item>
+                      <el-dropdown-item command="trend">本规则时间趋势</el-dropdown-item>
                       <el-dropdown-item command="logs">查看本规则日志</el-dropdown-item>
                       <el-dropdown-item command="debug">去调试台</el-dropdown-item>
                       <el-dropdown-item v-if="isTemplateRule(rule)" command="activate-template">

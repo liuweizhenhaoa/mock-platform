@@ -62,6 +62,7 @@ import {
 } from '../utils/ruleFields'
 import { confirmAction } from '../utils/confirm'
 import { exampleMockUrl } from '../utils/endpoint'
+import { faultFromSummary } from '../utils/faultLog'
 import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload } from '../utils/expiry'
 import { formatDateTime } from '../utils/time'
 import { formatJsonText } from '../utils/jsonFormat'
@@ -77,7 +78,7 @@ const props = defineProps({
   isProduction: { type: Boolean, default: false },
   loading: { type: Boolean, default: false }
 })
-const emit = defineEmits(['changed', 'open-rule', 'edit-rule', 'refresh', 'open-logs'])
+const emit = defineEmits(['changed', 'open-rule', 'edit-rule', 'refresh', 'open-logs', 'open-trend'])
 
 const keyword = ref('')
 const onlyIssues = ref(false)
@@ -193,7 +194,15 @@ function trafficText(entry) {
   if (!hits && !misses) return `${windowLabel.value} 无流量`
   const parts = [`${hits} 次命中`]
   if (misses) parts.push(`${misses} 次没命中`)
+  // 故障注入是命中的子集，文案用「其中」，避免有人把它加到总量里。
+  if (usage?.faults) parts.push(`其中 ${usage.faults} 次被故障注入`)
   return `${windowLabel.value} ${parts.join(' · ')}`
+}
+
+/** 卡片上的独立故障徽标：命中数照常说话，被拦截的部分单独提醒。 */
+function cardFaultText(entry) {
+  const faults = cardUsage(entry)?.faults || 0
+  return faults ? `${faults} 次故障注入` : ''
 }
 
 /** Why the interface got 404s, as machine reasons; a wildcard card also says how many URLs. */
@@ -215,9 +224,12 @@ const trafficTotals = computed(() => {
   if (usagePhase.value === 'loading') return `${windowLabel.value} 流量统计中…`
   if (usagePhase.value === 'error') return '流量统计未读到'
   if (usagePhase.value === 'idle') return '流量统计未读取'
-  const { hits, misses } = usageIndex.value.totals
+  const { hits, misses, faults } = usageIndex.value.totals
   if (!Number(hits) && !Number(misses)) return `${windowLabel.value} 无流量`
-  return `${windowLabel.value} ${hits} 次命中${Number(misses) ? ` · ${misses} 次没命中` : ''}`
+  const parts = [`${hits} 次命中`]
+  if (Number(misses)) parts.push(`${misses} 次没命中`)
+  if (Number(faults)) parts.push(`其中 ${faults} 次被故障注入`)
+  return `${windowLabel.value} ${parts.join(' · ')}`
 })
 
 /** 「在日志中查看」: the logs page reads the same filter contract, so the evidence stays one click away. */
@@ -229,6 +241,21 @@ function openEndpointLogs(endpoint) {
   if (!endpoint) return
   emit('open-logs', { path: endpoint.path, method: endpoint.method, matched: false })
 }
+/** 趋势入口：卡片带整个接口的规则集 + 已折叠的未命中 URL；Case 行只带自己一条规则。 */
+function openCaseTrend(entry) {
+  if (!entry?.id) return
+  emit('open-trend', { title: caseTitle(entry), ruleIds: [entry.id], paths: [] })
+}
+function openEndpointTrend(endpoint) {
+  if (!endpoint) return
+  emit('open-trend', {
+    title: `${endpoint.method} ${endpoint.path}`,
+    ruleIds: (endpoint.rules || []).map((rule) => rule?.id).filter((id) => id != null),
+    paths: [...new Set((cardUsage(endpoint)?.missRows || []).map((row) => row.path).filter(Boolean))]
+  })
+}
+/** 最近一次命中实际是不是故障回答（超时/断连），用与日志徽标同一把解析器。 */
+const lastHitFault = computed(() => faultFromSummary(impact.value.usage?.lastSummary))
 async function loadHitStats() {
   if (!props.projectId || !environmentCode.value) {
     hitStats.value = null
@@ -1195,6 +1222,12 @@ function refreshAll() {
               <PtBadge v-if="hitPill(entry)" :tone="hitPill(entry).tone" data-testid="ecw-card-hit">
                 {{ hitPill(entry).text }}
               </PtBadge>
+              <PtBadge
+                v-if="cardFaultText(entry)"
+                tone="danger"
+                data-testid="ecw-card-fault"
+                :title="`${windowLabel} 命中后被超时/断连故障注入拦截的次数`"
+              >{{ cardFaultText(entry) }}</PtBadge>
             </span>
             <span v-if="entry.issues.length" class="ep-issue" :class="`ep-issue-${entry.issues[0].level}`">
               {{ entry.issues[0].text }}
@@ -1261,6 +1294,16 @@ function refreshAll() {
 
         <div class="ecw-traffic" data-testid="ecw-traffic">
           <span class="ecw-traffic-text">{{ trafficText(activeEndpoint) }}</span>
+          <el-button
+            size="small"
+            text
+            type="primary"
+            data-testid="ecw-trend"
+            title="按小时 / 分钟看这个接口的命中、未命中与故障注入分布"
+            @click="openEndpointTrend(activeEndpoint)"
+          >
+            时间趋势
+          </el-button>
           <small v-if="missReasonText(activeEndpoint)" class="ecw-traffic-reasons mono">
             {{ missReasonText(activeEndpoint) }}
           </small>
@@ -1395,6 +1438,12 @@ function refreshAll() {
 
           <div class="case-hit" :class="{ 'is-quiet': !caseUsage(entry) }" data-testid="ecw-case-hit">
             <span class="case-hit-state">{{ hitText(entry) }}</span>
+            <span
+              v-if="caseUsage(entry)?.faults"
+              class="case-hit-fault mono"
+              data-testid="ecw-case-fault"
+              :title="`${windowLabel} 命中后被超时/断连拦截 ${caseUsage(entry).faults} 次`"
+            >其中 {{ caseUsage(entry).faults }} 次被故障注入</span>
             <button
               v-if="hitEvidence(entry)"
               type="button"
@@ -1413,6 +1462,16 @@ function refreshAll() {
               @click.stop="openCaseLogs(entry)"
             >
               看证据
+            </el-button>
+            <el-button
+              v-if="caseUsage(entry)"
+              size="small"
+              text
+              data-testid="ecw-case-trend"
+              title="按小时 / 分钟看这条 Case 的命中与故障分布"
+              @click.stop="openCaseTrend(entry)"
+            >
+              趋势
             </el-button>
             <!-- A marker that was sent but never claimed is the one hit reading that a 200 cannot show. -->
             <span
@@ -1547,6 +1606,10 @@ function refreshAll() {
                 最近一次 {{ relTime(impact.usage.lastHitAt) }}，由
                 <b>{{ impact.usage.lastRuleName || caseTitle(activeCase) }}</b> 回答。
               </p>
+              <p v-if="impact.usage.faults" class="side-text ecw-side-fault" data-testid="ecw-side-fault">
+                {{ windowLabel }} 有 <b>{{ impact.usage.faults }} 次命中被故障注入拦截</b>（超时 / 断连）：
+                请求确实命中了规则，但调用方没拿到正常响应。
+              </p>
               <dl class="usage-evidence" data-testid="ecw-usage-evidence">
                 <div v-if="impact.usage.lastRequestPath">
                   <dt>请求</dt>
@@ -1571,6 +1634,12 @@ function refreshAll() {
                 <div v-if="impact.usage.lastDurationMs != null">
                   <dt>耗时</dt><dd class="mono">{{ impact.usage.lastDurationMs }} ms</dd>
                 </div>
+                <div v-if="lastHitFault">
+                  <dt>最近一次</dt>
+                  <dd class="mono" data-testid="ecw-usage-fault">
+                    是{{ lastHitFault.label }}注入，调用方没拿到响应体
+                  </dd>
+                </div>
                 <div v-if="impact.usage.lastTraceId">
                   <dt>trace</dt><dd class="mono">{{ impact.usage.lastTraceId }}</dd>
                 </div>
@@ -1580,6 +1649,15 @@ function refreshAll() {
               </p>
               <div class="side-actions">
                 <el-button size="small" @click="openCaseLogs(activeCase)">在日志中查看</el-button>
+                <el-button
+                  v-if="impact.usage.faults"
+                  size="small"
+                  type="danger"
+                  plain
+                  data-testid="ecw-side-fault-logs"
+                  @click="emit('open-logs', { ruleId: activeCase.id, fault: true })"
+                >只看故障注入</el-button>
+                <el-button size="small" data-testid="ecw-side-trend" @click="openCaseTrend(activeCase)">时间趋势</el-button>
               </div>
             </template>
             <p v-else class="side-text">
@@ -2588,6 +2666,18 @@ function refreshAll() {
   border-radius: var(--pt-r-xs);
   background: var(--pt-warn-soft);
   color: var(--pt-warn-text);
+}
+
+.case-hit-fault {
+  padding: 2px 6px;
+  border: 1px solid var(--pt-danger-pill-line, rgba(214, 69, 80, 0.4));
+  border-radius: var(--pt-r-xs);
+  background: var(--pt-danger-pill-bg, rgba(214, 69, 80, 0.07));
+  color: var(--pt-danger);
+}
+
+.ecw-side-fault b {
+  color: var(--pt-danger);
 }
 
 .ecw-traffic {

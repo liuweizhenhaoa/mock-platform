@@ -54,6 +54,7 @@ const headerValueFilter = ref(initialUrlFilters.headerValue)
 const instanceFilter = ref(initialUrlFilters.instanceId)
 const pathFilter = ref(initialUrlFilters.path)
 const ruleFilter = ref(initialUrlFilters.ruleId)
+const faultFilter = ref(Boolean(initialUrlFilters.fault))
 const ruleIdParam = computed(() => {
   const value = String(ruleFilter.value || '').trim()
   return /^\d+$/.test(value) ? Number(value) : undefined
@@ -79,7 +80,8 @@ function appliedLogFilters() {
     headerValue: applied.headerValue,
     instanceId: applied.instanceId,
     ruleId: parseRuleId(applied.ruleId),
-    path: applied.path
+    path: applied.path,
+    fault: applied.fault === true
   }
 }
 const loading = ref(false)
@@ -130,7 +132,8 @@ function collectFilters() {
     headerValue: headerValueFilter.value,
     instanceId: instanceFilter.value,
     path: pathFilter.value,
-    ruleId: ruleFilter.value
+    ruleId: ruleFilter.value,
+    fault: faultFilter.value
   }
 }
 
@@ -163,6 +166,7 @@ function applyRouteFiltersToInputs() {
   instanceFilter.value = effective.instanceId
   pathFilter.value = effective.path
   ruleFilter.value = effective.ruleId
+  faultFilter.value = effective.fault === true
 }
 
 function querySignature(query) {
@@ -274,6 +278,7 @@ async function clearFilters() {
   instanceFilter.value = ''
   pathFilter.value = ''
   ruleFilter.value = ''
+  faultFilter.value = false
   await applyFiltersNow({ deleteKeys: ['runId'] })
 }
 
@@ -843,6 +848,12 @@ async function applyDisable() {
               <el-option label="仅命中" value="true" />
               <el-option label="仅未命中" value="false" />
             </el-select>
+            <el-checkbox
+              v-model="faultFilter"
+              size="small"
+              class="log-fault-filter"
+              @change="applyFiltersNow"
+            >只看故障注入</el-checkbox>
           </div>
           <el-input
             v-model="traceFilter"

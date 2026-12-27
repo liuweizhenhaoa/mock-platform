@@ -423,6 +423,7 @@ export function filterEndpoints(endpoints, keyword) {
 const HIT_TOTALS = {
   hits: 0,
   misses: 0,
+  faults: 0,
   rulesWithHits: 0,
   pathsWithMisses: 0,
   orphanRules: 0,
@@ -545,6 +546,8 @@ export function endpointUsage(index, endpoint) {
     key: endpoint.key,
     windowHours: index.windowHours,
     hits: Number(hits?.hits || 0),
+    // 命中里被故障注入（超时/断连）拦截的部分；后端和卡片同源，这里只做缺省兜底。
+    faults: Number(hits?.faults || 0),
     lastHitAt: hits?.lastHitAt || null,
     lastRuleId: hits?.lastRuleId ?? null,
     // The card's newest hit may itself be a marker nobody owns, which is a per-interface fact too.

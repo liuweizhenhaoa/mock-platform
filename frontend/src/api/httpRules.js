@@ -77,6 +77,15 @@ export const getHttpRuleDiagnostics = (projectId, environment) =>
 export const getHttpRuleHitStats = (projectId, environment, hours) =>
   api.get(`/projects/${projectId}/http-rules/hit-stats`, { params: { environment, hours } })
 
+// 时间趋势：按小时/分钟分桶的命中、未命中、故障注入序列；ruleIds/paths 用于下钻。
+export const getHitTrend = (projectId, environment, options = {}) => {
+  const params = { environment, granularity: options.granularity || 'hour' }
+  if (options.hours) params.hours = options.hours
+  if (options.ruleIds?.length) params.ruleIds = options.ruleIds.join(',')
+  if (options.paths?.length) params.paths = options.paths.join(',')
+  return api.get(`/projects/${projectId}/http-rules/hit-trend`, { params })
+}
+
 export const previewOpenApiCoverage = (projectId, file, environmentId) => {
   const form = new FormData()
   form.append('file', file)
