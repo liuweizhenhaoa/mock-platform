@@ -355,20 +355,25 @@ await waitFor(`(() => {
   const btn = document.querySelector('[data-testid="batch-primary"]')
   return Boolean(btn) && btn.getClientRects().length > 0 && btn.innerText.includes('生成并启用')
 })()`, 15000, 'step 3 preview ready')
-await waitFor(`document.querySelectorAll('[data-testid="batch-summary-grid"] .summary-item').length === 8`, 8000, '8 summary items')
+await waitFor(`document.querySelectorAll('[data-testid="batch-summary-grid"] .summary-item').length === 9`, 8000, '9 summary items')
 await waitFor(`document.querySelectorAll('[data-testid="batch-preview-table"] .el-table__body tbody tr').length >= 1`, 8000, 'S3 preview rows')
 const s3 = await evaluate(`(() => {
   const body = document.querySelector('[data-testid="batch-wizard"]')
   return {
     text: body.innerText.replace(/\\s+/g, ' ').trim(),
     summaryCount: document.querySelectorAll('[data-testid="batch-summary-grid"] .summary-item').length,
+    modeItem: [...document.querySelectorAll('[data-testid="batch-summary-grid"] .summary-item')]
+      .map((n) => n.innerText.replace(/\\s+/g, ' ').trim())
+      .find((t) => t.includes('响应方式')) || '',
     rows: [...document.querySelectorAll('[data-testid="batch-preview-table"] .el-table__body tbody tr')]
       .map((tr) => tr.innerText.replace(/\\s+/g, ' ').trim()),
     primary: document.querySelector('[data-testid="batch-primary"]').innerText.trim(),
     behaviors: document.querySelectorAll('.behavior-list li').length
   }
 })()`)
-check('S3 renders all 8 summary items', s3.summaryCount === 8, s3.summaryCount)
+check('S3 renders all 9 summary items', s3.summaryCount === 9, s3.summaryCount)
+check('S3 summary shows 响应方式 defaulting to 正常返回',
+  s3.modeItem.includes('响应方式') && s3.modeItem.includes('正常返回'), s3.modeItem)
 check('S3 preview table lists the wildcard rule with 通配 and 启用 · 200',
   s3.rows.length === 1 && s3.rows[0].includes('/api/pay/**') && s3.rows[0].includes('通配')
     && s3.rows[0].includes('X-Mock-Case') && s3.rows[0].includes('启用 · 200'), s3.rows)
@@ -545,7 +550,7 @@ await waitFor(`(() => {
   const btn = document.querySelector('[data-testid="batch-primary"]')
   return Boolean(btn) && btn.getClientRects().length > 0 && btn.innerText.includes('生成并启用')
     && !btn.disabled && !btn.classList.contains('is-loading')
-    && document.querySelectorAll('[data-testid="batch-summary-grid"] .summary-item').length === 8
+    && document.querySelectorAll('[data-testid="batch-summary-grid"] .summary-item').length === 9
 })()`, 15000, 'step 3 preview again')
 await clickEl('[data-testid="batch-primary"]')
 await waitFor(visible('[data-testid="batch-conflict-dialog"]'), 12000, 'conflict dialog opens')
@@ -618,7 +623,7 @@ await waitFor(`(() => {
   const btn = document.querySelector('[data-testid="batch-primary"]')
   return Boolean(btn) && btn.getClientRects().length > 0 && btn.innerText.includes('生成并启用')
     && !btn.disabled && !btn.classList.contains('is-loading')
-    && document.querySelectorAll('[data-testid="batch-summary-grid"] .summary-item').length === 8
+    && document.querySelectorAll('[data-testid="batch-summary-grid"] .summary-item').length === 9
 })()`, 15000, 'draft step 3 preview')
 await clickCheckbox('[data-testid="batch-enable-checkbox"]')
 await waitFor(`(() => {
