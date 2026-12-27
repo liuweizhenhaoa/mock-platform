@@ -1,20 +1,22 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import ProjectsView from '../pages/ProjectsView.vue'
-import HttpRulesView from '../pages/HttpRulesView.vue'
-import MethodRulesView from '../pages/MethodRulesView.vue'
-import MqView from '../pages/MqView.vue'
-import CacheView from '../pages/CacheView.vue'
-import LogsView from '../pages/LogsView.vue'
-import DebugView from '../pages/DebugView.vue'
+// 分包（backlog #9）：Overview 是默认落点保持同步加载、首屏不多一跳；
+// 其余页面按路由动态 import，各自拆成独立 chunk，导航行为与原来一致。
 import OverviewView from '../pages/OverviewView.vue'
-import AgentView from '../pages/AgentView.vue'
-import FrontendOnboardView from '../pages/FrontendOnboardView.vue'
-import RecordingsView from '../pages/RecordingsView.vue'
-import ActiveRulesView from '../pages/ActiveRulesView.vue'
-import ActivityView from '../pages/ActivityView.vue'
-import RecycleView from '../pages/RecycleView.vue'
-import TemplatesView from '../pages/TemplatesView.vue'
-import SettingsView from '../pages/SettingsView.vue'
+const ProjectsView = () => import('../pages/ProjectsView.vue')
+const HttpRulesView = () => import('../pages/HttpRulesView.vue')
+const MethodRulesView = () => import('../pages/MethodRulesView.vue')
+const MqView = () => import('../pages/MqView.vue')
+const CacheView = () => import('../pages/CacheView.vue')
+const LogsView = () => import('../pages/LogsView.vue')
+const DebugView = () => import('../pages/DebugView.vue')
+const AgentView = () => import('../pages/AgentView.vue')
+const FrontendOnboardView = () => import('../pages/FrontendOnboardView.vue')
+const RecordingsView = () => import('../pages/RecordingsView.vue')
+const ActiveRulesView = () => import('../pages/ActiveRulesView.vue')
+const ActivityView = () => import('../pages/ActivityView.vue')
+const RecycleView = () => import('../pages/RecycleView.vue')
+const TemplatesView = () => import('../pages/TemplatesView.vue')
+const SettingsView = () => import('../pages/SettingsView.vue')
 import { useAuthStore } from '../store/auth'
 import { useProjectStore } from '../store/project'
 import { useDeepLinkStore } from '../store/deepLink'
