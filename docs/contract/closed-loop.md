@@ -249,7 +249,7 @@ Base：宿主 `http://127.0.0.1:8081`（经转发器到克隆）。克隆 `MOCK_
 | POST /api/http-rules/{id}/clone | 克隆（默认停用） |
 | GET/POST /api/http-rules/{id}/sequence[/reset] | 序列状态/重置 |
 | POST /api/projects/{pid}/rules/HTTP_RULE/{rid}/enable\|disable | 启停 |
-| POST /api/projects/{pid}/emergency-stop\|restore | 一键全停/恢复（应急） |
+| POST /api/projects/{pid}/emergency-stop\|restore | 一键全停/恢复（应急）；restore 可选 body `{httpRuleIds,methodRuleIds}` 用于历史无明细记录的确认式批量解除 |
 | GET /api/projects/{pid}/logs?type=HTTP&matched=&traceId=&tradeBatch=&ruleId=&headerName=&headerValue=&environment=&path=&page=&size= | 命中证据（§6 schema，v0.3 §6）；**tradeBatch 参数支持按逻辑批次检索全链路 mock 调用**（B5 批次贯通的检索入口，LogController.java:38-51） |
 | GET /api/projects/{pid}/rules/HTTP_RULE/{rid}/versions、POST …/rollback | 版本/回滚 |
 | GET /api/projects/{id}/export、POST /api/import/dry-run、/api/import/execute | 项目级导出/导入（multipart，先预览后执行） |

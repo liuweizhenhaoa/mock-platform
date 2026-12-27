@@ -9,6 +9,7 @@ import { remainingText } from '../utils/expiry'
 import { actorLabel } from '../utils/actor'
 import { formatDateTime } from '../utils/time'
 import { confirmAction } from '../utils/confirm'
+import { restoreDialogRows, splitRestoreIds } from '../utils/emergencyRestore'
 import { useListSelection } from '../composables/useListSelection'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
@@ -59,10 +60,19 @@ const restoreHint = computed(() => {
     return '只恢复最近一次应急全停停用的规则；已过期、已删除或手动启用的规则不会恢复'
   }
   if (last.tracked === false) {
-    return '这次全停是升级前的历史记录，未保存规则明细，无法批量解除；请在列表中手动启用。之后发起的全停可正常解除。'
+    return last.candidatesCount
+      ? `这次全停是升级前的历史记录，未保存规则明细；已圈出 ${last.candidatesCount} 条仍在停用、最晚改动不晚于全停时间的候选规则，勾选确认后即可批量解除，不必逐条手动启用`
+      : '这次全停是升级前的历史记录，未保存规则明细；当前环境下也没有处于停用状态的候选规则，无需解除'
   }
   return '本次全停停用的规则已恢复、被删除或已过期，暂无可解除项'
 })
+
+// 历史全停（无明细）走「候选勾选 → 确认恢复」，而不是把按钮禁用让用户手动逐条开。
+const legacyRestore = computed(() => {
+  const last = payload.value.lastEmergencyStop
+  return Boolean(last && last.tracked === false && !last.restoreableCount && last.candidatesCount)
+})
+const restoreDialog = ref({ visible: false, rows: [] })
 
 watch(
   () => [store.currentId, store.currentEnvironmentId],
@@ -215,7 +225,12 @@ async function restoreAll() {
     ElMessage.warning('生产环境禁止启用 Mock 规则')
     return
   }
-  const count = payload.value.lastEmergencyStop?.restoreableCount
+  const last = payload.value.lastEmergencyStop
+  if (legacyRestore.value) {
+    restoreDialog.value = { visible: true, rows: restoreDialogRows(last.candidates) }
+    return
+  }
+  const count = last?.restoreableCount
   if (!count) return
   if (!(await confirmAction(
     `将恢复本次应急全停停用的 ${count} 条 Mock。已过期、已删除或已手动启用的规则不会恢复，未停用的规则保持不动。`,
@@ -235,6 +250,36 @@ async function restoreAll() {
     await load()
   } catch (error) {
     ElMessage.error(describeApiError(error, '解除应急全停失败'))
+  } finally {
+    restoring.value = false
+  }
+}
+
+const legacyCheckedCount = computed(
+  () => restoreDialog.value.rows.filter((row) => row.checked).length
+)
+
+async function submitLegacyRestore() {
+  if (restoring.value) return
+  if (!legacyCheckedCount.value) {
+    ElMessage.info('先勾选至少一条要恢复的规则')
+    return
+  }
+  restoring.value = true
+  try {
+    const { data } = await emergencyRestore(
+      store.currentId,
+      store.currentEnvironmentCode || undefined,
+      { skipGlobalError: true },
+      splitRestoreIds(restoreDialog.value.rows.filter((row) => row.checked))
+    )
+    ElMessage.success(data.totalRestored
+      ? `已恢复 ${data.totalRestored} 条 Mock${data.skipped ? `（跳过 ${data.skipped} 条已不适用的候选）` : ''}，活动流已记录`
+      : '没有可恢复的规则（候选可能刚被启用或过期），刷新后可再确认')
+    restoreDialog.value.visible = false
+    await load()
+  } catch (error) {
+    ElMessage.error(describeApiError(error, '解除历史应急全停失败'))
   } finally {
     restoring.value = false
   }
@@ -272,10 +317,13 @@ function ownerInitial(owner) {
           type="warning"
           plain
           :loading="restoring"
-          :disabled="!payload.lastEmergencyStop.restoreableCount || isProduction"
+          :disabled="(!payload.lastEmergencyStop.restoreableCount && !legacyRestore) || isProduction"
+          data-testid="ar-restore"
           @click="restoreAll"
         >
-          解除全停（{{ payload.lastEmergencyStop.restoreableCount }}）
+          {{ payload.lastEmergencyStop.restoreableCount
+            ? `解除全停（${payload.lastEmergencyStop.restoreableCount}）`
+            : `解除全停（历史 · ${payload.lastEmergencyStop.candidatesCount || 0} 条候选）` }}
         </el-button>
         <el-button
           type="danger"
@@ -503,10 +551,89 @@ function ownerInitial(owner) {
         </div>
       </section>
     </div>
+
+    <el-dialog
+      v-model="restoreDialog.visible"
+      title="解除历史应急全停（按候选确认）"
+      width="640px"
+      class="ar-restore-dialog"
+    >
+      <p class="ar-restore-lead">
+        这次全停发生在升级前，记录里没有保存规则明细。下面是当前环境仍在停用、且最晚改动不晚于全停时间的规则——全停能停掉的只有这些。
+      </p>
+      <ul class="ar-restore-assure">
+        <li>只会启用你勾选的候选，其余规则一律不动；</li>
+        <li>已删除、已过期、已恢复启用的规则不在列表里；</li>
+        <li>候选里也可能混有全停前你自己停用过的规则，不确定就先取消勾选，之后仍可在列表逐条启用。</li>
+      </ul>
+      <div class="ar-restore-list" data-testid="ar-restore-list">
+        <label v-for="row in restoreDialog.rows" :key="`${row.type}-${row.ruleId}`" class="ar-restore-row">
+          <el-checkbox v-model="row.checked" />
+          <span class="pt-badge" :class="typeBadgeClass(row.type)">{{ row.type }}</span>
+          <span class="ar-restore-name">{{ row.name || '未命名规则' }}</span>
+          <span class="mono ar-restore-target">{{ row.target }}</span>
+          <span class="ar-restore-time">停用于 {{ formatTime(row.updatedAt) }} 或更早</span>
+        </label>
+      </div>
+      <template #footer>
+        <el-button @click="restoreDialog.visible = false">取消</el-button>
+        <el-button
+          type="warning"
+          :loading="restoring"
+          :disabled="!legacyCheckedCount"
+          data-testid="ar-restore-confirm"
+          @click="submitLegacyRestore"
+        >
+          恢复勾选的 {{ legacyCheckedCount }} 条
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
+.ar-restore-lead {
+  margin: 0 0 var(--pt-space-2);
+  color: var(--pt-text-secondary);
+  font-size: var(--pt-font-sm);
+}
+.ar-restore-assure {
+  margin: 0 0 var(--pt-space-3);
+  padding-left: 1.2em;
+  color: var(--pt-text-secondary);
+  font-size: var(--pt-font-sm);
+}
+.ar-restore-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pt-space-1);
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--pt-border);
+  border-radius: var(--pt-radius-md);
+  padding: var(--pt-space-2);
+}
+.ar-restore-row {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-2);
+  font-size: var(--pt-font-sm);
+}
+.ar-restore-name {
+  font-weight: 600;
+}
+.ar-restore-target {
+  color: var(--pt-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+.ar-restore-time {
+  margin-left: auto;
+  color: var(--pt-text-tertiary);
+  white-space: nowrap;
+}
 .env-action-hints {
   display: flex;
   flex-wrap: wrap;

@@ -9,8 +9,9 @@ export const getActiveRules = (projectId, environment) =>
 export const emergencyStop = (projectId, environment, config = {}) =>
   api.post(`/projects/${projectId}/emergency-stop`, null, { params: { environment }, ...config })
 
-export const emergencyRestore = (projectId, environment, config = {}) =>
-  api.post(`/projects/${projectId}/emergency-restore`, null, { params: { environment }, ...config })
+// body 传 { httpRuleIds, methodRuleIds } 时走「历史全停·确认恢复」；不传保持原有按记录恢复。
+export const emergencyRestore = (projectId, environment, config = {}, body = null) =>
+  api.post(`/projects/${projectId}/emergency-restore`, body, { params: { environment }, ...config })
 
 export const requestDisable = (projectId, resourceType, ruleId, reason, config = {}) =>
   api.post(`/projects/${projectId}/rules/${resourceType}/${ruleId}/request-disable`, { reason }, config)
