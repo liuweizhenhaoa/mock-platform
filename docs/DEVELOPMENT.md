@@ -548,11 +548,23 @@ HTTP 规则可配置响应序列（`responseSequence`），同一规则按调用
 - **API**：`GET /api/http-rules/{ruleId}/sequence` 查看当前计数；`POST /api/http-rules/{ruleId}/sequence/reset` 重置（保留权重配置）。
 - 生产环境不能保存启用的序列规则；导出为 `x-mock-sequence` 扩展并带警告（含 `weight` 字段）。
 
-### 3.9 延迟、有效期与提示
+### 3.9 延迟、故障注入、有效期与提示
 
 - 规则 `delayMs` 模拟响应延迟；序列步骤可单独设置延迟，步骤值优先。
 - 规则支持 `expiresAt`、`permanent`；到期由后台定时扫描自动停用并写活动流，匹配前也会过滤过期规则。
 - 剩余 10 分钟内到期的规则在「生效中的 Mock」和概览提示续期；编辑时默认保持当前有效期。
+
+**超时 / 断连故障注入（`faultInjection`）**
+
+- **字段**：`HttpMockRule.faultInjection`（`{"mode":"timeout|reset|none","holdMs":1000..60000}`），与 `responseSequence` 一样以 JSON 文本存列 `fault_injection`（`FaultInjectionConverter`）。「慢响应」不新增字段，仍复用 `delayMs`，这样一个行为只有一个旋钮，运行期、控制台预设和日志说法不会分叉。
+- **归一**：`FaultInjectionSupport.normalize` 是唯一入口（规则保存、批量、导入、导出包都走它）——mode 去空白转小写、`none`/空即清除、`reset` 强制清空 `holdMs`、`timeout` 缺省 15000 且限 1000–60000，非法值抛 `IllegalArgumentException` → `400`。读取侧 `FaultInjectionConverter.convertToEntityAttribute` 只认 `timeout`/`reset`，陌生 mode 或坏 JSON 一律降级成「无故障」，历史脏数据不能把真实流量打断成 500 或断连。
+- **位置**：`HttpMockService.respond()` 的最末尾——序列取步、`delayMs` 睡眠、模板渲染、状态码/响应头、全部证据头都完成后才判断要不要打断，因此它不参与命中决策，也不改变 Case 选择与优先级；断开前 `X-Mock-Fault` / `X-Mock-Fault-Hold-Ms` 已随状态行发出，日志与部分响应都能证明「是 mock 故意打断的」。
+- **断开方式**：`abortConnection()` 把状态码 + 证据头写进 `HttpServletResponse`，`Content-Length` 声明原始响应体长度、`Connection: close`，然后 `flushBuffer()` 提交并返回空 body 的 `ResponseEntity`，由 Tomcat 关闭 Socket。调用方因此看到「响应被截断」（curl exit 18、浏览器 `TypeError`、Java `IOException`），而不是一个干净的错误响应；`servletResponse == null` 的进程内/探针路径退化为空 body，不会挂线程。
+- **日志**：`responseSummary` 以 `000 ` 开头（控制台按无状态码渲染），正文写明故障类型、未发出的响应体字节数与挂起时长，便于把「mock 注入」和「下游真挂了」分开。
+- **幂等**：命中故障时不写完成记录而是 `release` 声明，带同一 `Idempotency-Key` 的重试会重新执行规则并再次断开，避免把调用方读不到的响应记成成功。
+- **守卫**：写路径 `ProductionGuard.requireMockAllowed(env, "配置故障注入")`，与响应序列同形——生产环境禁止保存启用的故障规则，清空故障仍可用于收尾；`/mock/**` 在生产环境本就 403。
+- **批量与导入导出**：批量创建的 `response.faultInjection` 与接口清单里每条的 `faultInjection`（单条优先、否则沿用整批）都会落到规则；`POST /http-rules/batch/response` 的 `faultInjection` 缺省即「保持不变」，显式 `{"mode":"none"}` 才清除，`mixedResponses` 的比较签名包含故障模式；OpenAPI 用 `x-mock-fault` 扩展往返，导出包（schemaVersion 2）用 `faultInjection` 字段往返，`httpEquals` 会比较它，因此重复导入不会被误判为「无变化」。
+- **已知边界**：故障是规则粒度，不能只让响应序列的某一步断开；超时挂起会占用一个请求线程（上限 60s），不适合长开在高流量规则上。
 
 ### 3.10 示例
 
@@ -1590,6 +1602,7 @@ curl -b /tmp/mock-platform.cookie http://localhost:8081/api/projects
 - 前端生产包约 1.20MB（gzip 395KB），Vite 仅提示 chunk 过大，未做代码分包；不影响 MVP 使用。
 - HTTP 请求体按需读取：先读 4KB 日志预览；仅当当前环境存在 body 规则时才继续读取到 1MB 上限。无 body 规则的大请求不会整包缓冲。
 - 响应序列的运行期计数是进程内状态：重启或多实例不共享，重启后计数归零；序列配置（含加权随机的 `weight`）随规则保存并可用 OpenAPI `x-mock-sequence` 导出/导入，但 Postman 导出无法表达有状态序列。
+- 超时 / 断连故障注入随规则保存（`fault_injection` 列），可用 OpenAPI `x-mock-fault` 扩展与导出包往返；它是规则粒度而非序列步骤粒度，且「断连」依赖真实 Socket——探针/进程内调用只会拿到空响应体加 `X-Mock-Fault`，浏览器 `fetch` 则只看到网络错误、读不到证据头。
 - 出站 HTTP 拦截不支持 JDK `java.net.http.HttpClient`；自定义传输层/在织入点前改写 URI 的客户端不覆盖。
 - 流量录制默认关闭，需探针显式 `recordEnabled=true` + 平台环境开关两把钥匙；纯文本请求/响应体不脱敏，二进制/超大 body 跳过或截断；录制数据只保留在平台库内且默认 1 小时过期。
 - 平台与探针之间没有凭证校验；不要直接暴露 `/mock/**`、`/api/agent/**` 到公网。

@@ -15,7 +15,7 @@
 ## 覆盖范围与体验
 
 - **SDK 只拦 fetch / XHR**：`sendBeacon`、`EventSource`/SSE、`WebSocket`、Web Worker / Service Worker 不在 SDK 内，需要靠插件路线的同源代理（且 WS 要额外 `ws: true`）。
-- **Case 覆盖只到 `X-Mock-Case` 全局/接口级**：没有按 Query/Body 条件由前端切换的通用 UI；路径参数条件仍是平台/控制台侧缺口，不在 SDK 能力内。按权重概率返回由平台响应序列 `mode=random` 提供（面板会显示「随机 N 步」），SDK 不单独实现随机分发。
+- **Case 覆盖只到 `X-Mock-Case` 全局/接口级**：没有按 Query/Body 条件由前端切换的通用 UI；路径参数条件仍是平台/控制台侧缺口，不在 SDK 能力内。按权重概率返回由平台响应序列 `mode=random` 提供（面板会显示「随机 N 步」），SDK 不单独实现随机分发。超时 / 断连同样由平台规则配置，面板只在该 Case 上标「会超时 / 会断连」提醒（`fault` 字段），不在 SDK 侧自行打断请求；浏览器也读不到断开后的证据头，故不进最近命中记录。
 - **多标签页/团队共享**：浏览器覆盖只写 `sessionStorage`，新标签页即回落到 `mock.config.json`；没有把个人默认值持久化到平台个人配置的入口。
 - **端口/域名切换**：`platformBase: ''` 依赖插件 `target` 或本机 `127.0.0.1:8081` 回退；非本机平台需要手工改 `target` 或 `platformBase`，没有环境变量模板。
 
