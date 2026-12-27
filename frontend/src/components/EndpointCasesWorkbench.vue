@@ -22,6 +22,7 @@ import {
   updateHttpRule
 } from '../api/httpRules'
 import {
+  bodyRowsFromRule,
   CASE_MARKER_HEADER,
   caseClaimOf,
   caseDraftFromRule,
@@ -30,8 +31,10 @@ import {
   describeCase,
   endpointUsage,
   evidenceSummary,
+  exampleRequestForCase,
   filterEndpoints,
   groupByEndpoint,
+  hasFaultInjection,
   headerMapOf,
   hitStatsPhase,
   indexHitStats,
@@ -315,7 +318,7 @@ const MODES = [
   {
     value: 'business',
     label: '按业务字段',
-    hint: '用 Query / Header 里的真实字段命中，最常用'
+    hint: '用 Query / Body / Header 里的真实字段命中，最常用'
   },
   {
     value: 'ip',
@@ -404,12 +407,82 @@ function switchCommand(endpoint, entry) {
 }
 
 function caseCurl(endpoint, entry) {
-  const url = exampleMockUrl(props.projectCode, endpoint.path) || `http://<平台地址>/mock/${props.projectCode}${endpoint.path}`
-  const method = endpoint.method === 'ANY' ? 'GET' : endpoint.method
-  const headers = [`-H 'X-Mock-Env: ${environmentCode.value || '<env>'}'`]
-  if (entry.name) headers.push(`-H '${CASE_MARKER_HEADER}: ${entry.name}'`)
-  const body = method === 'GET' || method === 'HEAD' ? '' : ` -H 'Content-Type: application/json' -d '{}'`
-  return `curl -i -X ${method} '${url}' ${headers.join(' ')}${body}`
+  const base = exampleMockUrl(props.projectCode, endpoint?.path || entry?.rule?.path || '')
+    || `http://<平台地址>/mock/${props.projectCode}${endpoint?.path || entry?.rule?.path || ''}`
+  return exampleRequestForCase(entry?.rule || {}, {
+    baseUrl: base,
+    envCode: environmentCode.value || '<env>',
+    method: endpoint?.method,
+    marker: entry?.switchable && entry?.name ? entry.name : ''
+  }).curl
+}
+
+/**
+ * 命中自检（backlog #3）：把 Case 的业务字段（Query / Body / Header 条件）翻成示例请求，
+ * 「在线试一下」直接打真实 /mock，用响应头 X-Mock-Rule-Id 判定到底命中了谁。
+ */
+const trial = reactive({ running: false, error: '', result: null })
+
+const caseExample = computed(() => {
+  const entry = activeCase.value
+  if (!entry) return null
+  const rule = entry.rule || {}
+  const base = exampleMockUrl(props.projectCode, activeEndpoint.value?.path || rule.path || '')
+  const example = exampleRequestForCase(rule, {
+    baseUrl: base,
+    envCode: environmentCode.value,
+    method: activeEndpoint.value?.method,
+    marker: entry.switchable && entry.name ? entry.name : ''
+  })
+  if (hasFaultInjection(rule)) {
+    example.runnable = false
+    example.notes = [
+      '这条 Case 配了故障注入，在线试会被挂起/断连拦住，请用 curl 在终端验证。',
+      ...example.notes
+    ]
+  }
+  return example
+})
+
+watch(() => activeCase.value?.id, () => {
+  trial.error = ''
+  trial.result = null
+})
+
+async function trialCaseHit() {
+  const example = caseExample.value
+  if (!example?.runnable || trial.running) return
+  trial.running = true
+  trial.error = ''
+  trial.result = null
+  try {
+    const response = await fetch(example.url, {
+      method: example.method,
+      headers: example.fetchHeaders,
+      body: example.fetchBody ?? undefined
+    })
+    const ruleId = response.headers.get('X-Mock-Rule-Id')
+    const hit = response.headers.get('X-Mock-Result')
+    const entry = activeCase.value
+    if (hit === 'HIT' && String(ruleId) === String(entry?.id)) {
+      trial.result = { ok: true, text: `命中了这条 Case（${response.status}）` }
+    } else if (hit === 'HIT') {
+      const other = (activeEndpoint.value?.cases || []).find((c) => String(c.id) === String(ruleId))
+      trial.result = {
+        ok: false,
+        text: `被「${other ? caseTitle(other) : `规则 #${ruleId}`}」接走，没命中这条 Case：对照示例检查条件与优先级分层`
+      }
+    } else {
+      trial.result = {
+        ok: false,
+        text: `未命中（${response.status} ${response.headers.get('X-Mock-Reason') || hit || 'NO_RULE'}）：示例没表达的读法（正则/取反/IP）需手工构造请求`
+      }
+    }
+  } catch (error) {
+    trial.error = `浏览器请求失败：${error?.message || error}。可在终端用 curl 复核。`
+  } finally {
+    trial.running = false
+  }
 }
 
 async function copyText(text, label = '内容') {
@@ -448,6 +521,7 @@ function blankDraft() {
     enabled: true,
     queryRows: [],
     headerRows: [],
+    bodyRows: [],
     sourceIps: '',
     sequenceOn: false,
     sequence: null,
@@ -545,6 +619,8 @@ function openEditCase(entry, { edit = true } = {}) {
     .filter(([name]) => name.toLowerCase() !== CASE_MARKER_HEADER.toLowerCase())
     .map(([name, value]) => ({ name, value: value === '*' ? '' : String(value ?? ''), exists: value === '*' }))
   const ipCondition = (entry.conditions || []).find((cond) => cond.kind === 'ip')
+  // Body 字段行只收结构化 dot-path 条件；legacy 整串匹配（bodyMatchType）不在弹窗里编辑，原样保留。
+  const bodyRows = bodyRowsFromRule(original)
   Object.assign(draft, {
     id: original.id ?? null,
     original,
@@ -553,7 +629,7 @@ function openEditCase(entry, { edit = true } = {}) {
     name: original.name || '',
     caseName: marker && !marker.wildcard ? String(marker.value) : '',
     switchable: isSwitchableCase(original),
-    mode: ipCondition ? 'ip' : (queryRows.length || headerRows.length ? 'business' : 'fallback'),
+    mode: ipCondition ? 'ip' : (queryRows.length || headerRows.length || bodyRows.length ? 'business' : 'fallback'),
     statusCode: Number(original.statusCode || 200),
     contentType: original.contentType || 'application/json',
     responseBody: original.responseBody || '',
@@ -563,6 +639,7 @@ function openEditCase(entry, { edit = true } = {}) {
     enabled: original.enabled !== false,
     queryRows,
     headerRows,
+    bodyRows,
     sourceIps: original.sourceIps || ipCondition?.value || '',
     sequenceOn: Boolean(original.responseSequence?.steps?.length),
     sequence: original.responseSequence ? JSON.parse(JSON.stringify(original.responseSequence)) : null,
@@ -648,6 +725,15 @@ function rowsToJson(rows) {
   return Object.keys(out).length ? out : null
 }
 
+/** Body 行给结构化条件的值：后端按 JSON 类型比较，纯数字/布尔要还原成对应类型。 */
+function typedRowValue(value) {
+  const text = String(value ?? '').trim()
+  if (text === 'true') return true
+  if (text === 'false') return false
+  if (text !== '' && /^-?\d+(\.\d+)?$/.test(text)) return Number(text)
+  return text
+}
+
 function autoCaseName() {
   const segment = String(draft.path || '/').split('/').filter(Boolean).pop() || 'case'
   return draft.caseName ? `${segment}-${draft.caseName}` : `${segment}-case`
@@ -660,6 +746,25 @@ function buildDraftPayload() {
   // untouched-through field is converted rather than echoed as a string. null stays null.
   if (payload.matchConditions != null) payload.matchConditions = conditionListOf(payload.matchConditions)
   const steps = draft.sequenceOn ? (draft.sequence?.steps || []) : []
+  // Body 字段行写入结构化条件（source=BODY）；其余来源的结构化条件原样透传，
+  // 标记行由 with/withoutCaseMarker 统一维护，legacy 整串 Body 匹配不经过这里。
+  const bodyConditions = draft.mode === 'business'
+    ? (draft.bodyRows || [])
+        .map((row) => {
+          const operator = row?.operator || 'equals'
+          return {
+            source: 'BODY',
+            field: String(row?.name || '').trim(),
+            operator,
+            value: operator === 'exists' ? null : typedRowValue(row?.value)
+          }
+        })
+        .filter((row) => row.field)
+    : []
+  const conditions = conditionListOf(payload.matchConditions ?? null)
+    .filter((condition) => !(condition
+      && String(condition.source || 'HEADER').toUpperCase() === 'BODY'))
+    .concat(bodyConditions)
   Object.assign(payload, {
     name: draft.name.trim() || autoCaseName(),
     path: draft.path.trim(),
@@ -677,6 +782,7 @@ function buildDraftPayload() {
       ? rowsToJson(draft.headerRows)
       : null,
     sourceIps: draft.mode === 'ip' ? (draft.sourceIps.trim() || null) : null,
+    matchConditions: conditions.length ? conditions : null,
     responseSequence: steps.length ? draft.sequence : null
   })
   Object.assign(payload, expiryPayload(draft.expiry))
@@ -704,8 +810,9 @@ const draftProblems = computed(() => {
       text: `Case 名 ${draft.caseName} 已被 #${duplicated[0].id} 使用：同名只会按优先级命中一条`
     })
   }
-  if (draft.mode === 'business' && !rowsToJson(draft.queryRows) && !rowsToJson(draft.headerRows)) {
-    out.push({ field: 'mode', text: '「按业务字段」至少要有一个 Query 或 Header 条件，否则它就变成了兜底' })
+  if (draft.mode === 'business' && !rowsToJson(draft.queryRows) && !rowsToJson(draft.headerRows)
+    && !(draft.bodyRows || []).some((row) => String(row?.name || '').trim())) {
+    out.push({ field: 'mode', text: '「按业务字段」至少要有一个 Query、Header 或 Body 条件，否则它就变成了兜底' })
   }
   if (draft.mode === 'ip' && !draft.sourceIps.trim()) {
     out.push({ field: 'sourceIps', text: '请填写来源 IP 或 CIDR，例如 10.0.0.0/8' })
@@ -1559,6 +1666,45 @@ function refreshAll() {
             <el-button size="small" @click="copyText(caseCurl(activeEndpoint, activeCase), 'curl')">curl</el-button>
             <el-button size="small" @click="emit('open-rule', activeCase.rule)">查看规则</el-button>
           </div>
+
+          <template v-if="caseExample">
+            <div class="side-title side-example-title">这样调应该会命中它</div>
+            <pre class="side-example mono" data-testid="ecw-example-curl">{{ caseExample.curl }}</pre>
+            <p
+              v-for="(note, index) in caseExample.notes"
+              :key="`${index}-${note}`"
+              class="side-text ecw-example-note"
+              data-testid="ecw-example-note"
+            >
+              {{ note }}
+            </p>
+            <div class="side-actions">
+              <el-button
+                size="small"
+                type="primary"
+                plain
+                data-testid="ecw-trial-hit"
+                :loading="trial.running"
+                :disabled="!caseExample.runnable"
+                @click="trialCaseHit"
+              >
+                在线试一下命中谁
+              </el-button>
+              <el-button size="small" @click="copyText(caseExample.curl, '示例 curl')">复制示例</el-button>
+            </div>
+            <p v-if="trial.error" class="side-text ecw-example-note">{{ trial.error }}</p>
+            <p
+              v-else-if="trial.result"
+              class="side-text"
+              :class="trial.result.ok ? 'ecw-trial-ok' : 'ecw-trial-miss'"
+              data-testid="ecw-trial-result"
+            >
+              <b>{{ trial.result.text }}</b>
+            </p>
+            <p v-else class="side-text">
+              还没试：会按上面的示例向平台发一次真实请求，只读命中证据头，不改任何数据。
+            </p>
+          </template>
         </div>
 
         <div class="side-block">
@@ -1751,6 +1897,37 @@ function refreshAll() {
             <el-button size="small" text type="primary" @click="draft.queryRows.push({ name: '', value: '' })">
               <PtIcon name="plus" :size="13" /> 加一个字段
             </el-button>
+          </div>
+
+          <div v-if="draft.mode === 'business'" class="dlg-field">
+            <label>业务字段条件（Body）</label>
+            <div v-for="(row, index) in draft.bodyRows" :key="index" class="dlg-row" data-testid="ecw-body-row">
+              <el-input v-model="row.name" size="small" placeholder="字段名，支持 user.level" />
+              <el-select v-model="row.operator" size="small" class="dlg-op" :aria-label="`第 ${index + 1} 个 Body 条件的读法`">
+                <el-option label="等于" value="equals" />
+                <el-option label="包含" value="contains" />
+                <el-option label="只要存在" value="exists" />
+              </el-select>
+              <el-input
+                v-model="row.value"
+                size="small"
+                placeholder="值，如 3"
+                :disabled="row.operator === 'exists'"
+              />
+              <el-button size="small" text @click="draft.bodyRows.splice(index, 1)">删除</el-button>
+            </div>
+            <el-button
+              size="small"
+              text
+              type="primary"
+              data-testid="ecw-add-body"
+              @click="draft.bodyRows.push({ name: '', operator: 'equals', value: '' })"
+            >
+              <PtIcon name="plus" :size="13" /> 加一个 Body 字段
+            </el-button>
+            <small class="dlg-hint">
+              调用方请求体带上这些字段就会命中该 Case；正则、取反等复杂读法请在规则编辑器的高级条件里配置。
+            </small>
           </div>
 
           <div v-if="draft.mode === 'ip'" class="dlg-field">
@@ -2471,6 +2648,39 @@ function refreshAll() {
   display: flex;
   flex-wrap: wrap;
   gap: 2px;
+}
+
+.dlg-op {
+  width: 96px;
+  flex: none;
+}
+
+.side-example-title {
+  margin-top: 12px;
+}
+
+.side-example {
+  margin: 6px 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--pt-line-soft);
+  border-radius: 6px;
+  background: var(--pt-surface-soft, rgba(125, 133, 152, 0.06));
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.ecw-example-note {
+  color: var(--pt-warn-text, var(--pt-warning));
+}
+
+.ecw-trial-ok b {
+  color: var(--pt-ok, #15803d);
+}
+
+.ecw-trial-miss b {
+  color: var(--pt-warn-text, var(--pt-warning));
 }
 
 .side-block {

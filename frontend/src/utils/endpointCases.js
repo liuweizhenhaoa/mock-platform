@@ -140,7 +140,9 @@ export function businessConditions(rule) {
       : String(condition.value ?? '')
     out.push({
       kind: source === 'QUERY' ? 'query' : source === 'BODY' ? 'body' : 'header',
-      field,
+      // 写入侧会把 Body 字段归一化成 `$.a.b` 的 JSONPath 形态；读侧统一剥回点分路径，
+      // 整串匹配的 `$` 保持不变（调用方用它区分 legacy bodyMatchType）。
+      field: source === 'BODY' && field.startsWith('$.') ? field.slice(2) : field,
       operator: String(condition.operator || 'equals'),
       value
     })
@@ -682,4 +684,125 @@ export function pickedCaseOf(cases, selectedId) {
 export function nextCaseSelection(currentId, clickedId) {
   if (clickedId == null || clickedId === '') return null
   return currentId === clickedId ? null : clickedId
+}
+
+// ---------------------------------------------------------------- 示例请求与命中自检（backlog #3）
+
+/** Query/Body 的值在 JSON 里多半是数字或布尔，示例要跟配置同型，否则后端按 JSON 类型比较会差型。 */
+function typedSampleValue(value) {
+  const text = String(value ?? '')
+  if (text === 'true') return true
+  if (text === 'false') return false
+  if (text !== '' && /^-?\d+(\.\d+)?$/.test(text)) return Number(text)
+  return text
+}
+
+function setDeep(target, dottedField, value) {
+  const parts = String(dottedField).split('.').filter(Boolean)
+  if (!parts.length) return
+  let node = target
+  for (const part of parts.slice(0, -1)) {
+    if (node[part] == null || typeof node[part] !== 'object') node[part] = {}
+    node = node[part]
+  }
+  node[parts.at(-1)] = value
+}
+
+/**
+ * 把一个 Case 的业务条件翻译成一个「照这样调应该会命中它」的示例请求（backlog #3）。
+ * 只处理能明确表达的读法：equals/contains 直接给值，exists 给占位值，其它算子（regex、
+ * notEquals、notExists）与来源 IP 不做臆测，放进 notes 让界面如实说明。`baseUrl` 传
+ * 具体化的 /mock/{project}{path}，这里只负责拼 query、组 body、出 curl。
+ */
+export function exampleRequestForCase(rule, { baseUrl = '', envCode = '', method, path, marker = '' } = {}) {
+  const rawMethod = String(method || rule?.method || 'GET').toUpperCase()
+  const effectiveMethod = rawMethod === 'ANY' ? 'GET' : rawMethod
+  const headers = { 'X-Mock-Env': envCode || '<env>' }
+  // 可手切的 Case 走标记头；调用方不带它就命中不了这条，示例必须替它带上。
+  if (marker) headers[CASE_MARKER_HEADER] = String(marker)
+  const query = {}
+  const bodyFields = {}
+  const notes = []
+  let rawBody = null
+  // legacy matchHeaders 不在 businessConditions 里（那里只收 marker 之外的结构化条件），
+  // 但示例请求要能带上这些真实条件；标记头本身不属于业务字段，跳过。
+  Object.entries(headerMapOf(rule?.matchHeaders)).forEach(([field, value]) => {
+    if (field.toLowerCase() === CASE_MARKER_HEADER.toLowerCase()) return
+    if (value === '*') {
+      headers[field] = '1'
+      notes.push(`Header ${field} 只要求存在，示例值用 1`)
+    } else {
+      headers[field] = String(value ?? '')
+    }
+  })
+  for (const row of businessConditions(rule)) {
+    if (row.kind === 'query') {
+      if (row.operator === 'equals' || row.operator === 'contains') query[row.field] = String(row.value ?? '')
+      else if (row.operator === 'exists') {
+        query[row.field] = '1'
+        notes.push(`Query ${row.field} 只要求存在，示例值用 1`)
+      } else notes.push(`Query ${row.field} 的「${row.operator}」读法无法用固定示例表达`)
+    } else if (row.kind === 'header') {
+      if (row.operator === 'equals') headers[row.field] = String(row.value ?? '')
+      else if (row.operator === 'exists') {
+        headers[row.field] = '1'
+        notes.push(`Header ${row.field} 只要求存在，示例值用 1`)
+      } else notes.push(`Header ${row.field} 的「${row.operator}」读法无法用固定示例表达`)
+    } else if (row.kind === 'body') {
+      if (row.field === '$') {
+        if (row.operator === 'equals' || row.operator === 'json' || row.operator === 'exact') rawBody = String(row.value ?? '')
+        else if (row.operator === 'contains') {
+          rawBody = String(row.value ?? '')
+          notes.push('Body 是「包含」读法，示例把整段文本当作请求体')
+        } else notes.push(`Body 整体的「${row.operator}」读法无法用固定示例表达`)
+      } else if (row.operator === 'equals' || row.operator === 'contains') {
+        setDeep(bodyFields, row.field, row.operator === 'equals' ? typedSampleValue(row.value) : String(row.value ?? ''))
+        if (row.operator === 'contains') notes.push(`Body ${row.field} 是「包含」读法，示例直接给整值`)
+      } else if (row.operator === 'exists') {
+        setDeep(bodyFields, row.field, 1)
+        notes.push(`Body ${row.field} 只要求存在，示例值用 1`)
+      } else notes.push(`Body ${row.field} 的「${row.operator}」读法无法用固定示例表达`)
+    } else if (row.kind === 'ip') {
+      notes.push('来源 IP 条件需要在匹配的机器上发起请求')
+    }
+  }
+  const allowsBody = !['GET', 'HEAD'].includes(effectiveMethod)
+  const hasFields = Object.keys(bodyFields).length > 0
+  const body = allowsBody ? (rawBody ?? (hasFields ? JSON.stringify(bodyFields, null, 2) : null)) : null
+  if (!allowsBody && (rawBody != null || hasFields)) notes.push('GET/HEAD 不携带请求体，Body 条件请用 curl 手工验证')
+  const search = new URLSearchParams()
+  Object.entries(query).forEach(([key, value]) => search.append(key, value))
+  const url = search.toString() ? `${baseUrl}?${search.toString()}` : baseUrl
+  const curlHeaders = Object.entries(headers).map(([key, value]) => `-H '${key}: ${value}'`)
+  if (body != null) curlHeaders.push(`-H 'Content-Type: application/json' -d '${body.replace(/\n/g, '').replace(/'/g, "'\\''")}'`)
+  const curl = `curl -i -X ${effectiveMethod} '${url || '<平台地址>/mock/…'}' ${curlHeaders.join(' ')}`.trim()
+  // fetch 用的可执行形态：占位 env 不发起真实请求。
+  const runnable = Boolean(baseUrl) && Boolean(envCode) && envCode !== '<env>'
+  return {
+    method: effectiveMethod,
+    url,
+    query,
+    headers,
+    body,
+    notes,
+    curl,
+    runnable,
+    fetchHeaders: { ...headers, ...(body != null ? { 'Content-Type': 'application/json' } : {}) },
+    fetchBody: body
+  }
+}
+
+/** 编辑弹窗用的 Body 字段行（不含 legacy 整串匹配的 `$`）。 */
+export function bodyRowsFromRule(rule) {
+  return businessConditions(rule)
+    .filter((row) => row.kind === 'body' && row.field !== '$')
+    .map((row) => ({ name: row.field, operator: row.operator, value: row.value }))
+}
+
+/** Case 是否带故障注入：带故障的自检会被挂起/断连拦住，界面对此改用提示而不是发请求。 */
+export function hasFaultInjection(rule) {
+  const fault = rule?.faultInjection
+  if (!fault) return false
+  if (typeof fault === 'string') return fault.includes('"mode"') || fault.includes("'mode'")
+  return Boolean(fault.mode)
 }

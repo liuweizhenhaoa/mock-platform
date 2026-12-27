@@ -1,6 +1,7 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
+  bodyRowsFromRule,
   businessConditions,
   caseClaimOf,
   caseDraftFromRule,
@@ -12,8 +13,10 @@ import {
   endpointIssues,
   endpointUsage,
   evidenceSummary,
+  exampleRequestForCase,
   filterEndpoints,
   groupByEndpoint,
+  hasFaultInjection,
   headerMapOf,
   hitStatsPhase,
   indexHitStats,
@@ -596,6 +599,8 @@ test('a Case row reads as the matcher\'s sentence, never as an operator literal'
   const rows = businessConditions({
     matchQuery: { page: '2' },
     matchConditions: JSON.stringify([
+      // The write API stores BODY fields as JSONPath ($.amount); the business rows strip that prefix back
+      // to the dot path the user typed, so the sentence reads as a business field, not as a JSON pointer.
       { source: 'BODY', field: '$.amount', operator: 'contains', value: '100' },
       { source: 'HEADER', field: 'X-Plan', operator: 'equals', value: 'pro' }
     ]),
@@ -607,7 +612,7 @@ test('a Case row reads as the matcher\'s sentence, never as an operator literal'
   })
   const spoken = rows.map((cond) => `${cond.field} ${markerConditionText(cond)}`).join(' · ')
   assert.equal(spoken,
-    'page 完全相等 2 · $.amount 包含 100 · X-Plan 完全相等 pro · $ 包含这些字段 {"status":"paid"} · sourceIp 属于列表 10.1.2.3')
+    'page 完全相等 2 · amount 包含 100 · X-Plan 完全相等 pro · $ 包含这些字段 {"status":"paid"} · sourceIp 属于列表 10.1.2.3')
   assert.ok(!/equals|contains|notExists|json/.test(spoken), spoken)
 })
 
@@ -624,4 +629,82 @@ test('the Case detail stays closed until a row is clicked, and clicking it again
   assert.equal(nextCaseSelection(12, 12), null)
   assert.equal(nextCaseSelection(12, 11), 11)
   assert.equal(nextCaseSelection(null, null), null)
+})
+
+test('exampleRequestForCase turns business-field cases into a runnable sample (backlog #3)', () => {
+  const rule = {
+    id: 7,
+    method: 'POST',
+    path: '/api/pay/{id}',
+    enabled: true,
+    matchQuery: JSON.stringify({ channel: 'alipay' }),
+    matchConditions: JSON.stringify([
+      { source: 'BODY', field: 'user.level', operator: 'equals', value: '3' },
+      { source: 'BODY', field: 'couponId', operator: 'exists' },
+      { source: 'QUERY', field: 'debug', operator: 'regex', value: '^1$' }
+    ])
+  }
+  const example = exampleRequestForCase(rule, {
+    baseUrl: '/mock/PAY/api/pay/1',
+    envCode: 'dev'
+  })
+  assert.equal(example.method, 'POST')
+  assert.equal(example.url, '/mock/PAY/api/pay/1?channel=alipay')
+  const body = JSON.parse(example.body)
+  assert.deepEqual(body, { user: { level: 3 }, couponId: 1 })
+  assert.equal(example.headers['X-Mock-Env'], 'dev')
+  assert.ok(example.notes.some((note) => note.includes('debug')))
+  assert.ok(example.notes.some((note) => note.includes('couponId')))
+  assert.ok(example.curl.includes('channel=alipay'))
+  assert.ok(example.curl.includes('-d'))
+  assert.equal(example.runnable, true)
+})
+
+test('exampleRequestForCase drops bodies on GET, skips the case marker header and flags ip-only rules', () => {
+  const getRule = {
+    id: 8,
+    method: 'GET',
+    path: '/api/users/1',
+    enabled: true,
+    matchHeaders: JSON.stringify({ 'X-Mock-Case': 'fast', 'X-Tenant': 'acme' }),
+    matchConditions: JSON.stringify([{ source: 'BODY', field: 'flag', operator: 'equals', value: 'true' }])
+  }
+  const example = exampleRequestForCase(getRule, { baseUrl: '/mock/PAY/api/users/1', envCode: 'dev' })
+  assert.equal(example.body, null)
+  assert.equal(example.headers['X-Mock-Case'], undefined)
+  assert.equal(example.headers['X-Tenant'], 'acme')
+  assert.ok(example.notes.some((note) => note.includes('GET/HEAD')))
+  const ipOnly = { id: 9, method: 'GET', path: '/api/x', enabled: true, sourceIps: '10.0.0.0/8' }
+  assert.ok(exampleRequestForCase(ipOnly, { baseUrl: '/mock/PAY/api/x', envCode: 'dev' })
+    .notes.some((note) => note.includes('来源 IP')))
+})
+
+test('bodyRowsFromRule exposes only editable dot-field rows, hasFaultInjection reads both shapes', () => {
+  const rule = {
+    bodyMatchType: 'JSON',
+    bodyMatchValue: '{"a":1}',
+    matchConditions: JSON.stringify([
+      { source: 'BODY', field: 'user.level', operator: 'equals', value: '3' },
+      { source: 'HEADER', field: 'X-Mock-Case', operator: 'equals', value: 'fast' }
+    ])
+  }
+  const rows = bodyRowsFromRule(rule)
+  assert.equal(rows.length, 1)
+  assert.deepEqual(rows[0], { name: 'user.level', operator: 'equals', value: '3' })
+  // 后端把字段存成 `$.user.level`，读侧必须剥回点分路径；整串 `$` 仍归 legacy 不进行编辑。
+  const stored = bodyRowsFromRule({
+    matchConditions: JSON.stringify([
+      { source: 'BODY', field: '$.user.level', operator: 'equals', value: 3 },
+      { source: 'BODY', field: '$', operator: 'json', value: '{"a":1}' }
+    ])
+  })
+  assert.deepEqual(stored, [{ name: 'user.level', operator: 'equals', value: '3' }])
+  const fromStored = exampleRequestForCase({
+    id: 21, method: 'POST', path: '/api/pay', enabled: true,
+    matchConditions: JSON.stringify([{ source: 'BODY', field: '$.user.level', operator: 'equals', value: 3 }])
+  }, { baseUrl: '/mock/PAY/api/pay', envCode: 'dev' })
+  assert.deepEqual(JSON.parse(fromStored.body), { user: { level: 3 } })
+  assert.equal(hasFaultInjection({ faultInjection: { mode: 'timeout', holdMs: 100 } }), true)
+  assert.equal(hasFaultInjection({ faultInjection: '{"mode":"reset"}' }), true)
+  assert.equal(hasFaultInjection({ faultInjection: null }), false)
 })
