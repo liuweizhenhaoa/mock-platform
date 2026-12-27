@@ -78,6 +78,7 @@ public class HttpMockService {
     private final RequestIdempotencyService requestIdempotencyService;
     private final ResponseTemplateRenderer templateRenderer;
     private final ResponseSequenceService responseSequenceService;
+    private final HoldConcurrencyGuard holdConcurrencyGuard;
     private final TransactionTemplate ownedTransaction;
 
     public HttpMockService(ProjectRepository projectRepository,
@@ -89,6 +90,7 @@ public class HttpMockService {
                            RequestIdempotencyService requestIdempotencyService,
                            ResponseTemplateRenderer templateRenderer,
                            ResponseSequenceService responseSequenceService,
+                           HoldConcurrencyGuard holdConcurrencyGuard,
                            PlatformTransactionManager transactionManager) {
         this.projectRepository = projectRepository;
         this.ruleRepository = ruleRepository;
@@ -99,6 +101,7 @@ public class HttpMockService {
         this.requestIdempotencyService = requestIdempotencyService;
         this.templateRenderer = templateRenderer;
         this.responseSequenceService = responseSequenceService;
+        this.holdConcurrencyGuard = holdConcurrencyGuard;
         this.ownedTransaction = new TransactionTemplate(transactionManager);
     }
 
@@ -476,8 +479,11 @@ public class HttpMockService {
                 && !step.contentType().isBlank() ? step.contentType() : rule.getContentType();
         String bodySource = step != null && step.responseBody() != null
                 ? step.responseBody() : rule.getResponseBody();
+        // 挂起并发护栏：拿不到名额就跳过 sleep 立即应答（不排队），并在响应头与日志里
+        // 明说「慢响应被护栏跳过」，而不是伪装成规则没配延迟。
+        boolean delayHeld = delayMs > 0 && holdConcurrencyGuard.tryBegin();
         try {
-            if (delayMs > 0) {
+            if (delayHeld) {
                 Thread.sleep(delayMs);
             }
         } catch (InterruptedException e) {
@@ -490,7 +496,12 @@ public class HttpMockService {
                     null, null, request.getRemoteAddr(), clientTraceId, tradeBatch);
             return error(HttpStatus.INTERNAL_SERVER_ERROR,
                     Map.of("matched", false, "message", "Mock delay interrupted"), traceId);
+        } finally {
+            if (delayHeld) {
+                holdConcurrencyGuard.end();
+            }
         }
+        boolean delayThrottled = delayMs > 0 && !delayHeld;
 
         String responseBody = templateRenderer.render(
                 bodySource == null ? "" : bodySource,
@@ -517,6 +528,9 @@ public class HttpMockService {
         }
         responseHeaders.set("X-Mock-Rule-Id", String.valueOf(rule.getId()));
         responseHeaders.set("X-Mock-Delay-Ms", String.valueOf(delayMs));
+        if (delayThrottled) {
+            responseHeaders.set(HoldConcurrencyGuard.HEADER, "delay");
+        }
         // Explicit hit marker for agents: a rule is allowed to return any status (including 404),
         // so the agent cannot infer "rewritten" from the status code alone.
         responseHeaders.set("X-Mock-Result", "HIT");
@@ -552,25 +566,32 @@ public class HttpMockService {
         // fault only decides whether the finished response ever reaches the caller.
         FaultInjection fault = rule.getFaultInjection();
         int faultHoldMs = 0;
+        boolean faultThrottled = false;
         if (fault != null) {
             faultHoldMs = FaultInjectionSupport.holdMsOf(fault);
-            if (faultHoldMs > 0) {
-                try {
+            boolean faultHeld = faultHoldMs > 0 && holdConcurrencyGuard.tryBegin();
+            faultThrottled = faultHoldMs > 0 && !faultHeld;
+            try {
+                if (faultHeld) {
                     Thread.sleep(faultHoldMs);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    String interruptedTrace = logService.recordDetailed(project.getId(), environmentCode,
-                            "HTTP", method + " " + path, true, rule.getId(), rule.getName(),
-                            "FAULT_HOLD_INTERRUPTED",
-                            requestSummary(method, path, queryString), headers, body,
-                            "500 mock fault hold interrupted", elapsedMsCeil(startedAt),
-                            method, path, sanitizeQuery(queryString), diagnostics,
-                            ruleVersion == null ? null : ruleVersion.getId(),
-                            ruleVersion == null ? null : ruleVersion.getVersionNumber(),
-                            request.getRemoteAddr(), clientTraceId, tradeBatch);
-                    return error(HttpStatus.INTERNAL_SERVER_ERROR,
-                            Map.of("matched", true, "message", "Mock fault hold interrupted"),
-                            interruptedTrace);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                String interruptedTrace = logService.recordDetailed(project.getId(), environmentCode,
+                        "HTTP", method + " " + path, true, rule.getId(), rule.getName(),
+                        "FAULT_HOLD_INTERRUPTED",
+                        requestSummary(method, path, queryString), headers, body,
+                        "500 mock fault hold interrupted", elapsedMsCeil(startedAt),
+                        method, path, sanitizeQuery(queryString), diagnostics,
+                        ruleVersion == null ? null : ruleVersion.getId(),
+                        ruleVersion == null ? null : ruleVersion.getVersionNumber(),
+                        request.getRemoteAddr(), clientTraceId, tradeBatch);
+                return error(HttpStatus.INTERNAL_SERVER_ERROR,
+                        Map.of("matched", true, "message", "Mock fault hold interrupted"),
+                        interruptedTrace);
+            } finally {
+                if (faultHeld) {
+                    holdConcurrencyGuard.end();
                 }
             }
             // Evidence headers are written before the connection breaks so a caller that reads the
@@ -578,15 +599,23 @@ public class HttpMockService {
             // real downstream failure.
             responseHeaders.set(FaultInjectionSupport.HEADER, fault.mode());
             responseHeaders.set(FaultInjectionSupport.HOLD_HEADER, String.valueOf(faultHoldMs));
+            if (faultThrottled) {
+                responseHeaders.set(HoldConcurrencyGuard.HEADER, delayThrottled ? "delay+timeout" : "timeout");
+            }
         }
 
         byte[] responseBytes = responseBody.getBytes(StandardCharsets.UTF_8);
         String responseSummary = fault == null
                 ? statusCode + " " + snippet(responseBody)
+                        + (delayThrottled ? "（护栏跳过 " + delayMs + " ms 挂起）" : "")
                 // 000 keeps the console's status badge honest: the caller never got a usable status.
                 : FAULT_SUMMARY_PREFIX + "「" + FaultInjectionSupport.label(fault) + "」：响应头已发出，"
                         + "响应体（" + responseBytes.length + " 字节）未返回，连接由服务端关闭"
-                        + (faultHoldMs > 0 ? "，先挂起 " + faultHoldMs + " ms" : "");
+                        + (faultHoldMs > 0
+                                ? (faultThrottled
+                                        ? "，挂起并发已达上限、未挂起直接断开"
+                                        : "，先挂起 " + faultHoldMs + " ms")
+                                : "");
 
         String traceId = logService.recordDetailed(project.getId(), environmentCode, "HTTP",
                 method + " " + path, true, rule.getId(), rule.getName(), null,

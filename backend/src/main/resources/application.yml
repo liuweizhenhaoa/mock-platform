@@ -59,6 +59,13 @@ mock:
     require-token: ${MOCK_CLIENT_CONFIG_REQUIRE_TOKEN:true}
   # Test-only escape hatch for temporary verification instances.
   skip-password-change: ${MOCK_SKIP_PASSWORD_CHANGE:false}
+  fault:
+    # 防误配置护栏：同时处于「挂起」状态的 mock 请求上限（慢响应 delayMs 与超时故障
+    # holdMs 都在 Tomcat 请求线程里 sleep，单条高频长挂起规则可以把整个线程池挂满，
+    # 连控制台 API 都失去响应）。默认 64 足够联调（限内 1-60s 挂起行为完全不变），
+    # 只防误配置；超限不排队：慢响应立即正常返回、超时故障立即掐断，响应头
+    # X-Mock-Hold-Throttled 与调用日志都会说明被跳过，绝不静默。0 = 不限制。
+    hold-max-concurrent: ${MOCK_FAULT_HOLD_MAX_CONCURRENT:64}
   # Access tokens were removed. Agents and mock clients are identified by the configured
   # project/environment; no credential is generated or validated.
   agent:
