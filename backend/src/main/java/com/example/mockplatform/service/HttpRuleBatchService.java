@@ -7,6 +7,9 @@ import com.example.mockplatform.dto.BatchCreateResult;
 import com.example.mockplatform.dto.BatchResponseRequest;
 import com.example.mockplatform.dto.BatchRulePreviewRequest;
 import com.example.mockplatform.dto.BatchRulePreviewResponse;
+import com.example.mockplatform.dto.BatchUndoPreviewResponse;
+import com.example.mockplatform.dto.BatchUndoRequest;
+import com.example.mockplatform.dto.BatchUndoResult;
 import com.example.mockplatform.dto.BatchUpdateResult;
 import com.example.mockplatform.dto.FaultInjection;
 import com.example.mockplatform.dto.HttpRuleRequest;
@@ -20,7 +23,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -28,6 +33,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -54,6 +60,14 @@ public class HttpRuleBatchService {
     private final TransactionTemplate transaction;
     private final Map<String, CachedBatch> idempotencyCache = new ConcurrentHashMap<>();
     private final Object idempotencyMonitor = new Object();
+
+    /** 批量回滚台账：仅存最近 UNDO_LIMIT 个「已应用」批次的改前快照（进程内，重启即失效）。 */
+    private static final int UNDO_LIMIT = 20;
+    private final Deque<UndoEntry> undoLedger = new ArrayDeque<>();
+
+    private record UndoEntry(String batchId, Long projectId, String scope,
+                             Map<Long, HttpRuleRequest> before, Instant createdAt) {
+    }
 
     private record CachedBatch(String fingerprint, List<HttpMockRule> rules, boolean mixedResponses,
                                Instant expiresAt) {
@@ -390,8 +404,10 @@ public class HttpRuleBatchService {
         }
         List<HttpMockRule> rules = loadRulesForUpdate(projectId, request.ruleIds());
         List<HttpRuleRequest> proposed = new ArrayList<>();
+        Map<Long, HttpRuleRequest> beforeSnapshots = new LinkedHashMap<>();
         for (HttpMockRule rule : rules) {
             HttpRuleRequest base = ruleService.snapshotOf(rule);
+            beforeSnapshots.put(rule.getId(), base);
             List<MatchCondition> existing = base.matchConditions() == null
                     ? List.of() : base.matchConditions();
             List<MatchCondition> merged = new ArrayList<>(existing);
@@ -426,11 +442,14 @@ public class HttpRuleBatchService {
                     updated.add(ruleService.update(rules.get(i).getId(), proposed.get(i), false,
                             "批量加条件"));
                 }
-                return new BatchUpdateResult(updated.size(), updated, shadowed, false, false, false);
+                return new BatchUpdateResult(updated.size(), updated, shadowed, false, false, false,
+                        UUID.randomUUID().toString());
             });
             if (result == null) {
                 throw new IllegalStateException("批量加条件未返回结果");
             }
+            pushUndo(new UndoEntry(result.undoBatchId(), projectId, "CONDITIONS",
+                    beforeSnapshots, Instant.now()));
             if (key != null) {
                 storeCache(cacheKey(projectId, "conditions", key), new CachedBatch(
                         fingerprint, result.rules(), false, Instant.now().plus(IDEMPOTENCY_TTL)));
@@ -462,8 +481,10 @@ public class HttpRuleBatchService {
         List<HttpMockRule> rules = loadRulesForUpdate(projectId, request.ruleIds());
         boolean mixedResponses = isMixedResponse(rules);
         List<HttpRuleRequest> proposed = new ArrayList<>();
+        Map<Long, HttpRuleRequest> beforeSnapshots = new LinkedHashMap<>();
         for (HttpMockRule rule : rules) {
             HttpRuleRequest base = ruleService.snapshotOf(rule);
+            beforeSnapshots.put(rule.getId(), base);
             Integer delayMs = request.delayMs() != null ? request.delayMs() : base.delayMs();
             // Same "absent keeps the current value" rule as the delay, so a batch 改响应 never quietly
             // removes an intentional 超时/断连. mode=none normalises to null and clears it for all.
@@ -499,11 +520,13 @@ public class HttpRuleBatchService {
                             "批量改响应"));
                 }
                 return new BatchUpdateResult(updated.size(), updated, List.of(), false,
-                        mixedResponses, false);
+                        mixedResponses, false, UUID.randomUUID().toString());
             });
             if (result == null) {
                 throw new IllegalStateException("批量改响应未返回结果");
             }
+            pushUndo(new UndoEntry(result.undoBatchId(), projectId, "RESPONSE",
+                    beforeSnapshots, Instant.now()));
             if (key != null) {
                 storeCache(cacheKey(projectId, "response", key), new CachedBatch(
                         fingerprint, result.rules(), mixedResponses,
@@ -530,6 +553,209 @@ public class HttpRuleBatchService {
             }
         }
         return false;
+    }
+
+    // ------------------------------------------------------------------ batch undo (回滚)
+
+    /** Read-only preview of 「回滚这批改动」: per-rule 改前/现在 摘要 + 范围内字段是否仍待还原. */
+    public BatchUndoPreviewResponse undoPreview(Long projectId, String batchId) {
+        synchronized (idempotencyMonitor) {
+            UndoEntry entry = requireUndoEntry(projectId, batchId);
+            List<BatchUndoPreviewResponse.Row> rows = new ArrayList<>();
+            int restorable = 0;
+            int already = 0;
+            int missing = 0;
+            for (Map.Entry<Long, HttpRuleRequest> item : entry.before().entrySet()) {
+                HttpRuleRequest before = item.getValue();
+                HttpMockRule rule = ruleRepository.findById(item.getKey()).orElse(null);
+                if (rule == null) {
+                    missing++;
+                    rows.add(new BatchUndoPreviewResponse.Row(item.getKey(), before.name(),
+                            "RULE_MISSING", summaryOf(entry.scope(), before), "（规则已删除，跳过）", List.of()));
+                    continue;
+                }
+                HttpRuleRequest current = ruleService.snapshotOf(rule);
+                List<String> drift = outOfScopeChanges(entry.scope(), before, current);
+                if (scopeEquals(entry.scope(), before, current)) {
+                    already++;
+                    rows.add(new BatchUndoPreviewResponse.Row(item.getKey(), current.name(),
+                            "ALREADY_RESTORED", summaryOf(entry.scope(), before),
+                            summaryOf(entry.scope(), current), drift));
+                } else {
+                    restorable++;
+                    rows.add(new BatchUndoPreviewResponse.Row(item.getKey(), current.name(),
+                            "RESTORABLE", summaryOf(entry.scope(), before),
+                            summaryOf(entry.scope(), current), drift));
+                }
+            }
+            return new BatchUndoPreviewResponse(batchId, entry.scope(), restorable, already,
+                    missing, rows);
+        }
+    }
+
+    /**
+     * Executes the rollback: restores only the fields inside the batch scope from the pre-batch
+     * snapshot, keeps any later edits outside the scope, and consumes the ledger entry so the
+     * same batch cannot be rolled back twice.
+     */
+    public BatchUndoResult undo(Long projectId, BatchUndoRequest request) {
+        if (request == null || request.batchId() == null || request.batchId().isBlank()) {
+            throw new IllegalArgumentException("请提供要回滚的批次号");
+        }
+        synchronized (idempotencyMonitor) {
+            UndoEntry entry = requireUndoEntry(projectId, request.batchId());
+            BatchUndoResult result = transaction.execute(status -> {
+                List<HttpMockRule> restored = new ArrayList<>();
+                int skippedMissing = 0;
+                for (Map.Entry<Long, HttpRuleRequest> item : entry.before().entrySet()) {
+                    HttpMockRule rule = ruleRepository.findById(item.getKey()).orElse(null);
+                    if (rule == null) {
+                        skippedMissing++;
+                        continue;
+                    }
+                    HttpRuleRequest current = ruleService.snapshotOf(rule);
+                    if (scopeEquals(entry.scope(), item.getValue(), current)) {
+                        continue;
+                    }
+                    restored.add(ruleService.update(rule.getId(),
+                            restoreScope(entry.scope(), current, item.getValue()), false, "批量回滚"));
+                }
+                return new BatchUndoResult(entry.batchId(), entry.scope(), restored.size(),
+                        skippedMissing, restored);
+            });
+            if (result == null) {
+                throw new IllegalStateException("批量回滚未返回结果");
+            }
+            undoLedger.remove(entry);
+            return result;
+        }
+    }
+
+    private void pushUndo(UndoEntry entry) {
+        undoLedger.addFirst(entry);
+        while (undoLedger.size() > UNDO_LIMIT) {
+            undoLedger.removeLast();
+        }
+    }
+
+    private UndoEntry requireUndoEntry(Long projectId, String batchId) {
+        for (UndoEntry candidate : undoLedger) {
+            if (candidate.batchId().equals(batchId)) {
+                if (!Objects.equals(candidate.projectId(), projectId)) {
+                    throw new NotFoundException("回滚批次不存在");
+                }
+                return candidate;
+            }
+        }
+        throw new IllegalArgumentException("回滚批次不存在或已过期：台账仅保留最近 " + UNDO_LIMIT
+                + " 批，且服务重启后失效");
+    }
+
+    private HttpRuleRequest restoreScope(String scope, HttpRuleRequest current, HttpRuleRequest before) {
+        if ("CONDITIONS".equals(scope)) {
+            return withConditions(current, before.matchConditions());
+        }
+        return new HttpRuleRequest(current.name(), current.path(), current.method(),
+                current.matchHeaders(), current.matchQuery(), current.bodyMatchType(),
+                current.bodyMatchValue(), before.statusCode(), before.contentType(),
+                before.responseBody(), before.responseHeaders(), before.delayMs(),
+                current.priority(), current.enabled(), current.environmentId(), current.expiresAt(),
+                current.permanent(), current.sourceIps(), current.targetHost(), current.matchBody(),
+                before.responseSequence(), current.matchConditions(), before.faultInjection());
+    }
+
+    private boolean scopeEquals(String scope, HttpRuleRequest before, HttpRuleRequest current) {
+        if ("CONDITIONS".equals(scope)) {
+            return Objects.equals(before.matchConditions() == null ? List.of() : before.matchConditions(),
+                    current.matchConditions() == null ? List.of() : current.matchConditions());
+        }
+        return Objects.equals(before.statusCode(), current.statusCode())
+                && Objects.equals(nullToEmpty(before.contentType()), nullToEmpty(current.contentType()))
+                && Objects.equals(nullToEmpty(before.responseBody()), nullToEmpty(current.responseBody()))
+                && Objects.equals(before.responseHeaders() == null ? Map.of() : before.responseHeaders(),
+                        current.responseHeaders() == null ? Map.of() : current.responseHeaders())
+                && Objects.equals(before.delayMs(), current.delayMs())
+                && Objects.equals(before.faultInjection(), current.faultInjection())
+                && Objects.equals(before.responseSequence(), current.responseSequence());
+    }
+
+    private List<String> outOfScopeChanges(String scope, HttpRuleRequest before, HttpRuleRequest current) {
+        Set<String> inScope = "CONDITIONS".equals(scope)
+                ? Set.of("附加条件")
+                : Set.of("状态码", "内容类型", "响应体", "响应头", "延迟", "故障注入", "响应序列");
+        List<String> changed = new ArrayList<>();
+        Object[][] fields = {
+                {"名称", before.name(), current.name()},
+                {"路径", before.path(), current.path()},
+                {"方法", before.method(), current.method()},
+                {"请求头匹配", before.matchHeaders(), current.matchHeaders()},
+                {"查询参数匹配", before.matchQuery(), current.matchQuery()},
+                {"请求体匹配", before.bodyMatchType() + "|" + before.bodyMatchValue(),
+                        current.bodyMatchType() + "|" + current.bodyMatchValue()},
+                {"状态码", before.statusCode(), current.statusCode()},
+                {"内容类型", nullToEmpty(before.contentType()), nullToEmpty(current.contentType())},
+                {"响应体", nullToEmpty(before.responseBody()), nullToEmpty(current.responseBody())},
+                {"响应头", before.responseHeaders(), current.responseHeaders()},
+                {"延迟", before.delayMs(), current.delayMs()},
+                {"优先级", before.priority(), current.priority()},
+                {"启用", before.enabled(), current.enabled()},
+                {"过期时间", before.expiresAt(), current.expiresAt()},
+                {"永久有效", before.permanent(), current.permanent()},
+                {"来源 IP", before.sourceIps(), current.sourceIps()},
+                {"转发目标", before.targetHost(), current.targetHost()},
+                {"请求体透传", before.matchBody(), current.matchBody()},
+                {"响应序列", before.responseSequence(), current.responseSequence()},
+                {"附加条件", before.matchConditions(), current.matchConditions()},
+                {"故障注入", before.faultInjection(), current.faultInjection()},
+        };
+        for (Object[] field : fields) {
+            if (inScope.contains((String) field[0])) {
+                continue;
+            }
+            if (!Objects.equals(field[1], field[2])) {
+                changed.add((String) field[0]);
+            }
+        }
+        return changed;
+    }
+
+    private String summaryOf(String scope, HttpRuleRequest request) {
+        if ("CONDITIONS".equals(scope)) {
+            List<MatchCondition> conditions = request.matchConditions() == null
+                    ? List.of() : request.matchConditions();
+            if (conditions.isEmpty()) {
+                return "无附加条件";
+            }
+            StringBuilder sb = new StringBuilder(conditions.size() + " 个条件：");
+            conditions.stream().limit(3).forEach(condition -> sb.append('[').append(condition.source())
+                    .append(' ').append(condition.field()).append(' ').append(condition.operator())
+                    .append(' ').append(condition.value()).append("] "));
+            if (conditions.size() > 3) {
+                sb.append("…");
+            }
+            return sb.toString().trim();
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(request.statusCode()).append(" · ")
+                .append(nullToEmpty(request.contentType())).append(" · 响应体 ")
+                .append(nullToEmpty(request.responseBody()).length()).append(" 字符");
+        if (request.delayMs() != null && request.delayMs() > 0) {
+            sb.append(" · 延迟 ").append(request.delayMs()).append("ms");
+        }
+        if (request.faultInjection() != null) {
+            sb.append(" · 故障 ").append(request.faultInjection().mode());
+            if (request.faultInjection().holdMs() != null && request.faultInjection().holdMs() > 0) {
+                sb.append(' ').append(request.faultInjection().holdMs()).append("ms");
+            }
+        }
+        if (request.responseSequence() != null) {
+            sb.append(" · 响应序列 ").append(request.responseSequence().steps().size()).append(" 步");
+        }
+        return sb.toString();
+    }
+
+    private String nullToEmpty(String value) {
+        return value == null ? "" : value;
     }
 
     // ------------------------------------------------------------------ shared helpers

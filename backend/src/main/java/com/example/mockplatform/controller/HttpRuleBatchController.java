@@ -6,6 +6,9 @@ import com.example.mockplatform.dto.BatchCreateResult;
 import com.example.mockplatform.dto.BatchResponseRequest;
 import com.example.mockplatform.dto.BatchRulePreviewRequest;
 import com.example.mockplatform.dto.BatchRulePreviewResponse;
+import com.example.mockplatform.dto.BatchUndoPreviewResponse;
+import com.example.mockplatform.dto.BatchUndoRequest;
+import com.example.mockplatform.dto.BatchUndoResult;
 import com.example.mockplatform.dto.BatchUpdateResult;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.entity.HttpMockRule;
@@ -90,6 +93,28 @@ public class HttpRuleBatchController {
         }
         requireRuleAccess(projectId, request.ruleIds());
         return batchService.updateResponse(projectId, request);
+    }
+
+    /** 回滚预览：列出这批「批量加条件 / 批量改响应」每条规则的改前/现在摘要（不写库）. */
+    @PostMapping("/undo/preview")
+    public BatchUndoPreviewResponse undoPreview(@PathVariable Long projectId,
+                                                @RequestBody BatchUndoRequest request) {
+        requireBatchId(request);
+        return batchService.undoPreview(projectId, request.batchId());
+    }
+
+    /** 执行回滚：仅把批量范围内的字段还原为改前快照，批次消耗后不可重复回滚. */
+    @PostMapping("/undo")
+    public BatchUndoResult undo(@PathVariable Long projectId,
+                                @RequestBody BatchUndoRequest request) {
+        requireBatchId(request);
+        return batchService.undo(projectId, request);
+    }
+
+    private void requireBatchId(BatchUndoRequest request) {
+        if (request == null || request.batchId() == null || request.batchId().isBlank()) {
+            throw new IllegalArgumentException("请提供要回滚的批次号");
+        }
     }
 
     private void requireRuleAccess(Long projectId, java.util.List<Long> ruleIds) {
