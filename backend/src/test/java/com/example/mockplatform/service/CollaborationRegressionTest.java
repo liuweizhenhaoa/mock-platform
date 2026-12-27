@@ -2,6 +2,7 @@ package com.example.mockplatform.service;
 
 import com.example.mockplatform.dto.AgentAnnotation;
 import com.example.mockplatform.dto.AgentAnnotationReport;
+import com.example.mockplatform.dto.EmergencyRestoreRequest;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.dto.MethodRuleRequest;
 import com.example.mockplatform.dto.ProjectRequest;
@@ -230,9 +231,14 @@ class CollaborationRegressionTest {
     }
 
     @Test
-    void historicalEmergencyStopWithoutRuleIdsIsNotRestorable() {
+    void historicalEmergencyStopWithoutRuleIdsOffersConfirmedBatchRestore() {
         Project project = project("LEGACYSTOP");
         Long environmentId = projectService.ensureDefaultEnvironment(project.getId()).getId();
+        HttpMockRule stopped = httpRuleService.create(project.getId(), httpRequest("A", "/legacy-a", 0,
+                "{}", null));
+        HttpMockRule live = httpRuleService.create(project.getId(), httpRequest("B", "/legacy-b", 0,
+                "{}", null));
+        httpRuleService.setState(stopped.getId(), false, null, "manual disable");
         activityService.record(project.getId(), environmentId,
                 ActivityService.ACTION_EMERGENCY_STOP, "ENVIRONMENT", environmentId, "default",
                 "历史应急全停：停用 3 条 Mock", Map.of("totalDisabled", 3));
@@ -244,10 +250,35 @@ class CollaborationRegressionTest {
         assertThat(last.get("tracked")).isEqualTo(false);
         assertThat(last.get("restoreableCount")).isEqualTo(0);
         assertThat(last.get("stoppedTotal")).isEqualTo(3);
+        // The legacy stop infers a confirmable candidate list instead of dead-ending: only rules that
+        // are still disabled and were last touched before the stop qualify.
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> candidates = (List<Map<String, Object>>) last.get("candidates");
+        assertThat(candidates).singleElement()
+                .matches(row -> "HTTP".equals(row.get("type")) && stopped.getId().equals(row.get("ruleId")));
+        assertThat(last.get("candidatesCount")).isEqualTo(1);
 
+        // Without an explicit confirmation the recorded-batch path still restores nothing.
         Map<String, Object> restore = collaborationService.emergencyRestore(project.getId(), null);
         assertThat(restore.get("totalRestored")).isEqualTo(0);
         assertThat(restore.get("stoppedTotal")).isEqualTo(3);
+
+        // The confirmed list revives exactly the checked rule; an already-enabled id is skipped,
+        // not silently counted, and the activity records the manual batch provenance.
+        Map<String, Object> confirmed = collaborationService.emergencyRestore(project.getId(), null,
+                new EmergencyRestoreRequest(List.of(stopped.getId(), live.getId()), List.of()));
+        assertThat(confirmed.get("totalRestored")).isEqualTo(1);
+        assertThat(confirmed.get("restoredHttp")).isEqualTo(1);
+        assertThat(confirmed.get("skipped")).isEqualTo(1);
+        assertThat(confirmed.get("manualBatch")).isEqualTo(true);
+        Map<Long, Boolean> state = httpRuleService.list(project.getId(), null).stream()
+                .collect(java.util.stream.Collectors.toMap(HttpMockRule::getId, HttpMockRule::isEnabled));
+        assertThat(state.get(stopped.getId())).isTrue();
+        assertThat(state.get(live.getId())).isTrue();
+        List<ActivityEvent> restoredEvents =
+                activityEvents(project.getId(), ActivityService.ACTION_EMERGENCY_RESTORED);
+        assertThat(restoredEvents).hasSize(1);
+        assertThat(restoredEvents.get(0).getDetail()).contains("manualBatch");
     }
 
     @Test

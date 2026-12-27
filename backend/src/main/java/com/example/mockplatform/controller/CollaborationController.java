@@ -1,5 +1,6 @@
 package com.example.mockplatform.controller;
 
+import com.example.mockplatform.dto.EmergencyRestoreRequest;
 import com.example.mockplatform.entity.ActivityEvent;
 import com.example.mockplatform.security.AccessLevel;
 import com.example.mockplatform.security.ProjectGuard;
@@ -67,9 +68,10 @@ public class CollaborationController {
 
     @PostMapping("/emergency-restore")
     public Map<String, Object> emergencyRestore(@PathVariable Long projectId,
-                                                @RequestParam(required = false) String environment) {
+                                                @RequestParam(required = false) String environment,
+                                                @RequestBody(required = false) EmergencyRestoreRequest body) {
         projectGuard.requireEnvironmentByCodeForWrite(projectId, environment);
-        return collaborationService.emergencyRestore(projectId, environment);
+        return collaborationService.emergencyRestore(projectId, environment, body);
     }
 
     @PostMapping("/rules/{resourceType}/{ruleId}/request-disable")

@@ -1,6 +1,7 @@
 package com.example.mockplatform.service;
 
 import com.example.mockplatform.common.NotFoundException;
+import com.example.mockplatform.dto.EmergencyRestoreRequest;
 import com.example.mockplatform.entity.ActivityEvent;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.HttpMockRule;
@@ -32,6 +33,9 @@ import java.util.Map;
 public class CollaborationService {
 
     private static final long EXPIRING_SOON_SECONDS = 600;
+    /** Clock granularity allowance between the recorded stop instant and rule rows touched by it. */
+    private static final long LEGACY_STOP_TOLERANCE_MS = 500;
+    private static final int LEGACY_CANDIDATE_LIMIT = 50;
 
     private final ProjectService projectService;
     private final HttpMockRuleRepository httpRuleRepository;
@@ -115,7 +119,8 @@ public class CollaborationService {
         payload.put("activeCount", rules.size());
         payload.put("notMineCount", notMine);
         payload.put("expiringSoonCount", expiring);
-        payload.put("lastEmergencyStop", restorePlan == null ? null : restoreSummary(restorePlan));
+        payload.put("lastEmergencyStop", restorePlan == null ? null
+                : restoreSummary(restorePlan, projectId, environment));
         payload.put("rules", rules);
         return payload;
     }
@@ -160,14 +165,27 @@ public class CollaborationService {
         return detail;
     }
 
+    @Transactional
+    public Map<String, Object> emergencyRestore(Long projectId, String environmentCode) {
+        return emergencyRestore(projectId, environmentCode, null);
+    }
+
     /**
      * Re-enables only the rules disabled by the most recent emergency stop in this environment.
      * Rules that were already disabled, deleted or have expired in the meantime are left alone.
+     * When the caller confirms an explicit id list (legacy stops without recorded membership), only
+     * those rules are re-enabled after they pass the same safety filters as the recorded batch.
      */
     @Transactional
-    public Map<String, Object> emergencyRestore(Long projectId, String environmentCode) {
+    public Map<String, Object> emergencyRestore(Long projectId, String environmentCode,
+                                                EmergencyRestoreRequest request) {
         projectService.get(projectId);
         Environment environment = projectService.resolveEnvironment(projectId, environmentCode);
+        boolean confirmed = request != null
+                && ((!empty(request.httpRuleIds())) || (!empty(request.methodRuleIds())));
+        if (confirmed) {
+            return restoreConfirmedBatch(projectId, environment, request);
+        }
         RestorePlan plan = restorePlan(projectId, environment);
         int restoredHttp = plan == null ? 0 : plan.httpRules.size();
         int restoredMethod = plan == null ? 0 : plan.methodRules.size();
@@ -350,18 +368,170 @@ public class CollaborationService {
         return result;
     }
 
-    private Map<String, Object> restoreSummary(RestorePlan plan) {
+    private Map<String, Object> restoreSummary(RestorePlan plan, Long projectId, Environment environment) {
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("activityId", plan.event.getId());
         summary.put("stoppedAt", plan.event.getCreatedAt());
         summary.put("stoppedTotal", plan.stoppedTotal);
         summary.put("restoreableCount", plan.httpRules.size() + plan.methodRules.size());
         summary.put("tracked", plan.tracked);
+        if (!plan.tracked) {
+            // A pre-upgrade stop saved no membership, so offer an inferred, user-confirmed batch
+            // instead of dead-ending the operator with "enable one by one".
+            List<Map<String, Object>> candidates =
+                    legacyCandidates(projectId, environment, plan.event.getCreatedAt());
+            summary.put("candidates", candidates);
+            summary.put("candidatesCount", candidates.size());
+        }
         return summary;
     }
 
     private record RestorePlan(ActivityEvent event, List<HttpMockRule> httpRules,
                                List<MethodMockRule> methodRules, int stoppedTotal, boolean tracked) {
+    }
+
+    /**
+     * Rules that are still disabled and were last touched no later than the stop: exactly what a
+     * pre-upgrade emergency stop could have switched off, plus anything the owner had stopped on
+     * their own before it. The console presents these as confirmable candidates, never as an
+     * automatic batch.
+     */
+    private List<Map<String, Object>> legacyCandidates(Long projectId, Environment environment,
+                                                       Instant stoppedAt) {
+        Instant cutoff = stoppedAt.plusMillis(LEGACY_STOP_TOLERANCE_MS);
+        Instant now = Instant.now();
+        List<Map<String, Object>> out = new ArrayList<>();
+        int httpCount = 0;
+        for (HttpMockRule rule : httpRuleRepository
+                .findByProjectIdAndEnvironmentIdOrderByPriorityDescIdAsc(projectId, environment.getId())) {
+            if (rule.isEnabled() || (rule.getExpiresAt() != null && !rule.getExpiresAt().isAfter(now))
+                    || rule.getUpdatedAt() == null || rule.getUpdatedAt().isAfter(cutoff)) {
+                continue;
+            }
+            out.add(candidateRow("HTTP", rule.getId(), rule.getName(),
+                    rule.getMethod() + " " + rule.getPath(), rule.getUpdatedAt()));
+            if (++httpCount >= LEGACY_CANDIDATE_LIMIT) {
+                break;
+            }
+        }
+        int methodCount = 0;
+        for (MethodMockRule rule : methodRuleRepository
+                .findByProjectIdAndEnvironmentIdOrderByPriorityDescIdAsc(projectId, environment.getId())) {
+            if (rule.isEnabled() || (rule.getExpiresAt() != null && !rule.getExpiresAt().isAfter(now))
+                    || rule.getUpdatedAt() == null || rule.getUpdatedAt().isAfter(cutoff)
+                    || AnnotationRuleService.STATE_ORPHANED.equals(rule.getAnnotationState())
+                    || (AnnotationRuleService.SOURCE_ANNOTATION.equals(rule.getSource())
+                        && !Boolean.TRUE.equals(rule.getAnnotationConfirmed()))) {
+                continue;
+            }
+            out.add(candidateRow("METHOD", rule.getId(),
+                    rule.getClassName() + "#" + rule.getMethodName(),
+                    rule.getClassName() + "#" + rule.getMethodName(), rule.getUpdatedAt()));
+            if (++methodCount >= LEGACY_CANDIDATE_LIMIT) {
+                break;
+            }
+        }
+        return out;
+    }
+
+    private Map<String, Object> candidateRow(String type, Long ruleId, String name, String target,
+                                             Instant updatedAt) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("type", type);
+        row.put("ruleId", ruleId);
+        row.put("name", name);
+        row.put("target", target);
+        row.put("updatedAt", updatedAt);
+        return row;
+    }
+
+    private ActivityEvent lastStopEvent(Long projectId, Environment environment) {
+        return activityEventRepository.findFirstByProjectIdAndEnvironmentIdAndActionOrderByIdDesc(
+                projectId, environment.getId(), ActivityService.ACTION_EMERGENCY_STOP).orElse(null);
+    }
+
+    private Map<String, Object> restoreConfirmedBatch(Long projectId, Environment environment,
+                                                      EmergencyRestoreRequest request) {
+        Instant now = Instant.now();
+        ActivityEvent stop = lastStopEvent(projectId, environment);
+        // Same pre-stop cut-off the candidate list used: anything edited after the preview must not
+        // be resurrected through the legacy batch.
+        Instant cutoff = (stop == null ? now : stop.getCreatedAt()).plusMillis(LEGACY_STOP_TOLERANCE_MS);
+        List<HttpMockRule> http = new ArrayList<>();
+        int skipped = 0;
+        for (Long id : orEmpty(request.httpRuleIds())) {
+            HttpMockRule found = httpRuleRepository.findById(id)
+                    .filter(rule -> projectId.equals(rule.getProjectId()))
+                    .filter(rule -> environment.getId().equals(rule.getEnvironmentId()))
+                    .filter(rule -> !rule.isEnabled())
+                    .filter(rule -> rule.getExpiresAt() == null || rule.getExpiresAt().isAfter(now))
+                    .filter(rule -> rule.getUpdatedAt() == null || !rule.getUpdatedAt().isAfter(cutoff))
+                    .orElse(null);
+            if (found == null) {
+                skipped++;
+            } else {
+                http.add(found);
+            }
+        }
+        List<MethodMockRule> method = new ArrayList<>();
+        for (Long id : orEmpty(request.methodRuleIds())) {
+            MethodMockRule found = methodRuleRepository.findById(id)
+                    .filter(rule -> projectId.equals(rule.getProjectId()))
+                    .filter(rule -> environment.getId().equals(rule.getEnvironmentId()))
+                    .filter(rule -> !rule.isEnabled())
+                    .filter(rule -> rule.getExpiresAt() == null || rule.getExpiresAt().isAfter(now))
+                    .filter(rule -> !AnnotationRuleService.STATE_ORPHANED
+                            .equals(rule.getAnnotationState()))
+                    .filter(rule -> !AnnotationRuleService.SOURCE_ANNOTATION.equals(rule.getSource())
+                            || Boolean.TRUE.equals(rule.getAnnotationConfirmed()))
+                    .filter(rule -> rule.getUpdatedAt() == null || !rule.getUpdatedAt().isAfter(cutoff))
+                    .orElse(null);
+            if (found == null) {
+                skipped++;
+            } else {
+                method.add(found);
+            }
+        }
+        int total = http.size() + method.size();
+        if (total > 0) {
+            http.forEach(rule -> rule.setEnabled(true));
+            method.forEach(rule -> rule.setEnabled(true));
+            httpRuleRepository.saveAll(http);
+            methodRuleRepository.saveAll(method);
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("environmentId", environment.getId());
+            detail.put("environmentCode", environment.getCode());
+            detail.put("restoredHttp", http.size());
+            detail.put("restoredMethod", method.size());
+            detail.put("totalRestored", total);
+            detail.put("skipped", skipped);
+            detail.put("manualBatch", true);
+            detail.put("stopActivityId", stop == null ? null : stop.getId());
+            activityService.record(projectId, environment.getId(),
+                    ActivityService.ACTION_EMERGENCY_RESTORED,
+                    "ENVIRONMENT", environment.getId(), environment.getCode(),
+                    "环境「" + environment.getName() + "」解除应急全停：确认恢复 " + total + " 条 Mock"
+                            + (skipped > 0 ? "（跳过 " + skipped + " 条）" : ""),
+                    detail);
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("environmentId", environment.getId());
+        payload.put("environmentCode", environment.getCode());
+        payload.put("restoredHttp", http.size());
+        payload.put("restoredMethod", method.size());
+        payload.put("totalRestored", total);
+        payload.put("skipped", skipped);
+        payload.put("manualBatch", true);
+        payload.put("stopActivityId", stop == null ? null : stop.getId());
+        return payload;
+    }
+
+    private static List<Long> orEmpty(List<Long> ids) {
+        return ids == null ? List.of() : ids;
+    }
+
+    private static boolean empty(List<Long> ids) {
+        return ids == null || ids.isEmpty();
     }
 
     private Map<String, Object> activeEntry(String type, Long id, String name, String owner,                                            Instant createdAt, Instant updatedAt, Instant expiresAt,
