@@ -21,6 +21,8 @@ public final class ResponseSequenceSupport {
     public static final int MIN_STATUS = 100;
     public static final int MAX_STATUS = 599;
     public static final int MAX_DELAY_MS = 60000;
+    public static final int MIN_WEIGHT = 1;
+    public static final int MAX_WEIGHT = 1000;
 
     private ResponseSequenceSupport() {
     }
@@ -38,8 +40,10 @@ public final class ResponseSequenceSupport {
             mode = ResponseSequence.MODE_LAST;
         }
         if (!ResponseSequence.MODE_LAST.equals(mode)
-                && !ResponseSequence.MODE_LOOP.equals(mode)) {
-            throw new IllegalArgumentException("响应序列模式只支持 last（跑完固定最后一步）或 loop（循环）");
+                && !ResponseSequence.MODE_LOOP.equals(mode)
+                && !ResponseSequence.MODE_RANDOM.equals(mode)) {
+            throw new IllegalArgumentException(
+                    "响应序列模式只支持 last（跑完固定最后一步）、loop（循环）或 random（按权重随机）");
         }
         List<ResponseStep> steps = new ArrayList<>(input.steps().size());
         int totalBodyChars = 0;
@@ -57,6 +61,11 @@ public final class ResponseSequenceSupport {
             if (delay != null && (delay < 0 || delay > MAX_DELAY_MS)) {
                 throw new IllegalArgumentException(
                         "响应序列第 " + (index + 1) + " 步延迟需在 0-" + MAX_DELAY_MS + " ms 之间");
+            }
+            Integer weight = step.weight();
+            if (weight != null && (weight < MIN_WEIGHT || weight > MAX_WEIGHT)) {
+                throw new IllegalArgumentException(
+                        "响应序列第 " + (index + 1) + " 步权重需在 " + MIN_WEIGHT + "-" + MAX_WEIGHT + " 之间");
             }
             String contentType = step.contentType() == null ? null : step.contentType().trim();
             if (contentType != null && contentType.length() > MAX_CONTENT_TYPE_LENGTH) {
@@ -80,12 +89,17 @@ public final class ResponseSequenceSupport {
                 throw new IllegalArgumentException(
                         "响应序列第 " + (index + 1) + " 步响应头不合法：" + e.getMessage());
             }
-            steps.add(new ResponseStep(status, contentType, body, headers, delay));
+            steps.add(new ResponseStep(status, contentType, body, headers, delay, weight));
         }
         if (totalBodyChars > MAX_TOTAL_BODY_CHARS) {
             throw new IllegalArgumentException(
                     "响应序列所有步骤响应体合计不能超过 " + (MAX_TOTAL_BODY_CHARS / 1024) + "KB");
         }
         return new ResponseSequence(mode, List.copyOf(steps));
+    }
+
+    /** Weight used by the random mode; a missing weight means 1 so old documents stay valid. */
+    public static int weightOf(ResponseStep step) {
+        return step == null || step.weight() == null ? 1 : step.weight();
     }
 }

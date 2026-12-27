@@ -16,7 +16,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.random.RandomGenerator;
 
 /**
  * In-memory, per rule+environment call counter for stateful responses.
@@ -40,6 +42,7 @@ public class ResponseSequenceService {
     private final AtomicLong nextTrim = new AtomicLong(0);
     private final long ttlMillis;
     private final int maxCounters;
+    private final RandomGenerator random;
 
     @Autowired
     public ResponseSequenceService(
@@ -50,8 +53,14 @@ public class ResponseSequenceService {
 
     /** Test seam: allows millisecond TTLs without sleeping for a full second. */
     ResponseSequenceService(Duration ttl, int maxCounters) {
+        this(ttl, maxCounters, ThreadLocalRandom.current());
+    }
+
+    /** Test seam: deterministic weighted picks without touching thread-local entropy. */
+    ResponseSequenceService(Duration ttl, int maxCounters, RandomGenerator random) {
         this.ttlMillis = Math.max(1, ttl.toMillis());
         this.maxCounters = Math.max(1, maxCounters);
+        this.random = random;
     }
 
     /**
@@ -77,9 +86,14 @@ public class ResponseSequenceService {
                 counter.calls = 0L;
             }
             long zeroBased = counter.calls;
-            int index = ResponseSequence.MODE_LOOP.equals(sequence.mode())
-                    ? (int) (zeroBased % size)
-                    : (int) Math.min(zeroBased, size - 1L);
+            int index;
+            if (ResponseSequence.MODE_RANDOM.equals(sequence.mode())) {
+                index = weightedIndex(steps);
+            } else if (ResponseSequence.MODE_LOOP.equals(sequence.mode())) {
+                index = (int) (zeroBased % size);
+            } else {
+                index = (int) Math.min(zeroBased, size - 1L);
+            }
             long callNumber = zeroBased == Long.MAX_VALUE ? Long.MAX_VALUE : zeroBased + 1;
             if (counter.calls < Long.MAX_VALUE) {
                 counter.calls++;
@@ -113,14 +127,23 @@ public class ResponseSequenceService {
                 }
             }
         }
-        long nextStep = ResponseSequence.MODE_LOOP.equals(sequence.mode())
-                ? (calls % size) + 1
-                : (calls >= size ? size : calls + 1);
         state.put("configured", true);
         state.put("mode", sequence.mode());
         state.put("steps", size);
         state.put("calls", calls);
-        state.put("nextStep", nextStep);
+        if (ResponseSequence.MODE_RANDOM.equals(sequence.mode())) {
+            // Random mode has no "next" step; report each step's effective weight instead.
+            List<Integer> weights = new ArrayList<>(size);
+            for (ResponseStep step : sequence.steps()) {
+                weights.add(ResponseSequenceSupport.weightOf(step));
+            }
+            state.put("weights", List.copyOf(weights));
+        } else {
+            long nextStep = ResponseSequence.MODE_LOOP.equals(sequence.mode())
+                    ? (calls % size) + 1
+                    : (calls >= size ? size : calls + 1);
+            state.put("nextStep", nextStep);
+        }
         state.put("ttlSeconds", ttlMillis / 1000);
         state.put("persistent", false);
         if (lastAccessAt != null) {
@@ -143,6 +166,22 @@ public class ResponseSequenceService {
     @Scheduled(initialDelay = 120_000, fixedDelay = 600_000)
     public void purgeExpired() {
         trim(System.currentTimeMillis());
+    }
+
+    private int weightedIndex(List<ResponseStep> steps) {
+        int totalWeight = 0;
+        for (ResponseStep step : steps) {
+            totalWeight += ResponseSequenceSupport.weightOf(step);
+        }
+        int roll = random.nextInt(totalWeight);
+        int cursor = 0;
+        for (int index = 0; index < steps.size(); index++) {
+            cursor += ResponseSequenceSupport.weightOf(steps.get(index));
+            if (roll < cursor) {
+                return index;
+            }
+        }
+        return steps.size() - 1;
     }
 
     private ResponseSequence usableSequence(HttpMockRule rule) {
