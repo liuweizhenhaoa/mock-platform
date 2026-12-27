@@ -351,6 +351,19 @@ else
   tail -30 "$cases_ui_log"
 fi
 
+echo "== Admin console 近 24h 时间趋势弹窗 =="
+# Round-5 delivery, now a permanent gate: isolated backend + vite preview + headless Chrome over
+# CDP (skips cleanly without Chrome). Pins the trend dialog end to end: entry, 24/60 buckets,
+# human-worded totals with the fault phrase, legend, and the 「只看故障注入」 drill landing on
+# /logs?fault=true with the filter applied and only the fault row listed.
+trend_ui_log="$ROOT/logs/verify-frontend-trend-ui.log"
+if bash "$ROOT/scripts/ui_frontend_trend_smoke.sh" > "$trend_ui_log" 2>&1; then
+  ok "近 24h 趋势弹窗：入口、小时/分钟切换、故障提示文案、下钻日志页 fault 过滤 (CDP)"
+else
+  bad "近 24h 趋势弹窗：入口、小时/分钟切换、故障提示文案、下钻日志页 fault 过滤 (CDP)"
+  tail -30 "$trend_ui_log"
+fi
+
 echo "== Batch mock API (isolated) =="
 # Isolated temporary H2 backend on random loopback ports: never touches the resident 8081 data.
 batch_api_log="$ROOT/logs/verify-batch-mock.log"
@@ -359,6 +372,19 @@ if bash "$ROOT/scripts/verify-batch-mock.sh" > "$batch_api_log" 2>&1; then
 else
   bad "batch preview/create/conditions/response, root wildcard, production guard and atomic rollback"
   tail -40 "$batch_api_log"
+fi
+
+echo "== 调用日志重放 API (isolated) =="
+# Round-4 delivery, now a permanent gate: isolated backend on a random port proving the full
+# replay contract — HTTP live replay (new log + masked headers), fault-reset replay framing,
+# MQ republish, METHOD dry-run (incl. disabled-rule explanation), batch mixed outcomes and
+# the 1..50 validation limits.
+replay_log="$ROOT/logs/verify-log-replay.log"
+if bash "$ROOT/scripts/verify-log-replay.sh" > "$replay_log" 2>&1; then
+  ok "日志重放：HTTP 实时/MQ 重发/METHOD dry-run/故障措辞/批量混合/上限校验 (isolated)"
+else
+  bad "日志重放：HTTP 实时/MQ 重发/METHOD dry-run/故障措辞/批量混合/上限校验 (isolated)"
+  tail -40 "$replay_log"
 fi
 
 echo "== Admin console 批量 Mock 向导 =="
