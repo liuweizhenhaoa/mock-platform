@@ -9,6 +9,7 @@ import com.example.mockplatform.dto.ImportResult;
 import com.example.mockplatform.dto.MethodRuleRequest;
 import com.example.mockplatform.dto.ProjectCloneRequest;
 import com.example.mockplatform.dto.ProjectRequest;
+import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.entity.MethodMockRule;
 import com.example.mockplatform.entity.Project;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -136,6 +137,48 @@ class PortabilityCompatibilityTest {
                 .isEqualTo("192.168.0.0/16");
         assertThat(reExported.project().methodRules().get(0).targetAgentIds())
                 .isEqualTo("agent-a,agent-b");
+    }
+
+    @Test
+    void faultInjectionSurvivesExportAndReimport() throws Exception {
+        Project project = project("FAULTPACK");
+        httpRuleService.create(project.getId(), new HttpRuleRequest("faulty http", "/faulty",
+                "GET", null, null, "NONE", null, 200, "application/json", "{}", null, 0, 0, true,
+                null, null, true, null, null, null, null, null,
+                new com.example.mockplatform.dto.FaultInjection("timeout", 9000)));
+        httpRuleService.create(project.getId(), new HttpRuleRequest("plain http", "/plain",
+                "GET", null, null, "NONE", null, 200, "application/json", "{}", null, 0, 0, true,
+                null, null, true, null, null, null, null, null, null));
+
+        ExportBundle bundle = portabilityService.export(project.getId());
+        // 带故障的规则要把 mode/holdMs 写进包里，正常规则必须保持缺字段（不能凭空变成故障）。
+        ExportBundle.HttpRuleData faulty = bundle.project().httpRules().stream()
+                .filter(entry -> "/faulty".equals(entry.path())).findFirst().orElseThrow();
+        assertThat(faulty.faultInjection()).isNotNull();
+        assertThat(faulty.faultInjection().mode()).isEqualTo("timeout");
+        assertThat(faulty.faultInjection().holdMs()).isEqualTo(9000);
+        ExportBundle.HttpRuleData plain = bundle.project().httpRules().stream()
+                .filter(entry -> "/plain".equals(entry.path())).findFirst().orElseThrow();
+        assertThat(plain.faultInjection()).isNull();
+
+        String copyCode = project.getCode() + System.nanoTime();
+        byte[] rewritten = objectMapper.writeValueAsBytes(new ExportBundle(bundle.schemaVersion(),
+                bundle.exportedAt(), bundle.platformVersion(), new ExportBundle.ProjectData(
+                copyCode, bundle.project().name(), bundle.project().description(),
+                bundle.project().environments(), bundle.project().httpRules(),
+                bundle.project().methodRules(), bundle.project().mqTopics())));
+        assertThat(portabilityService.dryRun(rewritten).canImport()).isTrue();
+        authenticateAsAdmin();
+        ImportResult result = portabilityService.execute(rewritten, "copy");
+
+        List<HttpMockRule> imported = httpRuleService.list(result.projectId(), null);
+        HttpMockRule importedFaulty = imported.stream()
+                .filter(rule -> "/faulty".equals(rule.getPath())).findFirst().orElseThrow();
+        assertThat(importedFaulty.getFaultInjection())
+                .isEqualTo(new com.example.mockplatform.dto.FaultInjection("timeout", 9000));
+        assertThat(imported.stream()
+                .filter(rule -> "/plain".equals(rule.getPath())).findFirst().orElseThrow()
+                .getFaultInjection()).isNull();
     }
 
     @Test

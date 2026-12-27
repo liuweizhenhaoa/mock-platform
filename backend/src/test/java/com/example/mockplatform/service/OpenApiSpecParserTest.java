@@ -217,6 +217,58 @@ class OpenApiSpecParserTest {
     }
 
     @Test
+    void importsTheFaultExtensionAndIgnoresForeignOrInvalidValues() throws Exception {
+        String doc = """
+                {
+                  "openapi": "3.0.3",
+                  "paths": {
+                    "/orders": {
+                      "post": {
+                        "x-mock-fault": {"mode": "timeout", "holdMs": 8000},
+                        "responses": {"200": {"description": "ok", "content": {
+                          "application/json": {"example": {"state": "processing"}}}}}
+                      }
+                    },
+                    "/reset": {
+                      "get": {
+                        "x-mock-fault": {"mode": "RESET", "holdMs": 42000},
+                        "responses": {"200": {"description": "ok", "content": {
+                          "application/json": {"example": {"ok": true}}}}}
+                      }
+                    },
+                    "/foreign": {
+                      "get": {
+                        "x-mock-fault": {"mode": "explode"},
+                        "responses": {"200": {"description": "ok", "content": {
+                          "application/json": {"example": {"ok": true}}}}}
+                      }
+                    }
+                  }
+                }
+                """;
+
+        Map<String, OpenApiSpecParser.ParsedOperation> ops = byKey(parse(doc,
+                new OpenApiSpecParser.Options(false, false, false)));
+
+        HttpRuleRequest orders = ops.get("POST /orders").rule();
+        assertThat(orders.faultInjection()).isNotNull();
+        assertThat(orders.faultInjection().mode()).isEqualTo("timeout");
+        assertThat(orders.faultInjection().holdMs()).isEqualTo(8000);
+        assertThat(ops.get("POST /orders").notes()).contains("x-mock-fault");
+
+        // 断连没有挂起时长，导入时一并清掉，免得界面上出现「断连 + 42s」这种自相矛盾的配置。
+        HttpRuleRequest reset = ops.get("GET /reset").rule();
+        assertThat(reset.faultInjection().mode()).isEqualTo("reset");
+        assertThat(reset.faultInjection().holdMs()).isNull();
+
+        // 别人家的 x-mock-fault 不能把正常接口变成断连。
+        assertThat(ops.get("GET /foreign").rule().faultInjection()).isNull();
+        assertThat(ops.get("GET /foreign").notes()).contains("x-mock-fault");
+        // 响应体本身不受影响，仍然按文档里的 example 生成。
+        assertThat(ops.get("GET /foreign").rule().responseBody()).contains("ok");
+    }
+
+    @Test
     void importsTheMatchConditionsExtensionWithoutTouchingForeignParameters() throws Exception {
         String doc = """
                 {

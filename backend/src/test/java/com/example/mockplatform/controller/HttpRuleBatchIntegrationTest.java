@@ -4,6 +4,7 @@ import com.example.mockplatform.common.ConflictException;
 import com.example.mockplatform.dto.BatchConditionsRequest;
 import com.example.mockplatform.dto.EnvironmentRequest;
 import com.example.mockplatform.dto.EnvironmentUpdateRequest;
+import com.example.mockplatform.dto.FaultInjection;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.dto.MatchCondition;
 import com.example.mockplatform.dto.ProjectRequest;
@@ -563,6 +564,121 @@ class HttpRuleBatchIntegrationTest {
         postJson(project.getId(), "/batch/response", JSON.writeValueAsString(Map.of(
                 "ruleIds", List.of(a.getId()),
                 "statusCode", 999, "responseBody", "{}")), 400);
+    }
+
+    @Test
+    void batchResponseKeepsFaultsUntouchedUnlessAskedAndReportsMixedFaultModes() throws Exception {
+        Project project = project("BATCHFAULT");
+        Environment dev = environment(project, "dev", false);
+        HttpMockRule breaker = ruleService.create(project.getId(), new HttpRuleRequest(
+                "fault a", "/api/fault-a", "GET", null, null, "NONE", null, 200, "application/json",
+                "{\"a\":1}", null, 0, 0, true, dev.getId(), null, true, null, null, null, null, null,
+                new FaultInjection("reset", null)));
+        HttpMockRule plain = ruleService.create(project.getId(), new HttpRuleRequest(
+                "fault b", "/api/fault-b", "GET", null, null, "NONE", null, 200, "application/json",
+                "{\"b\":2}", null, 0, 0, true, dev.getId(), null, true, null, null, null, null, null,
+                null));
+
+        // 不带 faultInjection 就是「保持不变」：改响应体不能顺手清掉同事的断连测试。
+        postJson(project.getId(), "/batch/response", JSON.writeValueAsString(Map.of(
+                "ruleIds", List.of(breaker.getId(), plain.getId()),
+                "statusCode", 200, "contentType", "application/json",
+                "responseBody", "{\"v\":2}")), 200);
+        assertThat(ruleRepository.findById(breaker.getId()).orElseThrow().getFaultInjection())
+                .isEqualTo(new FaultInjection("reset", null));
+        assertThat(ruleRepository.findById(plain.getId()).orElseThrow().getFaultInjection()).isNull();
+        assertThat(ruleRepository.findById(breaker.getId()).orElseThrow().getResponseBody())
+                .isEqualTo("{\"v\":2}");
+
+        // 一批里状态码/响应体已经一致，只剩「有人断连、有人正常」的差异时，统一覆盖依然值得提醒。
+        JsonNode dry = postJson(project.getId(), "/batch/response", JSON.writeValueAsString(Map.of(
+                "ruleIds", List.of(breaker.getId(), plain.getId()),
+                "statusCode", 200, "contentType", "application/json",
+                "responseBody", "{\"v\":3}", "dryRun", true)), 200);
+        assertThat(dry.get("mixedResponses").asBoolean()).isTrue();
+
+        // 明确要求「正常」才清掉故障。
+        postJson(project.getId(), "/batch/response", JSON.writeValueAsString(Map.of(
+                "ruleIds", List.of(breaker.getId(), plain.getId()),
+                "statusCode", 200, "contentType", "application/json",
+                "responseBody", "{\"v\":4}", "faultInjection", Map.of("mode", "none"))), 200);
+        assertThat(ruleRepository.findById(breaker.getId()).orElseThrow().getFaultInjection()).isNull();
+
+        // 非法挂起时长就地拒绝，库里的配置不动。
+        postJson(project.getId(), "/batch/response", JSON.writeValueAsString(Map.of(
+                "ruleIds", List.of(plain.getId()),
+                "statusCode", 200, "contentType", "application/json",
+                "responseBody", "{\"v\":5}", "faultInjection",
+                Map.of("mode", "timeout", "holdMs", 5))), 400);
+        assertThat(ruleRepository.findById(plain.getId()).orElseThrow().getFaultInjection()).isNull();
+        assertThat(ruleRepository.findById(plain.getId()).orElseThrow().getResponseBody())
+                .isEqualTo("{\"v\":4}");
+
+        // 合法超时写进去后原样落库（真实断连行为由 HttpFaultInjectionIntegrationTest 在 socket 上证明）。
+        postJson(project.getId(), "/batch/response", JSON.writeValueAsString(Map.of(
+                "ruleIds", List.of(plain.getId()),
+                "statusCode", 200, "contentType", "application/json",
+                "responseBody", "{\"v\":6}", "faultInjection",
+                Map.of("mode", "timeout", "holdMs", 1000))), 200);
+        assertThat(ruleRepository.findById(plain.getId()).orElseThrow().getFaultInjection())
+                .isEqualTo(new FaultInjection("timeout", 1000));
+    }
+
+    @Test
+    void batchPreviewCarriesTheResponseModeIntoRulesAndTheEntryPointBreaksTheConnection()
+            throws Exception {
+        Project project = project("BATCHMODE");
+        Environment dev = environment(project, "dev", false);
+
+        // 批量向导选好「超时」后，预览出来的每条规则都要带上它，否则确认页说的和落库的不一致。
+        String previewBody = """
+                {"environmentId": %d, "method": "any",
+                 "range": {"type": "prefix", "pathPrefix": "/api/slowpay/"},
+                 "response": {"statusCode": 200, "contentType": "application/json",
+                              "responseBody": "{\\"ok\\":true}", "delayMs": 0,
+                              "faultInjection": {"mode": "timeout", "holdMs": 1000}},
+                 "priority": 0, "enabled": true, "permanent": true}
+                """.formatted(dev.getId());
+        JsonNode preview = postJson(project.getId(), "/batch/preview", previewBody, 200);
+        JsonNode previewRule = preview.get("rules").get(0);
+        assertThat(previewRule.path("faultInjection").path("mode").asText()).isEqualTo("timeout");
+        assertThat(previewRule.path("faultInjection").path("holdMs").asInt()).isEqualTo(1000);
+
+        // 接口清单里单条可以自己改，没改的沿用整批设置。
+        String interfacePreview = """
+                {"environmentId": %d, "method": "any",
+                 "range": {"type": "interfaces", "interfaces": [
+                   {"method": "GET", "path": "/api/one", "faultInjection": {"mode": "reset"}},
+                   {"method": "GET", "path": "/api/two"}
+                 ]},
+                 "response": {"faultInjection": {"mode": "timeout", "holdMs": 2000}},
+                 "enabled": true, "permanent": true}
+                """.formatted(dev.getId());
+        JsonNode interfaces = postJson(project.getId(), "/batch/preview", interfacePreview, 200)
+                .get("rules");
+        assertThat(interfaces.get(0).path("faultInjection").path("mode").asText()).isEqualTo("reset");
+        // 断连没有挂起时长：单条覆盖时服务端把残留数字清掉了。
+        assertThat(interfaces.get(0).path("faultInjection").has("holdMs")).isFalse();
+        assertThat(interfaces.get(1).path("faultInjection").path("mode").asText()).isEqualTo("timeout");
+        assertThat(interfaces.get(1).path("faultInjection").path("holdMs").asInt()).isEqualTo(2000);
+
+        String createBody = JSON.writeValueAsString(Map.of(
+                "rules", preview.get("rules"), "idempotencyKey", "idem-mode-1"));
+        postJson(project.getId(), "/batch", createBody, 201);
+        HttpMockRule stored = ruleRepository
+                .findByProjectIdOrderByPriorityDescIdAsc(project.getId()).get(0);
+        assertThat(stored.getFaultInjection()).isEqualTo(new FaultInjection("timeout", 1000));
+
+        // 入口把真实的 response 交给服务层：证据头已经发出，响应体一个字节都不会到调用方手里。
+        MvcResult hit = mockMvc.perform(get("/mock/" + project.getCode() + "/api/slowpay/orders")
+                        .header("Host", "localhost")
+                        .header("X-Mock-Env", "dev"))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(hit.getResponse().getHeader("X-Mock-Result")).isEqualTo("HIT");
+        assertThat(hit.getResponse().getHeader("X-Mock-Fault")).isEqualTo("timeout");
+        assertThat(hit.getResponse().getHeader("X-Mock-Fault-Hold-Ms")).isEqualTo("1000");
+        assertThat(hit.getResponse().getContentAsString(StandardCharsets.UTF_8)).isEmpty();
     }
 
     // ------------------------------------------------------------------ helpers

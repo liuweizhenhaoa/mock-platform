@@ -133,6 +133,46 @@ class OpenApiExportServiceTest {
         assertThat(result.warnings()).anyMatch(warning -> warning.contains("x-mock-match-conditions"));
     }
 
+    @Test
+    void exportsFaultInjectionAsAnExtensionWithAWarning() throws Exception {
+        Project project = new Project();
+        project.setId(11L);
+        project.setCode("fault");
+        project.setName("Faults");
+        when(projectService.get(11L)).thenReturn(project);
+        HttpMockRule rule = rule(41L, "POST", "/pay", 200, "{\"ok\":true}");
+        rule.setFaultInjection(new com.example.mockplatform.dto.FaultInjection(
+                com.example.mockplatform.dto.FaultInjection.MODE_TIMEOUT, 8000));
+        when(ruleService.list(11L, "dev")).thenReturn(List.of(rule));
+
+        OpenApiExportService.Result result = service.export(11L, "dev");
+        JsonNode operation = objectMapper.readTree(result.content())
+                .path("paths").path("/pay").path("post");
+
+        // 导出必须说清「这条规则会打断连接」，否则文档看起来像正常返回 200。
+        assertThat(operation.path("x-mock-fault").path("mode").asText()).isEqualTo("timeout");
+        assertThat(operation.path("x-mock-fault").path("holdMs").asInt()).isEqualTo(8000);
+        assertThat(result.warnings())
+                .anyMatch(warning -> warning.contains("x-mock-fault") && warning.contains("超时中断"));
+    }
+
+    @Test
+    void normalRulesGetNoFaultExtension() throws Exception {
+        Project project = new Project();
+        project.setId(12L);
+        project.setCode("nofault");
+        project.setName("No faults");
+        when(projectService.get(12L)).thenReturn(project);
+        when(ruleService.list(12L, "dev")).thenReturn(List.of(rule(42L, "POST", "/pay", 200, "{}")));
+
+        OpenApiExportService.Result result = service.export(12L, "dev");
+        JsonNode operation = objectMapper.readTree(result.content())
+                .path("paths").path("/pay").path("post");
+
+        assertThat(operation.has("x-mock-fault")).isFalse();
+        assertThat(result.warnings()).noneMatch(warning -> warning.contains("x-mock-fault"));
+    }
+
     private HttpMockRule rule(Long id, String method, String path, int status, String body) {
         HttpMockRule rule = new HttpMockRule();
         rule.setId(id);
