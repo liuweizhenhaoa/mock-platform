@@ -10,9 +10,11 @@ import {
   defaultRuleNameForInterface,
   exactExceptionPrefix,
   exactExceptionPreview,
+  faultBatchNotice,
   filterInterfaces,
   formatJsonBody,
   groupInterfacesByTag,
+  interfaceUnderPrefix,
   interfacesFromOpenApiRows,
   interfacesFromRecentLogs,
   isWildcardRulePath,
@@ -401,5 +403,88 @@ describe('batchMock wizard gates, summaries and curl', () => {
     expect(curl).toContain("curl -X POST 'http://localhost:8081/mock/DEMO/api/pay/example?tenant=t1'")
     expect(curl).toContain("-H 'X-Mock-Env: dev'")
     expect(curl).toContain("-H 'X-Mock-Case: v1'")
+  })
+})
+
+describe('fault batch notice keeps the wizard honest about 中招范围', () => {
+  const prefix = normalizePrefixInput('/api/pay')
+
+  it('stays silent unless 超时/断连 is selected', () => {
+    expect(faultBatchNotice({ responsePreset: 'normal', rangeType: 'interfaces', selectedInterfaces: [{ path: '/a' }] })).toBeNull()
+    expect(faultBatchNotice({ responsePreset: 'slow', rangeType: 'prefix', prefixResult: prefix })).toBeNull()
+    expect(faultBatchNotice({ rangeType: 'interfaces' })).toBeNull()
+  })
+
+  it('counts the checked interfaces live', () => {
+    const selected = [{ path: '/api/a' }, { path: '/api/b' }, { path: '/api/c' }]
+    const notice = faultBatchNotice({ responsePreset: 'reset', rangeType: 'interfaces', selectedInterfaces: selected })
+    expect(notice.count).toBe(3)
+    expect(notice.title).toBe('本批 3 条都会中招（断连）')
+    expect(notice.description).toContain('只有命中这些规则的请求收不到响应体')
+
+    const timeout = faultBatchNotice({ responsePreset: 'timeout', rangeType: 'interfaces', selectedInterfaces: selected })
+    expect(timeout.title).toContain('超时')
+
+    const empty = faultBatchNotice({ responsePreset: 'reset', rangeType: 'interfaces', selectedInterfaces: [] })
+    expect(empty.count).toBe(0)
+    expect(empty.title).toContain('勾选接口后')
+  })
+
+  it('counts prefix matches across the loaded interface lists, deduped', () => {
+    const candidates = [
+      { method: 'GET', path: '/api/pay/refund' },
+      { method: 'GET', path: '/api/pay/refund' },
+      { method: 'POST', path: '/api/pay/query' },
+      { method: 'GET', path: '/api/pay' },
+      { method: 'GET', path: '/api/orders' },
+      { method: 'ANY', path: '/api/pay/channels' }
+    ]
+    const notice = faultBatchNotice({ responsePreset: 'timeout', rangeType: 'prefix', prefixResult: prefix, candidateItems: candidates })
+    expect(notice.basis).toBe('matched')
+    expect(notice.count).toBe(4)
+    expect(notice.title).toContain('已识别 4 个接口')
+    expect(notice.title).toContain('本批都会中招（超时）')
+    expect(notice.description).toContain('一并中招')
+  })
+
+  it('falls back to the wildcard wording when no loaded list covers the prefix', () => {
+    const notice = faultBatchNotice({
+      responsePreset: 'reset',
+      rangeType: 'prefix',
+      prefixResult: prefix,
+      candidateItems: [{ method: 'GET', path: '/api/orders' }]
+    })
+    expect(notice.basis).toBe('wildcard')
+    expect(notice.count).toBe(1)
+    expect(notice.title).toContain('1 条通配规则')
+    expect(notice.description).toContain('其他路径不受影响')
+  })
+
+  it('asks to fix an invalid prefix before promising any count', () => {
+    const notice = faultBatchNotice({
+      responsePreset: 'reset',
+      rangeType: 'prefix',
+      prefixResult: { ok: false, error: '请填写路径前缀', normalized: '' },
+      candidateItems: []
+    })
+    expect(notice.basis).toBe('invalid')
+    expect(notice.count).toBe(0)
+    expect(notice.description).toBe('请填写路径前缀')
+  })
+})
+
+describe('interfaceUnderPrefix matches real hierarchy only', () => {
+  it('accepts the prefix itself and its children', () => {
+    expect(interfaceUnderPrefix('/api/pay', '/api/pay')).toBe(true)
+    expect(interfaceUnderPrefix('/api/pay/refund', '/api/pay')).toBe(true)
+    expect(interfaceUnderPrefix('/api/pay/a/b', '/api/pay')).toBe(true)
+  })
+
+  it('rejects lookalike segments and empty inputs', () => {
+    expect(interfaceUnderPrefix('/api/payment', '/api/pay')).toBe(false)
+    expect(interfaceUnderPrefix('/api', '/api/pay')).toBe(false)
+    expect(interfaceUnderPrefix('', '/api/pay')).toBe(false)
+    expect(interfaceUnderPrefix('/api/pay/x', '')).toBe(false)
+    expect(interfaceUnderPrefix('/api/pay/x', '/api/pay/')).toBe(true)
   })
 })

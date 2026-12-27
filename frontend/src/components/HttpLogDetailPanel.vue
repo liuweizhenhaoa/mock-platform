@@ -1,11 +1,13 @@
 <script setup>
 import { computed } from 'vue'
+import { ElMessage } from '../element'
 import PtBadge from './ui/PtBadge.vue'
 import PtIcon from './ui/PtIcon.vue'
 import StatusTag from './ui/StatusTag.vue'
 import { actorLabel } from '../utils/actor'
 import { extractBatchNo } from '../utils/deepLink'
 import { mockBaseUrl } from '../utils/endpoint'
+import { buildCurlCommand, faultBadgeTitle, faultFromLog } from '../utils/faultLog'
 import { missReasonText } from '../utils/missReason'
 import { formatDateTime } from '../utils/time'
 
@@ -24,6 +26,10 @@ const statusCode = computed(() => {
   const match = String(props.log?.responseSummary || '').trim().match(/^(\d{3})\b/)
   return match ? match[1] : ''
 })
+
+/** 故障注入记录：徽标说人话（超时 / 断连），不再让新手直面 000。 */
+const fault = computed(() => faultFromLog(props.log))
+const faultTitle = computed(() => faultBadgeTitle(fault.value))
 
 const batchNo = computed(() => extractBatchNo({
   tradeBatch: props.log?.tradeBatch,
@@ -81,6 +87,25 @@ function ruleLabel(log) {
   if (!log?.ruleId) return '未关联规则'
   return `#${log.ruleId}${log.ruleName ? ` ${log.ruleName}` : ''}`
 }
+
+async function copyCurl() {
+  if (!requestUrl.value) {
+    ElMessage.warning('缺少项目信息，无法拼出 curl')
+    return
+  }
+  const command = buildCurlCommand({
+    method: method.value,
+    url: requestUrl.value,
+    headersText: props.log?.requestHeaders || '',
+    body: props.log?.requestBody || ''
+  })
+  try {
+    await navigator.clipboard.writeText(command)
+    ElMessage.success('curl 已复制（敏感请求头已脱敏为 ***）')
+  } catch (error) {
+    ElMessage.warning('复制失败，请手动选择 Mock 地址')
+  }
+}
 </script>
 
 <template>
@@ -106,7 +131,8 @@ function ruleLabel(log) {
             :status="log.matched ? 'success' : 'danger'"
             :label="log.matched ? '命中规则' : '未命中'"
           />
-          <PtBadge v-if="statusCode" tone="neutral">{{ statusCode }}</PtBadge>
+          <PtBadge v-if="fault" tone="danger" :title="faultTitle">故障 · {{ fault.label }}</PtBadge>
+          <PtBadge v-else-if="statusCode" tone="neutral">{{ statusCode }}</PtBadge>
           <span class="log-id mono">#{{ log.id }}</span>
         </div>
         <p class="log-detail-sub">
@@ -194,7 +220,12 @@ function ruleLabel(log) {
         </section>
 
         <section class="log-section">
-          <h4>请求</h4>
+          <h4 class="log-title-row">
+            <span>请求</span>
+            <button type="button" class="log-inline-link" data-testid="log-copy-curl" @click="copyCurl">
+              复制 curl
+            </button>
+          </h4>
           <dl class="log-kv">
             <div>
               <dt>方法 / 路径</dt>
@@ -240,8 +271,14 @@ function ruleLabel(log) {
         <section class="log-section">
           <h4>响应</h4>
           <div v-if="statusCode" class="log-status-line">
-            <span class="log-kicker">状态码</span>
-            <b class="mono">{{ statusCode }}</b>
+            <span class="log-kicker">{{ fault ? '故障效果' : '状态码' }}</span>
+            <template v-if="fault">
+              <b>{{ fault.label }}</b>
+              <small class="log-fault-note">
+                响应头已发出，响应体（{{ fault.promisedBytes }} 字节）未返回<span v-if="fault.holdMs">，先挂起 {{ fault.holdMs }} ms</span><span v-else>，立即断开</span>
+              </small>
+            </template>
+            <b v-else class="mono">{{ statusCode }}</b>
           </div>
           <div class="log-block">
             <div class="log-block-head">
@@ -605,9 +642,21 @@ function ruleLabel(log) {
 .log-status-line {
   display: flex;
   align-items: baseline;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 4px;
   font-size: 11px;
+}
+
+.log-fault-note {
+  color: var(--pt-muted, var(--pt-faint));
+}
+
+.log-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .log-candidate {

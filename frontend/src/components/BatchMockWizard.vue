@@ -27,6 +27,7 @@ import {
   expiryLabel,
   expiryToPayload,
   extractConflicts,
+  faultBatchNotice,
   filterInterfaces,
   formatJsonBody,
   groupInterfacesByTag,
@@ -274,6 +275,15 @@ const rangeCount = computed(() =>
   rangeType.value === 'interfaces' ? selectedInterfaces.value.length : 1)
 const previewBadgeText = computed(() =>
   rangeType.value === 'interfaces' ? `${selectedInterfaces.value.length} 条精确规则` : '1 条通配规则')
+
+/** 「响应方式」选中超时 / 断连时，同屏联动「本批 N 条都会中招」，随勾选清单与前缀输入实时更新。 */
+const faultNotice = computed(() => faultBatchNotice({
+  responsePreset: responsePreset.value,
+  rangeType: rangeType.value,
+  selectedInterfaces: selectedInterfaces.value,
+  candidateItems: [...openApiItems.value, ...recordedItems.value],
+  prefixResult: prefixResult.value
+}))
 
 const previewPayload = computed(() => {
   const expiry = expiryToPayload(expiryMode.value, customExpiresAt.value)
@@ -1632,6 +1642,16 @@ function conditionForDisplay(rule) {
                     </span>
                   </button>
                 </div>
+                <el-alert
+                  v-if="faultNotice"
+                  class="resp-batch-alert"
+                  type="warning"
+                  show-icon
+                  :closable="false"
+                  data-testid="batch-fault-batch-alert"
+                  :title="faultNotice.title"
+                  :description="faultNotice.description"
+                />
                 <div v-if="responsePreset === 'slow'" class="resp-detail">
                   <el-input-number
                     v-model="slowSeconds"
@@ -2693,6 +2713,14 @@ function conditionForDisplay(rule) {
 .resp-presets {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   margin-bottom: 8px;
+}
+
+.resp-batch-alert {
+  margin: 0 0 8px;
+}
+
+.resp-batch-alert :deep(.el-alert__title) {
+  font-weight: 600;
 }
 
 .resp-detail {

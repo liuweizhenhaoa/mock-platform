@@ -18,6 +18,7 @@ import {
 } from '../utils/logQuery'
 import { extractBatchNo, resolveLogPrefill } from '../utils/deepLink'
 import { missReasonText } from '../utils/missReason'
+import { buildCurlCommand, faultBadgeTitle, faultFromLog } from '../utils/faultLog'
 import { confirmAction, promptAction } from '../utils/confirm'
 import { useListSelection } from '../composables/useListSelection'
 import PageHeader from '../components/ui/PageHeader.vue'
@@ -25,6 +26,7 @@ import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
+import PtBadge from '../components/ui/PtBadge.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
 import PlatformJumpLinks from '../components/PlatformJumpLinks.vue'
 import DeepLinkBanner from '../components/DeepLinkBanner.vue'
@@ -515,17 +517,21 @@ const httpMockUrl = computed(() => {
 
 function curlCommand() {
   if (!httpMockUrl.value) return ''
-  const method = detail.value.httpMethod || 'GET'
-  const lines = [`curl -X ${method} '${httpMockUrl.value}'`]
-  const headers = (detail.value.requestHeaders || '').split('\n').filter(Boolean)
-  for (const header of headers) {
-    lines.push(`  -H '${header.replace(/'/g, "'\\''")}'`)
-  }
-  if (detail.value.requestBody && method !== 'GET' && method !== 'HEAD') {
-    lines.push(`  --data-raw '${detail.value.requestBody.replace(/'/g, "'\\''")}'`)
-  }
-  return lines.join(' \\\n')
+  return buildCurlCommand({
+    method: detail.value.httpMethod || 'GET',
+    url: httpMockUrl.value,
+    headersText: detail.value.requestHeaders || '',
+    body: detail.value.requestBody || ''
+  })
 }
+
+/** 故障注入记录在列表 / 详情里显示中文徽标，而不是裸的 000。 */
+function rowFault(row) {
+  return faultFromLog(row)
+}
+
+const detailFault = computed(() => faultFromLog(detail.value))
+const detailFaultTitle = computed(() => faultBadgeTitle(detailFault.value))
 
 async function copyCurl() {
   const command = curlCommand()
@@ -876,6 +882,9 @@ async function applyDisable() {
               </span>
               <span class="md-item-flags">
                 <StatusTag :status="row.matched ? 'success' : 'danger'" :label="row.matched ? '命中' : '未命中'" />
+                <PtBadge v-if="rowFault(row)" tone="danger" :title="`${rowFault(row).kind}：响应体未返回`">
+                  故障 · {{ rowFault(row).label }}
+                </PtBadge>
               </span>
               <span class="log-open" aria-hidden="true"><PtIcon name="chev" :size="12" /></span>
             </div>
@@ -908,6 +917,7 @@ async function applyDisable() {
             <div class="md-tag-row">
               <span class="pt-badge" :class="typeBadgeClass(detail.type)">{{ detail.type }}</span>
               <StatusTag :status="detail.matched ? 'success' : 'danger'" :label="detail.matched ? '命中规则' : '未命中'" />
+              <PtBadge v-if="detailFault" tone="danger" :title="detailFaultTitle">故障 · {{ detailFault.label }}</PtBadge>
               <span class="md-kbd-hint">#{{ detail.id }}</span>
             </div>
             <h2 class="log-detail-title mono">{{ detail.target || '-' }}</h2>

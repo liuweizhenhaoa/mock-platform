@@ -671,6 +671,70 @@ export function responseModeSummary(state = {}) {
   return delayMs > 0 ? `慢 ${delayMs} ms 后正常返回` : '正常返回'
 }
 
+/** 路径是否落在前缀之下（等于前缀本身或位于其子层级）。 */
+export function interfaceUnderPrefix(path, prefix) {
+  const cleanPath = String(path || '')
+  const cleanPrefix = String(prefix || '').replace(/\/+$/, '')
+  if (!cleanPath || !cleanPrefix) return false
+  return cleanPath === cleanPrefix || cleanPath.startsWith(`${cleanPrefix}/`)
+}
+
+/**
+ * 「响应方式」选了超时 / 断连时，同屏提示本批有多少入口会中招。接口模式就是勾选数；
+ * 前缀模式用已加载的接口清单（文档 + 录制）里落在该前缀下的数量给体感，清单还没加载时
+ * 退回「1 条通配规则」。纯函数，方便随选择 / 输入实时联动并在单测里钉住口径。
+ */
+export function faultBatchNotice({
+  responsePreset = 'normal',
+  rangeType = 'prefix',
+  selectedInterfaces = [],
+  candidateItems = [],
+  prefixResult = {}
+} = {}) {
+  if (responsePreset !== 'timeout' && responsePreset !== 'reset') return null
+  const kind = responsePreset === 'timeout' ? '超时' : '断连'
+  if (rangeType === 'interfaces') {
+    const count = selectedInterfaces.length
+    return {
+      basis: 'interfaces',
+      count,
+      title: count
+        ? `本批 ${count} 条都会中招（${kind}）`
+        : `勾选接口后，本批生成的每条规则都会中招（${kind}）`,
+      description: '只有命中这些规则的请求收不到响应体，其他规则、其他环境不受影响。'
+    }
+  }
+  if (!prefixResult.ok) {
+    return {
+      basis: 'invalid',
+      count: 0,
+      title: `先修正路径前缀，才能算清本批会中招几条（${kind}）`,
+      description: prefixResult.error || ''
+    }
+  }
+  const seen = new Set()
+  for (const item of candidateItems) {
+    if (item && item.path && interfaceUnderPrefix(item.path, prefixResult.normalized)) {
+      seen.add(interfaceKey(item.method || 'ANY', item.path))
+    }
+  }
+  const matched = seen.size
+  if (matched) {
+    return {
+      basis: 'matched',
+      count: matched,
+      title: `前缀 ${prefixResult.normalized} 下已识别 ${matched} 个接口，本批都会中招（${kind}）`,
+      description: '之后新增到该前缀下的接口也会一并中招；仅命中本批规则的请求收不到响应体，其余路径与未命中请求不受影响。'
+    }
+  }
+  return {
+    basis: 'wildcard',
+    count: 1,
+    title: `本批 1 条通配规则，前缀 ${prefixResult.normalized} 下的所有请求都会中招（${kind}）`,
+    description: '已加载的接口清单里没有该前缀下的接口；命中该通配规则的请求将收不到响应体，其他路径不受影响。'
+  }
+}
+
 export function buildSummaryItems(state = {}, preview = null) {
   const rangeType = state.rangeType === 'interfaces' ? 'interfaces' : 'prefix'
   const wildcard = state.prefixResult?.wildcard || wildcardPathForPrefix(state.normalizedPrefix || '')

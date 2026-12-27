@@ -55,6 +55,15 @@ import {
 } from '../utils/ruleFields'
 import { envSwitchTarget } from '../utils/envRoute'
 import {
+  FAULT_SAMPLE_PATH,
+  buildCurlCommand,
+  buildFaultSampleRequest,
+  faultFromLog,
+  faultSampleHint,
+  faultSaveConfirmText,
+  isFaultActive
+} from '../utils/faultLog'
+import {
   httpRuleFilterQuery,
   mergeHttpRuleFilterQuery,
   parseRuleId,
@@ -750,6 +759,91 @@ function switchToSuggestedEnvironment() {
   if (target) router.replace(target)
   ElMessage.success(`已切到 ${suggestion.environment.name}（${suggestion.environment.code}）`)
 }
+
+/**
+ * 空态「一键造超时/断连样例」：只往当前项目当前环境新增 1 条明确标注可删的样例规则，
+ * 绝不触碰已有规则（含 DEMO 种子）。建好后出现提示条，提供试跑 curl 与一键删除；
+ * 规则一旦被删（哪怕从列表删），提示条自动消失。
+ */
+const faultSampleNotice = ref(null)
+const faultSampleBusy = ref(false)
+const faultSampleAlive = computed(() => {
+  const notice = faultSampleNotice.value
+  if (!notice?.id) return null
+  return rules.value.find((rule) => rule.id === notice.id) ? notice : null
+})
+const faultSampleUrl = computed(() => {
+  if (!project.value?.code) return ''
+  return `${mockBaseUrl(project.value.code)}${FAULT_SAMPLE_PATH}`
+})
+
+async function createFaultSample() {
+  if (!project.value || isProduction.value || faultSampleBusy.value) return
+  let mode = 'reset'
+  const scope = `当前项目「${project.value.name}」的「${envCode(store.currentEnvironmentId) || '当前'}」环境`
+  try {
+    await ElMessageBox.confirm(
+      `将向${scope}新建 1 条启用中的样例规则 <code class="mono">${FAULT_SAMPLE_PATH}</code>，`
+        + '只新增、不改动任何已有规则。命中它的请求将收不到响应体，用来体验故障注入。选一种效果：',
+      '一键造一条超时 / 断连样例',
+      {
+        type: 'warning',
+        confirmButtonText: '断连（立即中断）',
+        cancelButtonText: '超时（挂起后中断）',
+        distinguishCancelAndClose: true,
+        dangerouslyUseHTMLString: true
+      }
+    )
+  } catch (action) {
+    if (action === 'close') return
+    mode = 'timeout'
+  }
+  faultSampleBusy.value = true
+  try {
+    const response = await createHttpRule(store.currentId, buildFaultSampleRequest({
+      environmentId: store.currentEnvironmentId,
+      mode
+    }))
+    await loadRules()
+    faultSampleNotice.value = { id: response.data?.id || null, mode, url: faultSampleUrl.value }
+    ElMessage.success(faultSampleHint(response.data?.faultInjection || { mode }, FAULT_SAMPLE_PATH))
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.message || '样例创建失败，请重试或手动新建规则')
+  } finally {
+    faultSampleBusy.value = false
+  }
+}
+
+async function copyFaultSampleCurl() {
+  if (!faultSampleUrl.value) return
+  const command = buildCurlCommand({
+    method: 'GET',
+    url: faultSampleUrl.value,
+    headersText: `X-Mock-Env: ${envCode(store.currentEnvironmentId) || 'dev'}`
+  })
+  try {
+    await navigator.clipboard.writeText(command)
+    ElMessage.success('curl 已复制，终端里跑一下就能看到收不到响应体')
+  } catch (error) {
+    ElMessage.warning('复制失败，请手动复制样例地址')
+  }
+}
+
+async function removeFaultSample() {
+  const notice = faultSampleAlive.value || faultSampleNotice.value
+  if (notice?.id) {
+    if (!(await confirmAction('删除这条故障样例规则？删除后该路径恢复未命中（404）。', '删除故障样例', { type: 'warning' }))) return
+    try {
+      await deleteHttpRule(notice.id)
+    } catch (error) {
+      ElMessage.error(error?.response?.data?.message || '删除失败，请到规则列表重试')
+      return
+    }
+  }
+  faultSampleNotice.value = null
+  await loadRules()
+  ElMessage.success('故障样例已删除，环境已恢复干净')
+}
 const allSelected = computed(
   () => filteredRules.value.length > 0
     && filteredRules.value.every((rule) => selectedRules.value.some((item) => item.id === rule.id))
@@ -1123,11 +1217,14 @@ function parseRecentLogId(value) {
 }
 
 function logStatusCode(log) {
+  const fault = faultFromLog(log)
+  if (fault) return fault.label
   const match = String(log?.responseSummary || '').trim().match(/^(\d{3})\b/)
   return match ? match[1] : ''
 }
 
 function logStatusClass(log) {
+  if (faultFromLog(log)) return 'is-error'
   const code = Number(logStatusCode(log))
   if (!code) return ''
   if (code >= 500) return 'is-error'
@@ -2422,6 +2519,17 @@ async function save(runAfter = false, force = false, options = {}) {
       return false
     }
   }
+  // 故障注入在保存前做一次人话确认：命中的请求收不到响应体是「效果」而不是 bug，新手要先看到这句话。
+  // 普通规则（无故障 / 仅延迟）绝不打扰；force 是冲突确认后的重试，用户刚做过决定，不再二次弹窗。
+  if (!force && isFaultActive(payload.faultInjection)) {
+    if (!(await confirmAction(
+      faultSaveConfirmText(payload.faultInjection, payload.name),
+      '本规则会制造超时 / 断连',
+      { type: 'warning', confirmButtonText: '确认保存', cancelButtonText: '返回修改' }
+    ))) {
+      return false
+    }
+  }
   saving.value = true
   saveFailure.value = ''
   try {
@@ -3424,6 +3532,27 @@ function testStatusType(code) {
       </template>
     </el-alert>
 
+    <el-alert
+      v-if="faultSampleAlive"
+      class="fault-sample-banner"
+      type="warning"
+      show-icon
+      :closable="false"
+      data-testid="fault-sample-banner"
+      title="故障样例已就位：命中 /api/fault-sample 的请求将收不到响应体"
+    >
+      <template #default>
+        <span>
+          这是刚造的体验样例，只新增了这一条规则，其他规则不受影响；入口
+          <code class="mono">{{ faultSampleUrl }}</code>（环境 {{ envCode(store.currentEnvironmentId) }}）。
+        </span>
+        <el-button size="small" plain class="fault-sample-action" @click="copyFaultSampleCurl">复制 curl</el-button>
+        <el-button size="small" type="danger" plain class="fault-sample-action" @click="removeFaultSample">
+          一键删除样例
+        </el-button>
+      </template>
+    </el-alert>
+
     <EmptyState
       v-if="!project"
       title="还没有可用的项目"
@@ -3659,6 +3788,16 @@ function testStatusType(code) {
                 批量 Mock（推荐）
               </el-button>
               <el-button v-if="!environmentRuleCount" :disabled="isProduction" @click="openCreate()">新建规则</el-button>
+              <el-button
+                v-if="!environmentRuleCount"
+                :disabled="isProduction"
+                :loading="faultSampleBusy"
+                data-testid="fault-sample-empty-entry"
+                title="只新增 1 条可随时删除的样例规则，不改动任何已有规则"
+                @click="createFaultSample"
+              >
+                一键造超时/断连样例
+              </el-button>
               <el-button v-if="!environmentRuleCount" :disabled="isProduction" @click="openOpenApiImport">导入文档</el-button>
               <el-button v-if="!environmentRuleCount" :disabled="isProduction" @click="startFromCurl">粘贴 curl</el-button>
               <el-button v-if="!environmentRuleCount" :loading="loading" @click="loadRules">刷新</el-button>
@@ -6132,6 +6271,15 @@ function testStatusType(code) {
 
 .empty-environment-alert {
   margin-bottom: var(--pt-space-3);
+}
+
+.fault-sample-banner {
+  margin-bottom: var(--pt-space-3);
+}
+
+.fault-sample-action {
+  margin-left: 8px;
+  vertical-align: middle;
 }
 
 .empty-environment-switch {
