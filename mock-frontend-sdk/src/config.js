@@ -184,6 +184,8 @@ function caseDescriptors(list) {
     const sequence = entry.sequence && typeof entry.sequence === 'object'
       ? { steps: intField(entry.sequence.steps), mode: String(entry.sequence.mode || '') }
       : null;
+    // 超时 / 断连是平台侧配置，只认这两个值，其他一律当作「正常返回」，避免把脏数据渲染成告警。
+    const fault = entry.fault === 'timeout' || entry.fault === 'reset' ? entry.fault : null;
     cases.push({
       name,
       ruleId: Number.isFinite(Number(entry.ruleId)) ? Number(entry.ruleId) : null,
@@ -194,7 +196,8 @@ function caseDescriptors(list) {
       statusCode: intField(entry.statusCode, 200),
       delayMs: intField(entry.delayMs),
       conditions: conditionDescriptors(entry.conditions),
-      sequence
+      sequence,
+      fault
     });
   }
   return cases;

@@ -43,6 +43,12 @@ export interface PlatformMockCase {
   delayMs: number;
   conditions: PlatformMockCaseCondition[];
   sequence: PlatformMockSequence | null;
+  /**
+   * Connection-level fault configured on this Case: `'timeout'` holds the connection and then breaks it,
+   * `'reset'` breaks it immediately. `null` means the Case answers normally, so picking it never quietly
+   * breaks the page.
+   */
+  fault: 'timeout' | 'reset' | null;
 }
 
 /** What the platform offers for one `METHOD PATH`, grouped in hit order (highest priority first). */

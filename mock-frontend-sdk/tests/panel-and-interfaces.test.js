@@ -120,6 +120,21 @@ test('normalizeInterfaces keeps the shape the panel renders and repairs the rest
   assert.equal(interfaces[1].cases[0].sequence, null);
 });
 
+test('超时 / 断连 原样带出，未知模式和旧数据都降级为正常返回', () => {
+  const [iface] = normalizeInterfaces([{
+    method: 'POST',
+    path: '/api/pay',
+    displayName: 'POST /api/pay',
+    cases: [
+      { name: 'reset-case', fault: 'reset' },
+      { name: 'timeout-case', fault: 'timeout' },
+      { name: 'weird-case', fault: 'drop-connection' },
+      { name: 'legacy-case' }
+    ]
+  }]);
+  assert.deepEqual(iface.cases.map((entry) => entry.fault), ['reset', 'timeout', null, null]);
+});
+
 test('platform catalogue data is never trusted: bad entries drop, nothing throws', () => {
   assert.deepEqual(normalizeInterfaces(undefined), []);
   assert.deepEqual(normalizeInterfaces('nope'), []);
@@ -497,6 +512,40 @@ test('a page that may not intercept also gets no mock dial', async () => {
     assert.deepEqual(stripped.recentHits(), []);
     assert.equal(stripped.caseFor('/api/pay'), '');
     assert.equal(stripped.getStatus().caseSelection.source, 'none');
+  });
+});
+
+test('a Case that breaks the connection says so before anyone clicks it', async () => {
+  const interfaces = [{
+    method: 'POST',
+    path: '/api/pay/charge',
+    displayName: 'POST /api/pay/charge',
+    cases: [
+      {
+        name: 'cut', ruleId: 71, priority: 10, enabled: true, fallback: false, switchable: true,
+        statusCode: 200, delayMs: 0, conditions: [], sequence: null, fault: 'reset'
+      },
+      {
+        name: 'hang', ruleId: 72, priority: 9, enabled: true, fallback: false, switchable: true,
+        statusCode: 200, delayMs: 0, conditions: [], sequence: null, fault: 'timeout'
+      },
+      {
+        name: 'plain', ruleId: 73, priority: 8, enabled: true, fallback: true, switchable: false,
+        statusCode: 200, delayMs: 0, conditions: [], sequence: null, fault: null
+      }
+    ]
+  }];
+  await withFakeDom(async (document) => {
+    const handle = fakeHandle({ interfaces });
+    const panel = mountPanel(handle, { config: { projectCode: 'PAY' } });
+    const text = collect(document.body.children[0]).map((node) => node.text).join('\n');
+    assert.match(text, /会断连/);
+    assert.match(text, /会超时/);
+    // 只有两个坏 Case 会被标记，「正常」的那个不该凭空长出告警。
+    const faultChips = collect(document.body.children[0])
+      .filter((node) => node.text === '会断连' || node.text === '会超时');
+    assert.equal(faultChips.length, 2);
+    panel.unmount();
   });
 });
 

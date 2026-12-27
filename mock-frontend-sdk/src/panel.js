@@ -267,6 +267,10 @@ export function mountPanel(handle, state) {
             : `顺序 ${mockCase.sequence.steps}·${mockCase.sequence.mode}`;
           chip(meta, label);
         }
+        if (mockCase.fault) {
+          // 不说清楚的话，切过去只会让人以为后端挂了：这个 Case 本来就是要打断连接。
+          chip(meta, mockCase.fault === 'timeout' ? '会超时' : '会断连', true);
+        }
         item.appendChild(meta);
       }
       target.appendChild(item);
