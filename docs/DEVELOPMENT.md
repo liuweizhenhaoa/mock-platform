@@ -1551,6 +1551,8 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - `verify-log-replay.sh`：日志重放常备门禁（隔离临时后端）——HTTP 实时重放、故障重放措辞、MQ 重发、METHOD dry-run、批量混合与上限校验。
 - `ui_frontend_trend_smoke.sh` + `verify-frontend-trend-ui.mjs`：趋势弹窗五档窗口（1 小时/6 小时/24 小时/7 天/30 天）CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP）。
 - `verify-hit-trend-windows.sh`：命中趋势多档窗口隔离门禁（随机端口 + 临时 file db，H2 CLI 跨真实重启把两条命中回填到 -2d/-8d）——小时档长窗、`granularity=day` 的 UTC 自然日折叠、桶和恒等于 totals、7d/30d 窗口边缘、下钻过滤与非法参数 400。
+- `verify-method-rule-evaluate.sh`：方法规则「试推演」端点隔离门禁（随机端口 + 临时 file db）——`POST /api/projects/{id}/method-rules/evaluate` 命中字段与行形状（与日志重放行同构）、停用/参数不符候选按优先级给失败原因、NO_RULE 时保持朴素回答、按环境隔离 + 未知环境 404、越界参数 400、全程零日志、改规则状态后答案跟随。
+- `ui_frontend_method_evaluate_smoke.sh` + `verify-frontend-method-evaluate-ui.mjs`：方法规则页试推演入口 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP）——「更多」菜单入口、按规则预填参数/环境、命中与暂不命中答案渲染、候选原因、跑完仍零日志。
 - `verify-http-outbound-e2e.sh`、`verify-large-response-db-e2e.sh`、`verify-rule-templates.sh`、`verify-user-isolation.sh`、`verify-annotation-mock.sh`：见上文各节。
 - `verify-*-ui.mjs`（`verify-annotation-ui.mjs`、`verify-entry-ui.mjs`、`verify-http-outbound-ui.mjs`、`verify-p08-ui.mjs`、`verify-p09-ui.mjs`、`verify-p1-usability-ui.mjs`、`verify-instance-filter-ui.mjs`）：对应的无头浏览器 UI 冒烟脚本。
 - `deploy-clone-container.sh`：常驻容器形态的发布/回滚脚本——候选容器先过健康门禁再切换，失败自动回退旧容器（§1.10）。
