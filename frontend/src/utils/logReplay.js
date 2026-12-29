@@ -10,7 +10,9 @@ export const REPLAYABLE_TYPES = ['HTTP', 'MQ', 'METHOD']
 export const REPLAY_ACTION_LABEL = {
   HTTP: '一键重放',
   MQ: '重新发布',
-  METHOD: '重新推演'
+  METHOD: '重新推演',
+  // CACHE 只能由真实流量触发，按钮直述点开后的内容，不再误导成一次可执行的「重放」。
+  CACHE: '为何不能重放'
 }
 
 export function replayActionLabel(type) {

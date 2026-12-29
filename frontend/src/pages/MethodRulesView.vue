@@ -7,6 +7,7 @@ import {
   cloneMethodRule,
   createMethodRule,
   deleteMethodRule,
+  evaluateMethodRule,
   listMethodRules,
   updateMethodRule
 } from '../api/methodRules'
@@ -33,6 +34,8 @@ import { useListSelection } from '../composables/useListSelection'
 import { useJsonFormat } from '../composables/useJsonFormat'
 import { formatDateTime } from '../utils/time'
 import { envSwitchTarget } from '../utils/envRoute'
+import { describeReplayRow } from '../utils/logReplay'
+import { evaluateEnvironmentOrder, evaluatePrefill } from '../utils/methodEvaluate'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -58,6 +61,48 @@ const cloneSource = ref(null)
 const templates = ref([])
 const templateId = ref(null)
 const templateSaving = ref(false)
+
+// —— 试推演（R16）：把一次「假想调用」按当前环境已保存规则跑一遍，不需要已有日志 ——
+const evaluateVisible = ref(false)
+const evaluateLoading = ref(false)
+const evaluateResult = ref(null)
+const evaluateHint = ref('')
+const evaluateForm = reactive({ className: '', methodName: '', args: '[]', environment: '' })
+const evaluateView = computed(() => (evaluateResult.value ? describeReplayRow(evaluateResult.value) : null))
+const evaluateEnvs = computed(() => evaluateEnvironmentOrder(environments.value, evaluateForm.environment))
+const EVALUATE_TONES = { success: 'ok', warning: 'warn', danger: 'danger', info: 'neutral' }
+
+function openEvaluate(rule) {
+  if (!rule?.id) return
+  const prefill = evaluatePrefill(rule)
+  Object.assign(evaluateForm, {
+    className: rule.className || '',
+    methodName: rule.methodName || '',
+    args: prefill.args,
+    environment: envCode(rule.environmentId) || ''
+  })
+  evaluateHint.value = prefill.hint
+  evaluateResult.value = null
+  evaluateVisible.value = true
+}
+
+async function runEvaluate() {
+  if (!store.currentId) return
+  evaluateLoading.value = true
+  try {
+    const { data } = await evaluateMethodRule(store.currentId, {
+      className: evaluateForm.className,
+      methodName: evaluateForm.methodName,
+      args: evaluateForm.args,
+      environment: evaluateForm.environment || undefined
+    })
+    evaluateResult.value = data
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '试推演没有完成，请稍后重试')
+  } finally {
+    evaluateLoading.value = false
+  }
+}
 const templateManagerVisible = ref(false)
 const advancedOpen = ref([])
 const savedBanner = ref(null)
@@ -1064,7 +1109,8 @@ async function onRolledBack() {
 }
 
 function onRowCommand(command, rule) {
-  if (command === 'disable') disable(rule)
+  if (command === 'evaluate') openEvaluate(rule)
+  else if (command === 'disable') disable(rule)
   else if (command === 'history') openHistory(rule)
   else if (command === 'clone') cloneRule(rule)
   else if (command === 'delete') remove(rule)
@@ -1533,6 +1579,7 @@ async function batchDelete() {
               <el-button size="small">更多</el-button>
               <template #dropdown>
                 <el-dropdown-menu>
+                  <el-dropdown-item command="evaluate">试推演</el-dropdown-item>
                   <el-dropdown-item command="clone">复制</el-dropdown-item>
                   <el-dropdown-item v-if="editingRule.enabled" command="disable">停用</el-dropdown-item>
                   <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
@@ -1840,6 +1887,91 @@ async function batchDelete() {
           @click="submitClone(true)"
         >
           复制并启用
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="evaluateVisible"
+      title="方法试推演 · 现在调用会命中吗"
+      width="680px"
+      append-to-body
+      data-testid="me-dialog"
+      :close-on-click-modal="!evaluateLoading"
+      @closed="evaluateResult = null"
+    >
+      <p class="evaluate-note">
+        按所选环境<strong>当前已保存</strong>的规则推演：不真实调用、不产生调用日志，未保存的编辑不参与。
+        要复盘已经发生过的调用，请到「调用日志」用「重新推演」。
+      </p>
+      <div class="evaluate-form">
+        <label class="evaluate-field">
+          <span>类名</span>
+          <el-input v-model="evaluateForm.className" class="mono" placeholder="com.example.demo.UserService" />
+        </label>
+        <label class="evaluate-field">
+          <span>方法名</span>
+          <el-input v-model="evaluateForm.methodName" class="mono" placeholder="getUser" />
+        </label>
+        <label class="evaluate-field">
+          <span>环境</span>
+          <el-select v-model="evaluateForm.environment">
+            <el-option
+              v-for="env in evaluateEnvs"
+              :key="env.code"
+              :label="`${env.name}（${env.code}）`"
+              :value="env.code"
+            />
+          </el-select>
+        </label>
+        <label class="evaluate-field">
+          <span>参数文本</span>
+          <el-input
+            v-model="evaluateForm.args"
+            type="textarea"
+            :rows="3"
+            class="mono"
+            placeholder='["order-1001"]'
+          />
+        </label>
+        <p class="evaluate-hint">{{ evaluateHint }}</p>
+      </div>
+      <div v-if="evaluateView" class="evaluate-result">
+        <div class="evaluate-row" :class="`is-${evaluateView.tone}`">
+          <div class="evaluate-row-head">
+            <PtBadge :tone="EVALUATE_TONES[evaluateView.tone] || 'neutral'">METHOD</PtBadge>
+            <strong class="evaluate-row-title">{{ evaluateView.title }}</strong>
+            <span class="mono evaluate-row-target">{{ evaluateResult.target }}</span>
+          </div>
+          <dl class="evaluate-lines">
+            <div v-for="(entry, i) in evaluateView.lines" :key="i" class="evaluate-line">
+              <dt>{{ entry.label }}</dt>
+              <dd class="mono">{{ entry.value }}</dd>
+            </div>
+          </dl>
+          <div v-if="evaluateView.candidates && evaluateView.candidates.length" class="evaluate-candidates">
+            <div
+              v-for="candidate in evaluateView.candidates"
+              :key="candidate.ruleId"
+              class="evaluate-candidate"
+              :class="{ 'is-matched': candidate.matched }"
+            >
+              <span class="mono">#{{ candidate.ruleId }}</span>
+              <span>{{ candidate.ruleName }}</span>
+              <PtBadge :tone="candidate.matched ? 'ok' : 'danger'">
+                {{ candidate.matched ? '将命中' : '不命中' }}
+              </PtBadge>
+              <span v-if="candidate.failedConditions && candidate.failedConditions.length" class="evaluate-candidate-reason">
+                {{ candidate.failedConditions[0].message }}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <el-button size="small" @click="evaluateVisible = false">关闭</el-button>
+        <el-button size="small" type="primary" :loading="evaluateLoading" @click="runEvaluate">
+          {{ evaluateResult ? '再推演一次' : '推演' }}
         </el-button>
       </template>
     </el-dialog>
@@ -2453,5 +2585,128 @@ async function batchDelete() {
 .clone-source {
   margin: 0;
   font-size: 12px;
+}
+
+.evaluate-note {
+  margin: 0 0 var(--pt-space-3);
+  font-size: var(--pt-font-xs);
+  color: var(--pt-faint);
+  line-height: 1.6;
+}
+
+.evaluate-note strong {
+  color: var(--pt-text, inherit);
+}
+
+.evaluate-form {
+  display: grid;
+  gap: var(--pt-space-2);
+}
+
+.evaluate-field {
+  display: grid;
+  grid-template-columns: 96px 1fr;
+  align-items: center;
+  gap: var(--pt-space-2);
+  font-size: var(--pt-font-xs);
+  color: var(--pt-faint);
+}
+
+.evaluate-field .el-select {
+  width: 100%;
+}
+
+.evaluate-hint {
+  margin: 2px 0 0;
+  font-size: var(--pt-font-xs);
+  color: var(--pt-faint);
+}
+
+.evaluate-result {
+  margin-top: var(--pt-space-3);
+}
+
+.evaluate-row {
+  border: 1px solid var(--pt-border, rgba(15, 23, 42, 0.1));
+  border-radius: var(--pt-radius-md, 10px);
+  padding: var(--pt-space-3);
+  background: var(--pt-surface, transparent);
+}
+
+.evaluate-row.is-success {
+  border-color: rgba(22, 163, 74, 0.35);
+}
+
+.evaluate-row.is-warning {
+  border-color: rgba(217, 119, 6, 0.4);
+}
+
+.evaluate-row-head {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-2);
+  flex-wrap: wrap;
+  margin-bottom: var(--pt-space-2);
+}
+
+.evaluate-row-title {
+  font-size: var(--pt-font-sm, 13px);
+}
+
+.evaluate-row-target {
+  margin-left: auto;
+  font-size: var(--pt-font-xs);
+  color: var(--pt-faint);
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.evaluate-lines {
+  margin: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.evaluate-line {
+  display: grid;
+  grid-template-columns: 96px 1fr;
+  gap: var(--pt-space-2);
+  font-size: var(--pt-font-xs);
+}
+
+.evaluate-line dt {
+  color: var(--pt-faint);
+}
+
+.evaluate-line dd {
+  margin: 0;
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+
+.evaluate-candidates {
+  margin-top: var(--pt-space-2);
+  display: grid;
+  gap: 6px;
+}
+
+.evaluate-candidate {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-2);
+  font-size: var(--pt-font-xs);
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--pt-bg-soft, rgba(15, 23, 42, 0.04));
+}
+
+.evaluate-candidate.is-matched {
+  background: rgba(22, 163, 74, 0.08);
+}
+
+.evaluate-candidate-reason {
+  color: var(--pt-faint);
 }
 </style>

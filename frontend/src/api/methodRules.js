@@ -8,3 +8,5 @@ export const updateMethodRule = (ruleId, payload, force = false) =>
 export const cloneMethodRule = (ruleId, payload = {}) =>
   api.post(`/method-rules/${ruleId}/clone`, payload)
 export const deleteMethodRule = (ruleId) => api.delete(`/method-rules/${ruleId}`)
+export const evaluateMethodRule = (projectId, payload) =>
+  api.post(`/projects/${projectId}/method-rules/evaluate`, payload, { skipGlobalError: true })
