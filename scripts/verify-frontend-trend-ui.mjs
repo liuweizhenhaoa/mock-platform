@@ -1,8 +1,8 @@
 // 近 24h 趋势弹窗的常备 CDP 门禁（verify-all 调用，配套 ui_frontend_trend_smoke.sh）。
 // 环境契约：UI_APP（preview 地址）、UI_CDP（Chrome devtools 地址）、UI_BASE（隔离后端）、
 // UI_SHOT_DIR（截图目录）。脚本自建一次性临时项目（正常命中 x2 + reset 故障 x1 + 未命中 x1），
-// 验证「一眼看明白 + 可下钻」：顶栏入口、24/60 柱切换、人话汇总 + 故障提示、图例、
-// 「只看故障注入」下钻到 /logs?fault=true 且列表只剩故障行。结束删除临时项目。
+// 验证「一眼看明白 + 可下钻」：顶栏入口、五档窗口切换（60 分钟柱 / 7 天柱）、人话汇总 + 故障提示、
+// 图例、「只看故障注入」下钻到 /logs?fault=true 且列表只剩故障行。结束删除临时项目。
 import fs from 'node:fs'
 
 const app = process.env.UI_APP
@@ -124,16 +124,28 @@ try {
   cols === 24 ? ok('小时视图 24 根柱子', String(cols)) : bad('小时视图柱数', `got ${cols}`)
   const totals = await evaluate(`document.querySelector('[data-testid="ht-totals"]')?.textContent || ''`)
   // 顶栏入口按「当前接口卡片」下钻打开，命中数按该规则计，这里验文案结构与故障提示
-  const want = /近 24h \d+ 次命中/.test(totals) && totals.includes('其中 1 次被故障注入')
+  const want = /近 24 小时 \d+ 次命中/.test(totals) && totals.includes('其中 1 次被故障注入')
   want ? ok('汇总文案说人话且带故障提示', totals.trim()) : bad('汇总文案', totals.trim())
   const legend = await evaluate(`document.querySelector('[data-testid="ht-dialog"] .ht-legend')?.textContent || ''`)
   legend.includes('被故障注入') ? ok('图例含故障注入说明') : bad('图例缺故障说明', legend.trim())
   await shot('trend-hour')
 
-  await evaluate(`(() => { const inputs = document.querySelectorAll('[data-testid="ht-granularity"] input'); inputs[1].click(); return inputs.length })()`)
+  const radioCount = await evaluate(`document.querySelectorAll('[data-testid="ht-granularity"] input').length`)
+  radioCount === 5 ? ok('档位切换有 5 档（1 小时/6 小时/24 小时/7 天/30 天）', String(radioCount))
+    : bad('档位数量', `got ${radioCount}`)
+  await evaluate(`(() => { const inputs = document.querySelectorAll('[data-testid="ht-granularity"] input'); inputs[0].click(); return inputs.length })()`)
   await waitFor(`document.querySelectorAll('[data-testid="ht-dialog"] .ht-col').length === 60`, 15000, 'minute buckets 60')
-  ok('切到按分钟后是 60 根柱子')
+  ok('切到近 1 小时后是 60 根柱子')
   await shot('trend-minute')
+
+  await evaluate(`(() => { const inputs = document.querySelectorAll('[data-testid="ht-granularity"] input'); inputs[3].click(); return inputs.length })()`)
+  await waitFor(`document.querySelectorAll('[data-testid="ht-dialog"] .ht-col').length === 7`, 15000, 'day buckets 7')
+  const dayTitle = await evaluate(`document.querySelector('[data-testid="ht-dialog"] .el-dialog__title')?.textContent || ''`)
+  dayTitle.includes('近 7 天') ? ok('切到近 7 天是 7 根按天平齐的柱子', dayTitle.trim())
+    : bad('天档标题', dayTitle.trim())
+  const dayTotals = await evaluate(`document.querySelector('[data-testid="ht-totals"]')?.textContent || ''`)
+  dayTotals.includes('近 7 天') ? ok('天档汇总文案跟随档位', dayTotals.trim()) : bad('天档汇总文案', dayTotals.trim())
+  await shot('trend-day')
 
   const drillFault = await evaluate(`(() => { const b = document.querySelector('[data-testid="ht-drill-fault"]'); if (!b) return 'missing'; b.click(); return 'clicked' })()`)
   drillFault === 'clicked' ? ok('有故障时出现「只看故障注入」下钻按钮') : bad('下钻按钮缺失', drillFault)

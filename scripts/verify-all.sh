@@ -351,16 +351,17 @@ else
   tail -30 "$cases_ui_log"
 fi
 
-echo "== Admin console 近 24h 时间趋势弹窗 =="
-# Round-5 delivery, now a permanent gate: isolated backend + vite preview + headless Chrome over
-# CDP (skips cleanly without Chrome). Pins the trend dialog end to end: entry, 24/60 buckets,
-# human-worded totals with the fault phrase, legend, and the 「只看故障注入」 drill landing on
-# /logs?fault=true with the filter applied and only the fault row listed.
+echo "== Admin console 时间趋势弹窗（五档窗口） =="
+# Round-5 delivery, now a permanent gate (five window presets since round 15): isolated backend +
+# vite preview + headless Chrome over CDP (skips cleanly without Chrome). Pins the trend dialog end
+# to end: entry, 60-minute and 7-day bars, human-worded totals with the fault phrase, legend, and
+# the 「只看故障注入」 drill landing on /logs?fault=true with the filter applied and only the
+# fault row listed.
 trend_ui_log="$ROOT/logs/verify-frontend-trend-ui.log"
 if bash "$ROOT/scripts/ui_frontend_trend_smoke.sh" > "$trend_ui_log" 2>&1; then
-  ok "近 24h 趋势弹窗：入口、小时/分钟切换、故障提示文案、下钻日志页 fault 过滤 (CDP)"
+  ok "趋势弹窗：入口、五档切换（60 分钟柱/7 天柱）、故障提示文案、下钻日志页 fault 过滤 (CDP)"
 else
-  bad "近 24h 趋势弹窗：入口、小时/分钟切换、故障提示文案、下钻日志页 fault 过滤 (CDP)"
+  bad "趋势弹窗：入口、五档切换（60 分钟柱/7 天柱）、故障提示文案、下钻日志页 fault 过滤 (CDP)"
   tail -30 "$trend_ui_log"
 fi
 
@@ -515,6 +516,21 @@ if bash "$ROOT/scripts/verify-emergency-candidates.sh" > "$emergency_candidates_
 else
   bad "应急全停候选分页：截断标记/整表分页/越界拒绝/确认后全量恢复 (isolated restart)"
   tail -40 "$emergency_candidates_log"
+fi
+
+echo "== 趋势多档窗口 (isolated restart) =="
+# Round-15 delivery: the hit-trend endpoint used to speak only hour (24 bars) and minute (60 bars).
+# This boots an isolated backend, backdates two hit rows by 2 and 8 days with the H2 CLI across a
+# real restart, then proves the hour view still honors its contract at longer windows, the new day
+# view folds UTC calendar days with zero-filled bars whose sums equal the totals, 7d/30d windows
+# include what shorter ones drop, drill filters follow, and illegal windows are refused with the
+# three-word message. The resident 8081/DEMO are untouched.
+trend_windows_log="$ROOT/logs/verify-hit-trend-windows.log"
+if bash "$ROOT/scripts/verify-hit-trend-windows.sh" > "$trend_windows_log" 2>&1; then
+  ok "趋势多档窗口：分钟/小时/自然日五档折叠与越界拒绝 (isolated restart)"
+else
+  bad "趋势多档窗口：分钟/小时/自然日五档折叠与越界拒绝 (isolated restart)"
+  tail -40 "$trend_windows_log"
 fi
 
 echo
