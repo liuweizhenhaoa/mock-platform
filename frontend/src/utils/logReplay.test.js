@@ -14,12 +14,79 @@ test('replay entry labels tell the user what will actually happen', () => {
   assert.equal(replayActionLabel('MQ'), '重新发布')
   assert.equal(replayActionLabel('METHOD'), '重新推演')
   assert.equal(replayActionLabel('CACHE'), '为何不能重放')
+  assert.equal(replayActionLabel('CACHE', 'set user:1'), '为何不能重放')
+  assert.equal(replayActionLabel('CACHE', 'get user:1'), '重放读取')
   assert.equal(replayActionLabel(undefined), '重放')
   assert.deepEqual(Object.keys(REPLAY_ACTION_LABEL).sort(), ['CACHE', 'HTTP', 'METHOD', 'MQ'])
   assert.ok(hasReplayEntry({ type: 'HTTP' }))
   assert.ok(hasReplayEntry({ type: 'method' }))
   assert.ok(!hasReplayEntry({ type: 'CACHE' }))
   assert.ok(!hasReplayEntry(null))
+})
+
+test('a CACHE get replay reads as a live re-read with the original result for comparison', () => {
+  const hit = describeReplayRow({
+    replayable: true,
+    kind: 'CACHE',
+    type: 'CACHE',
+    action: 'get',
+    key: 'order:1001',
+    hit: true,
+    originalResult: 'HIT',
+    valuePreview: '{"amount":100}',
+    expireAt: '2026-12-30T10:00:00Z',
+    note: '已按当前环境把该 key 重新读取一次'
+  })
+  assert.equal(hit.outcome, 'hit')
+  assert.equal(hit.tone, 'success')
+  assert.match(hit.title, /重读/)
+  assert.match(hit.title, /命中/)
+  assert.equal(hit.cacheKey, 'order:1001')
+  assert.ok(hit.lines.some((l) => l.label === '原始记录 → 现在' && l.value === 'HIT → HIT'))
+  assert.ok(hit.lines.some((l) => l.label === '当前值' && l.value.includes('amount')))
+
+  const expired = describeReplayRow({
+    replayable: true,
+    kind: 'CACHE',
+    type: 'CACHE',
+    action: 'get',
+    key: 'session:7',
+    hit: false,
+    missReason: 'EXPIRED',
+    originalResult: 'HIT',
+    expireAt: '2026-12-29T10:00:00Z'
+  })
+  assert.equal(expired.outcome, 'miss')
+  assert.match(expired.title, /已过期（TTL 效果看这里）/)
+  assert.ok(expired.lines.some((l) => l.value === 'HIT → EXPIRED'))
+})
+
+test('a CACHE refusal keeps the key state lines and the workbench link', () => {
+  const refused = describeReplayRow({
+    replayable: false,
+    type: 'CACHE',
+    reasonCode: 'CACHE_WRITE_NOT_REPLAYABLE',
+    reason: 'set 记录不能重放：日志里只存了值的文本摘要',
+    advice: '在「缓存 Mock」工作台用原值重新 set',
+    key: 'user:9',
+    currentExists: true,
+    currentValuePreview: '{"v":1}',
+    currentExpireAt: '不过期'
+  })
+  assert.equal(refused.outcome, 'refused')
+  assert.match(refused.title, /看现状去工作台/)
+  assert.equal(refused.cacheKey, 'user:9')
+  assert.ok(refused.lines.some((l) => l.label === 'key' && l.value === 'user:9'))
+  assert.ok(refused.lines.some((l) => l.label === '缓存当前状态' && l.value.includes('有值')))
+  const gone = describeReplayRow({
+    replayable: false,
+    type: 'CACHE',
+    reasonCode: 'CACHE_UNKNOWN_TARGET',
+    reason: '旧格式数据',
+    advice: '直接搜 key'
+  })
+  assert.equal(gone.cacheKey, null)
+  assert.ok(!gone.lines.some((l) => l.label === '缓存当前状态'))
 })
 
 test('a matched HTTP replay reads as a live chain hit with trace evidence', () => {

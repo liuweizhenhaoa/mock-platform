@@ -1070,7 +1070,7 @@ async function applyDisable() {
 
         <div class="md-detail-actions log-detail-actions">
           <el-button size="small" type="primary" plain :loading="replayLoading" @click="replayDetail">
-            {{ replayActionLabel(detail.type) }}
+            {{ replayActionLabel(detail.type, detail.target) }}
           </el-button>
           <el-button v-if="detail.type === 'HTTP'" size="small" @click="replay">改参重放（调试台）</el-button>
           <el-button v-if="detail.type === 'HTTP'" size="small" @click="copyCurl">复制 curl</el-button>
@@ -1354,7 +1354,8 @@ async function applyDisable() {
       <LoadingSkeleton v-if="replayLoading" :rows="4" />
       <template v-else>
         <p class="replay-note">
-          HTTP 真实走 Mock 链路，会留下新日志与证据头；MQ 向原主题重新发布消息；方法记录按当前规则推演，不产生新日志。
+          HTTP 真实走 Mock 链路，会留下新日志与证据头；MQ 向原主题重新发布消息；方法记录按当前规则推演，不产生新日志；
+          缓存 get 记录按当前环境重读一次（同样留下新日志），写记录不自动重放、直接给出该 key 的现状。
         </p>
         <div
           v-for="(item, index) in replayPrepared"
@@ -1403,6 +1404,15 @@ async function applyDisable() {
             </el-button>
             <el-button v-if="item.view.topicId" link type="primary" size="small" @click="viewReplayTopic(item.view)">
               到 MQ 工作台看消息
+            </el-button>
+            <el-button
+              v-if="item.view.cacheKey"
+              link
+              type="primary"
+              size="small"
+              @click="router.push({ path: sectionPath('cache'), query: { key: item.view.cacheKey, returnTo: origin } })"
+            >
+              到缓存工作台看这个 key
             </el-button>
           </div>
         </div>

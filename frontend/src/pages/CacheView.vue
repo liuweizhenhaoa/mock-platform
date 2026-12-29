@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from '../element'
 import { useProjectStore } from '../store/project'
 import { deleteCache, flushCache, getCache, listCache, setCache } from '../api/cache'
@@ -43,6 +43,14 @@ const opError = ref('')
 const operation = ref('SET')
 const resultOp = ref('SET')
 const form = reactive({ key: '', value: '', ttlSeconds: 0 })
+
+// 日志重放行「到缓存工作台看这个 key」深链：?key= 直接落进搜索框（挂载即生效，此时无脏草稿）。
+const route = useRoute()
+const seededKey = typeof route.query.key === 'string' ? route.query.key.trim() : ''
+if (seededKey) {
+  keyword.value = seededKey
+  keywordInput.value = seededKey
+}
 
 const jsonFormat = useJsonFormat()
 const valueJson = jsonFormat.bind(

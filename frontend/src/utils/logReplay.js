@@ -11,12 +11,15 @@ export const REPLAY_ACTION_LABEL = {
   HTTP: '一键重放',
   MQ: '重新发布',
   METHOD: '重新推演',
-  // CACHE 只能由真实流量触发，按钮直述点开后的内容，不再误导成一次可执行的「重放」。
+  // CACHE 的 get 记录可以按当前缓存重读一次；写记录没有可重放语义，按钮直述点开后的内容。
   CACHE: '为何不能重放'
 }
 
-export function replayActionLabel(type) {
-  return REPLAY_ACTION_LABEL[String(type || '').toUpperCase()] || '重放'
+/** CACHE 按钮文案要看目标：get 行是真的能「重放读取」，写行只是打开解释。 */
+export function replayActionLabel(type, target) {
+  const key = String(type || '').toUpperCase()
+  if (key === 'CACHE' && /^get\s+\S/i.test(String(target || ''))) return '重放读取'
+  return REPLAY_ACTION_LABEL[key] || '重放'
 }
 
 export const REPLAY_KIND_LABEL = {
@@ -35,7 +38,11 @@ export const REPLAY_REASON_TITLE = {
   TYPE_NOT_SUPPORTED: '这个类型没有可独立触发的入口',
   MQ_BLOCKED: 'MQ 重新发布被拒绝',
   METHOD_EVAL_FAILED: '方法规则推演失败',
-  LOG_NOT_VISIBLE: '日志不存在或无权查看'
+  LOG_NOT_VISIBLE: '日志不存在或无权查看',
+  CACHE_WRITE_NOT_REPLAYABLE: '缓存写操作不重放，看现状去工作台',
+  CACHE_UNKNOWN_TARGET: '这条缓存记录的操作目标无法识别',
+  CACHE_PRODUCTION: '生产环境缓存 Mock 恒为未命中',
+  CACHE_REPLAY_FAILED: '缓存读取重放失败'
 }
 
 function line(label, value) {
@@ -51,11 +58,20 @@ export function describeReplayRow(row) {
   if (!row || row.replayable !== true) {
     lines.push(line('原因', row?.reason))
     lines.push(line('怎么办', row?.advice))
+    if (String(row?.reasonCode || '').startsWith('CACHE') && row?.key) {
+      lines.push(line('key', row.key))
+      if (row.currentExists === true) {
+        lines.push(line('缓存当前状态', `有值：${row.currentValuePreview || ''}（到期 ${row.currentExpireAt || '-'}）`))
+      } else if (row.currentExists === false) {
+        lines.push(line('缓存当前状态', '当前没有值（重放不会把它种回来）'))
+      }
+    }
     return {
       outcome: 'refused',
       tone: 'warning',
       title: REPLAY_REASON_TITLE[row?.reasonCode] || '这条记录无法重放',
-      lines
+      lines,
+      cacheKey: String(row?.reasonCode || '').startsWith('CACHE') && row?.key ? row.key : null
     }
   }
   const kind = String(row.kind || row.type || '').toUpperCase()
@@ -124,6 +140,23 @@ export function describeReplayRow(row) {
       title: row.wouldMatch ? '按当前规则推演：会命中（不产生新日志）' : '按当前规则推演：暂不命中（不产生新日志）',
       lines,
       candidates: Array.isArray(row.candidates) ? row.candidates : []
+    }
+  }
+  if (kind === 'CACHE') {
+    lines.push(line('key', row.key))
+    lines.push(line('原始记录 → 现在', `${row.originalResult || '-'} → ${row.hit ? 'HIT' : row.missReason || 'MISS'}`))
+    if (row.hit) lines.push(line('当前值', row.valuePreview))
+    if (row.expireAt) lines.push(line('到期时间', row.expireAt))
+    if (row.note) lines.push(line('说明', row.note))
+    const missTitle = row.missReason === 'EXPIRED'
+      ? '重读后未命中：键已过期（TTL 效果看这里）'
+      : '重读后未命中：该 key 当前没有值'
+    return {
+      outcome: row.hit ? 'hit' : 'miss',
+      tone: row.hit ? 'success' : 'info',
+      title: row.hit ? '已按当前缓存重读：这个 key 命中' : missTitle,
+      lines,
+      cacheKey: row.key || null
     }
   }
   return { outcome: 'other', tone: 'info', title: '重放完成', lines: [line('结果', JSON.stringify(row))] }
