@@ -1,12 +1,15 @@
 <script setup>
 /**
- * 「时间趋势」弹窗：一环境一次读，按小时（近 24h）或按分钟（近 60 分钟）画出命中 / 未命中 / 故障注入
- * 的分桶柱。所有归一化都在 `utils/hitTrend.js` 里做过测试，这里只负责画和把下钻条件原样交给父级
- * （父级知道日志页的路由 scope），弹窗自己永远不编造数字：读失败就明说读失败。
+ * 「时间趋势」弹窗：一环境一次读，按所选档位（近 1 小时 / 6 小时 / 24 小时 / 7 天 / 30 天）画出
+ * 命中 / 未命中 / 故障注入的分桶柱。所有归一化都在 `utils/hitTrend.js` 里做过测试，这里只负责画和
+ * 把下钻条件原样交给父级（父级知道日志页的路由 scope），弹窗自己永远不编造数字：读失败就明说读失败。
  */
 import { computed, ref, watch } from 'vue'
 import { getHitTrend } from '../api/httpRules'
-import { bucketTooltip, barHeight, normalizeTrend, trendTotalsText } from '../utils/hitTrend'
+import {
+  GRANULARITY_LABELS, TREND_WINDOWS, bucketTooltip, barHeight, normalizeTrend,
+  trendTotalsText, trendWindow
+} from '../utils/hitTrend'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -18,14 +21,14 @@ const props = defineProps({
 })
 const emit = defineEmits(['update:modelValue', 'open-logs'])
 
-const granularity = ref('hour')
+const windowKey = ref('24h')
 const data = ref(null)
 const loading = ref(false)
 const loadError = ref('')
 
+const activeWindow = computed(() => trendWindow(windowKey.value))
 const trend = computed(() => normalizeTrend(data.value))
-const totalsText = computed(() => trendTotalsText(trend.value,
-  granularity.value === 'minute' ? '近 60 分钟' : '近 24h'))
+const totalsText = computed(() => trendTotalsText(trend.value, activeWindow.value.label))
 const hasFaults = computed(() => trend.value.totals.faults > 0)
 const hasMisses = computed(() => trend.value.totals.misses > 0)
 const singleRuleId = computed(() => props.ruleIds.length === 1 ? props.ruleIds[0] : undefined)
@@ -34,7 +37,7 @@ const singlePath = computed(() => props.paths.length === 1 ? props.paths[0] : un
 watch(() => props.modelValue, (visible) => {
   if (visible) load()
 })
-watch(granularity, () => {
+watch(windowKey, () => {
   if (props.modelValue) load()
 })
 
@@ -44,7 +47,8 @@ async function load() {
   loadError.value = ''
   try {
     const { data: payload } = await getHitTrend(props.projectId, props.environment, {
-      granularity: granularity.value,
+      granularity: activeWindow.value.granularity,
+      hours: activeWindow.value.hours,
       ruleIds: props.ruleIds,
       paths: props.paths
     })
@@ -71,7 +75,7 @@ function drill(extra = {}) {
 <template>
   <el-dialog
     :model-value="modelValue"
-    :title="`${title} · 近 24h 命中趋势`"
+    :title="`${title} · ${activeWindow.label}命中趋势`"
     width="720px"
     top="8vh"
     append-to-body
@@ -80,9 +84,10 @@ function drill(extra = {}) {
     @update:model-value="emit('update:modelValue', $event)"
   >
     <div class="ht-toolbar">
-      <el-radio-group v-model="granularity" size="small" data-testid="ht-granularity">
-        <el-radio-button value="hour">按小时（近 24h）</el-radio-button>
-        <el-radio-button value="minute">按分钟（近 60 分钟）</el-radio-button>
+      <el-radio-group v-model="windowKey" size="small" data-testid="ht-granularity">
+        <el-radio-button v-for="win in TREND_WINDOWS" :key="win.key" :value="win.key">
+          {{ win.label }}
+        </el-radio-button>
       </el-radio-group>
       <span class="ht-totals" data-testid="ht-totals">{{ totalsText }}</span>
     </div>
@@ -121,8 +126,8 @@ function drill(extra = {}) {
     </div>
 
     <p v-if="!loading && !loadError && !trend.empty" class="ht-note">
-      柱子按{{ granularity === 'minute' ? '分钟' : '小时' }}整点对齐；橙色段是命中里被故障注入拦截的部分，
-      所以它包含在绿色高度里，不是额外的请求。
+      柱子按{{ GRANULARITY_LABELS[trend.granularity] }}整点{{ trend.granularity === 'day' ? '（UTC 自然日）' : '' }}对齐；
+      橙色段是命中里被故障注入拦截的部分，所以它包含在绿色高度里，不是额外的请求。
     </p>
 
     <template #footer>

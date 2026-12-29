@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import {
+  GRANULARITY_LABELS,
+  TREND_WINDOWS,
   barHeight,
   bucketLabel,
   bucketTooltip,
   normalizeTrend,
+  trendWindow,
   trendTotalsText
 } from './hitTrend.js'
 
@@ -92,4 +95,43 @@ test('bucketTooltip reads like the totals line, bucket by bucket', () => {
     '16:00 · 2 次命中 · 3 次没命中 · 1 次被故障注入'
   )
   assert.equal(bucketTooltip({ label: '17:00', hits: 0, misses: 0, faults: 0 }), '17:00 · 0 次命中')
+})
+
+test('the window presets ladder minute → hour → day and map onto the endpoint params', () => {
+  assert.deepEqual(TREND_WINDOWS.map((win) => win.key), ['60m', '6h', '24h', '7d', '30d'])
+  assert.equal(trendWindow('7d').granularity, 'day')
+  assert.equal(trendWindow('7d').hours, 168)
+  assert.equal(trendWindow('30d').hours, 720)
+  assert.equal(trendWindow('60m').granularity, 'minute')
+  assert.equal(trendWindow('60m').hours, null)
+  assert.equal(trendWindow('nope').key, '24h', '未知档位落回 24 小时')
+  assert.equal(GRANULARITY_LABELS.day, '天')
+})
+
+test('day granularity survives normalization and labels buckets with local dates', () => {
+  const trend = normalizeTrend({
+    granularity: 'day',
+    bucketCount: 7,
+    buckets: [
+      { t: '2026-12-27T00:00:00Z', hits: 3, misses: 1, faults: 1 },
+      { t: '2026-12-28T00:00:00Z', hits: 5, misses: 0, faults: 0 }
+    ],
+    totals: { hits: 8, misses: 1, faults: 1 }
+  })
+  assert.equal(trend.granularity, 'day')
+  assert.equal(trend.bucketMinutes, 1440, '服务端漏字段时按天粒度兜底')
+  const local = new Date('2026-12-28T00:00:00Z')
+  assert.equal(trend.bars[1].label, `${local.getMonth() + 1}-${local.getDate()}`)
+  assert.match(trend.bars[0].label, /^\d{1,2}-\d{1,2}$/)
+})
+
+test('unknown or legacy granularity values fold back to hour instead of blanking the chart', () => {
+  const legacy = normalizeTrend({
+    granularity: 'week',
+    buckets: [{ t: '2026-12-28T01:00:00Z', hits: 1 }],
+    totals: { hits: 1 }
+  })
+  assert.equal(legacy.granularity, 'hour')
+  assert.equal(legacy.bucketMinutes, 60)
+  assert.equal(legacy.empty, false)
 })

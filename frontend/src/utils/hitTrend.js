@@ -4,10 +4,28 @@
  * browser, and the chart can never claim something the endpoint did not say.
  */
 
+/**
+ * 趋势弹窗的档位预设：一分钟 → 小时 → 自然日逐级放大，弹窗按 key 换档。
+ * `hours` 直接喂给端点的 hours 参数（天档按 ceil(hours/24) 出柱）。
+ */
+export const TREND_WINDOWS = [
+  { key: '60m', label: '近 1 小时', granularity: 'minute', hours: null },
+  { key: '6h', label: '近 6 小时', granularity: 'hour', hours: 6 },
+  { key: '24h', label: '近 24 小时', granularity: 'hour', hours: 24 },
+  { key: '7d', label: '近 7 天', granularity: 'day', hours: 168 },
+  { key: '30d', label: '近 30 天', granularity: 'day', hours: 720 }
+]
+
+const BUCKET_MINUTES = { minute: 1, hour: 60, day: 1440 }
+
+export function trendWindow(key) {
+  return TREND_WINDOWS.find((win) => win.key === key) || TREND_WINDOWS[2]
+}
+
 /** Parse `GET /http-rules/hit-trend` into render-safe bars; a missing read yields an empty series. */
 export function normalizeTrend(data) {
   const rows = Array.isArray(data?.buckets) ? data.buckets : []
-  const granularity = data?.granularity === 'minute' ? 'minute' : 'hour'
+  const granularity = ['minute', 'hour', 'day'].includes(data?.granularity) ? data.granularity : 'hour'
   const bars = rows.map((row) => ({
     t: String(row?.t || ''),
     label: bucketLabel(row?.t, granularity),
@@ -18,7 +36,7 @@ export function normalizeTrend(data) {
   const peak = Math.max(0, ...bars.map((bar) => Math.max(bar.hits, bar.misses)))
   return {
     granularity,
-    bucketMinutes: Number(data?.bucketMinutes) || (granularity === 'minute' ? 1 : 60),
+    bucketMinutes: Number(data?.bucketMinutes) || BUCKET_MINUTES[granularity],
     bars,
     totals: {
       hits: nonNegative(data?.totals?.hits),
@@ -33,15 +51,20 @@ export function normalizeTrend(data) {
   }
 }
 
-/** 桶标签用本地时间显示（后端桶按 UTC 对齐，人看的是自己时区的几点）。 */
+/** 桶标签用本地时间显示（后端桶按 UTC 对齐，人看的是自己时区的几点/哪一天）。 */
 export function bucketLabel(iso, granularity = 'hour') {
   const stamp = Date.parse(iso || '')
   if (!Number.isFinite(stamp)) return ''
   const date = new Date(stamp)
   const hh = String(date.getHours()).padStart(2, '0')
   const mm = String(date.getMinutes()).padStart(2, '0')
-  return granularity === 'minute' ? `${hh}:${mm}` : `${hh}:00`
+  if (granularity === 'minute') return `${hh}:${mm}`
+  if (granularity === 'day') return `${date.getMonth() + 1}-${date.getDate()}`
+  return `${hh}:00`
 }
+
+/** 弹窗脚注里的粒度中文。 */
+export const GRANULARITY_LABELS = { minute: '分钟', hour: '小时', day: '天' }
 
 /**
  * The one honest sentence above the chart. 故障注入 ⊂ 命中（同一根柱子上叠一段），所以文案明说
