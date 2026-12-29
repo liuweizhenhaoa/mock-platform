@@ -502,6 +502,21 @@ else
   tail -40 "$seq_step_fault_log"
 fi
 
+echo "== 应急全停候选分页 (isolated restart) =="
+# Round-14 delivery: the legacy emergency-stop candidate list used to be capped at 50 per category
+# with no way to see the rest. This boots an isolated backend, fakes a pre-upgrade (membership-less)
+# stop by rewriting the activity detail with the H2 CLI across a real restart, then proves the
+# summary exposes honest totals, the new paged endpoint covers everything past the preview without
+# dupes, illegal page params are refused, post-stop edits stay excluded, confirming the full set
+# restores every rule, and a fresh tracked stop needs no pages. The resident 8081/DEMO are untouched.
+emergency_candidates_log="$ROOT/logs/verify-emergency-candidates.log"
+if bash "$ROOT/scripts/verify-emergency-candidates.sh" > "$emergency_candidates_log" 2>&1; then
+  ok "应急全停候选分页：截断标记/整表分页/越界拒绝/确认后全量恢复 (isolated restart)"
+else
+  bad "应急全停候选分页：截断标记/整表分页/越界拒绝/确认后全量恢复 (isolated restart)"
+  tail -40 "$emergency_candidates_log"
+fi
+
 echo
 echo "RESULT: PASS=$PASS FAIL=$FAIL"
 if [[ "$FAIL" -ne 0 ]]; then
