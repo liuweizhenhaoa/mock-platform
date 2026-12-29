@@ -162,7 +162,7 @@ curl -i -X POST 'http://localhost:8081/mock/PAY/api/pay/orders' \
 <repo>/mock-platform/bin/mockctl frontend init PAY --env dev --out .
 ```
 
-示例中的项目编码 `PAY`、环境编码 `dev` 请替换成实际值。`mock-frontend-sdk` 是仓库内的本地包，安装走 `npm i -D file:<repo>/mock-platform/mock-frontend-sdk`；若直接引用仓库目录，把导入路径换成相对路径即可。
+示例中的项目编码 `PAY`、环境编码 `dev` 请替换成实际值。`mock-frontend-sdk` 是仓库内的本地包，本机开发安装走 `npm i -D file:<repo>/mock-platform/mock-frontend-sdk`；要给团队分发或升级（tarball / 内部私服），见本节第 7 小节；若直接引用仓库目录，把导入路径换成相对路径即可。
 
 安全默认值（务必先读）：`enabled` 默认 `false`，`platformBase` 默认同源，`fallbackOn404` 默认 `true`。即使配置文件写了 `enabled: true`，SDK 还要求「开发许可」（打包标记 `__MOCK_FE_SDK_DEV__=true`、页面是 loopback、或 host 命中 `allowedHosts`），并且 `vite build` 默认把 SDK 整段剔除，误发生产也不会劫持线上流量。
 
@@ -508,6 +508,31 @@ export default defineConfig({
 - `/api/pay/...` 会被改写成 `/mock/PAY/api/pay/...` 发到平台，其余 `/api/...` 继续去真实后端。
 - 更具体的 `/api/pay` 必须写在更宽泛的 `/api` 前面，Vite 按配置顺序匹配代理。
 - 这套配置属于前端项目本身；如果不用 Vite 代理而是直接跨域请求 `http://127.0.0.1:8081/mock/...`，请按 3.1 配置 CORS。
+
+#### 7）分发给团队：本地目录、tarball 与私服
+
+`mock-frontend-sdk` 目前未发布到公共 npm，仓库内的包有三种安装方式（均已实测），按场景选：
+
+| 方式 | 命令 | 实际行为 | 适用场景 |
+| --- | --- | --- | --- |
+| 目录直挂 | `npm i -D file:<repo>/mock-platform/mock-frontend-sdk` | npm 建**符号链接**（`node_modules/mock-frontend-sdk -> 仓库目录`），SDK 源码改动即时生效 | 只在本机开发、或你正在同时改 SDK |
+| tarball | 在 SDK 目录 `npm pack` 得到 `mock-frontend-sdk-<version>.tgz`，业务侧 `npm i -D file:./mock-frontend-sdk-1.1.0.tgz` | 真正**复制**安装，tgz 可提交、可走内网/离线分发，lockfile 不含个人路径 | 小团队共享、不便搭私服时 |
+| 内部 npm 私服 | 在 SDK 目录 `npm publish --registry <内网 registry>`，业务侧 `npm i -D mock-frontend-sdk@<version> --registry <内网 registry>` | 标准包语义：版本不可变、可回退装旧版本 | 有私服、需要多项目统一升级节奏 |
+
+注意：
+
+- **`git+` 直装不可行**——仓库没有根 `package.json`/workspaces，SDK 只是子目录，`npm i github:…/mock-frontend-sdk` 会失败；要走远端分发就选 tarball 或私服。
+- 打包只带 `files` 白名单里的内容（`src/`、`types/`、`README.md`、`package.json`，整包约 46 KB），零运行时依赖，`engines` 要求 Node ≥ 18，只有 ESM（`"type": "module"`，无 CJS 入口，老构建链需自行确认支持 `import`）。
+- 子路径导出（`mock-frontend-sdk/vite`、`/config`、`/matcher`、`/marker-labels`、`/no-op` 等）在三种方式下都可用；TypeScript 项目把 `node_modules/mock-frontend-sdk/types/virtual-config.d.ts` 加进 `tsconfig.json` 的 `include` 即可，虚拟模块类型随包分发，私服路线不受影响。
+- 私服上可复核当前已发布版本：`npm view mock-frontend-sdk versions --registry <内网 registry>`。
+
+发版检查单（改动 SDK 后）：
+
+1. SDK 目录跑 `npm test`（`node --test`，当前 95 个用例全绿才发）。
+2. `package.json` 的 `version` 按 semver 递增（补丁修行为、次版本加导出/字段、主版本破坏兼容）。
+3. `npm pack` 冒烟：在一个干净临时目录 `npm i file:<刚打出的 tgz>`，再动态 `import('mock-frontend-sdk')`、`import('mock-frontend-sdk/vite')`、`import('mock-frontend-sdk/marker-labels')` 确认可解析。
+4. `npm publish --registry <内网 registry>`（或把 tgz 交付给使用方）。
+5. 业务侧升级后，回归平台仓库 `scripts/verify-all.sh` 里的前端 SDK 相关门禁（如 `verify-frontend-sdk-*`），确保消费面没被导出变更打破。
 
 ### 3.3 探针接入（业务 Java 应用）
 

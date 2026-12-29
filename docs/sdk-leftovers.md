@@ -5,7 +5,7 @@
 
 ## 傻瓜式接入
 
-- **未发布 npm**：目前只能 `npm i -D file:<repo>/mock-platform/mock-frontend-sdk`。没有版本号发布、tag、CHANGELOG、自动升级；SDK 目录更新后业务项目要重装才会更新。
+- **未发布 npm**：仍未发布到公共 npm。分发与升级的操作路径（目录直挂=符号链接、`npm pack` tarball、内部私服 publish、发版检查单）见 `docs/USER_GUIDE.md` 3.2 第 7 节；但公共 registry、tag、CHANGELOG、自动升级仍然没有，SDK 目录更新后业务项目要重装（或私服发新版）才会更新。
 - **没有独立脚手架 / npx 命令**：`mockctl frontend init` 能生成配置，但依赖本仓库的 Python CLI、且平台要可达；没有面向业务项目的 `npm create` / `npx` 一键接入。
 - **插件选项与 SDK 配置仍是两处**：`mock.config.json` 走虚拟模块后只有一份，但 `vite.config.js` 里仍有 `proxyRulePaths` / `target` / `productionStrategy` 等选项；若业务改成内联 `installMockClient({...})`，容易与文件漂移，目前没有一致性校验。
 - **框架适配面窄**：只提供 Vite 插件；Next.js / Webpack / Rspack / 非 Vite 工程需手工配 `/mock` 与 `/api/mock-client/config` 代理。没有 React/Vue 专用入口。
