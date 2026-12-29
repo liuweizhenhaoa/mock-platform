@@ -1549,7 +1549,8 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - `verify-p09-collaboration.sh`：协作/版本/生效管理验收。
 - `verify-recycle-restore.sh`：回收站恢复验收。
 - `verify-log-replay.sh`：日志重放常备门禁（隔离临时后端）——HTTP 实时重放、故障重放措辞、MQ 重发、METHOD dry-run、批量混合与上限校验。
-- `ui_frontend_trend_smoke.sh` + `verify-frontend-trend-ui.mjs`：近 24h 趋势弹窗 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP）。
+- `ui_frontend_trend_smoke.sh` + `verify-frontend-trend-ui.mjs`：趋势弹窗五档窗口（1 小时/6 小时/24 小时/7 天/30 天）CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP）。
+- `verify-hit-trend-windows.sh`：命中趋势多档窗口隔离门禁（随机端口 + 临时 file db，H2 CLI 跨真实重启把两条命中回填到 -2d/-8d）——小时档长窗、`granularity=day` 的 UTC 自然日折叠、桶和恒等于 totals、7d/30d 窗口边缘、下钻过滤与非法参数 400。
 - `verify-http-outbound-e2e.sh`、`verify-large-response-db-e2e.sh`、`verify-rule-templates.sh`、`verify-user-isolation.sh`、`verify-annotation-mock.sh`：见上文各节。
 - `verify-*-ui.mjs`（`verify-annotation-ui.mjs`、`verify-entry-ui.mjs`、`verify-http-outbound-ui.mjs`、`verify-p08-ui.mjs`、`verify-p09-ui.mjs`、`verify-p1-usability-ui.mjs`、`verify-instance-filter-ui.mjs`）：对应的无头浏览器 UI 冒烟脚本。
 - `deploy-clone-container.sh`：常驻容器形态的发布/回滚脚本——候选容器先过健康门禁再切换，失败自动回退旧容器（§1.10）。
