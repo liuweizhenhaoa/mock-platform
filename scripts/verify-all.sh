@@ -478,6 +478,18 @@ else
   tail -30 "$env_migrate_ui_log"
 fi
 
+echo "== 批量回滚台账持久化 (isolated restart) =="
+# Round-12 delivery: the pre-batch snapshots now live in mock_batch_undo_ledger. The gate kills
+# and restarts the isolated backend against the same file DB, then requires preview/undo to still
+# work, consumed batches to stay consumed and the ledger to trim to the newest 20.
+undo_ledger_log="$ROOT/logs/verify-batch-undo-ledger.log"
+if bash "$ROOT/scripts/verify-batch-undo-ledger.sh" > "$undo_ledger_log" 2>&1; then
+  ok "回滚台账：真实重启后预览/回滚可用、消耗即删、仅留最近 20 批 (isolated)"
+else
+  bad "回滚台账：真实重启后预览/回滚可用、消耗即删、仅留最近 20 批 (isolated)"
+  tail -40 "$undo_ledger_log"
+fi
+
 echo
 echo "RESULT: PASS=$PASS FAIL=$FAIL"
 if [[ "$FAIL" -ne 0 ]]; then
