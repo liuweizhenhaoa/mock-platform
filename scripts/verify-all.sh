@@ -490,6 +490,18 @@ else
   tail -40 "$undo_ledger_log"
 fi
 
+echo "== 响应序列单步故障 (isolated) =="
+# Round-13 delivery: a sequence step may carry its own 超时/断连; an explicit none step answers in
+# full even while the rule is faulted, a bare step inherits the rule. The gate hits a real socket
+# (truncation contract), then checks persistence, validation wording, logs and the export bundle.
+seq_step_fault_log="$ROOT/logs/verify-seq-step-fault.log"
+if bash "$ROOT/scripts/verify-seq-step-fault.sh" > "$seq_step_fault_log" 2>&1; then
+  ok "序列单步故障：覆盖/抑制/继承三态真实断连实测与落库导出往返 (isolated)"
+else
+  bad "序列单步故障：覆盖/抑制/继承三态真实断连实测与落库导出往返 (isolated)"
+  tail -40 "$seq_step_fault_log"
+fi
+
 echo
 echo "RESULT: PASS=$PASS FAIL=$FAIL"
 if [[ "$FAIL" -ne 0 ]]; then
