@@ -365,6 +365,19 @@ else
   tail -30 "$trend_ui_log"
 fi
 
+echo "== Admin console 方法规则试推演（规则侧入口） =="
+# Round-16 delivery: the method-rules workbench gains a 试推演 entry in the editor's 「更多」 menu.
+# This pins the whole click path over CDP: entry, CONTAINS/EQUALS-aware arg prefill, environment
+# landing on the rule's own env, the hit answer rendered like the log-replay row, the miss answer
+# with per-candidate reasons, and the read-only promise (still zero METHOD logs afterwards).
+method_eval_ui_log="$ROOT/logs/verify-frontend-method-evaluate-ui.log"
+if bash "$ROOT/scripts/ui_frontend_method_evaluate_smoke.sh" > "$method_eval_ui_log" 2>&1; then
+  ok "方法试推演：入口、预填参数/环境、命中/暂不命中答案、候选原因、零日志 (CDP)"
+else
+  bad "方法试推演：入口、预填参数/环境、命中/暂不命中答案、候选原因、零日志 (CDP)"
+  tail -30 "$method_eval_ui_log"
+fi
+
 echo "== Batch mock API (isolated) =="
 # Isolated temporary H2 backend on random loopback ports: never touches the resident 8081 data.
 batch_api_log="$ROOT/logs/verify-batch-mock.log"
@@ -531,6 +544,20 @@ if bash "$ROOT/scripts/verify-hit-trend-windows.sh" > "$trend_windows_log" 2>&1;
 else
   bad "趋势多档窗口：分钟/小时/自然日五档折叠与越界拒绝 (isolated restart)"
   tail -40 "$trend_windows_log"
+fi
+
+echo "== 方法规则试推演端点 (isolated) =="
+# Round-16 delivery: POST /api/projects/{id}/method-rules/evaluate answers "would this call hit
+# right now, which rule, and why not" through the shared dry-run engine with no recorded log or
+# agent traffic. This drives it end to end on a throwaway backend: hit fields, candidate order and
+# per-rule failure reasons, NO_RULE plainness, per-environment scoping, validation 400s, the
+# zero-log read-only promise, and that flipping a rule's state changes the next answer.
+method_eval_log="$ROOT/logs/verify-method-rule-evaluate.log"
+if bash "$ROOT/scripts/verify-method-rule-evaluate.sh" > "$method_eval_log" 2>&1; then
+  ok "方法试推演端点：命中/未命中候选说明/环境隔离/越界拒绝/全程零日志 (isolated)"
+else
+  bad "方法试推演端点：命中/未命中候选说明/环境隔离/越界拒绝/全程零日志 (isolated)"
+  tail -40 "$method_eval_log"
 fi
 
 echo
