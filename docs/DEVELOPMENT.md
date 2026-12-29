@@ -565,7 +565,7 @@ HTTP 规则可配置响应序列（`responseSequence`），同一规则按调用
 - **守卫**：写路径 `ProductionGuard.requireMockAllowed(env, "配置故障注入")`，与响应序列同形——生产环境禁止保存启用的故障规则，清空故障仍可用于收尾；`/mock/**` 在生产环境本就 403。
 - **批量与导入导出**：批量创建的 `response.faultInjection` 与接口清单里每条的 `faultInjection`（单条优先、否则沿用整批）都会落到规则；`POST /http-rules/batch/response` 的 `faultInjection` 缺省即「保持不变」，显式 `{"mode":"none"}` 才清除，`mixedResponses` 的比较签名包含故障模式；OpenAPI 用 `x-mock-fault` 扩展往返，导出包（schemaVersion 2）用 `faultInjection` 字段往返，`httpEquals` 会比较它，因此重复导入不会被误判为「无变化」。
 - **挂起并发护栏**：`delayMs` 与 `timeout.holdMs` 都在请求线程里 sleep，单条误配置的高频长挂起规则可能占满 Tomcat 线程池（默认 200）。`HoldConcurrencyGuard`（`mock.fault.hold-max-concurrent`，默认 64，`MOCK_FAULT_HOLD_MAX_CONCURRENT=0` 关闭）给「同时处于挂起状态」的请求数设上限：限内行为与无护栏时完全一致；超限不排队——慢响应立即完整作答、超时故障立即掐断，响应头 `X-Mock-Hold-Throttled: delay|timeout|delay+timeout` 与 `responseSummary` 的「挂起并发已达上限、未挂起直接断开 /（护栏跳过 N ms 挂起）」给出证据；故障行的 `000 ` 前缀不变，日志故障过滤仍然命中。
-- **已知边界**：故障是规则粒度，不能只让响应序列的某一步断开；超时挂起会占用一个请求线程（上限 60s），护栏只防误配置、不做排队削峰，高流量长挂起仍不适合真实联调。
+- **已知边界**：故障默认按规则粒度配置，响应序列的每一步可用 `faultInjection` 三态覆盖（留空跟随规则、`{"mode":"none"}` 强制正常、`timeout`/`reset` 单步生效），OpenAPI `x-mock-fault` 仍只表达规则粒度；超时挂起会占用一个请求线程（上限 60s），护栏只防误配置、不做排队削峰，高流量长挂起仍不适合真实联调。
 
 **批量改动的回滚台账（持久化）**
 
@@ -1322,7 +1322,7 @@ HTTP Mock 支持可选的请求级幂等，**只有显式携带 `Idempotency-Key
 
 - 项目导入导出包包含 `schemaVersion` / `exportedAt` / `platformVersion` 以及项目、环境、HTTP/方法规则、MQ Topic 与回复规则；不含账号/审计字段、缓存值、MQ 消息与日志；规则通过环境 code 引用。
 - 当前导出为 `schemaVersion: 2`，新增 `httpRules[].sourceIps`、`methodRules[].targetIps` / `targetAgentIds`，以及方法规则注解保真字段（`source` / `agentId` / `paramTypes` / `methodSignature` / `returnType` / `annotationState` / `annotationConfirmed` / `annotationValueProvided` / `annotationKey` / `lastReportedAt` / `orphanedAt`）；`schemaVersion: 1` 的旧包仍可导入，IP 定向与注解字段按空值处理并在导入说明中提示；不支持的版本返回 400 `UNSUPPORTED_SCHEMA_VERSION`（当前支持 1–2）。
-- HTTP 规则可选字段持续向后兼容（加字段不升 schema）：`faultInjection`、`matchConditions`、`matchBody` 与 `responseSequence`（mode + 每步状态码 / Content-Type / 响应体 / 响应头 / delayMs / weight）随包导出，导入复用编辑器同一套 `ResponseSequenceSupport.normalize` 校验（步数 ≤20、单步 ≤256KB、总量 ≤1MB 等），坏值在 dry-run 里逐条报中文错误而不是悄悄入库；`httpEquals` 的变化比较包含 `responseSequence`，重复导入不误报「无变化」；缺少该字段的旧包按「无序列」导入。项目克隆走同一条链路，序列与故障一并带走（`ResponseSequencePortabilityTest` 钉住往返、旧包、坏值、克隆四类行为）。
+- HTTP 规则可选字段持续向后兼容（加字段不升 schema）：`faultInjection`、`matchConditions`、`matchBody` 与 `responseSequence`（mode + 每步状态码 / Content-Type / 响应体 / 响应头 / delayMs / weight / 单步 faultInjection）随包导出，导入复用编辑器同一套 `ResponseSequenceSupport.normalize` 校验（步数 ≤20、单步 ≤256KB、总量 ≤1MB、单步故障同规则级取值域等），坏值在 dry-run 里逐条报中文错误而不是悄悄入库；`httpEquals` 的变化比较包含 `responseSequence`，重复导入不误报「无变化」；缺少这些字段的旧包按「无序列 / 各步跟随规则」导入。项目克隆走同一条链路，序列与故障（含单步故障）一并带走（`ResponseSequencePortabilityTest` 钉住往返、旧包、坏值、克隆四类行为）。
 - 仅管理员可导出与导入；dry-run 与 execute 的新增/覆盖/跳过数量一致。
 - 同名项目合并按「环境 code + 规则 name + method/path（方法规则为类名+方法名+参数匹配）」匹配，二次导入全部跳过；新建副本自动生成 `-2` 后缀并标记 `(副本)`。
 - 导入只会新增或覆盖文件内出现的配置，**绝不会删除目标项目中不在文件里的规则、环境或 Topic**；不存在双向同步或镜像语义。
@@ -1614,7 +1614,7 @@ curl -b /tmp/mock-platform.cookie http://localhost:8081/api/projects
 - 前端生产包约 1.20MB（gzip 395KB），Vite 仅提示 chunk 过大，未做代码分包；不影响 MVP 使用。
 - HTTP 请求体按需读取：先读 4KB 日志预览；仅当当前环境存在 body 规则时才继续读取到 1MB 上限。无 body 规则的大请求不会整包缓冲。
 - 响应序列的运行期计数是进程内状态：重启或多实例不共享，重启后计数归零；序列配置（含加权随机的 `weight`）随规则保存并可用 OpenAPI `x-mock-sequence` 导出/导入，但 Postman 导出无法表达有状态序列。
-- 超时 / 断连故障注入随规则保存（`fault_injection` 列），可用 OpenAPI `x-mock-fault` 扩展与导出包往返；它是规则粒度而非序列步骤粒度，且「断连」依赖真实 Socket——探针/进程内调用只会拿到空响应体加 `X-Mock-Fault`，浏览器 `fetch` 则只看到网络错误、读不到证据头。
+- 超时 / 断连故障注入随规则保存（`fault_injection` 列），可用 OpenAPI `x-mock-fault` 扩展与导出包往返；OpenAPI 扩展是规则粒度，响应序列步骤还可各自携带 `faultInjection`（跟随 / 强制正常 / 单步覆盖）随 bundle 与规则 JSON 往返；「断连」依赖真实 Socket——探针/进程内调用只会拿到空响应体加 `X-Mock-Fault`，浏览器 `fetch` 则只看到网络错误、读不到证据头。
 - 出站 HTTP 拦截不支持 JDK `java.net.http.HttpClient`；自定义传输层/在织入点前改写 URI 的客户端不覆盖。
 - 流量录制默认关闭，需探针显式 `recordEnabled=true` + 平台环境开关两把钥匙；纯文本请求/响应体不脱敏，二进制/超大 body 跳过或截断；录制数据只保留在平台库内且默认 1 小时过期。
 - 平台与探针之间没有凭证校验；不要直接暴露 `/mock/**`、`/api/agent/**` 到公网。

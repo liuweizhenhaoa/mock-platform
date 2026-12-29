@@ -133,8 +133,8 @@ mock-platform/
 | 方法 Mock | 探针拦截指定类/方法的静态或实例调用，按参数文本匹配并返回 JSON；支持定向下发 | [探针接入 §3.3](docs/USER_GUIDE.md#33-探针接入业务-java-应用) |
 | 条件匹配 | 旧 Header/Query/Body 语义不变；新增 `matchConditions`（Header/Query/Body + equals/notEquals/contains/regex/exists/notExists，AND 组合）与 `matchBody` 字段算子 | [条件匹配 §4.1](docs/USER_GUIDE.md#41-路径方法与条件匹配) |
 | 模板变量 | `{{random.uuid}}`、`{{random.int:a:b}}`、`{{now}}`、`{{seq}}`、`{{request.*}}`（含 pathvar/query/header/body）按调用渲染 | [模板变量 §4.2](docs/USER_GUIDE.md#42-响应模板变量) |
-| 响应序列 | 同一规则按调用次序返回不同步骤，支持 `last`/`loop`/`random`（每步权重 1–1000 加权随机）、每步延迟、计数查询与重置 | [响应序列 §4.3](docs/USER_GUIDE.md#43-有状态响应序列) |
-| 故障注入 | 命中后、返回前注入慢响应 / 超时挂起 / 直接断连，四个一键预设默认「正常」，带 `X-Mock-Fault` 证据头与 `000` 日志说明 | [延迟与故障注入 §4.4](docs/USER_GUIDE.md#44-延迟超时与断连故障注入) |
+| 响应序列 | 同一规则按调用次序返回不同步骤，支持 `last`/`loop`/`random`（每步权重 1–1000 加权随机）、每步延迟、每步单独配故障、计数查询与重置 | [响应序列 §4.3](docs/USER_GUIDE.md#43-有状态响应序列) |
+| 故障注入 | 命中后、返回前注入慢响应 / 超时挂起 / 直接断连，四个一键预设默认「正常」，带 `X-Mock-Fault` 证据头与 `000` 日志说明；响应序列步骤可按「跟随 / 正常 / 超时断连」覆盖 | [延迟与故障注入 §4.4](docs/USER_GUIDE.md#44-延迟超时与断连故障注入) |
 | OpenAPI 导入/导出 | 支持 OpenAPI 3.x / Swagger 2 / Postman 导入；导出 OpenAPI 3.0.3，兼容信息写入 `x-mock-*` 扩展 | [导入 §5.1](docs/USER_GUIDE.md#51-openapi--postman-导入) · [导出 §5.2](docs/USER_GUIDE.md#52-openapi--postman-导出) |
 | Postman | 导入 Collection v2.1 请求与示例；导出 Collection v2.1，自动带 `X-Mock-Env` 与 baseUrl 变量 | [导入 §5.1](docs/USER_GUIDE.md#51-openapi--postman-导入) · [导出 §5.2](docs/USER_GUIDE.md#52-openapi--postman-导出) |
 | OpenAPI 覆盖率 | 上传文档对比当前环境规则，逐操作标记 covered/missing/disabled/expired/unsupported 并给出百分比 | [覆盖率 §5.3](docs/USER_GUIDE.md#53-openapi-覆盖率) |
@@ -243,7 +243,7 @@ cd frontend && npm ci && npm test && npm run build
 - 会话保存在单实例内存，重启后需重新登录；H2 文件库不支持多进程同时写，SQLite 单连接串行化；MQ 与缓存为进程内模拟，不支持多实例共享。
 - 探针只织入启动时规则涉及的类；新增类、增删 `@Mock` 方法后必须重启业务 JVM。`void` 方法返回 `null`，复杂泛型/无法反序列化的返回值会回退真实方法。
 - HTTP body 匹配最多读取 1MB（超出记 `BODY_TOO_LARGE`），日志请求体预览最多 4KB；响应序列计数在进程内存中，重启或多实例不共享。
-- 超时 / 断连注入按规则粒度配置（不能只打断响应序列的某一步）；超时挂起会占用一个请求线程（1–60s，默认 15s），且「断连」只在真实 HTTP 调用上有完整效果，探针/进程内调用退化为空响应体。
+- 超时 / 断连注入可按规则粒度配置，也可在响应序列的每一步单独覆盖（跟随规则 / 强制正常 / 指定超时断连）；超时挂起会占用一个请求线程（1–60s，默认 15s），且「断连」只在真实 HTTP 调用上有完整效果，探针/进程内调用退化为空响应体。
 - 出站 HTTP 拦截不支持 JDK `java.net.http.HttpClient`；也不覆盖在织入点前自行改写 URI 的自定义客户端。平台只对 `X-Mock-Result: HIT` 使用 Mock 响应，其余回退真实请求。
 - 流量录制默认关闭，必须探针 `recordEnabled=true` 且平台环境开关打开；纯文本 body 不脱敏，二进制/超大 body 跳过或截断，默认保留 1 小时。
 - 项目导入导出（schemaVersion 2）保留方法规则的注解来源与关联信息（`source` / `agentId` / `paramTypes` / `methodSignature` / `returnType` / `annotationState` 与确认标记），跨项目导入后仍为注解规则而非手工规则；`annotationKey` 会按目标项目/环境重新绑定。导入只新增/覆盖，不删除目标项目中的其他配置；不含账号、日志、缓存值与 MQ 消息。
