@@ -23,11 +23,13 @@ import java.util.TreeMap;
  * {@code extract(...)}, which Hibernate translates per dialect, so the same statement runs on the
  * embedded H2 and on any external database the platform is deployed against.</p>
  *
- * <p>Two windows share one query shape. {@code hour} covers the advertised 近 24h (clamped to the
- * stats window bounds), {@code minute} covers the last 60 minutes for zooming into a burst. Either
- * way the series is floor-aligned (bucket {@code 14:00} counts 14:00:00–14:59.999 UTC) and the first
- * bucket of the window doubles as the {@code createdAt >=} filter, so the bucket sums always equal
- * {@code totals} — the chart and the numbers above it cannot disagree.</p>
+ * <p>Three windows share one query shape. {@code minute} covers the last 60 minutes for zooming into a
+ * burst, {@code hour} covers the advertised 近 24h (clamped to the stats window bounds), {@code day}
+ * folds the same minute rows into UTC calendar days so the long 7d/30d windows stay readable. Either
+ * way the series is floor-aligned (bucket {@code 14:00} counts 14:00:00–14:59.999 UTC; the day bucket
+ * {@code 2026-12-30} counts that UTC day up to now) and the first bucket of the window doubles as the
+ * {@code createdAt >=} filter, so the bucket sums always equal {@code totals} — the chart and the
+ * numbers above it cannot disagree.</p>
  *
  * <p>Which rows count is decided by the same reads the workbench cards use: hits are matched HTTP
  * rows with a rule id inside the listed rule set, misses are the un-matched rows whose concrete
@@ -44,6 +46,41 @@ public class HitTrendService {
     /** Upper bound of ids/paths folded into one {@code in} clause. */
     public static final int MAX_FILTER_SIZE = 500;
 
+    /** Bar width of the trend panels; also what {@code bucketMinutes} reports back. */
+    public enum Granularity {
+        MINUTE(ChronoUnit.MINUTES, 1),
+        HOUR(ChronoUnit.HOURS, 60),
+        DAY(ChronoUnit.DAYS, 24 * 60);
+
+        private final ChronoUnit step;
+        private final int bucketMinutes;
+
+        Granularity(ChronoUnit step, int bucketMinutes) {
+            this.step = step;
+            this.bucketMinutes = bucketMinutes;
+        }
+
+        public ChronoUnit step() {
+            return step;
+        }
+
+        public int bucketMinutes() {
+            return bucketMinutes;
+        }
+
+        /** Maps the endpoint's wire value; unknown words are rejected by the controller first. */
+        public static Granularity from(String raw) {
+            if (raw == null) {
+                return HOUR;
+            }
+            return switch (raw.trim().toLowerCase()) {
+                case "minute" -> MINUTE;
+                case "day" -> DAY;
+                default -> HOUR;
+            };
+        }
+    }
+
     private final InvocationLogRepository logRepository;
 
     public HitTrendService(InvocationLogRepository logRepository) {
@@ -51,17 +88,23 @@ public class HitTrendService {
     }
 
     /**
-     * @param minuteGranularity true → last {@link #MINUTE_BUCKETS} minutes per minute; false → per hour
-     * @param windowHours       bucket count for the hour view (caller clamps to the stats bounds)
-     * @param ruleIdFilter      drilled rule ids, or empty/null to fold every rule with hits in the window
-     * @param pathFilter        drilled concrete request paths, or empty/null for every path with misses
+     * @param granularity   MINUTE → last {@link #MINUTE_BUCKETS} minutes per minute; HOUR → per hour;
+     *                      DAY → per UTC calendar day (the long 7d/30d windows)
+     * @param windowHours   window length for the hour view (bucket count) and the day view
+     *                      (ceil of days); caller clamps to the stats bounds
+     * @param ruleIdFilter  drilled rule ids, or empty/null to fold every rule with hits in the window
+     * @param pathFilter    drilled concrete request paths, or empty/null for every path with misses
      */
     @Transactional(readOnly = true)
-    public Map<String, Object> trend(Long projectId, String environmentCode, boolean minuteGranularity,
+    public Map<String, Object> trend(Long projectId, String environmentCode, Granularity granularity,
                                      int windowHours, List<Long> ruleIdFilter, List<String> pathFilter) {
         Instant now = Instant.now();
-        ChronoUnit step = minuteGranularity ? ChronoUnit.MINUTES : ChronoUnit.HOURS;
-        int bucketCount = minuteGranularity ? MINUTE_BUCKETS : Math.max(1, windowHours);
+        ChronoUnit step = granularity.step();
+        int bucketCount = switch (granularity) {
+            case MINUTE -> MINUTE_BUCKETS;
+            case HOUR -> Math.max(1, windowHours);
+            case DAY -> Math.max(1, (windowHours + 23) / 24);
+        };
         Instant to = now.truncatedTo(step);
         Instant from = to.minus((long) (bucketCount - 1), step);
 
@@ -86,8 +129,8 @@ public class HitTrendService {
             accumulate(folded, logRepository.missBucketsByMinute(projectId, "HTTP", environmentCode,
                     from, pathList), 1);
         }
-        if (!minuteGranularity) {
-            folded = foldToHours(folded);
+        if (granularity != Granularity.MINUTE) {
+            folded = foldToStep(folded, step);
         }
 
         List<Map<String, Object>> buckets = new ArrayList<>(bucketCount);
@@ -123,9 +166,9 @@ public class HitTrendService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("generatedAt", now.toString());
         result.put("environment", environmentCode);
-        result.put("granularity", minuteGranularity ? "minute" : "hour");
+        result.put("granularity", granularity.name().toLowerCase());
         result.put("bucketCount", bucketCount);
-        result.put("bucketMinutes", minuteGranularity ? 1 : 60);
+        result.put("bucketMinutes", granularity.bucketMinutes());
         result.put("from", from.toString());
         result.put("to", to.toString());
         result.put("rulesConsidered", ruleIds.size());
@@ -171,16 +214,16 @@ public class HitTrendService {
         }
     }
 
-    private TreeMap<Instant, long[]> foldToHours(TreeMap<Instant, long[]> perMinute) {
-        TreeMap<Instant, long[]> perHour = new TreeMap<>();
+    /** Rolls the per-minute rows up to the requested step, preserving the floor alignment. */
+    private TreeMap<Instant, long[]> foldToStep(TreeMap<Instant, long[]> perMinute, ChronoUnit step) {
+        TreeMap<Instant, long[]> foldedUp = new TreeMap<>();
         perMinute.forEach((minute, counts) -> {
-            long[] target = perHour.computeIfAbsent(minute.truncatedTo(ChronoUnit.HOURS),
-                    ignored -> new long[3]);
+            long[] target = foldedUp.computeIfAbsent(minute.truncatedTo(step), ignored -> new long[3]);
             for (int i = 0; i < counts.length; i++) {
                 target[i] += counts[i];
             }
         });
-        return perHour;
+        return foldedUp;
     }
 
     private static Instant bucketInstant(Object year, Object month, Object day, Object hour, Object minute) {

@@ -7,6 +7,7 @@ import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.entity.InvocationLog;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.repository.InvocationLogRepository;
+import com.example.mockplatform.service.HitTrendService.Granularity;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -76,7 +77,7 @@ class HitTrendIntegrationTest {
         // 干扰行：另一个环境的同路径命中，绝不许串进本环境的曲线。
         seedHit(project, "GET /a", "other env", anchor.minus(1, ChronoUnit.HOURS), null, "prod", null);
 
-        Map<String, Object> trend = hitTrendService.trend(project.getId(), "default", false, 24,
+        Map<String, Object> trend = hitTrendService.trend(project.getId(), "default", Granularity.HOUR, 24,
                 null, null);
         List<Map<String, Object>> buckets = (List<Map<String, Object>>) trend.get("buckets");
         assertThat(buckets).hasSize(24);
@@ -116,7 +117,7 @@ class HitTrendIntegrationTest {
         // 90 分钟前：在 60 分钟窗之外，任何粒度都不该出现。
         seedHit(project, "GET /a", "stale", now.minus(90, ChronoUnit.MINUTES), null);
 
-        Map<String, Object> trend = hitTrendService.trend(project.getId(), "default", true, 24,
+        Map<String, Object> trend = hitTrendService.trend(project.getId(), "default", Granularity.MINUTE, 24,
                 null, null);
         List<Map<String, Object>> buckets = (List<Map<String, Object>>) trend.get("buckets");
         assertThat(buckets).hasSize(60);
@@ -142,7 +143,7 @@ class HitTrendIntegrationTest {
         seedMiss(project, "/api/gone", anchor.minus(1, ChronoUnit.HOURS).plusSeconds(5));
         seedMiss(project, "/api/other", anchor.minus(1, ChronoUnit.HOURS));
 
-        Map<String, Object> drilled = hitTrendService.trend(project.getId(), "default", false, 24,
+        Map<String, Object> drilled = hitTrendService.trend(project.getId(), "default", Granularity.HOUR, 24,
                 List.of(ruleA), List.of("/api/gone"));
         Map<String, Object> totals = asMap(drilled.get("totals"));
         assertThat(totals).containsEntry("hits", 2L).containsEntry("misses", 2L)
@@ -223,7 +224,7 @@ class HitTrendIntegrationTest {
                         .param("environment", "default").param("granularity", "week")
                         .header("Host", "127.0.0.1"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value(containsString("hour or minute")));
+                .andExpect(jsonPath("$.message").value(containsString("hour, minute or day")));
         mockMvc.perform(get("/api/projects/" + project.getId() + "/http-rules/hit-trend")
                         .param("environment", "default").param("hours", "0")
                         .header("Host", "127.0.0.1"))
@@ -244,6 +245,66 @@ class HitTrendIntegrationTest {
                         .header("Host", "127.0.0.1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.bucketCount").value(60));
+
+        mockMvc.perform(get("/api/projects/" + project.getId() + "/http-rules/hit-trend")
+                        .param("environment", "default").param("granularity", "day")
+                        .param("hours", "168").header("Host", "127.0.0.1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.granularity").value("day"))
+                .andExpect(jsonPath("$.bucketCount").value(7))
+                .andExpect(jsonPath("$.bucketMinutes").value(1440));
+    }
+
+    /**
+     * 近 7 天 / 近 30 天长窗：同一批分钟行折叠成 UTC 自然日，桶和仍恒等于 totals，
+     * 窗口外的行（8 天前）在 7 天档不可见、在 30 天档出现。
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void theDayViewFoldsCalendarDaysAndScalesWithTheWindow() {
+        Project project = project("TRENDDAY");
+        Instant today = Instant.now().truncatedTo(ChronoUnit.DAYS);
+
+        seedHit(project, "GET /a", "today one", today.plusSeconds(60), null);
+        seedHit(project, "GET /a", "today two", today.plusSeconds(120), null);
+        seedHit(project, "GET /a", FAULT_SUMMARY, today.minus(1, ChronoUnit.DAYS)
+                .plusSeconds(3600), FAULT_SUMMARY);
+        seedMiss(project, "/api/gone", today.minus(2, ChronoUnit.DAYS).plusSeconds(1800));
+        // 8 天前：7 天档之外、30 天档之内。
+        seedHit(project, "GET /a", "long ago", today.minus(8, ChronoUnit.DAYS)
+                .plusSeconds(7200), null);
+
+        Map<String, Object> week = hitTrendService.trend(project.getId(), "default", Granularity.DAY,
+                168, null, null);
+        List<Map<String, Object>> weekBuckets = (List<Map<String, Object>>) week.get("buckets");
+        assertThat(weekBuckets).hasSize(7);
+        assertThat(week).containsEntry("granularity", "day").containsEntry("bucketMinutes", 1440);
+        assertThat(Instant.parse(String.valueOf(week.get("from"))))
+                .isEqualTo(today.minus(6, ChronoUnit.DAYS));
+        assertThat(Instant.parse(String.valueOf(week.get("to")))).isEqualTo(today);
+
+        Map<String, Object> weekTotals = asMap(week.get("totals"));
+        assertThat(weekTotals).containsEntry("hits", 3L).containsEntry("misses", 1L)
+                .containsEntry("faults", 1L);
+        assertThat(weekBuckets.stream().mapToLong(b -> (Long) b.get("hits")).sum()).isEqualTo(3L);
+        assertThat(weekBuckets.stream().mapToLong(b -> (Long) b.get("misses")).sum()).isEqualTo(1L);
+        assertThat(weekBuckets.stream().mapToLong(b -> (Long) b.get("faults")).sum()).isEqualTo(1L);
+
+        assertThat(bucketAt(weekBuckets, today)).containsEntry("hits", 2L);
+        assertThat(bucketAt(weekBuckets, today.minus(1, ChronoUnit.DAYS)))
+                .containsEntry("hits", 1L).containsEntry("faults", 1L);
+        assertThat(bucketAt(weekBuckets, today.minus(2, ChronoUnit.DAYS)))
+                .containsEntry("misses", 1L).containsEntry("hits", 0L);
+        // 空白天也补零桶，7 根柱子一根不少。
+        assertThat(bucketAt(weekBuckets, today.minus(4, ChronoUnit.DAYS)))
+                .containsEntry("hits", 0L).containsEntry("misses", 0L).containsEntry("faults", 0L);
+
+        Map<String, Object> month = hitTrendService.trend(project.getId(), "default", Granularity.DAY,
+                720, null, null);
+        List<Map<String, Object>> monthBuckets = (List<Map<String, Object>>) month.get("buckets");
+        assertThat(monthBuckets).hasSize(30);
+        assertThat(num(asMap(month.get("totals")), "hits")).isEqualTo(4L);
+        assertThat(bucketAt(monthBuckets, today.minus(8, ChronoUnit.DAYS))).containsEntry("hits", 1L);
     }
 
     @SuppressWarnings("unchecked")

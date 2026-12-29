@@ -97,10 +97,11 @@ public class HttpRuleController {
         if (code == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "environment is required");
         }
-        boolean minute = "minute".equalsIgnoreCase(granularity.trim());
-        if (!minute && !"hour".equalsIgnoreCase(granularity.trim())) {
+        String granularityRaw = granularity == null ? "" : granularity.trim().toLowerCase();
+        if (!granularityRaw.equals("hour") && !granularityRaw.equals("minute")
+                && !granularityRaw.equals("day")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "granularity must be hour or minute");
+                    "granularity must be hour, minute or day");
         }
         if (hours != null && (hours < HttpRuleHitStatsService.MIN_WINDOW_HOURS
                 || hours > HttpRuleHitStatsService.MAX_WINDOW_HOURS)) {
@@ -117,7 +118,7 @@ public class HttpRuleController {
                     "paths 最多 " + HitTrendService.MAX_FILTER_SIZE + " 条");
         }
         projectGuard.requireEnvironmentByCodeForRead(projectId, code);
-        return hitTrendService.trend(projectId, code, minute,
+        return hitTrendService.trend(projectId, code, HitTrendService.Granularity.from(granularityRaw),
                 hours == null ? HttpRuleHitStatsService.DEFAULT_WINDOW_HOURS : hours, ruleIds, paths);
     }
 
