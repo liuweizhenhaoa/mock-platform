@@ -22,6 +22,8 @@ export const setDefaultEnvironment = (environmentId) =>
 export const deleteEnvironment = (environmentId) => api.delete(`/environments/${environmentId}`)
 export const cloneEnvironment = (environmentId, payload = {}) =>
   api.post(`/environments/${environmentId}/clone`, payload)
+export const migrateEnvironment = (environmentId, payload = {}) =>
+  api.post(`/environments/${environmentId}/migrate`, payload)
 export const ensurePersonalEnvironment = (projectId) =>
   api.post(`/projects/${projectId}/environments/personal`)
 

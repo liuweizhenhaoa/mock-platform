@@ -19,6 +19,7 @@ import {
   listEnvironmentMembers,
   listEnvironments,
   listProjectMembers,
+  migrateEnvironment,
   removeEnvironmentMember,
   removeProjectMember,
   setDefaultEnvironment,
@@ -37,6 +38,13 @@ import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import LoadingSkeleton from '../components/ui/LoadingSkeleton.vue'
 import { actorLabel } from '../utils/actor'
+import {
+  canRunMigrate,
+  migrateConfirmText,
+  migrateTargetError,
+  migrateTargetNotice,
+  previewSections
+} from '../utils/envMigrate'
 import { confirmAction, promptAction } from '../utils/confirm'
 import { useListSelection } from '../composables/useListSelection'
 
@@ -453,6 +461,99 @@ async function cloneEnvironmentRow(environment) {
   }
 }
 
+
+// 「一键迁移」向导：先 dryRun 预览（迁哪些/留哪些/遮蔽冲突），确认后才执行。所有门槛判断复用
+// utils/envMigrate 的纯函数，后端仍是对生产编码与自指的最终裁决者。
+const migrateDialog = reactive({
+  visible: false,
+  source: null,
+  targetCode: '',
+  name: '',
+  preview: null,
+  previewed: null,
+  previewing: false,
+  executing: false,
+  error: ''
+})
+
+// 空编码时提示语就是「先填写」，因此始终计算；预览/执行按钮都以它作为禁用依据。
+const migrateErrorHint = computed(() => migrateTargetError(migrateDialog.targetCode, migrateDialog.source?.code))
+const migrateNotice = computed(() => migrateTargetNotice(
+  migrateDialog.targetCode,
+  environments.value.map((environment) => environment.code)
+))
+const migrateSections = computed(() => previewSections(migrateDialog.preview))
+const migrateGate = computed(() => canRunMigrate({
+  targetCode: migrateDialog.targetCode,
+  sourceCode: migrateDialog.source?.code,
+  preview: migrateDialog.preview,
+  previewed: migrateDialog.previewed,
+  submitting: migrateDialog.executing
+}))
+
+function openMigrateDialog(environment) {
+  migrateDialog.source = environment
+  migrateDialog.targetCode = ''
+  migrateDialog.name = ''
+  migrateDialog.preview = null
+  migrateDialog.previewed = null
+  migrateDialog.previewing = false
+  migrateDialog.executing = false
+  migrateDialog.error = ''
+  migrateDialog.visible = true
+}
+
+async function runMigratePreview() {
+  if (!migrateDialog.source || migrateErrorHint.value) return
+  migrateDialog.previewing = true
+  migrateDialog.error = ''
+  migrateDialog.preview = null
+  migrateDialog.previewed = null
+  try {
+    const { data } = await migrateEnvironment(migrateDialog.source.id, {
+      targetCode: migrateDialog.targetCode.trim(),
+      name: migrateDialog.name.trim() || undefined,
+      dryRun: true
+    })
+    migrateDialog.preview = data
+    migrateDialog.previewed = {
+      sourceCode: migrateDialog.source.code,
+      targetCode: migrateDialog.targetCode.trim()
+    }
+  } catch (error) {
+    migrateDialog.error = describeApiError(error)
+  } finally {
+    migrateDialog.previewing = false
+  }
+}
+
+async function executeMigrate() {
+  if (!migrateGate.value.ok) return
+  const note = migrateConfirmText(migrateDialog.source, migrateDialog.preview)
+  if (migrateSections.value.conflicts.length) {
+    ElMessage.warning(`存在 ${migrateSections.value.conflicts.length} 处遮蔽冲突，可先在冲突提示中查看`)
+  }
+  if (!(await confirmAction(note, '执行迁移', { type: 'info', confirmButtonText: '确认迁移' }))) return
+  migrateDialog.executing = true
+  migrateDialog.error = ''
+  try {
+    const { data } = await migrateEnvironment(migrateDialog.source.id, {
+      targetCode: migrateDialog.targetCode.trim(),
+      name: migrateDialog.name.trim() || undefined,
+      dryRun: false
+    })
+    await loadEnvironments()
+    ElMessage.success(
+      `已迁移 ${data.migratedTotal} 条手工规则到「${data.targetCode}」` +
+        '，注解/MQ/缓存留在原环境'
+    )
+    migrateDialog.visible = false
+  } catch (error) {
+    migrateDialog.error = describeApiError(error)
+  } finally {
+    migrateDialog.executing = false
+  }
+}
 
 const PROJECT_CODE_PATTERN = /^[A-Za-z0-9_-]+$/
 
@@ -1649,6 +1750,11 @@ async function removeGrant(member) {
                         @click="cloneEnvironmentRow(selectedEnvironment)"
                       >复制</el-button>
                       <el-button
+                        v-if="selectedEnvironment.access === 'MANAGE'"
+                        size="small"
+                        @click="openMigrateDialog(selectedEnvironment)"
+                      >迁移</el-button>
+                      <el-button
                         v-if="!selectedEnvironment.isDefault && canManageProject(selectedProject)"
                         size="small"
                         @click="makeDefault(selectedEnvironment)"
@@ -1895,6 +2001,88 @@ async function removeGrant(member) {
         </template>
       </section>
     </div>
+
+    <el-dialog
+      v-model="migrateDialog.visible"
+      title="一键迁移手工规则"
+      width="600px"
+      :close-on-click-modal="false"
+      class="em-dialog"
+    >
+      <div class="em-source">
+        源环境：<strong>{{ migrateDialog.source?.name }}</strong>
+        <code>{{ migrateDialog.source?.code }}</code>
+        <span class="em-muted">注解规则、MQ 与缓存不会迁移，会留在原环境并在下方说明。</span>
+      </div>
+      <div class="em-fields">
+        <el-input
+          v-model="migrateDialog.targetCode"
+          size="small"
+          placeholder="目标环境编码（如 staging；不存在则新建）"
+          maxlength="64"
+          data-testid="em-target-code"
+        />
+        <el-input
+          v-model="migrateDialog.name"
+          size="small"
+          placeholder="目标环境名称（可选，默认与编码相同）"
+          maxlength="128"
+        />
+        <el-button
+          size="small"
+          :disabled="!!migrateErrorHint || migrateDialog.previewing"
+          :loading="migrateDialog.previewing"
+          data-testid="em-preview-btn"
+          @click="runMigratePreview"
+        >预览迁移清单</el-button>
+      </div>
+      <p v-if="migrateErrorHint" class="em-hint" :class="migrateDialog.targetCode ? 'is-error' : 'is-notice'">{{ migrateErrorHint }}</p>
+      <p v-else-if="migrateNotice" class="em-hint is-notice">{{ migrateNotice }}</p>
+      <p v-if="migrateDialog.error" class="em-hint is-error">{{ migrateDialog.error }}</p>
+
+      <div v-if="migrateDialog.preview" class="em-preview" data-testid="em-preview">
+        <div v-if="!migrateSections.move.length && !migrateSections.keep.length" class="em-empty">
+          当前环境没有手工规则可迁移，也没有需要说明的留守规则；执行不会产生任何变更。
+        </div>
+        <div v-if="migrateSections.move.length" class="em-group">
+          <div class="em-group-title">将迁移（仅切换所属环境）</div>
+          <div v-for="row in migrateSections.move" :key="row.kind" class="em-row is-move">
+            <PtBadge tone="accent">{{ row.kind }}</PtBadge><span>{{ row.text }}</span>
+          </div>
+        </div>
+        <div v-if="migrateSections.keep.length" class="em-group">
+          <div class="em-group-title">留在原环境（本次不动）</div>
+          <div v-for="row in migrateSections.keep" :key="row.kind" class="em-row is-keep">
+            <PtBadge tone="neutral">{{ row.kind }}</PtBadge><span>{{ row.text }}</span>
+          </div>
+        </div>
+        <div v-if="migrateSections.conflicts.length" class="em-group">
+          <div class="em-group-title">目标环境遮蔽冲突（提示，不拦截）</div>
+          <div v-for="(row, index) in migrateSections.conflicts" :key="index" class="em-row is-conflict">
+            <PtBadge tone="warn">{{ row.kind }}</PtBadge>
+            <span>{{ row.text }}<em class="em-note">{{ row.note }}</em></span>
+          </div>
+        </div>
+        <p class="em-target-flag">
+          {{ migrateDialog.preview.targetExists
+            ? `目标环境「${migrateDialog.preview.targetCode}」已存在，规则将并入。`
+            : `将新建环境「${migrateDialog.preview.targetCode}」并迁入规则。` }}
+        </p>
+      </div>
+
+      <template #footer>
+        <span v-if="!migrateGate.ok && migrateDialog.preview" class="em-foot-hint">{{ migrateGate.reason }}</span>
+        <el-button size="small" @click="migrateDialog.visible = false">取消</el-button>
+        <el-button
+          size="small"
+          type="primary"
+          :disabled="!migrateGate.ok"
+          :loading="migrateDialog.executing"
+          data-testid="em-execute-btn"
+          @click="executeMigrate"
+        >执行迁移</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -2351,5 +2539,82 @@ async function removeGrant(member) {
   .env-actions {
     justify-content: flex-start;
   }
+}
+
+/* 一键迁移向导 */
+.em-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+.em-source code {
+  background: var(--pt-fill-quaternary, rgba(125, 125, 125, 0.12));
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+.em-muted {
+  color: var(--pt-text-secondary, #79808c);
+  font-size: 12px;
+  width: 100%;
+}
+.em-fields {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.em-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+.em-hint.is-error {
+  color: var(--el-color-danger, #d03050);
+}
+.em-hint.is-notice {
+  color: var(--el-color-warning, #e6a23c);
+}
+.em-preview {
+  margin-top: 12px;
+  border: 1px solid var(--pt-border, rgba(125, 125, 125, 0.2));
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.em-empty {
+  font-size: 12px;
+  color: var(--pt-text-secondary, #79808c);
+}
+.em-group-title {
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.em-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  margin-bottom: 3px;
+}
+.em-row .em-note {
+  display: block;
+  font-style: normal;
+  color: var(--pt-text-secondary, #79808c);
+  font-size: 11.5px;
+}
+.em-target-flag {
+  margin: 0;
+  font-size: 12px;
+  color: var(--pt-text-secondary, #79808c);
+}
+.em-foot-hint {
+  float: left;
+  font-size: 12px;
+  color: var(--el-color-warning, #e6a23c);
+  line-height: 24px;
 }
 </style>
