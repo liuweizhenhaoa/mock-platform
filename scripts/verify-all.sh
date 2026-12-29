@@ -378,6 +378,20 @@ else
   tail -30 "$method_eval_ui_log"
 fi
 
+echo "== Admin console CACHE 日志替代验证（重放读取 / 深链 / 写拒绝） =="
+# Round-17 delivery: the replay engine's CACHE branch shows up in the logs console. This pins the
+# click path over CDP: get rows offer 「重放读取」 whose re-read leaves one new CACHE log and renders
+# the 原始记录 → 现在 comparison, the dialog deep-links into the cache workbench with the key
+# pre-filtered in the search box, and set rows offer 「为何不能重放」 whose refusal row carries the
+# key's current state and writes nothing.
+cache_replay_ui_log="$ROOT/logs/verify-frontend-cache-replay-ui.log"
+if bash "$ROOT/scripts/ui_frontend_cache_replay_smoke.sh" > "$cache_replay_ui_log" 2>&1; then
+  ok "CACHE 替代验证：get 重读留新日志、深链按 key 预填工作台、写拒绝带现状且不写日志 (CDP)"
+else
+  bad "CACHE 替代验证：get 重读留新日志、深链按 key 预填工作台、写拒绝带现状且不写日志 (CDP)"
+  tail -30 "$cache_replay_ui_log"
+fi
+
 echo "== Batch mock API (isolated) =="
 # Isolated temporary H2 backend on random loopback ports: never touches the resident 8081 data.
 batch_api_log="$ROOT/logs/verify-batch-mock.log"
@@ -558,6 +572,20 @@ if bash "$ROOT/scripts/verify-method-rule-evaluate.sh" > "$method_eval_log" 2>&1
 else
   bad "方法试推演端点：命中/未命中候选说明/环境隔离/越界拒绝/全程零日志 (isolated)"
   tail -40 "$method_eval_log"
+fi
+
+echo "== CACHE 日志重放替代验证路径 (isolated) =="
+# Round-17 delivery: POST /logs/replay learned a CACHE branch. get logs replay as a live re-read
+# through the same CacheService the workbench uses (so TTL/expiry answers come from real state and
+# a new log lands in the chain), set/delete/flush refuse with the key's CURRENT state + next step,
+# unknown legacy targets and production environments refuse with their own codes. Drives it end to
+# end on a throwaway backend, batch mix included.
+cache_replay_log="$ROOT/logs/verify-cache-replay-alternative.log"
+if bash "$ROOT/scripts/verify-cache-replay-alternative.sh" > "$cache_replay_log" 2>&1; then
+  ok "CACHE 重放门禁：get 重读留新日志/TTL 对照/KEY_NOT_FOUND/写拒绝带现状/生产拒绝/批量混排 (isolated)"
+else
+  bad "CACHE 重放门禁：get 重读留新日志/TTL 对照/KEY_NOT_FOUND/写拒绝带现状/生产拒绝/批量混排 (isolated)"
+  tail -40 "$cache_replay_log"
 fi
 
 echo
