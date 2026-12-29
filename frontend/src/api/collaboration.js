@@ -13,6 +13,11 @@ export const emergencyStop = (projectId, environment, config = {}) =>
 export const emergencyRestore = (projectId, environment, config = {}, body = null) =>
   api.post(`/projects/${projectId}/emergency-restore`, body, { params: { environment }, ...config })
 
+// 历史全停候选分页：面板预览每类最多 50 条，弹窗「加载其余候选」走这个端点补齐。
+export const listEmergencyCandidates = (projectId, environment, page = 0, size = 200) =>
+  api.get(`/projects/${projectId}/emergency-restore/candidates`,
+    { params: { environment, page, size }, ...readOptions })
+
 export const requestDisable = (projectId, resourceType, ruleId, reason, config = {}) =>
   api.post(`/projects/${projectId}/rules/${resourceType}/${ruleId}/request-disable`, { reason }, config)
 

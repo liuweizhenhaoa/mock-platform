@@ -3,13 +3,13 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from '../element'
 import { useProjectStore } from '../store/project'
-import { disableRule, emergencyRestore, emergencyStop, enableRule, getActiveRules } from '../api/collaboration'
+import { disableRule, emergencyRestore, emergencyStop, enableRule, getActiveRules, listEmergencyCandidates } from '../api/collaboration'
 import { describeApiError } from '../api/client'
 import { remainingText } from '../utils/expiry'
 import { actorLabel } from '../utils/actor'
 import { formatDateTime } from '../utils/time'
 import { confirmAction } from '../utils/confirm'
-import { restoreDialogRows, splitRestoreIds } from '../utils/emergencyRestore'
+import { candidateProgress, mergeRestoreRows, restoreDialogRows, splitRestoreIds } from '../utils/emergencyRestore'
 import { useListSelection } from '../composables/useListSelection'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
@@ -61,7 +61,11 @@ const restoreHint = computed(() => {
   }
   if (last.tracked === false) {
     return last.candidatesCount
-      ? `这次全停是升级前的历史记录，未保存规则明细；已圈出 ${last.candidatesCount} 条仍在停用、最晚改动不晚于全停时间的候选规则，勾选确认后即可批量解除，不必逐条手动启用`
+      ? `这次全停是升级前的历史记录，未保存规则明细；已圈出 ${last.candidatesCount} 条仍在停用、最晚改动不晚于全停时间的候选规则${
+          last.candidatesTruncated
+            ? `（符合条件共 ${last.candidatesTotal ?? last.candidatesCount} 条，弹窗里可加载其余）`
+            : ''
+        }，勾选确认后即可批量解除，不必逐条手动启用`
       : '这次全停是升级前的历史记录，未保存规则明细；当前环境下也没有处于停用状态的候选规则，无需解除'
   }
   return '本次全停停用的规则已恢复、被删除或已过期，暂无可解除项'
@@ -72,7 +76,10 @@ const legacyRestore = computed(() => {
   const last = payload.value.lastEmergencyStop
   return Boolean(last && last.tracked === false && !last.restoreableCount && last.candidatesCount)
 })
-const restoreDialog = ref({ visible: false, rows: [] })
+const restoreDialog = ref({ visible: false, rows: [], total: 0, loading: false })
+const restoreProgress = computed(() =>
+  candidateProgress(restoreDialog.value.rows, restoreDialog.value.total)
+)
 
 watch(
   () => [store.currentId, store.currentEnvironmentId],
@@ -227,7 +234,12 @@ async function restoreAll() {
   }
   const last = payload.value.lastEmergencyStop
   if (legacyRestore.value) {
-    restoreDialog.value = { visible: true, rows: restoreDialogRows(last.candidates) }
+    restoreDialog.value = {
+      visible: true,
+      rows: restoreDialogRows(last.candidates),
+      total: last.candidatesTotal ?? (last.candidates || []).length,
+      loading: false
+    }
     return
   }
   const count = last?.restoreableCount
@@ -258,6 +270,33 @@ async function restoreAll() {
 const legacyCheckedCount = computed(
   () => restoreDialog.value.rows.filter((row) => row.checked).length
 )
+
+// 面板预览每类最多 50 条；这里按整表顺序把剩余候选全部补齐（每页 200，页间去重），
+// 已有行的勾选状态保持不变，新出现的行默认勾选。
+async function loadMoreCandidates() {
+  if (restoreDialog.value.loading || restoreProgress.value.complete) return
+  restoreDialog.value.loading = true
+  try {
+    let page = 0
+    for (;;) {
+      const { data } = await listEmergencyCandidates(
+        store.currentId,
+        store.currentEnvironmentCode || undefined,
+        page,
+        200
+      )
+      restoreDialog.value.rows = mergeRestoreRows(restoreDialog.value.rows, data.content)
+      restoreDialog.value.total = data.totalElements ?? restoreDialog.value.total
+      page += 1
+      const loadedThrough = page * 200
+      if (loadedThrough >= (data.totalElements ?? 0) || !(data.content || []).length) break
+    }
+  } catch (error) {
+    ElMessage.error(describeApiError(error, '加载其余候选失败'))
+  } finally {
+    restoreDialog.value.loading = false
+  }
+}
 
 async function submitLegacyRestore() {
   if (restoring.value) return
@@ -566,6 +605,12 @@ function ownerInitial(owner) {
         <li>已删除、已过期、已恢复启用的规则不在列表里；</li>
         <li>候选里也可能混有全停前你自己停用过的规则，不确定就先取消勾选，之后仍可在列表逐条启用。</li>
       </ul>
+      <div class="ar-restore-count" data-testid="ar-restore-count">
+        已列 {{ restoreProgress.listed }} / 共 {{ restoreProgress.total }} 条候选
+        <span v-if="!restoreProgress.complete" class="ar-restore-count-hint">
+          （面板预览每类最多 50 条，其余未列出）
+        </span>
+      </div>
       <div class="ar-restore-list" data-testid="ar-restore-list">
         <label v-for="row in restoreDialog.rows" :key="`${row.type}-${row.ruleId}`" class="ar-restore-row">
           <el-checkbox v-model="row.checked" />
@@ -576,6 +621,14 @@ function ownerInitial(owner) {
         </label>
       </div>
       <template #footer>
+        <el-button
+          v-if="!restoreProgress.complete"
+          :loading="restoreDialog.loading"
+          data-testid="ar-restore-load-more"
+          @click="loadMoreCandidates"
+        >
+          加载其余 {{ restoreProgress.remaining }} 条候选
+        </el-button>
         <el-button @click="restoreDialog.visible = false">取消</el-button>
         <el-button
           type="warning"
@@ -602,6 +655,16 @@ function ownerInitial(owner) {
   padding-left: 1.2em;
   color: var(--pt-text-secondary);
   font-size: var(--pt-font-sm);
+}
+.ar-restore-count {
+  margin: 0 0 var(--pt-space-2);
+  color: var(--pt-text-primary);
+  font-size: var(--pt-font-sm);
+  font-weight: 600;
+}
+.ar-restore-count-hint {
+  color: var(--pt-text-secondary);
+  font-weight: 400;
 }
 .ar-restore-list {
   display: flex;
