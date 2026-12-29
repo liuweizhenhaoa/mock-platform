@@ -1,5 +1,6 @@
 package com.example.mockplatform.service;
 
+import com.example.mockplatform.dto.FaultInjection;
 import com.example.mockplatform.dto.ResponseSequence;
 import com.example.mockplatform.dto.ResponseStep;
 import org.junit.jupiter.api.Test;
@@ -86,5 +87,42 @@ class ResponseSequenceSupportTest {
         assertThatThrownBy(() -> ResponseSequenceSupport.normalize(
                 new ResponseSequence("last", steps)))
                 .hasMessageContaining("最多 " + ResponseSequenceSupport.MAX_STEPS);
+    }
+
+    @Test
+    void stepFaultsKeepTheirThreeStates() {
+        // null inherits the rule, explicit none answers normally, a real fault replaces the rule.
+        ResponseSequence normalized = ResponseSequenceSupport.normalize(new ResponseSequence(
+                "loop", List.of(
+                        new ResponseStep(200, null, "{}", null, null, null, null),
+                        new ResponseStep(200, null, "{}", null, null, null,
+                                new FaultInjection("NONE", 5000)),
+                        new ResponseStep(500, null, "{}", null, null, null,
+                                new FaultInjection(" Reset ", 42000)),
+                        new ResponseStep(503, null, "{}", null, null, null,
+                                new FaultInjection("timeout", null)))));
+        assertThat(normalized.steps().get(0).faultInjection()).isNull();
+        assertThat(normalized.steps().get(1).faultInjection().mode()).isEqualTo("none");
+        assertThat(normalized.steps().get(2).faultInjection())
+                .isEqualTo(new FaultInjection("reset", null));
+        // A timeout without a hold time gets the same default as the rule-level field.
+        assertThat(normalized.steps().get(3).faultInjection())
+                .isEqualTo(new FaultInjection("timeout", FaultInjection.DEFAULT_TIMEOUT_HOLD_MS));
+    }
+
+    @Test
+    void stepFaultErrorsNameTheOffendingStep() {
+        assertThatThrownBy(() -> ResponseSequenceSupport.normalize(new ResponseSequence(
+                "last", List.of(
+                        new ResponseStep(200, null, "{}", null, null),
+                        new ResponseStep(200, null, "{}", null, null, null,
+                                new FaultInjection("timeout", 999))))))
+                .hasMessageContaining("第 2 步故障注入不合法")
+                .hasMessageContaining("超时挂起时长需在 1000-60000 毫秒之间");
+        assertThatThrownBy(() -> ResponseSequenceSupport.normalize(new ResponseSequence(
+                "last", List.of(new ResponseStep(200, null, "{}", null, null, null,
+                        new FaultInjection("explode", null))))))
+                .hasMessageContaining("第 1 步故障注入不合法")
+                .hasMessageContaining("故障注入只支持 none");
     }
 }

@@ -1,5 +1,6 @@
 package com.example.mockplatform.service;
 
+import com.example.mockplatform.dto.FaultInjection;
 import com.example.mockplatform.dto.ResponseSequence;
 import com.example.mockplatform.dto.ResponseStep;
 
@@ -89,7 +90,16 @@ public final class ResponseSequenceSupport {
                 throw new IllegalArgumentException(
                         "响应序列第 " + (index + 1) + " 步响应头不合法：" + e.getMessage());
             }
-            steps.add(new ResponseStep(status, contentType, body, headers, delay, weight));
+            FaultInjection stepFault;
+            try {
+                // Explicit "none" is kept: it means "this step answers normally even though the
+                // rule itself carries a fault", which a null (inherit) step must not be confused with.
+                stepFault = FaultInjectionSupport.normalizeForStep(step.faultInjection());
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(
+                        "响应序列第 " + (index + 1) + " 步故障注入不合法：" + e.getMessage());
+            }
+            steps.add(new ResponseStep(status, contentType, body, headers, delay, weight, stepFault));
         }
         if (totalBodyChars > MAX_TOTAL_BODY_CHARS) {
             throw new IllegalArgumentException(

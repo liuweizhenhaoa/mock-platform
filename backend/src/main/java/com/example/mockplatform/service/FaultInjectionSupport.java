@@ -59,6 +59,23 @@ public final class FaultInjectionSupport {
         return fault.holdMs() == null ? FaultInjection.DEFAULT_TIMEOUT_HOLD_MS : fault.holdMs();
     }
 
+    /**
+     * Step-level variant used by response sequences. Unlike {@link #normalize} it <em>keeps</em>
+     * an explicit {@code none}: "follow the rule" (null), "answer normally" (none) and "inject
+     * this fault" are three different answers for one step, and collapsing none to null would
+     * erase the middle one.
+     */
+    public static FaultInjection normalizeForStep(FaultInjection input) {
+        if (input == null || input.mode() == null || input.mode().isBlank()) {
+            return null;
+        }
+        String mode = input.mode().trim().toLowerCase(Locale.ROOT);
+        if (FaultInjection.MODE_NONE.equals(mode)) {
+            return new FaultInjection(FaultInjection.MODE_NONE, null);
+        }
+        return normalize(input);
+    }
+
     /** Short Chinese label used by the invocation log and the console. */
     public static String label(FaultInjection fault) {
         if (fault == null) {

@@ -563,8 +563,10 @@ public class HttpMockService {
 
         // Fault injection sits at the very end of the hit chain: matching, priority, Case selection,
         // the reserved sequence step, the template rendering and delayMs all happened already, so a
-        // fault only decides whether the finished response ever reaches the caller.
-        FaultInjection fault = rule.getFaultInjection();
+        // fault only decides whether the finished response ever reaches the caller. A sequence step
+        // may carry its own fault; a step without one (null) follows the rule-level fault, while an
+        // explicit "none" step answers normally even while the rule itself is faulted.
+        FaultInjection fault = effectiveFault(step, rule);
         int faultHoldMs = 0;
         boolean faultThrottled = false;
         if (fault != null) {
@@ -639,6 +641,19 @@ public class HttpMockService {
         return ResponseEntity.status(statusCode)
                 .headers(responseHeaders)
                 .body(responseBytes);
+    }
+
+    /**
+     * Which connection-level fault applies to one hit: the reserved sequence step wins when it
+     * declares one, an explicit {@code none} step suppresses the rule-level fault, and a step
+     * without any fault setting simply inherits the rule.
+     */
+    private static FaultInjection effectiveFault(ResponseStep step, HttpMockRule rule) {
+        FaultInjection stepFault = step == null ? null : step.faultInjection();
+        if (stepFault == null || stepFault.mode() == null || stepFault.mode().isBlank()) {
+            return rule.getFaultInjection();
+        }
+        return stepFault.active() ? stepFault : null;
     }
 
     /**
