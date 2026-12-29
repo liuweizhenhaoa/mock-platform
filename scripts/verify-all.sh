@@ -466,6 +466,18 @@ else
   tail -40 "$migrate_log"
 fi
 
+echo "== Admin console 环境一键迁移向导 (isolated UI) =="
+# Round-11 delivery: the wizard's preview-first gating, inline production refusal, shadow
+# conflict list, stale-preview relock and the executed move, all through the real page (CDP).
+# Skips cleanly when Chrome is absent; the resident 8081/5173 services are never contacted.
+env_migrate_ui_log="$ROOT/logs/verify-env-migrate-ui.log"
+if bash "$ROOT/scripts/ui_frontend_env_migrate_smoke.sh" > "$env_migrate_ui_log" 2>&1; then
+  ok "迁移向导：预览门槛/生产拒绝/遮蔽冲突/留守说明/改码重锁/执行迁移与接口复核 (CDP)"
+else
+  bad "迁移向导：预览门槛/生产拒绝/遮蔽冲突/留守说明/改码重锁/执行迁移与接口复核 (CDP)"
+  tail -30 "$env_migrate_ui_log"
+fi
+
 echo
 echo "RESULT: PASS=$PASS FAIL=$FAIL"
 if [[ "$FAIL" -ne 0 ]]; then
