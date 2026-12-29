@@ -567,6 +567,13 @@ HTTP 规则可配置响应序列（`responseSequence`），同一规则按调用
 - **挂起并发护栏**：`delayMs` 与 `timeout.holdMs` 都在请求线程里 sleep，单条误配置的高频长挂起规则可能占满 Tomcat 线程池（默认 200）。`HoldConcurrencyGuard`（`mock.fault.hold-max-concurrent`，默认 64，`MOCK_FAULT_HOLD_MAX_CONCURRENT=0` 关闭）给「同时处于挂起状态」的请求数设上限：限内行为与无护栏时完全一致；超限不排队——慢响应立即完整作答、超时故障立即掐断，响应头 `X-Mock-Hold-Throttled: delay|timeout|delay+timeout` 与 `responseSummary` 的「挂起并发已达上限、未挂起直接断开 /（护栏跳过 N ms 挂起）」给出证据；故障行的 `000 ` 前缀不变，日志故障过滤仍然命中。
 - **已知边界**：故障是规则粒度，不能只让响应序列的某一步断开；超时挂起会占用一个请求线程（上限 60s），护栏只防误配置、不做排队削峰，高流量长挂起仍不适合真实联调。
 
+**批量改动的回滚台账（持久化）**
+
+- **入口**：`batch/conditions` / `batch/response` 在非 dryRun 应用后返回 `undoBatchId`；`batch/undo/preview` 给出逐条「改前 / 现在」与范围外漂移，`batch/undo` 只还原范围内字段并消耗批次（重复回滚按「不存在或已过期」拒绝，跨项目按 404 拒绝）。
+- **落库**：台账行存 `mock_batch_undo_ledger`（`batch_id` 唯一、`project_id`、`scope`、`created_at`、`payload` 为 `{ruleId: 改前 HttpRuleRequest}` 的 JSON 文本），与批量改动**同一事务**提交——不会出现「改了但记不了账」；回滚消耗与还原也同事务，不会「还原了但台账还在」。服务重启后台账仍在，回滚照常可用（R12 前为进程内 deque，重启即失效）。
+- **上限**：全局仅保留最近 20 批，写入时淘汰最旧；被淘汰的批次回滚返回 400 并说明「更早批次已淘汰」。
+- **边界**：幂等键重放缓存仍是进程内（10 分钟 TTL），重启后同键会重新执行而非重放旧结果；台账只覆盖批量加条件/批量改响应两类，批量创建与应急全停各有既有的撤销/解除路径。
+
 ### 3.10 示例
 
 种子数据：
