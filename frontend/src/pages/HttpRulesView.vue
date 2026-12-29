@@ -51,7 +51,9 @@ import {
   ipSpecError,
   responsePresetOf,
   responsePresetPatch,
-  sequenceStepsError
+  sequenceStepsError,
+  stepFaultChoice,
+  stepFaultPatch
 } from '../utils/ruleFields'
 import { envSwitchTarget } from '../utils/envRoute'
 import {
@@ -371,8 +373,30 @@ function addSequenceStep() {
     responseBody: source.responseBody ?? form.responseBody,
     responseHeaders: source.responseHeaders ? { ...source.responseHeaders } : null,
     delayMs: source.delayMs ?? form.delayMs,
-    weight: source.weight ?? 1
+    weight: source.weight ?? 1,
+    faultInjection: source.faultInjection ? { ...source.faultInjection } : null
   })
+}
+
+/** 单步故障：一次选择写回一个明确形态（跟随 = 删字段，其余 = 显式对象）。 */
+function setStepFault(index, choice) {
+  const step = form.responseSequence?.steps?.[index]
+  if (!step) return
+  step.faultInjection = stepFaultPatch(choice, { holdMs: faultHoldMs(step.faultInjection) })
+}
+
+function setStepFaultHold(index, value) {
+  const step = form.responseSequence?.steps?.[index]
+  if (!step) return
+  step.faultInjection = stepFaultPatch('timeout', { holdMs: value })
+}
+
+function stepFaultTag(step) {
+  const choice = stepFaultChoice(step)
+  if (choice === 'none') return '故障 · 正常返回'
+  if (choice === 'timeout') return `故障 · 超时 ${faultHoldMs(step.faultInjection)} ms`
+  if (choice === 'reset') return '故障 · 断连'
+  return ''
 }
 
 function removeSequenceStep(index) {
@@ -4841,8 +4865,9 @@ function testStatusType(code) {
                           并带上 X-Mock-Fault 与 X-Mock-Trace-Id。默认「正常」，不选就绝不会误伤。
                         </p>
                         <p v-if="responsePreset !== 'normal' && sequenceEnabled" class="field-hint">
-                          与响应序列同时开启：每次命中仍消耗一步，但被这一步选中的响应体不会送达调用方。
-                          想「第 1 次正常、第 2 次断连」请改用条件或新建规则分开配。
+                          与响应序列同时开启：每次命中仍消耗一步，被这一步选中的响应体不会送达调用方。
+                          想「第 1 次正常、第 2 次断连」这类按步区分，直接在下方序列步骤里给单步设
+                          「本步故障」：选「正常返回」可让某一步无视整条规则的故障，选「超时 / 断连」只覆盖当前步。
                         </p>
                         <p v-if="errors.fault" class="field-error">{{ errors.fault }}</p>
                         <p v-if="isProduction" class="field-hint">生产环境禁止故障注入，只能查看与清除。</p>
@@ -4852,7 +4877,7 @@ function testStatusType(code) {
                       <template #title>
                         <span class="collapse-title">
                           有状态响应序列
-                          <em>按次序或权重返回不同响应；状态码 / 延迟 / 响应体均可覆盖</em>
+                          <em>按次序或权重返回不同响应；状态码 / 延迟 / 响应体 / 故障均可按步覆盖</em>
                         </span>
                         <span class="collapse-meta">
                           {{ sequenceEnabled ? `${sequenceSteps.length} 步 · ${sequenceModeLabel}` : '未启用' }}
@@ -4895,6 +4920,9 @@ function testStatusType(code) {
                             <div v-for="(step, index) in sequenceSteps" :key="`seq-${index}`" class="sequence-step">
                               <div class="sequence-step-head">
                                 <span class="sequence-step-no">第 {{ index + 1 }} 步</span>
+                                <span v-if="stepFaultTag(step)" class="sequence-step-tag is-step-fault">
+                                  {{ stepFaultTag(step) }}
+                                </span>
                                 <span v-if="form.responseSequence.mode === 'random'" class="sequence-step-tag">
                                   权重 {{ sequenceStepWeight(step) }} · 约 {{ sequenceWeightPercent(step) }}%
                                 </span>
@@ -4951,6 +4979,30 @@ function testStatusType(code) {
                                 <el-form-item label="Content-Type">
                                   <el-input v-model="step.contentType" class="mono" :disabled="isProduction" />
                                 </el-form-item>
+                                <el-form-item label="本步故障">
+                                  <el-select
+                                    :model-value="stepFaultChoice(step)"
+                                    class="full"
+                                    :disabled="isProduction"
+                                    @update:model-value="(value) => setStepFault(index, value)"
+                                  >
+                                    <el-option label="跟随整条规则" value="inherit" />
+                                    <el-option label="正常返回" value="none" />
+                                    <el-option label="挂起后中断（超时）" value="timeout" />
+                                    <el-option label="立即断连" value="reset" />
+                                  </el-select>
+                                </el-form-item>
+                                <el-form-item v-if="stepFaultChoice(step) === 'timeout'" label="挂起（ms）">
+                                  <el-input-number
+                                    :model-value="faultHoldMs(step.faultInjection)"
+                                    :min="MIN_FAULT_HOLD_MS"
+                                    :max="MAX_FAULT_HOLD_MS"
+                                    :step="500"
+                                    class="full"
+                                    :disabled="isProduction"
+                                    @update:model-value="(value) => setStepFaultHold(index, value)"
+                                  />
+                                </el-form-item>
                                 <el-form-item v-if="form.responseSequence.mode === 'random'" label="权重">
                                   <el-input-number
                                     v-model="step.weight"
@@ -4987,6 +5039,8 @@ function testStatusType(code) {
                             状态码 / 延迟留空时沿用上方基础配置；响应体按步骤原样返回，留空即空响应体。
                             单步响应体最多 256KB、总计 1MB，最多 20 步。加权随机模式下按步骤权重（1-1000，
                             默认 1）随机抽取一步，权重越大越常返回，适合模拟 90% 成功 / 10% 失败等概率场景。
+                            「本步故障」默认跟随整条规则的故障设置；选「正常返回」可让某一步在整条规则配了
+                            超时 / 断连时仍完整应答，选「超时 / 断连」只覆盖当前这一步。
                             计数按「规则 + 环境」隔离，空闲 24 小时后自动过期；重启服务或多实例部署时计数不共享。
                             生产环境只能查看或清除序列，不能保存启用中的序列。
                           </p>
@@ -6952,6 +7006,12 @@ function testStatusType(code) {
   background: var(--pt-panel);
   font-size: 10px;
   color: var(--pt-muted);
+}
+
+.sequence-step-tag.is-step-fault {
+  border-color: var(--pt-warn-line);
+  background: var(--pt-warn-soft);
+  color: var(--pt-warn-text);
 }
 
 .sequence-step-actions {

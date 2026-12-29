@@ -70,6 +70,8 @@ export function sequenceStepsError(sequence, contentType = 'application/json') {
         return `第 ${index + 1} 步响应体 JSON 非法：${error.message}`
       }
     }
+    const faultText = stepFaultError(step)
+    if (faultText) return `第 ${index + 1} 步故障注入不合法：${faultText}`
   }
   return ''
 }
@@ -144,5 +146,45 @@ export function describeFault(fault) {
   if (!fault || !fault.mode || fault.mode === 'none') return ''
   if (fault.mode === 'timeout') return `超时（挂起 ${faultHoldMs(fault)} ms 后中断连接）`
   if (fault.mode === 'reset') return '断连（立即中断连接，无完整响应）'
+  return ''
+}
+
+/**
+ * 响应序列「单步故障」的取值语义，与服务端 `ResponseSequenceSupport.normalizeForStep` 一一对应：
+ * inherit（未设置，null）= 跟随规则级故障；none = 本步明确正常返回，即使整条规则配了故障；
+ * timeout / reset = 只覆盖本步。UI 用四选一，存储里只有 null 与显式对象两种形态。
+ */
+export const STEP_FAULT_CHOICES = ['inherit', 'none', 'timeout', 'reset']
+
+/** 读取某一步当前的故障选择；空值 / 陌生值都按「跟随整条规则」展示。 */
+export function stepFaultChoice(step) {
+  const raw = step?.faultInjection?.mode
+  if (raw == null || String(raw).trim() === '') return 'inherit'
+  const mode = String(raw).trim().toLowerCase()
+  return STEP_FAULT_CHOICES.includes(mode) ? mode : 'inherit'
+}
+
+/** 把一次选择翻译成要写回该步的 faultInjection 值（inherit 即 null，清掉字段）。 */
+export function stepFaultPatch(choice, { holdMs = DEFAULT_FAULT_HOLD_MS } = {}) {
+  if (choice === 'none') return { mode: 'none', holdMs: null }
+  if (choice === 'timeout') {
+    const hold = Number.isFinite(Number(holdMs)) ? Number(holdMs) : DEFAULT_FAULT_HOLD_MS
+    return { mode: 'timeout', holdMs: Math.round(Math.max(MIN_FAULT_HOLD_MS, Math.min(MAX_FAULT_HOLD_MS, hold))) }
+  }
+  if (choice === 'reset') return { mode: 'reset', holdMs: null }
+  return null
+}
+
+/** 单步故障自身的校验；「跟随」与合法模式直接放行，超时档仍要卡挂起时长范围。 */
+export function stepFaultError(step) {
+  const raw = step?.faultInjection?.mode
+  if (raw == null || String(raw).trim() === '') return ''
+  const mode = String(raw).trim().toLowerCase()
+  if (!FAULT_MODES.includes(mode)) return '只支持 跟随整条规则 / 正常 / 超时 / 断连'
+  if (mode !== 'timeout') return ''
+  const hold = step.faultInjection.holdMs == null ? DEFAULT_FAULT_HOLD_MS : Number(step.faultInjection.holdMs)
+  if (!Number.isFinite(hold) || hold < MIN_FAULT_HOLD_MS || hold > MAX_FAULT_HOLD_MS) {
+    return `超时挂起时长需在 ${MIN_FAULT_HOLD_MS}-${MAX_FAULT_HOLD_MS} 毫秒之间`
+  }
   return ''
 }

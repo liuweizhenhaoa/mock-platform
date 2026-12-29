@@ -14,7 +14,10 @@ import {
   ipTokenValid,
   responsePresetOf,
   responsePresetPatch,
-  sequenceStepsError
+  sequenceStepsError,
+  stepFaultChoice,
+  stepFaultError,
+  stepFaultPatch
 } from './ruleFields.js'
 
 test('source IP conditions accept the forms the platform parses', () => {
@@ -95,4 +98,43 @@ test('超时挂起时长与服务端同源，非法值在保存前就说清', ()
   assert.equal(describeFault({ mode: 'none' }), '')
   assert.equal(describeFault({ mode: 'reset' }), '断连（立即中断连接，无完整响应）')
   assert.equal(describeFault({ mode: 'timeout', holdMs: 8000 }), '超时（挂起 8000 ms 后中断连接）')
+})
+
+test('单步故障三态：跟随 / 正常 / 超时断连，语义与服务端 normalizeForStep 对齐', () => {
+  // 未设置（null）与陌生值都按「跟随整条规则」读，绝不悄悄变成正常或故障。
+  assert.equal(stepFaultChoice({}), 'inherit')
+  assert.equal(stepFaultChoice({ faultInjection: null }), 'inherit')
+  assert.equal(stepFaultChoice({ faultInjection: { mode: '' } }), 'inherit')
+  assert.equal(stepFaultChoice({ faultInjection: { mode: 'explode' } }), 'inherit')
+  assert.equal(stepFaultChoice({ faultInjection: { mode: 'None' } }), 'none')
+  assert.equal(stepFaultChoice({ faultInjection: { mode: 'timeout', holdMs: 2000 } }), 'timeout')
+  assert.equal(stepFaultChoice({ faultInjection: { mode: 'reset' } }), 'reset')
+
+  // 一次选择写回一个明确形态；inherit 清空字段，超时档把挂起时长收敛进合法区间。
+  assert.equal(stepFaultPatch('inherit'), null)
+  assert.deepEqual(stepFaultPatch('none'), { mode: 'none', holdMs: null })
+  assert.deepEqual(stepFaultPatch('reset'), { mode: 'reset', holdMs: null })
+  assert.deepEqual(stepFaultPatch('timeout', { holdMs: 8000 }), { mode: 'timeout', holdMs: 8000 })
+  assert.deepEqual(stepFaultPatch('timeout', { holdMs: 100 }), { mode: 'timeout', holdMs: 1000 })
+  assert.deepEqual(stepFaultPatch('timeout', { holdMs: 999999 }), { mode: 'timeout', holdMs: 60000 })
+
+  // 校验：跟随与合法模式放行，非法模式与越界挂起时长点名到步。
+  assert.equal(stepFaultError({}), '')
+  assert.equal(stepFaultError({ faultInjection: { mode: 'none' } }), '')
+  assert.equal(stepFaultError({ faultInjection: { mode: 'timeout', holdMs: 2000 } }), '')
+  assert.match(stepFaultError({ faultInjection: { mode: 'explode' } }), /只支持/)
+  assert.match(stepFaultError({ faultInjection: { mode: 'timeout', holdMs: 999 } }), /1000-60000/)
+
+  // 序列整体校验把单步故障错误带上步号。
+  assert.match(sequenceStepsError({
+    mode: 'loop',
+    steps: [
+      { statusCode: 200, responseBody: '{}' },
+      { statusCode: 200, responseBody: '{}', faultInjection: { mode: 'timeout', holdMs: 500 } }
+    ]
+  }), /第 2 步故障注入不合法/)
+  assert.equal(sequenceStepsError({
+    mode: 'loop',
+    steps: [{ statusCode: 200, responseBody: '{}', faultInjection: { mode: 'reset' } }]
+  }), '')
 })
