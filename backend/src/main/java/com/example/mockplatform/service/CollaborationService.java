@@ -378,10 +378,17 @@ public class CollaborationService {
         if (!plan.tracked) {
             // A pre-upgrade stop saved no membership, so offer an inferred, user-confirmed batch
             // instead of dead-ending the operator with "enable one by one".
-            List<Map<String, Object>> candidates =
-                    legacyCandidates(projectId, environment, plan.event.getCreatedAt());
-            summary.put("candidates", candidates);
-            summary.put("candidatesCount", candidates.size());
+            List<Map<String, Object>> all =
+                    legacyCandidateRows(projectId, environment, plan.event.getCreatedAt());
+            List<Map<String, Object>> preview = limitPerCategory(all, LEGACY_CANDIDATE_LIMIT);
+            summary.put("candidates", preview);
+            summary.put("candidatesCount", preview.size());
+            // The preview is capped per category so one huge environment cannot bloat every panel
+            // poll; the console pages through the remainder via GET /emergency-restore/candidates.
+            summary.put("candidatesTotal", all.size());
+            summary.put("candidatesHttpTotal", countCandidateType(all, "HTTP"));
+            summary.put("candidatesMethodTotal", countCandidateType(all, "METHOD"));
+            summary.put("candidatesTruncated", preview.size() < all.size());
         }
         return summary;
     }
@@ -394,14 +401,13 @@ public class CollaborationService {
      * Rules that are still disabled and were last touched no later than the stop: exactly what a
      * pre-upgrade emergency stop could have switched off, plus anything the owner had stopped on
      * their own before it. The console presents these as confirmable candidates, never as an
-     * automatic batch.
+     * automatic batch. No per-category cap here — callers either trim a preview or page over it.
      */
-    private List<Map<String, Object>> legacyCandidates(Long projectId, Environment environment,
-                                                       Instant stoppedAt) {
+    private List<Map<String, Object>> legacyCandidateRows(Long projectId, Environment environment,
+                                                          Instant stoppedAt) {
         Instant cutoff = stoppedAt.plusMillis(LEGACY_STOP_TOLERANCE_MS);
         Instant now = Instant.now();
         List<Map<String, Object>> out = new ArrayList<>();
-        int httpCount = 0;
         for (HttpMockRule rule : httpRuleRepository
                 .findByProjectIdAndEnvironmentIdOrderByPriorityDescIdAsc(projectId, environment.getId())) {
             if (rule.isEnabled() || (rule.getExpiresAt() != null && !rule.getExpiresAt().isAfter(now))
@@ -410,11 +416,7 @@ public class CollaborationService {
             }
             out.add(candidateRow("HTTP", rule.getId(), rule.getName(),
                     rule.getMethod() + " " + rule.getPath(), rule.getUpdatedAt()));
-            if (++httpCount >= LEGACY_CANDIDATE_LIMIT) {
-                break;
-            }
         }
-        int methodCount = 0;
         for (MethodMockRule rule : methodRuleRepository
                 .findByProjectIdAndEnvironmentIdOrderByPriorityDescIdAsc(projectId, environment.getId())) {
             if (rule.isEnabled() || (rule.getExpiresAt() != null && !rule.getExpiresAt().isAfter(now))
@@ -427,11 +429,68 @@ public class CollaborationService {
             out.add(candidateRow("METHOD", rule.getId(),
                     rule.getClassName() + "#" + rule.getMethodName(),
                     rule.getClassName() + "#" + rule.getMethodName(), rule.getUpdatedAt()));
-            if (++methodCount >= LEGACY_CANDIDATE_LIMIT) {
-                break;
-            }
         }
         return out;
+    }
+
+    /** Keeps at most {@code limit} rows of each category, preserving the overall HTTP-then-METHOD order. */
+    private List<Map<String, Object>> limitPerCategory(List<Map<String, Object>> rows, int limit) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        int http = 0;
+        int method = 0;
+        for (Map<String, Object> row : rows) {
+            if ("HTTP".equals(row.get("type"))) {
+                if (++http > limit) {
+                    continue;
+                }
+            } else if (++method > limit) {
+                continue;
+            }
+            out.add(row);
+        }
+        return out;
+    }
+
+    private long countCandidateType(List<Map<String, Object>> rows, String type) {
+        return rows.stream().filter(row -> type.equals(row.get("type"))).count();
+    }
+
+    /**
+     * Paged view over the full legacy candidate list, so a stop that swept past the 50-per-category
+     * preview can still be reviewed and confirmed in the console. Tracked (post-upgrade) stops carry
+     * exact membership and need no confirmation batch, so they page back empty with tracked=true.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Object> emergencyCandidates(Long projectId, String environmentCode,
+                                                   int page, int size) {
+        if (page < 0) {
+            throw new IllegalArgumentException("页码需从 0 开始");
+        }
+        if (size < 1 || size > 200) {
+            throw new IllegalArgumentException("每页候选数量需在 1-200 之间");
+        }
+        projectService.get(projectId);
+        Environment environment = projectService.resolveEnvironment(projectId, environmentCode);
+        ActivityEvent stop = lastStopEvent(projectId, environment);
+        JsonNode detail = stop == null ? null : jsonSupport.readTreeStrictOrNull(stop.getDetail());
+        boolean tracked = detail != null && (detail.has("httpRuleIds") || detail.has("methodRuleIds"));
+        List<Map<String, Object>> rows = stop == null || tracked
+                ? List.of()
+                : legacyCandidateRows(projectId, environment, stop.getCreatedAt());
+        int from = (int) Math.min((long) page * size, rows.size());
+        int to = Math.min(from + size, rows.size());
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("stopExists", stop != null);
+        payload.put("tracked", tracked);
+        payload.put("stoppedAt", stop == null ? null : stop.getCreatedAt());
+        payload.put("page", page);
+        payload.put("size", size);
+        payload.put("totalElements", rows.size());
+        payload.put("httpTotal", countCandidateType(rows, "HTTP"));
+        payload.put("methodTotal", countCandidateType(rows, "METHOD"));
+        payload.put("content", new ArrayList<>(rows.subList(from, to)));
+        return payload;
     }
 
     private Map<String, Object> candidateRow(String type, Long ruleId, String name, String target,

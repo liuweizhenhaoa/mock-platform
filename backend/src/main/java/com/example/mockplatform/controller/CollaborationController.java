@@ -74,6 +74,16 @@ public class CollaborationController {
         return collaborationService.emergencyRestore(projectId, environment, body);
     }
 
+    /** Paged legacy candidate list backing the "load the rest" affordance in the restore dialog. */
+    @GetMapping("/emergency-restore/candidates")
+    public Map<String, Object> emergencyCandidates(@PathVariable Long projectId,
+                                                   @RequestParam(required = false) String environment,
+                                                   @RequestParam(defaultValue = "0") int page,
+                                                   @RequestParam(defaultValue = "50") int size) {
+        projectGuard.requireEnvironmentByCodeForRead(projectId, environment);
+        return collaborationService.emergencyCandidates(projectId, environment, page, size);
+    }
+
     @PostMapping("/rules/{resourceType}/{ruleId}/request-disable")
     public ActivityEvent requestDisable(@PathVariable Long projectId,
                                         @PathVariable String resourceType,

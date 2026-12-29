@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -294,6 +295,79 @@ class CollaborationRegressionTest {
         assertThat(last).isNotNull();
         assertThat(last.get("tracked")).isEqualTo(true);
         assertThat(last.get("restoreableCount")).isEqualTo(1);
+    }
+
+    @Test
+    void legacyCandidatePagesCoverEverythingBeyondThePerCategoryPreview() throws InterruptedException {
+        Project project = project("CANDPAGE");
+        Long environmentId = projectService.ensureDefaultEnvironment(project.getId()).getId();
+        List<Long> httpIds = new java.util.ArrayList<>();
+        for (int i = 0; i < 55; i++) {
+            HttpMockRule rule = httpRuleService.create(project.getId(),
+                    httpRequest("cand-" + i, "/cand-" + i, 0, "{}", null));
+            httpRuleService.setState(rule.getId(), false, null, "stopped before the legacy stop");
+            httpIds.add(rule.getId());
+        }
+        methodRuleService.create(project.getId(), new MethodRuleRequest("com.example.CandProbe", "load",
+                "NONE", null, "\"ok\"", 0, false, environmentId, null, null, true, null, null));
+        HttpMockRule late = httpRuleService.create(project.getId(),
+                httpRequest("late", "/cand-late", 0, "{}", null));
+
+        activityService.record(project.getId(), environmentId,
+                ActivityService.ACTION_EMERGENCY_STOP, "ENVIRONMENT", environmentId, "default",
+                "历史应急全停", Map.of("totalDisabled", 56));
+        // Outside the 500 ms stop tolerance: a rule disabled after the stop never becomes a candidate.
+        Thread.sleep(700);
+        httpRuleService.setState(late.getId(), false, null, "disabled after the stop");
+
+        Map<String, Object> active = collaborationService.activeRules(project.getId(), null);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> last = (Map<String, Object>) active.get("lastEmergencyStop");
+        assertThat(last.get("tracked")).isEqualTo(false);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> preview = (List<Map<String, Object>>) last.get("candidates");
+        // Preview keeps the old per-category cap: 50 HTTP + 1 METHOD of 56 qualifying rules.
+        assertThat(preview).hasSize(51);
+        assertThat(last.get("candidatesTotal")).isEqualTo(56);
+        assertThat(last.get("candidatesHttpTotal")).isEqualTo(55L);
+        assertThat(last.get("candidatesMethodTotal")).isEqualTo(1L);
+        assertThat(last.get("candidatesTruncated")).isEqualTo(true);
+
+        Map<String, Object> first = collaborationService.emergencyCandidates(project.getId(), null, 0, 20);
+        assertThat(first.get("totalElements")).isEqualTo(56);
+        assertThat(first.get("httpTotal")).isEqualTo(55L);
+        assertThat(first.get("methodTotal")).isEqualTo(1L);
+        assertThat((List<?>) first.get("content")).hasSize(20);
+
+        java.util.Set<Object> seen = new java.util.LinkedHashSet<>();
+        for (int page = 0; page < 3; page++) {
+            Map<String, Object> chunk = collaborationService.emergencyCandidates(project.getId(), null, page, 20);
+            assertThat(chunk.get("page")).isEqualTo(page);
+            for (Map<String, Object> row : (List<Map<String, Object>>) chunk.get("content")) {
+                assertThat(seen.add(row.get("type") + "#" + row.get("ruleId"))).isTrue();
+            }
+        }
+        assertThat(seen).hasSize(56);
+        assertThat(seen).noneMatch(key -> key.equals("HTTP#" + late.getId()));
+
+        assertThatThrownBy(() -> collaborationService.emergencyCandidates(project.getId(), null, -1, 20))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> collaborationService.emergencyCandidates(project.getId(), null, 0, 500))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // Tracked (post-upgrade) stops carry exact membership, so the candidate pages stay empty.
+        Project tracked = project("CANDTRACKED");
+        httpRuleService.create(tracked.getId(), httpRequest("t", "/tracked-cand", 0, "{}", null));
+        collaborationService.emergencyStop(tracked.getId(), null);
+        Map<String, Object> trackedPage = collaborationService.emergencyCandidates(tracked.getId(), null, 0, 50);
+        assertThat(trackedPage.get("tracked")).isEqualTo(true);
+        assertThat((List<?>) trackedPage.get("content")).isEmpty();
+        assertThat(trackedPage.get("totalElements")).isEqualTo(0);
+
+        // Confirming the full (beyond-preview) id list restores everything the pages revealed.
+        Map<String, Object> confirmed = collaborationService.emergencyRestore(project.getId(), null,
+                new EmergencyRestoreRequest(httpIds, List.of()));
+        assertThat(confirmed.get("restoredHttp")).isEqualTo(55);
     }
 
     @Test
