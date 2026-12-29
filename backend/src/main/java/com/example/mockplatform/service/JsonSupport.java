@@ -70,6 +70,19 @@ public class JsonSupport {
         }
     }
 
+    /** Generic typed read for persisted JSON blobs (e.g. the batch undo ledger payload). */
+    public <T> T read(String json, TypeReference<T> type) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(json, type);
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("Invalid JSON for " + type.getType()
+                    + ": " + e.getOriginalMessage());
+        }
+    }
+
     public void requireValidJson(String json, String fieldName) {
         if (json == null || json.isBlank()) {
             throw new IllegalArgumentException(fieldName + " must not be blank");

@@ -14,18 +14,19 @@ import com.example.mockplatform.dto.BatchUpdateResult;
 import com.example.mockplatform.dto.FaultInjection;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.dto.MatchCondition;
+import com.example.mockplatform.entity.BatchUndoLedger;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.HttpMockRule;
+import com.example.mockplatform.repository.BatchUndoLedgerRepository;
 import com.example.mockplatform.repository.HttpMockRuleRepository;
+import com.fasterxml.jackson.core.type.TypeReference;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -42,7 +43,9 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>Writes run inside a single transaction: one validation or conflict failure rolls the whole
  * batch back, so no half-finished set of rules is ever left behind. Idempotency keys are kept in
- * a bounded in-memory cache (no new table) and replay the exact same result for 10 minutes.</p>
+ * a bounded in-memory cache (no new table) and replay the exact same result for 10 minutes.
+ * The rollback ledger is durable (mock_batch_undo_ledger): the pre-batch snapshots commit with
+ * the batch itself and survive restarts, trimmed to the newest {@link #UNDO_LIMIT} batches.</p>
  */
 @Service
 public class HttpRuleBatchService {
@@ -55,15 +58,18 @@ public class HttpRuleBatchService {
 
     private final HttpRuleService ruleService;
     private final HttpMockRuleRepository ruleRepository;
+    private final BatchUndoLedgerRepository ledgerRepository;
     private final ProjectService projectService;
     private final JsonSupport jsonSupport;
     private final TransactionTemplate transaction;
     private final Map<String, CachedBatch> idempotencyCache = new ConcurrentHashMap<>();
     private final Object idempotencyMonitor = new Object();
 
-    /** 批量回滚台账：仅存最近 UNDO_LIMIT 个「已应用」批次的改前快照（进程内，重启即失效）。 */
+    /** 批量回滚台账：落库保留最近 UNDO_LIMIT 个「已应用」批次的改前快照（重启后仍可回滚）。 */
     private static final int UNDO_LIMIT = 20;
-    private final Deque<UndoEntry> undoLedger = new ArrayDeque<>();
+    private static final TypeReference<LinkedHashMap<Long, HttpRuleRequest>> UNDO_PAYLOAD =
+            new TypeReference<>() {
+            };
 
     private record UndoEntry(String batchId, Long projectId, String scope,
                              Map<Long, HttpRuleRequest> before, Instant createdAt) {
@@ -75,11 +81,13 @@ public class HttpRuleBatchService {
 
     public HttpRuleBatchService(HttpRuleService ruleService,
                                 HttpMockRuleRepository ruleRepository,
+                                BatchUndoLedgerRepository ledgerRepository,
                                 ProjectService projectService,
                                 JsonSupport jsonSupport,
                                 PlatformTransactionManager transactionManager) {
         this.ruleService = ruleService;
         this.ruleRepository = ruleRepository;
+        this.ledgerRepository = ledgerRepository;
         this.projectService = projectService;
         this.jsonSupport = jsonSupport;
         this.transaction = new TransactionTemplate(transactionManager);
@@ -442,14 +450,15 @@ public class HttpRuleBatchService {
                     updated.add(ruleService.update(rules.get(i).getId(), proposed.get(i), false,
                             "批量加条件"));
                 }
+                // 台账行与批量改动同事务提交：崩溃也不会留下「改了但记不了账」的批次。
+                String batchId = UUID.randomUUID().toString();
+                pushUndo(new UndoEntry(batchId, projectId, "CONDITIONS", beforeSnapshots, Instant.now()));
                 return new BatchUpdateResult(updated.size(), updated, shadowed, false, false, false,
-                        UUID.randomUUID().toString());
+                        batchId);
             });
             if (result == null) {
                 throw new IllegalStateException("批量加条件未返回结果");
             }
-            pushUndo(new UndoEntry(result.undoBatchId(), projectId, "CONDITIONS",
-                    beforeSnapshots, Instant.now()));
             if (key != null) {
                 storeCache(cacheKey(projectId, "conditions", key), new CachedBatch(
                         fingerprint, result.rules(), false, Instant.now().plus(IDEMPOTENCY_TTL)));
@@ -519,14 +528,14 @@ public class HttpRuleBatchService {
                     updated.add(ruleService.update(rules.get(i).getId(), proposed.get(i), false,
                             "批量改响应"));
                 }
+                String batchId = UUID.randomUUID().toString();
+                pushUndo(new UndoEntry(batchId, projectId, "RESPONSE", beforeSnapshots, Instant.now()));
                 return new BatchUpdateResult(updated.size(), updated, List.of(), false,
-                        mixedResponses, false, UUID.randomUUID().toString());
+                        mixedResponses, false, batchId);
             });
             if (result == null) {
                 throw new IllegalStateException("批量改响应未返回结果");
             }
-            pushUndo(new UndoEntry(result.undoBatchId(), projectId, "RESPONSE",
-                    beforeSnapshots, Instant.now()));
             if (key != null) {
                 storeCache(cacheKey(projectId, "response", key), new CachedBatch(
                         fingerprint, result.rules(), mixedResponses,
@@ -620,35 +629,44 @@ public class HttpRuleBatchService {
                     restored.add(ruleService.update(rule.getId(),
                             restoreScope(entry.scope(), current, item.getValue()), false, "批量回滚"));
                 }
+                // 台账行随回滚同事务消耗：同一批次不会被回滚两次，也不会「还原了但台账还在」。
+                ledgerRepository.findByBatchId(entry.batchId()).ifPresent(ledgerRepository::delete);
                 return new BatchUndoResult(entry.batchId(), entry.scope(), restored.size(),
                         skippedMissing, restored);
             });
             if (result == null) {
                 throw new IllegalStateException("批量回滚未返回结果");
             }
-            undoLedger.remove(entry);
             return result;
         }
     }
 
     private void pushUndo(UndoEntry entry) {
-        undoLedger.addFirst(entry);
-        while (undoLedger.size() > UNDO_LIMIT) {
-            undoLedger.removeLast();
+        BatchUndoLedger row = new BatchUndoLedger();
+        row.setBatchId(entry.batchId());
+        row.setProjectId(entry.projectId());
+        row.setScope(entry.scope());
+        row.setCreatedAt(entry.createdAt());
+        row.setPayload(jsonSupport.write(entry.before()));
+        ledgerRepository.save(row);
+        List<BatchUndoLedger> all = ledgerRepository.findAllByOrderByIdAsc();
+        for (int i = 0; i + UNDO_LIMIT < all.size(); i++) {
+            ledgerRepository.delete(all.get(i));
         }
     }
 
     private UndoEntry requireUndoEntry(Long projectId, String batchId) {
-        for (UndoEntry candidate : undoLedger) {
-            if (candidate.batchId().equals(batchId)) {
-                if (!Objects.equals(candidate.projectId(), projectId)) {
-                    throw new NotFoundException("回滚批次不存在");
-                }
-                return candidate;
-            }
+        BatchUndoLedger row = ledgerRepository.findByBatchId(batchId).orElse(null);
+        if (row == null) {
+            throw new IllegalArgumentException("回滚批次不存在或已过期：台账仅保留最近 " + UNDO_LIMIT
+                    + " 批，更早批次已淘汰");
         }
-        throw new IllegalArgumentException("回滚批次不存在或已过期：台账仅保留最近 " + UNDO_LIMIT
-                + " 批，且服务重启后失效");
+        if (!Objects.equals(row.getProjectId(), projectId)) {
+            throw new NotFoundException("回滚批次不存在");
+        }
+        Map<Long, HttpRuleRequest> before = jsonSupport.read(row.getPayload(), UNDO_PAYLOAD);
+        return new UndoEntry(row.getBatchId(), row.getProjectId(), row.getScope(),
+                before == null ? Map.of() : before, row.getCreatedAt());
     }
 
     private HttpRuleRequest restoreScope(String scope, HttpRuleRequest current, HttpRuleRequest before) {
