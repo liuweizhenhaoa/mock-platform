@@ -79,8 +79,27 @@ public class CacheService {
         return saved;
     }
 
+    /**
+     * Read-only peek used by the log-replay alternative path: reports the live entry (null when
+     * missing or expired) without writing any log, so refusing a write replay can still show
+     * "what this key looks like right now".
+     */
+    @Transactional(readOnly = true)
+    public CacheEntry peek(Long projectId, String key, String environmentCode) {
+        projectService.get(projectId);
+        Environment environment = projectService.resolveEnvironment(projectId, environmentCode);
+        CacheEntry entry = cacheRepository
+                .findByProjectIdAndEnvironmentIdAndCacheKey(projectId, environment.getId(), key.trim())
+                .orElse(null);
+        if (entry == null || (entry.getExpireAt() != null && !entry.getExpireAt().isAfter(Instant.now()))) {
+            return null;
+        }
+        return entry;
+    }
+
     @Transactional
     public CacheGetResponse get(Long projectId, String key, String environmentCode) {
+
         long startedAt = System.nanoTime();
         projectService.get(projectId);
         Environment environment = projectService.resolveEnvironment(projectId, environmentCode);

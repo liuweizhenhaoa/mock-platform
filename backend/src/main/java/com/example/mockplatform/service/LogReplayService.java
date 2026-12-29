@@ -1,7 +1,10 @@
 package com.example.mockplatform.service;
 
+import com.example.mockplatform.dto.CacheGetResponse;
 import com.example.mockplatform.dto.PublishRequest;
 import com.example.mockplatform.dto.PublishResponse;
+import com.example.mockplatform.entity.CacheEntry;
+import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.InvocationLog;
 import com.example.mockplatform.entity.MqRule;
 import com.example.mockplatform.entity.MqTopic;
@@ -39,6 +42,13 @@ import java.util.regex.Pattern;
  *       replay is a dry run through {@link MethodEvaluationService} — the same candidate matcher
  *       that produced the original diagnostics — answering "would this hit a rule right now, and
  *       why". The result is explicitly labelled 推演 and writes no log.</li>
+ *   <li>CACHE: the simulated cache has no recorded request to re-dispatch, but {@code get} logs
+ *       re-run through {@link CacheService#get} exactly like the cache workbench (a live read that
+ *       writes its own log), answering "does this key still hit now, and what is the value".
+ *       Write logs (set/delete/flush) refuse replay — their recorded value is a text summary and
+ *       re-running would corrupt current state — but the refusal carries the key's CURRENT state
+ *       (exists / value preview / expiry) plus next-step guidance, which is the alternative
+ *       verification path.</li>
  * </ul>
  *
  * <p>Every refusal is structured ({@code reason} + {@code advice}) so the console can explain
@@ -61,6 +71,7 @@ public class LogReplayService {
     private final MqTopicRepository mqTopicRepository;
     private final MqRuleRepository mqRuleRepository;
     private final MethodEvaluationService methodEvaluationService;
+    private final CacheService cacheService;
 
     public LogReplayService(LogService logService,
                             ProjectGuard projectGuard,
@@ -68,7 +79,8 @@ public class LogReplayService {
                             MqService mqService,
                             MqTopicRepository mqTopicRepository,
                             MqRuleRepository mqRuleRepository,
-                            MethodEvaluationService methodEvaluationService) {
+                            MethodEvaluationService methodEvaluationService,
+                            CacheService cacheService) {
         this.logService = logService;
         this.projectGuard = projectGuard;
         this.projectService = projectService;
@@ -76,6 +88,7 @@ public class LogReplayService {
         this.mqTopicRepository = mqTopicRepository;
         this.mqRuleRepository = mqRuleRepository;
         this.methodEvaluationService = methodEvaluationService;
+        this.cacheService = cacheService;
     }
 
     /**
@@ -101,6 +114,7 @@ public class LogReplayService {
             case "HTTP" -> replayHttp(projectId, entry, row, localPort);
             case "MQ" -> replayMq(projectId, entry, row);
             case "METHOD" -> replayMethod(projectId, entry, row);
+            case "CACHE" -> replayCache(projectId, entry, row);
             default -> refuse(row, "TYPE_NOT_SUPPORTED",
                     type + " 类型的记录由探针自动上报，没有可独立触发的调用入口",
                     "如需验证，请通过真实业务流量触发后在这里查看命中结果");
@@ -334,6 +348,98 @@ public class LogReplayService {
         row.put("reasonCode", reasonCode);
         row.put("reason", reason);
         row.put("advice", advice);
+    }
+
+    /**
+     * CACHE 的替代验证路径：get 记录按当前环境真实重读一次（与缓存工作台同一入口，会像真实
+     * 调用一样留下新日志）；写操作（set/delete/flush）不可重放——日志里只有值的文本摘要，
+     * 重放还会错改现状——但拒绝行带上该 key 的当前状态与下一步指引。
+     */
+    private void replayCache(Long projectId, InvocationLog entry, Map<String, Object> row) {
+        String target = entry.getTarget() == null ? "" : entry.getTarget().trim();
+        int split = target.indexOf(' ');
+        String action = split < 0 ? target : target.substring(0, split);
+        String key = split < 0 ? "" : target.substring(split + 1).trim();
+        if ("get".equalsIgnoreCase(action) && !key.isEmpty()) {
+            replayCacheGet(projectId, entry, row, key);
+            return;
+        }
+        cacheCurrentState(projectId, entry.getEnvironment(), key, row);
+        if ("flush".equalsIgnoreCase(action)) {
+            refuse(row, "CACHE_WRITE_NOT_REPLAYABLE",
+                    "flush 当年清空的是整个环境的缓存，重放会错删现在存在的键，不自动重放",
+                    "在「缓存 Mock」工作台查看当前键清单，需要时手动清空；验证单个键请重放对应的 get 日志");
+        } else if ("set".equalsIgnoreCase(action)) {
+            refuse(row, "CACHE_WRITE_NOT_REPLAYABLE",
+                    "set 记录不能重放：日志里只存了值的文本摘要（脱敏值无法还原），重放会污染当前缓存",
+                    "如需恢复请在「缓存 Mock」工作台用原值重新 set 这个 key，再用随后的 get 日志「重放读取」确认");
+        } else if ("delete".equalsIgnoreCase(action)) {
+            refuse(row, "CACHE_WRITE_NOT_REPLAYABLE",
+                    "delete 记录不能重放：重放会把该 key 当前的值（可能已被重写）一并删掉",
+                    "要看该 key 现状见本行「缓存当前状态」；验证读取请重放对应的 get 日志");
+        } else if (key.isEmpty() && action.isEmpty()) {
+            refuse(row, "CACHE_UNKNOWN_TARGET", "这条 CACHE 记录没有留下可识别的操作目标",
+                    "在「缓存 Mock」工作台按 key 直接搜索当前环境的值");
+        } else {
+            refuse(row, "CACHE_UNKNOWN_TARGET",
+                    "这条 CACHE 记录的操作目标无法识别（旧格式数据：" + MethodEvaluationService.snippet(target) + "）",
+                    "在「缓存 Mock」工作台按 key 直接搜索当前环境的值");
+        }
+    }
+
+    private void replayCacheGet(Long projectId, InvocationLog entry, Map<String, Object> row, String key) {
+        String envCode = entry.getEnvironment() == null || entry.getEnvironment().isBlank()
+                ? null : entry.getEnvironment();
+        try {
+            Environment environment = projectService.resolveEnvironment(projectId, envCode);
+            if (environment.isProduction()) {
+                refuse(row, "CACHE_PRODUCTION",
+                        "生产环境读取缓存 Mock 按设计恒为未命中且不落日志，这条记录没有可重放的语义",
+                        "请在非生产环境重放；生产要走目标应用的真实读取链路验证");
+                return;
+            }
+            long startedAt = System.nanoTime();
+            CacheGetResponse response = cacheService.get(projectId, key, environment.getCode());
+            row.put("replayable", true);
+            row.put("kind", "CACHE");
+            row.put("mode", "LIVE");
+            row.put("action", "get");
+            row.put("key", response.key());
+            row.put("environment", environment.getCode());
+            row.put("originalResult", entry.getResponseSummary());
+            row.put("hit", response.found());
+            row.put("valuePreview", response.found() ? MethodEvaluationService.snippet(response.value()) : null);
+            row.put("expireAt", response.expireAt() == null ? null : response.expireAt().toString());
+            row.put("missReason", response.found() ? null
+                    : (response.expireAt() != null ? "EXPIRED" : "KEY_NOT_FOUND"));
+            row.put("durationMs", (System.nanoTime() - startedAt) / 1_000_000);
+            row.put("note", "已按当前环境把该 key 重新读取一次，新日志按调用链记录；缓存 Mock 是平台内模拟，"
+                    + "不会触碰目标应用的真实缓存");
+        } catch (RuntimeException error) {
+            refuse(row, "CACHE_REPLAY_FAILED", "缓存读取重放失败：" + describe(error),
+                    "确认日志对应环境仍存在（环境可能已删除），或到「缓存 Mock」工作台直接查看该 key");
+        }
+    }
+
+    /** 拒绝行附带的只读现状：这个 key 现在还有没有值、值预览、到期时间（环境已删则跳过）。 */
+    private void cacheCurrentState(Long projectId, String envCode, String key, Map<String, Object> row) {
+        if (key.isEmpty()) {
+            return;
+        }
+        row.put("key", key);
+        try {
+            Environment environment = projectService.resolveEnvironment(projectId,
+                    envCode == null || envCode.isBlank() ? null : envCode);
+            CacheEntry current = cacheService.peek(projectId, key, environment.getCode());
+            row.put("currentExists", current != null);
+            if (current != null) {
+                row.put("currentValuePreview", MethodEvaluationService.snippet(current.getValue()));
+                row.put("currentExpireAt", current.getExpireAt() == null
+                        ? "不过期" : current.getExpireAt().toString());
+            }
+        } catch (RuntimeException environmentGone) {
+            // 环境已删除时给不出现状，但拒绝原因与下一步指引仍然完整。
+        }
     }
 
     private String evidence(HttpURLConnection connection, String name) {

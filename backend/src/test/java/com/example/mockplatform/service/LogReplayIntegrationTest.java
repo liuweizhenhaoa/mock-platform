@@ -277,8 +277,8 @@ class LogReplayIntegrationTest {
                 logs(project.getId(), "CACHE").get(0).getId(), port);
         assertThat(cache)
                 .containsEntry("replayable", false)
-                .containsEntry("reasonCode", "TYPE_NOT_SUPPORTED");
-        assertThat((String) cache.get("reason")).contains("探针");
+                .containsEntry("reasonCode", "CACHE_UNKNOWN_TARGET");
+        assertThat((String) cache.get("advice")).contains("缓存 Mock");
 
         Map<String, Object> noSignature = logReplayService.replay(project.getId(),
                 logs(project.getId(), "METHOD").get(0).getId(), port);
@@ -313,7 +313,7 @@ class LogReplayIntegrationTest {
         assertThat(response.get("results")).hasSize(3);
         assertThat(response.get("results").get(0).get("replayable").asBoolean()).isTrue();
         assertThat(response.get("results").get(0).get("kind").asText()).isEqualTo("MQ");
-        assertThat(response.get("results").get(1).get("reasonCode").asText()).isEqualTo("TYPE_NOT_SUPPORTED");
+        assertThat(response.get("results").get(1).get("reasonCode").asText()).isEqualTo("CACHE_UNKNOWN_TARGET");
         // 不存在 / 无权限的 id 只影响自己那一行，批次继续。
         assertThat(response.get("results").get(2).get("reasonCode").asText()).isEqualTo("LOG_NOT_VISIBLE");
         assertThat(response.get("results").get(2).get("logId").asLong()).isEqualTo(987_654_321L);
