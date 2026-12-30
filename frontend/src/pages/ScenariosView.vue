@@ -16,7 +16,9 @@ import {
   memberHealth,
   memberHealthText,
   pickCount,
-  selectionFromItems
+  rowsToVars,
+  selectionFromItems,
+  varsToRows
 } from '../utils/scenarios'
 import PageHeader from '../components/ui/PageHeader.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
@@ -56,7 +58,9 @@ const editingId = ref(null)
 const saving = ref(false)
 const saveError = ref('')
 const search = ref('')
-const form = reactive({ name: '', description: '', picks: {} })
+const form = reactive({ name: '', description: '', picks: {}, vars: [] })
+// 模板里直接写 {{ 会被 Vue 当作插值起点，占位符示例统一从这个常量渲染。
+const varHint = '{{var.名称}}'
 
 const visibleEndpoints = computed(() => filterEndpoints(endpoints.value, search.value))
 const pickedCount = computed(() => pickCount(form.picks))
@@ -122,6 +126,7 @@ function openCreate() {
   form.name = ''
   form.description = ''
   form.picks = {}
+  form.vars = []
   saveError.value = ''
   search.value = ''
   dialogVisible.value = true
@@ -133,11 +138,21 @@ function openEdit(row) {
   form.description = row.description || ''
   const { picks, detached } = selectionFromItems(row.items || [], endpoints.value)
   form.picks = picks
+  form.vars = varsToRows(row.variables)
   saveError.value = detached.length
     ? `有 ${detached.length} 个成员规则已删除或不再是可切换 Case，保存前请重新勾选。`
     : ''
   search.value = ''
   dialogVisible.value = true
+}
+
+function addVarRow() {
+  if (form.vars.length >= 50) return
+  form.vars.push({ name: '', value: '' })
+}
+
+function removeVarRow(index) {
+  form.vars.splice(index, 1)
 }
 
 function closeDialog() {
@@ -162,11 +177,17 @@ async function submit() {
     saveError.value = '至少勾选一个接口并选一个 Case。'
     return
   }
+  const { vars, error: varsError } = rowsToVars(form.vars)
+  if (varsError) {
+    saveError.value = varsError
+    return
+  }
   const payload = {
     environmentId: store.currentEnvironmentId,
     name: form.name.trim(),
     description: form.description.trim() || null,
-    items: itemsFromPicks(form.picks)
+    items: itemsFromPicks(form.picks),
+    variables: Object.keys(vars).length ? vars : null
   }
   saving.value = true
   try {
@@ -251,7 +272,8 @@ async function remove(row) {
       <strong>怎么生效</strong>
       ：启用后，<code>/mock/**</code> 上<strong>没带</strong> <code>X-Mock-Case</code> 头的请求会按场景为每个接口
       选定的 Case 应答；带了显式头的请求仍以头为准，SDK/插件手动选 Case 的行为不变。停用或成员规则被停用/过期时，
-      对应接口自然回落到默认 Case，不会 404。跨接口变量联动为后续能力（数据模型已预留）。
+      对应接口自然回落到默认 Case，不会 404。场景变量（<code>{{ varHint }}</code>）会在命中时渲染进
+      成员响应的 Body 与自定义响应头；从上一个接口响应自动抽取变量为后续能力。
       <span v-if="isProduction" class="prod">生产环境不允许启用场景。</span>
     </div>
 
@@ -259,7 +281,13 @@ async function remove(row) {
       <div class="active-head">
         <el-tag type="success" effect="dark">当前生效</el-tag>
         <strong>{{ activeScenario.name }}</strong>
-        <small>{{ (activeScenario.items || []).length }} 个接口<span v-if="activeHealthText"> · {{ activeHealthText }}</span></small>
+        <small>
+          {{ (activeScenario.items || []).length }} 个接口
+          <template v-if="activeScenario.variables && Object.keys(activeScenario.variables).length">
+            · 变量 {{ Object.keys(activeScenario.variables).length }} 个
+          </template>
+          <span v-if="activeHealthText"> · {{ activeHealthText }}</span>
+        </small>
         <el-button size="small" :loading="acting" @click="deactivate">停用场景</el-button>
       </div>
       <div class="active-items">
@@ -331,7 +359,13 @@ async function remove(row) {
           </li>
         </ul>
         <footer>
-          <small>{{ (row.items || []).length }} 个成员 · 更新于 {{ formatDateTime(row.updatedAt) }}</small>
+          <small>
+            {{ (row.items || []).length }} 个成员
+            <template v-if="row.variables && Object.keys(row.variables).length">
+              · 变量 {{ Object.keys(row.variables).length }} 个
+            </template>
+            · 更新于 {{ formatDateTime(row.updatedAt) }}
+          </small>
         </footer>
       </article>
     </section>
@@ -390,6 +424,24 @@ async function remove(row) {
             <p v-if="!visibleEndpoints.length" class="pick-empty">
               {{ endpoints.length ? '没有匹配的接口，换个关键词试试。' : '当前环境还没有可切换的 Case 规则。' }}
             </p>
+          </div>
+        </el-form-item>
+        <el-form-item>
+          <template #label>
+            场景变量（可选）
+            <small class="pick-hint">
+              成员响应用 {{ varHint }} 占位，启用场景后命中时替换到 Body 与自定义响应头
+            </small>
+          </template>
+          <div class="var-list">
+            <div v-for="(row, index) in form.vars" :key="index" class="var-row">
+              <el-input v-model="row.name" size="small" placeholder="名称，如 orderId" class="var-name" />
+              <el-input v-model="row.value" size="small" placeholder="值，如 O-20261231" class="var-value" />
+              <el-button size="small" text type="danger" @click="removeVarRow(index)">移除</el-button>
+            </div>
+            <el-button size="small" plain :disabled="form.vars.length >= 50" @click="addVarRow">
+              添加变量（{{ form.vars.length }}/50）
+            </el-button>
           </div>
         </el-form-item>
       </el-form>
@@ -579,6 +631,22 @@ async function remove(row) {
   margin: 8px 0;
   color: var(--pt-text-3, #9ca3af);
   font-size: 13px;
+}
+.var-list {
+  width: 100%;
+  display: grid;
+  gap: 6px;
+}
+.var-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.var-name {
+  width: 220px;
+}
+.var-value {
+  flex: 1;
 }
 .dialog-error {
   margin-top: 4px;

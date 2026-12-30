@@ -74,3 +74,46 @@ export function memberHealthText(health) {
   if (health.detached) parts.push(`${health.detached} 个已失效`)
   return parts.join(' · ')
 }
+
+// ---------------------------------------------------------------- 场景变量（R22）
+
+/** 与后端 ScenarioService.VARIABLE_NAME_PATTERN 同口径，别处改动要同步。 */
+export const VARIABLE_NAME_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/
+export const MAX_VARIABLES = 50
+export const MAX_VARIABLE_VALUE_LENGTH = 2048
+
+/** 场景对象里的 variables（可能为 null）→ 编辑器行数组。 */
+export function varsToRows(vars) {
+  return Object.entries(vars || {}).map(([name, value]) => ({ name, value: String(value ?? '') }))
+}
+
+/**
+ * 编辑器行数组 → 保存载荷的 variables 对象。全空行忽略；名字非法/重复/超长立刻报错，
+ * 让页面在前端就拦住，而不是等后端 400。返回值 {vars, error}，error 非空时不保存。
+ */
+export function rowsToVars(rows) {
+  const vars = {}
+  for (const row of rows || []) {
+    const name = String(row?.name || '').trim()
+    const value = row?.value == null ? '' : String(row.value)
+    if (!name && !value) continue
+    if (!name) return { vars: null, error: '变量行需要填写名称（或删除该行）。' }
+    if (!VARIABLE_NAME_RE.test(name)) {
+      return {
+        vars: null,
+        error: `变量名「${name}」不合法：需以字母或下划线开头，仅含字母/数字/_.-，长度 1–64。`,
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(vars, name)) {
+      return { vars: null, error: `变量「${name}」重复定义。` }
+    }
+    if (value.length > MAX_VARIABLE_VALUE_LENGTH) {
+      return { vars: null, error: `变量「${name}」的值不能超过 ${MAX_VARIABLE_VALUE_LENGTH} 字符。` }
+    }
+    vars[name] = value
+  }
+  if (Object.keys(vars).length > MAX_VARIABLES) {
+    return { vars: null, error: `场景变量不能超过 ${MAX_VARIABLES} 个。` }
+  }
+  return { vars, error: '' }
+}
