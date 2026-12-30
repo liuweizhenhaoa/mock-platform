@@ -432,6 +432,35 @@ else
   tail -30 "$contract_sync_ui_log"
 fi
 
+echo "== 场景化 Case 组合 API (isolated) =="
+# Round-21 delivery: 场景 packs one Case per endpoint and the environment activates it wholesale.
+# Isolated backend proves CRUD validation (fallback is not a Case, one Case per endpoint, unique
+# name), activation switching header-less /mock answers with X-Mock-Case echo, explicit-header
+# precedence, per-environment isolation, the additive config `scenario` block, disabled members
+# falling back to the default Case (never 404), production activation rejection and delete clearing
+# the environment reference.
+scenarios_log="$ROOT/logs/verify-scenarios.log"
+if bash "$ROOT/scripts/verify-scenarios.sh" > "$scenarios_log" 2>&1; then
+  ok "场景打包/整套切换/显式头优先/成员失效回落/config 下发/生产拒绝启用 (isolated)"
+else
+  bad "场景打包/整套切换/显式头优先/成员失效回落/config 下发/生产拒绝启用 (isolated)"
+  tail -40 "$scenarios_log"
+fi
+
+echo "== Admin console 场景切换页 =="
+# CDP half of the R21 delivery: the 场景切换 page must seed via API but drive everything in the
+# browser — empty state, editor listing only Case-bearing endpoints, one Case per endpoint picks,
+# required-name guard, activation banner with member chips, real header-less /mock answers,
+# explicit-header fallback, edit re-fill, deactivate, disabled-member warning and the production
+# page refusing activation.
+scenarios_ui_log="$ROOT/logs/verify-frontend-scenarios-ui.log"
+if bash "$ROOT/scripts/ui_frontend_scenarios_smoke.sh" > "$scenarios_ui_log" 2>&1; then
+  ok "场景切换页：编辑器勾选、启用横幅、真实注入、失效提示与生产禁用一致 (CDP)"
+else
+  bad "场景切换页：编辑器勾选、启用横幅、真实注入、失效提示与生产禁用一致 (CDP)"
+  tail -30 "$scenarios_ui_log"
+fi
+
 echo "== Batch mock API (isolated) =="
 # Isolated temporary H2 backend on random loopback ports: never touches the resident 8081 data.
 batch_api_log="$ROOT/logs/verify-batch-mock.log"
