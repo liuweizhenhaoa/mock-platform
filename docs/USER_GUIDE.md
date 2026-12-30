@@ -931,7 +931,7 @@ curl -fL "http://localhost:8081/api/projects/${PROJECT_ID}/http-rules/export/pos
 
 ### 5.3 OpenAPI 覆盖率
 
-「规则分析」→「OpenAPI 覆盖率」：上传文档，查看当前环境已覆盖/缺失的接口，以及文档外的多余规则。只读，不修改规则；需要 VIEW 权限，最大 20MB。
+「规则分析」→「OpenAPI 覆盖率」：上传文档，查看当前环境已覆盖/缺失的接口，以及文档外的多余规则。分析本身只读，需要 VIEW 权限，最大 20MB；勾选同步动作后可在同一弹窗「一键同步契约差异」写回规则（见下）。
 
 ```bash
 export PROJECT_ID=1
@@ -942,6 +942,23 @@ curl -sS -X POST "http://localhost:8081/api/projects/${PROJECT_ID}/http-rules/co
 ```
 
 结果按操作区分 `covered`、`missing`、`disabled`（仅存在停用规则）、`expired`（仅存在过期规则）、`unsupported`，返回总体覆盖率 `coveragePercent` 和文档外规则警告。
+
+分析完成后弹窗下方会出现「一键同步契约差异」动作区，三个动作各自独立开关、默认只开「补缺失规则」（需要 EDIT 权限）：
+
+- **补缺失规则**（`createMissing`，默认开）：为文档里缺失的操作按示例响应新建规则；通配/前缀规则已能匹配到的操作算已覆盖，不会被重复建。
+- **覆盖响应漂移**（`updateChanged`，默认关）：仅当同 method+path+目标的规则属于当前用户且响应内容与文档不一致时，用文档示例更新该规则的响应，规则的启用状态、优先级、过期时间不动。
+- **停用文档外规则**（`disableExtra`，默认关）：把不在文档里的启用规则停用，绝不删除。
+
+任何人都不动的情况会列入 `pendingReview` 返回：他人创建的规则、只有停用/过期规则且内容有漂移的操作。勾选了「覆盖」或「停用」时页面会先弹二次确认；纯补缺失直接执行。生产环境一律拒绝写入；同步写回的每条改动都走正常规则保存链路，版本历史可逐条回滚。同步成功后弹窗会自动重跑一次只读分析，覆盖率按落库现状重算。
+
+```bash
+curl -sS -X POST "http://localhost:8081/api/projects/${PROJECT_ID}/http-rules/contract/sync" \
+  -F "file=@openapi.yaml" \
+  -F "environmentId=${ENV_ID}" \
+  -F "createMissing=true" -F "updateChanged=false" -F "disableExtra=false"
+```
+
+返回 `summary`（operations/created/updated/disabled/covered/unsupported/skippedMissing/batchDuplicates/pendingReview/extraRules）与 `created[]`、`updated[]`、`disabled[]`、`pendingReview[]` 明细；整个批次是一个事务，写失败全部回滚。
 
 ### 5.4 规则体检
 
@@ -1156,6 +1173,7 @@ Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制�
 | 导出 OpenAPI / Postman | `GET /api/projects/{projectId}/http-rules/export/openapi?environment=dev`、`GET /api/projects/{projectId}/http-rules/export/postman?environment=dev` |
 | 规则体检 | `GET /api/projects/{projectId}/http-rules/diagnostics?environment=dev` |
 | 覆盖率 / 契约校验 | `POST /api/projects/{projectId}/http-rules/coverage/openapi`、`POST /api/projects/{projectId}/http-rules/contract/openapi`（multipart：`file`、`environmentId`） |
+| 契约差异一键同步 | `POST /api/projects/{projectId}/http-rules/contract/sync`（multipart：`file`、`environmentId`、`createMissing`/`updateChanged`/`disableExtra`；需 EDIT，生产环境拒绝） |
 | 日志查询 / 导出 | `GET /api/projects/{projectId}/logs?type=HTTP&environment=dev&page=0&size=20`、`GET /api/projects/{projectId}/logs/export?...` |
 | 近 24h 命中聚合 | `GET /api/projects/{projectId}/http-rules/hit-stats?environment=dev&hours=24`（`hours` 1–720；返回 `totals` + 按规则的 `rules[]`、按接口的 `endpoints[]`、按具体 URL 的 `paths[]`，只算 `type=HTTP` 的调用日志；`totals` 仅计现存规则，已删除规则的命中在 `orphanRules`/`orphanHits` 单列；命中快照带 `lastCaseHeader` / `lastCaseName` / `lastCaseClaimed` 说明请求要的 Case 到底有没有被认领） |
 | 录制设置 / 列表 | `GET/PUT /api/projects/{projectId}/recording-settings?environment=dev`、`GET /api/projects/{projectId}/recordings?environment=dev` |
