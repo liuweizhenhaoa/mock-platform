@@ -824,6 +824,20 @@ HTTP 规则页的「从文档导入」「规则分析」「导出」均以当前
 
 ---
 
+### 3.16 场景化 Case 组合与整套切换（mock_scenarios 实体，非 X-Mock-Scenario 头）
+
+「从单接口到业务场景」的第一段闭环：把多个接口各自选定的 Case 打包成一个「场景」（如 登录成功→下单→支付失败），按环境一键整套切换默认应答。与 trade 闭环里冻结的 `X-Mock-Scenario` 请求头机制（contract/closed-loop.md §3.4）是**并存的两套机制**：场景是平台实体 + 管理页，运行时表现为对无头请求注入 `X-Mock-Case`，不改动也不替代 X-Mock-Scenario 白名单。
+
+- **数据模型**：`mock_scenarios` 表（项目 + 环境作用域），`items_json` 存成员快照 `[{ruleId,method,path,caseName,ruleName}]`，`variables_json` 为预留列（本轮只保存/回读，跨接口变量联动留给后续轮次）；`mock_environments` 增加可空列 `active_scenario_id`——「当前生效场景」是环境级状态，一个环境同时最多启用一个场景，不同环境互不影响。
+- **API**：`GET/POST /api/projects/{projectId}/scenarios`（`?environment=<code>` / body `environmentId`）、`PUT/DELETE /api/projects/{projectId}/scenarios/{id}`、`PUT /api/projects/{projectId}/scenarios/active?environment=<code>`（body `{"scenarioId":N|null}`，返回 `{environmentId, activeScenarioId}`）。成员必须是「可切换 Case」（带 `X-Mock-Case` 标记、经 `MockCaseMarker` 读取的规则），同一接口（method+path）只能选一个 Case，同环境名称唯一，空成员拒绝——各自 400；创建 201、删除 200（删除同时清理环境的生效引用）。VIEW/EDIT 权限与规则页一致。
+- **运行时注入**：`HttpMockService.handle()` 只在「环境已启用场景」**且**「请求没带 `X-Mock-Case` 头」时注入：取生效场景的 Case 映射，沿既有分发顺序找到第一条 method+path 匹配的成员，用 `InjectedHeaderRequest` 包装请求注入 Case 名并重算脱敏后的 headers——因此响应头 `X-Mock-Case` 回显与调用日志证据里注入可见，hit-stats 的「请求要的 Case 有没有被认领」口径与显式头一致。带显式头的请求永远以头为准，SDK/插件手动选 Case 行为不变；成员规则被停用/过期/删除时不注入，该接口自然回落默认 Case，绝不 404。
+- **SDK/config 下发**：`GET /api/mock-client/config` 新增可空 `scenario` 块 `{id,name,items:[{ruleId,method,path,case}]}`，未启用场景时不下发（序列化 `non_null`）；旧 SDK 忽略未知字段，纯增量。
+- **生产环境**：`ScenarioService.setActive` 走 `ProductionGuard.requireMockAllowed`，生产环境拒绝启用场景（允许停用置空）。平台本就禁止在生产新建规则（`HttpRuleService.applyEnvironment` 对新规则一律校验），常规路径下生产不可能持有场景成员，该闸门是纵深防御——集成测试用 repository 直种场景行来覆盖。
+- **审计**：活动记录 SCENARIO_CREATED / SCENARIO_UPDATED / SCENARIO_DELETED / SCENARIO_ACTIVATED / SCENARIO_DEACTIVATED。
+- **管理台**：左侧「常用」组新增「场景切换」页（scoped 路由 `/p/{code}/e/{env}/scenarios`，legacy `/scenarios`）：场景卡片列表与生效徽标、编辑器按接口勾选 + 每接口单选一个 Case（只列有可切换 Case 的接口，纯兜底不进候选）、生效横幅 + 成员芯片（停用/过期标黄提示「注入自然跳过」）、编辑回填时失效成员计数提示、生产环境「启用」禁用。纯函数在 `frontend/src/utils/scenarios.js`（vitest 覆盖选择回填/健康统计）。
+
+---
+
 ## 4. Java 方法 Mock 与探针
 
 ### 4.1 配置规则
@@ -1559,6 +1573,8 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - `ui_frontend_overview_trend_smoke.sh` + `verify-frontend-overview-trend-ui.mjs`：概览页趋势改走 hit-trend 端点的 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP）——种下命中 3 + reset 故障 1 + 未命中 2 后，Overview 图例数字与 hour 档端点 totals 逐项相等（含「其中故障注入」图例）、24h/7d 两档渲染 24/7 根柱、「近 1 小时命中率」卡等于分钟档 4/6≈67%、tooltip 带「含 N 次被故障注入」、旧「基于最近 N 次调用」文案消失、新流量刷新后图上 +1。
 - `verify-contract-sync.sh`：OpenAPI 契约差异一键同步的 API 隔离门禁（随机端口 + 临时 file db）——v1 补齐缺失 created=2 且新规则真实命中 /mock、重跑幂等、v2 漂移未勾选时进 pendingReview（旧响应仍在服务）勾选后 updated=1 指回同一规则、文档外规则只停用不删除且再同步不重复停用、三勾全空/残缺文档/生产环境/跨项目环境各自 400。
 - `ui_frontend_contract_sync_smoke.sh` + `verify-frontend-contract-sync-ui.mjs`：覆盖率弹窗「一键同步契约差异」CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP）——深链规则页 hover 打开「规则分析」下拉、弹窗注入文档分析后动作区计数与端点报告一致、默认只开补缺失、纯补缺失不弹确认直接同步且 alert 数字正确、同步后自动重算缺失归零、新规则真实可命中、勾「停用文档外规则」必须二次确认、确认后文档外规则停用但仍在列表、三勾全空前端直接拦截。
+- `verify-scenarios.sh`：场景化 Case 组合的 API 隔离门禁（随机端口 + 临时 file db）——兜底规则不能当成员/空场景/同接口两个 Case/同环境重名各自 400、跨接口建场景 201 且预留 variables 保存回读、列表行同步标注生效中、启用后无头请求真实按场景应答并回显 `X-Mock-Case`、场景没选到的接口也按场景选 Case、显式头永远优先、其他环境不受影响、config 下发 scenario 成员指回规则、生产环境连停用态新规则都拒绝且 dev 场景不能在生产启用（停用允许）、停用场景后 config 不再带 scenario、成员被停用后命中回落兜底而非 404、删除场景回到兜底、跨项目隔离。
+- `ui_frontend_scenarios_smoke.sh` + `verify-frontend-scenarios-ui.mjs`：「场景切换」页 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP）——导航入口与 scoped 直达路由、空态引导与「显式头优先」说明文案、编辑器纯兜底接口不进候选、空名提交被拦、勾选两个接口默认各选首个可切换 Case、创建后卡片未生效、启用即出现横幅且芯片展示接口→Case、无头请求真实命中 fast（API 复核）、显式未知 Case 照旧回落未被场景劫持、编辑回填不报失效、停用后回到兜底、API 停用成员后横幅可见「已停用」且命中兜底非 404、删除清空生效引用、生产页提示「生产环境不允许启用场景」。
 - `verify-http-outbound-e2e.sh`、`verify-large-response-db-e2e.sh`、`verify-rule-templates.sh`、`verify-user-isolation.sh`、`verify-annotation-mock.sh`：见上文各节。
 - `verify-*-ui.mjs`（`verify-annotation-ui.mjs`、`verify-entry-ui.mjs`、`verify-http-outbound-ui.mjs`、`verify-p08-ui.mjs`、`verify-p09-ui.mjs`、`verify-p1-usability-ui.mjs`、`verify-instance-filter-ui.mjs`）：对应的无头浏览器 UI 冒烟脚本。
 - `deploy-clone-container.sh`：常驻容器形态的发布/回滚脚本——候选容器先过健康门禁再切换，失败自动回退旧容器（§1.10）。

@@ -234,6 +234,8 @@ TradeAgent 入站头 `X-Mock-Scenario` 经白名单过滤（`MockScenarioHeaderF
 
 历史遗留：旧模板规则 72-75 挂在 `/templates/*` 且 enabled=false（不可达，12-13 报告断点），已被 147-150 取代；旧规则保留未删（符合「不删除现有数据」）。新增场景键需同步扩展 TradeAgent 白名单（向后兼容的增量变更，R2 提案，断点 B13）。
 
+共存说明（R21）：平台新上的「场景切换」（`mock_scenarios` 实体 + 无头请求注入 `X-Mock-Case`）与本节冻结的 `X-Mock-Scenario` 请求头是**两套并存机制**，互不替代：本节四值白名单、过滤器与规则 147–150 的匹配条件均未改动；场景注入只写 `X-Mock-Case`，不会合成 `X-Mock-Scenario`，trade 闭环断言不受影响。见 DEVELOPMENT.md §3.16。
+
 ### 3.5 Mock 管理 API（造数/重放操作面）【现有】
 
 Base：宿主 `http://127.0.0.1:8081`（经转发器到克隆）。克隆 `MOCK_AUTH_ENABLED=false` → local 单用户模式（`GET /api/auth/me` 返回 `mode:"local"` 免登录）；认证实例需 `POST /api/auth/login {username,password}` 取 Cookie。

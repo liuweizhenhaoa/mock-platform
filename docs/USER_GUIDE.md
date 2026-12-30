@@ -383,6 +383,10 @@ trace / 日志 id。口径全部沿用调用日志表，不新增表也不新增
 隔离 CDP 门的真实请求（`/api/cases/pay` 走包含、`/api/cases/strict` 走 equals），卡片、合计、单条 Case 行
 的命中数由门自己的流量台账算出而不是写死，两种读法的证据/认领文案因此在门里都实际渲染过一遍。
 
+**把 Case 打包成场景：整套一键切换**
+
+每个接口有了可切换 Case 之后，可以到左侧「场景切换」页把多个接口打包成一个业务场景（如「登录成功→下单→支付失败」）：新建场景 → 勾选接口 → 每个接口单选一个 Case → 点「启用」。启用后当前环境里**没带** `X-Mock-Case` 头的 `/mock/**` 请求就按场景选定的 Case 应答；带了显式头的请求仍以头为准，SDK/插件里手动选 Case 的行为完全不变。成员规则被停用、过期或删除时，对应接口自然回落到默认 Case，不会 404。「当前生效」是环境级状态：dev 和 sit 可以各启用各的场景。停用场景或删除场景（会自动清理生效引用）后一切照旧。场景启用时 `/api/mock-client/config` 还会附带 `scenario` 块把 Case 映射下发给前端（旧版 SDK 会忽略这个新增字段）。跨接口变量联动是后续能力，数据模型已预留。生产环境不允许启用场景。对应 API：`GET/POST /api/projects/{projectId}/scenarios`、`PUT/DELETE /api/projects/{projectId}/scenarios/{id}`、`PUT /api/projects/{projectId}/scenarios/active?environment=dev`（body `{"scenarioId":N|null}`）。
+
 #### 5）平台下发配置接口
 
 ```http
@@ -1174,6 +1178,7 @@ Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制�
 | 规则体检 | `GET /api/projects/{projectId}/http-rules/diagnostics?environment=dev` |
 | 覆盖率 / 契约校验 | `POST /api/projects/{projectId}/http-rules/coverage/openapi`、`POST /api/projects/{projectId}/http-rules/contract/openapi`（multipart：`file`、`environmentId`） |
 | 契约差异一键同步 | `POST /api/projects/{projectId}/http-rules/contract/sync`（multipart：`file`、`environmentId`、`createMissing`/`updateChanged`/`disableExtra`；需 EDIT，生产环境拒绝） |
+| 场景 CRUD / 整套切换 | `GET/POST /api/projects/{projectId}/scenarios?environment=dev`、`PUT/DELETE /api/projects/{projectId}/scenarios/{id}`、`PUT /api/projects/{projectId}/scenarios/active?environment=dev`（body `{"scenarioId":N\|null}`；「当前生效」是环境级，显式 `X-Mock-Case` 头永远优先，生产禁止启用） |
 | 日志查询 / 导出 | `GET /api/projects/{projectId}/logs?type=HTTP&environment=dev&page=0&size=20`、`GET /api/projects/{projectId}/logs/export?...` |
 | 近 24h 命中聚合 | `GET /api/projects/{projectId}/http-rules/hit-stats?environment=dev&hours=24`（`hours` 1–720；返回 `totals` + 按规则的 `rules[]`、按接口的 `endpoints[]`、按具体 URL 的 `paths[]`，只算 `type=HTTP` 的调用日志；`totals` 仅计现存规则，已删除规则的命中在 `orphanRules`/`orphanHits` 单列；命中快照带 `lastCaseHeader` / `lastCaseName` / `lastCaseClaimed` 说明请求要的 Case 到底有没有被认领） |
 | 录制设置 / 列表 | `GET/PUT /api/projects/{projectId}/recording-settings?environment=dev`、`GET /api/projects/{projectId}/recordings?environment=dev` |
