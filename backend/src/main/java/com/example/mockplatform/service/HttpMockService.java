@@ -13,6 +13,7 @@ import com.example.mockplatform.repository.ProjectRepository;
 import com.example.mockplatform.repository.RuleVersionRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
@@ -30,8 +31,11 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.Enumeration;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -79,6 +83,7 @@ public class HttpMockService {
     private final ResponseTemplateRenderer templateRenderer;
     private final ResponseSequenceService responseSequenceService;
     private final HoldConcurrencyGuard holdConcurrencyGuard;
+    private final ScenarioService scenarioService;
     private final TransactionTemplate ownedTransaction;
 
     public HttpMockService(ProjectRepository projectRepository,
@@ -91,6 +96,7 @@ public class HttpMockService {
                            ResponseTemplateRenderer templateRenderer,
                            ResponseSequenceService responseSequenceService,
                            HoldConcurrencyGuard holdConcurrencyGuard,
+                           ScenarioService scenarioService,
                            PlatformTransactionManager transactionManager) {
         this.projectRepository = projectRepository;
         this.ruleRepository = ruleRepository;
@@ -102,6 +108,7 @@ public class HttpMockService {
         this.templateRenderer = templateRenderer;
         this.responseSequenceService = responseSequenceService;
         this.holdConcurrencyGuard = holdConcurrencyGuard;
+        this.scenarioService = scenarioService;
         this.ownedTransaction = new TransactionTemplate(transactionManager);
     }
 
@@ -233,6 +240,30 @@ public class HttpMockService {
                 .filter(rule -> rule.getExpiresAt() == null || rule.getExpiresAt().isAfter(now))
                 .toList();
         rules = orderBySpecificity(rules);
+
+        // 场景化 Case 注入（backlog #2 / R21）：只有「本环境启用了场景」且「调用方没有显式带
+        // X-Mock-Case 头」时才发生。按分层后的匹配顺序取第一条「场景成员且能命中本请求」的规则，
+        // 把它的 Case 名当作请求头注入——之后的匹配、回显、认领判定、回落全部走既有链路，等同于
+        // 「调用方自己带了这个 Case」。显式头永远优先；成员规则被停用/删除后不在候选集里，
+        // 自然回落兜底。环境无场景时这里是一次字段判空，热路径零开销。
+        if (environment.getActiveScenarioId() != null
+                && request.getHeader(MockClientConfigService.CASE_HEADER) == null) {
+            Map<Long, String> scenarioCases = scenarioService.activeCaseMap(environment);
+            if (!scenarioCases.isEmpty()) {
+                for (HttpMockRule rule : rules) {
+                    String injected = scenarioCases.get(rule.getId());
+                    if (injected != null
+                            && ("ANY".equalsIgnoreCase(rule.getMethod())
+                                || method.equalsIgnoreCase(rule.getMethod()))
+                            && pathMatches(rule.getPath(), path)) {
+                        request = new InjectedHeaderRequest(request,
+                                MockClientConfigService.CASE_HEADER, injected);
+                        headers = LogSanitizer.headers(request);
+                        break;
+                    }
+                }
+            }
+        }
 
         String idemKey;
         try {
@@ -449,6 +480,53 @@ public class HttpMockService {
         return methodMatches(rule, request) && pathMatches(rule.getPath(), path)
                 && sourceIpMatches(rule, request)
                 && headersMatch(rule, request) && queryMatch(rule, request);
+    }
+
+    /**
+     * Read-only overlay that adds one header the caller did not send (scenario Case injection).
+     * Only {@code getHeader/getHeaders/getHeaderNames} are overridden; the injected header shows up
+     * in the sanitized invocation-log dump on purpose, so hit evidence records which Case the
+     * active scenario asked for.
+     */
+    private static final class InjectedHeaderRequest extends HttpServletRequestWrapper {
+
+        private final String headerName;
+        private final String headerValue;
+
+        InjectedHeaderRequest(HttpServletRequest request, String headerName, String headerValue) {
+            super(request);
+            this.headerName = headerName;
+            this.headerValue = headerValue;
+        }
+
+        @Override
+        public String getHeader(String name) {
+            if (name != null && name.equalsIgnoreCase(headerName)) {
+                return headerValue;
+            }
+            return super.getHeader(name);
+        }
+
+        @Override
+        public Enumeration<String> getHeaders(String name) {
+            if (name != null && name.equalsIgnoreCase(headerName)) {
+                return Collections.enumeration(List.of(headerValue));
+            }
+            return super.getHeaders(name);
+        }
+
+        @Override
+        public Enumeration<String> getHeaderNames() {
+            LinkedHashSet<String> names = new LinkedHashSet<>();
+            Enumeration<String> original = super.getHeaderNames();
+            if (original != null) {
+                while (original.hasMoreElements()) {
+                    names.add(original.nextElement());
+                }
+            }
+            names.add(headerName);
+            return Collections.enumeration(names);
+        }
     }
 
     /**

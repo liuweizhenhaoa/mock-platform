@@ -64,17 +64,20 @@ public class MockClientConfigService {
     private final EnvironmentRepository environmentRepository;
     private final HttpMockRuleRepository ruleRepository;
     private final JsonSupport jsonSupport;
+    private final ScenarioService scenarioService;
 
     public MockClientConfigService(ProjectRepository projectRepository,
                                    ProjectService projectService,
                                    EnvironmentRepository environmentRepository,
                                    HttpMockRuleRepository ruleRepository,
-                                   JsonSupport jsonSupport) {
+                                   JsonSupport jsonSupport,
+                                   ScenarioService scenarioService) {
         this.projectRepository = projectRepository;
         this.projectService = projectService;
         this.environmentRepository = environmentRepository;
         this.ruleRepository = ruleRepository;
         this.jsonSupport = jsonSupport;
+        this.scenarioService = scenarioService;
     }
 
     @Transactional(readOnly = true)
@@ -130,7 +133,9 @@ public class MockClientConfigService {
             }
         }
         return new MockClientConfigView(true, project.getCode(), environment.getCode(),
-                List.copyOf(paths), List.copyOf(patterns), null, interfaces(active));
+                List.copyOf(paths), List.copyOf(patterns), null, interfaces(active),
+                // 场景化开关（R21）：null 时 non_null 序列化直接省略，旧客户端载荷不变。
+                scenarioService.configBlock(environment));
     }
 
     /**

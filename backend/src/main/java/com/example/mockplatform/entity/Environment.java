@@ -151,6 +151,15 @@ public class Environment extends Auditable {
         return isDefault;
     }
 
+    /**
+     * 「当前生效场景」(backlog #2 / R21)：指向 {@code mock_scenarios.id}，且该场景必须属于本环境。
+     * Null 表示没有启用任何场景，/mock 行为与从前完全一致。Nullable so {@code ddl-auto=update}
+     * can add the column to a non-empty table without backfill; a dangling id is tolerated at read
+     * time (treated as none) and cleared when the scenario is deleted.
+     */
+    @Column(name = "active_scenario_id")
+    private Long activeScenarioId;
+
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 
