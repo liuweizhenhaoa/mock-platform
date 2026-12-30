@@ -16,3 +16,9 @@ export const clearRecordings = (projectId, environment) =>
 export const generateRecordingRule = (recordingId, allowDuplicate = false) =>
   api.post(`/recordings/${recordingId}/generate-rule`, null,
     { params: { allowDuplicate } })
+
+export const previewRecordingsToRules = (projectId, payload) =>
+  api.post(`/projects/${projectId}/recordings/to-rules/preview`, payload)
+
+export const commitRecordingsToRules = (projectId, payload) =>
+  api.post(`/projects/${projectId}/recordings/to-rules`, payload)

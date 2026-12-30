@@ -16,6 +16,8 @@ import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
+import RecordingsToRulesDialog from '../components/RecordingsToRulesDialog.vue'
+import { MAX_BATCH_CONVERSION } from '../utils/recordingsToRules'
 import { formatDateTime } from '../utils/time'
 
 const store = useProjectStore()
@@ -43,6 +45,70 @@ const selection = useListSelection({
   fallback: false
 })
 const selected = computed(() => selection.selected.value)
+
+// 批量转规则（R24）：勾选模式 + 对话框（选择 → 预检 → 生成）
+const batchMode = ref(false)
+const batchIds = ref(new Set())
+const batchCount = computed(() => batchIds.value.size)
+const batchChecked = computed(() => [...batchIds.value].map(Number))
+const toRulesVisible = ref(false)
+
+function toggleBatchMode() {
+  batchMode.value = !batchMode.value
+  if (!batchMode.value) batchIds.value = new Set()
+}
+
+function toggleBatchId(row) {
+  const key = String(row?.id ?? '')
+  if (!key) return
+  const next = new Set(batchIds.value)
+  if (next.has(key)) {
+    next.delete(key)
+  } else if (next.size >= MAX_BATCH_CONVERSION) {
+    ElMessage.warning(`一次最多转换 ${MAX_BATCH_CONVERSION} 条录制`)
+    return
+  } else {
+    next.add(key)
+  }
+  batchIds.value = next
+}
+
+function isBatchChecked(row) {
+  return batchIds.value.has(String(row?.id))
+}
+
+function checkAllVisible() {
+  const next = new Set(batchIds.value)
+  for (const row of items.value.slice(0, MAX_BATCH_CONVERSION)) next.add(String(row.id))
+  batchIds.value = next
+}
+
+function clearBatchIds() {
+  batchIds.value = new Set()
+}
+
+function openToRulesDialog(mode = 'auto') {
+  if (isProduction.value) return
+  if (!items.value.length) {
+    ElMessage.warning('当前环境还没有录制')
+    return
+  }
+  if (mode === 'selector') clearBatchIds()
+  if (!batchMode.value) batchMode.value = true
+  toRulesVisible.value = true
+}
+
+function onRulesGenerated({ ruleIds }) {
+  batchMode.value = false
+  batchIds.value = new Set()
+  load()
+  if (project.value && environment.value && ruleIds.length) {
+    router.push({
+      path: `/p/${project.value.code}/e/${environment.value.code}/http-rules`,
+      query: { editRuleId: String(ruleIds[0]) }
+    })
+  }
+}
 
 const duplicateCounts = computed(() => {
   const counts = new Map()
@@ -72,7 +138,11 @@ watch(
   async ([id, envId], old) => {
     const changed = Boolean(old) && (old[0] !== id || old[1] !== envId)
     items.value = []
-    if (changed) selection.clear({ history: 'replace' })
+    if (changed) {
+      selection.clear({ history: 'replace' })
+      batchMode.value = false
+      batchIds.value = new Set()
+    }
     if (id) await load()
   },
   { immediate: true }
@@ -244,6 +314,13 @@ function methodType(method) {
     <PageHeader title="流量录制" :subtitle="`记录探针出站请求/响应并生成停用规则 · 当前环境 ${envLabel}`">
       <template #actions>
         <el-button :loading="loading" @click="load">刷新</el-button>
+        <el-button
+          :type="batchMode ? 'primary' : 'default'"
+          :disabled="!items.length || isProduction"
+          :title="isProduction ? '生产环境不允许批量转规则' : '勾选多条录制，一键生成停用规则草稿'"
+          class="batch-rules-btn"
+          @click="batchMode ? openToRulesDialog() : toggleBatchMode()"
+        >{{ batchMode ? '转换向导…' : '批量转规则' }}</el-button>
         <el-button :disabled="!items.length" @click="clearAll">清空</el-button>
         <span class="switch-label">录制</span>
         <el-switch
@@ -266,6 +343,17 @@ function methodType(method) {
       <span>{{ limitsText }}</span>
       <span v-if="settings.enabled" class="live">探针约 10 秒内同步开关</span>
       <span v-else class="paused">当前已暂停</span>
+    </div>
+
+    <div v-if="batchMode" class="recording-batch-bar">
+      <span class="recording-batch-count">已勾选 {{ batchCount }} / {{ MAX_BATCH_CONVERSION }}</span>
+      <el-button size="small" plain :disabled="!items.length" @click="checkAllVisible">全选当前列表</el-button>
+      <el-button size="small" plain :disabled="!batchCount" @click="clearBatchIds">清除勾选</el-button>
+      <el-button size="small" plain @click="openToRulesDialog('selector')">按条件批量选…</el-button>
+      <el-button size="small" type="primary" :disabled="!batchCount" @click="openToRulesDialog()">
+        转换选中 {{ batchCount }} 条…
+      </el-button>
+      <el-button size="small" text @click="toggleBatchMode">退出批量</el-button>
     </div>
 
     <div
@@ -298,14 +386,25 @@ function methodType(method) {
             </template>
           </EmptyState>
           <template v-else>
-            <button
+            <div
               v-for="row in items"
               :key="row.id"
-              type="button"
               class="md-item recording-item"
-              :class="{ 'is-active': String(selected?.id) === String(row.id) }"
-              @click="selection.select(row)"
+              :class="{ 'is-active': !batchMode && String(selected?.id) === String(row.id) }"
+              role="button"
+              tabindex="0"
+              :aria-pressed="batchMode ? String(isBatchChecked(row)) : undefined"
+              @click="batchMode ? toggleBatchId(row) : selection.select(row)"
+              @keydown.enter.prevent="batchMode ? toggleBatchId(row) : selection.select(row)"
             >
+              <el-checkbox
+                v-if="batchMode"
+                class="recording-check"
+                :model-value="isBatchChecked(row)"
+                @click.stop
+                @keydown.stop
+                @change="toggleBatchId(row)"
+              />
               <span class="md-item-main">
                 <span class="md-item-title">
                   <el-tag :type="methodType(row.method)" size="small" effect="plain">{{ row.method }}</el-tag>
@@ -326,7 +425,7 @@ function methodType(method) {
                   {{ row.responseStatus || '无状态' }}
                 </el-tag>
               </span>
-            </button>
+            </div>
           </template>
         </div>
         <div class="md-list-foot">
@@ -443,6 +542,14 @@ function methodType(method) {
         </div>
       </section>
     </div>
+
+    <RecordingsToRulesDialog
+      v-model="toRulesVisible"
+      :project-id="store.currentId"
+      :environment="environment"
+      :checked-ids="batchChecked"
+      @done="onRulesGenerated"
+    />
   </div>
 </template>
 
@@ -495,6 +602,27 @@ function methodType(method) {
 
 .recording-item {
   align-items: center;
+}
+
+.recording-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--pt-line);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-surface-2);
+}
+
+.recording-batch-count {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.recording-check {
+  flex: none;
 }
 
 .recording-item .md-item-title > :first-child {
