@@ -101,6 +101,18 @@ export const previewOpenApiCoverage = (projectId, file, environmentId) => {
     { timeout: 60000 })
 }
 
+// 契约同步：把覆盖率报告变成动作。三个动作各自独立开关，写路径复用规则服务（版本/审计/生产门禁）。
+export const syncOpenApiContract = (projectId, file, environmentId, options = {}) => {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('environmentId', String(environmentId))
+  form.append('createMissing', String(options.createMissing !== false))
+  form.append('updateChanged', String(options.updateChanged === true))
+  form.append('disableExtra', String(options.disableExtra === true))
+  return api.post(`/projects/${projectId}/http-rules/contract/sync`, form,
+    { timeout: 60000 })
+}
+
 export const validateOpenApiContract = (projectId, file, environmentId) => {
   const form = new FormData()
   form.append('file', file)

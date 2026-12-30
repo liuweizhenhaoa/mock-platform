@@ -1,7 +1,8 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ElMessage } from '../element'
-import { previewOpenApiCoverage } from '../api/httpRules'
+import { previewOpenApiCoverage, syncOpenApiContract } from '../api/httpRules'
+import { confirmAction } from '../utils/confirm'
 import { formatDateTime } from '../utils/time'
 
 const props = defineProps({
@@ -15,6 +16,11 @@ const file = ref(null)
 const loading = ref(false)
 const report = ref(null)
 const fileName = ref('')
+const syncing = ref(false)
+const syncResult = ref(null)
+const syncOptions = ref({ createMissing: true, updateChanged: false, disableExtra: false })
+
+const production = computed(() => props.environment?.production === true)
 
 const statusMeta = {
   covered: { label: '已覆盖', type: 'success' },
@@ -38,6 +44,7 @@ function onFileChange(event) {
   file.value = chosen
   fileName.value = chosen?.name || ''
   report.value = null
+  syncResult.value = null
 }
 
 async function analyze() {
@@ -61,6 +68,53 @@ async function analyze() {
   }
 }
 
+// 覆盖与停用是有破坏性的动作，勾选了任意一个都要二次确认；纯补缺失直接执行。
+const hasWriteIntent = computed(() =>
+  syncOptions.value.updateChanged || syncOptions.value.disableExtra)
+
+async function runSync() {
+  if (!file.value || !props.projectId || !props.environment?.id) {
+    ElMessage.warning('请先选择文件与环境')
+    return
+  }
+  if (!syncOptions.value.createMissing && !syncOptions.value.updateChanged
+      && !syncOptions.value.disableExtra) {
+    ElMessage.warning('至少勾选一个同步动作')
+    return
+  }
+  if (production.value) {
+    ElMessage.warning('生产环境禁止写入，无法执行契约同步')
+    return
+  }
+  // 覆盖与停用是有破坏性的动作，勾选了任意一个都要二次确认；纯补缺失直接执行。
+  if (hasWriteIntent.value) {
+    const confirmed = await confirmAction(
+      '本次同步将按勾选项改写规则：'
+      + (syncOptions.value.updateChanged ? '「覆盖响应漂移」会用文档示例更新同身份的既有规则；' : '')
+      + (syncOptions.value.disableExtra ? '「停用文档外规则」会禁用不在文档里的既有规则（不删除）。' : '')
+      + '所有改动都会留版本历史，可逐条回滚。',
+      '确认契约同步',
+      { type: 'warning', confirmButtonText: '确认同步', cancelButtonText: '取消' }
+    )
+    if (!confirmed) return
+  }
+  syncing.value = true
+  try {
+    const { data } = await syncOpenApiContract(
+      props.projectId, file.value, props.environment.id, { ...syncOptions.value })
+    syncResult.value = data
+    const s = data.summary || {}
+    ElMessage.success(
+      `同步完成：新建 ${s.created || 0}、覆盖 ${s.updated || 0}、停用 ${s.disabled || 0}`)
+    // 写完立刻重跑只读分析，覆盖率与「待人工复核」按落库后的现状重算。
+    await analyze()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '契约同步失败')
+  } finally {
+    syncing.value = false
+  }
+}
+
 function close() {
   emit('update:visible', false)
 }
@@ -76,7 +130,7 @@ function close() {
   >
     <p class="coverage-lead">
       上传文档并与当前环境 <b>{{ environment?.name || '-' }}</b>
-      <code class="mono">{{ environment?.code || '-' }}</code> 的规则比对。只读分析，不会创建或修改规则。
+      <code class="mono">{{ environment?.code || '-' }}</code> 的规则比对。分析本身只读，勾选同步动作后可一键写回规则。
     </p>
 
     <div class="coverage-upload">
@@ -159,6 +213,52 @@ function close() {
             <small class="muted">{{ rule.ruleName }}</small>
           </li>
         </ul>
+      </div>
+
+      <div class="sync-block">
+        <div class="sync-head">
+          <b>一键同步契约差异</b>
+          <span class="muted">
+            缺失 {{ report.summary?.missing || 0 }} 条 · 文档外规则 {{ report.summary?.extraRules || 0 }} 条
+          </span>
+        </div>
+        <p v-if="production" class="sync-warn">
+          当前是生产环境，平台禁止向生产写入 mock 规则，同步不可用。
+        </p>
+        <template v-else>
+          <div class="sync-options">
+            <el-checkbox v-model="syncOptions.createMissing">补缺失规则（用文档示例生成响应）</el-checkbox>
+            <el-checkbox v-model="syncOptions.updateChanged">覆盖响应漂移（仅同身份且属于自己的规则）</el-checkbox>
+            <el-checkbox v-model="syncOptions.disableExtra">停用文档外规则（只停用，不删除）</el-checkbox>
+          </div>
+          <div v-if="syncResult" class="sync-result">
+            <el-alert
+              :type="((syncResult.summary?.updated || 0) + (syncResult.summary?.disabled || 0)) > 0
+                ? 'warning' : 'success'"
+              :closable="false"
+            >
+              <template #title>
+                上次同步：新建 {{ syncResult.summary?.created || 0 }} · 覆盖
+                {{ syncResult.summary?.updated || 0 }} · 停用 {{ syncResult.summary?.disabled || 0 }}
+                · 待人工复核 {{ syncResult.summary?.pendingReview || 0 }}
+              </template>
+            </el-alert>
+            <ul v-if="syncResult.pendingReview?.length" class="sync-review-list">
+              <li v-for="item in syncResult.pendingReview.slice(0, 8)" :key="item.key">
+                <span class="mono">{{ item.key }}</span>
+                <small class="muted">{{ item.reason }}</small>
+              </li>
+            </ul>
+          </div>
+          <div class="sync-actions">
+            <el-button type="primary" :loading="syncing" :disabled="!report" @click="runSync">
+              执行同步
+            </el-button>
+            <span class="muted sync-hint">
+              他人规则与仅禁用/仅过期的匹配不会被自动改写，会列入「待人工复核」；改动均留版本历史可回滚。
+            </span>
+          </div>
+        </template>
       </div>
 
       <p class="coverage-foot">
@@ -295,6 +395,75 @@ function close() {
 
 .extra-block li small {
   margin-left: 8px;
+}
+
+.sync-block {
+  margin-top: var(--pt-space-3);
+  padding: var(--pt-space-3);
+  border: 1px solid var(--pt-line);
+  border-radius: var(--pt-r-md);
+  background: var(--pt-panel);
+}
+
+.sync-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--pt-space-2);
+  flex-wrap: wrap;
+  font-size: var(--pt-font-sm);
+}
+
+.sync-warn {
+  margin: var(--pt-space-2) 0 0;
+  color: var(--pt-warn-text);
+  font-size: var(--pt-font-xs);
+}
+
+.sync-options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: var(--pt-space-2);
+}
+
+.sync-options :deep(.el-checkbox) {
+  height: auto;
+  margin-right: 0;
+}
+
+.sync-options :deep(.el-checkbox__label) {
+  font-size: var(--pt-font-xs);
+}
+
+.sync-result {
+  margin-top: var(--pt-space-2);
+}
+
+.sync-review-list {
+  margin: var(--pt-space-2) 0 0;
+  padding-left: 18px;
+}
+
+.sync-review-list li {
+  margin-bottom: 3px;
+  font-size: var(--pt-font-xs);
+}
+
+.sync-review-list li small {
+  margin-left: 8px;
+}
+
+.sync-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--pt-space-3);
+  flex-wrap: wrap;
+  margin-top: var(--pt-space-3);
+}
+
+.sync-hint {
+  font-size: var(--pt-font-xs);
+  line-height: 1.5;
 }
 
 .coverage-foot {
