@@ -2,11 +2,12 @@
 # Isolated end-to-end verification for 场景化 Case 组合 (backlog #2 / R21).
 #
 # Starts a temporary H2 backend on a random loopback port, then drives the whole
-# 「多接口 Case → 打包场景 → 整套切换」flow over HTTP: scenario CRUD validation (fallback rule is
-# not a Case, one Case per endpoint, unique name), per-environment activation, runtime Case
-# injection for header-less /mock traffic, explicit X-Mock-Case precedence, graceful fallback when
-# a member rule is disabled, the additive `scenario` block in the SDK config payload, the reserved
-# variables field, per-environment isolation and the production activation guard. It never contacts
+# 「多接口 Case → 打包场景 → 整套切换 + 变量联动」flow over HTTP: scenario CRUD validation (fallback
+# rule is not a Case, one Case per endpoint, unique name, variable name/value rules), per-environment
+# activation, runtime Case injection for header-less /mock traffic, explicit X-Mock-Case precedence,
+# {{var.x}} rendering into the response body, scenario echo headers (id + var names), the
+# `scenario.variables` block in the SDK config payload, graceful fallback when a member rule is
+# disabled, per-environment isolation and the production activation guard. It never contacts
 # or restarts the resident 8081 / 5173 services.
 #
 # Requirements: backend jar, java, curl, jq, node (free port picker).
@@ -154,7 +155,7 @@ seed_rule() { # seed_rule <name> <path> <priority> <case-or-empty> <body-json>
 seed_rule "sc-fallback" "/api/sc" 0 "" '{"tier":"base"}'
 check_eq "兜底规则入库 201" "$HTTP_STATUS" "201"
 FALLBACK_ID="$(printf '%s' "$RESP_BODY" | jq -r '.id')"
-seed_rule "sc-fast" "/api/sc" 10 "fast" '{"tier":"fast"}'
+seed_rule "sc-fast" "/api/sc" 10 "fast" '{"tier":"fast","oid":"{{var.orderId}}","missing":"{{var.nope}}"}'
 check_eq "fast Case 规则入库 201" "$HTTP_STATUS" "201"
 FAST_ID="$(printf '%s' "$RESP_BODY" | jq -r '.id')"
 seed_rule "sc-slow" "/api/sc" 11 "slow" '{"tier":"slow"}'
@@ -194,15 +195,23 @@ call GET "/api/projects/$PROJECT_ID/scenarios?environment=$ENV_CODE" ""
 check_eq "场景列表长度 1" "$(printf '%s' "$RESP_BODY" | jq -r 'length')" "1"
 check_eq "列表成员的规则名回读" "$(printf '%s' "$RESP_BODY" | jq -r '.[0].items[0].ruleName')" "sc-fast"
 
-# variables 预留字段：保存回读，不参与本轮运行语义
+# 场景变量（R22 起参与运行语义）：保存回读 + 名称/值校验
 call PUT "/api/projects/$PROJECT_ID/scenarios/$SCENARIO_ID" \
-  "{\"environmentId\":$ENV_ID,\"name\":\"$SCENARIO_NAME\",\"description\":\"下单+支付一条龙\",\"items\":[{\"ruleId\":$FAST_ID},{\"ruleId\":$QUICK_ID}],\"variables\":{\"orderPrefix\":\"R21\"}}"
-check_eq "编辑（含预留 variables）返回 200" "$HTTP_STATUS" "200"
-check_eq "variables 原样回读（结构已预留）" "$(printf '%s' "$RESP_BODY" | jq -r '.variables.orderPrefix')" "R21"
+  "{\"environmentId\":$ENV_ID,\"name\":\"$SCENARIO_NAME\",\"description\":\"下单+支付一条龙\",\"items\":[{\"ruleId\":$FAST_ID},{\"ruleId\":$QUICK_ID}],\"variables\":{\"orderPrefix\":\"R21\",\"orderId\":\"O-777\"}}"
+check_eq "编辑（含场景变量）返回 200" "$HTTP_STATUS" "200"
+check_eq "variables 原样回读" "$(printf '%s' "$RESP_BODY" | jq -r '.variables.orderId')" "O-777"
+scenario_post "{\"environmentId\":$ENV_ID,\"name\":\"坏变量名\",\"items\":[{\"ruleId\":$FAST_ID}],\"variables\":{\"9bad name\":\"x\"}}"
+check_eq "非法变量名被拒（400）" "$HTTP_STATUS" "400"
+check_contains "400 文案指向变量名规则" "$RESP_BODY" "变量名"
+scenario_post "{\"environmentId\":$ENV_ID,\"name\":\"对象变量\",\"items\":[{\"ruleId\":$FAST_ID}],\"variables\":{\"obj\":{\"a\":1}}}"
+check_eq "对象值变量被拒（400，响应字段抽取为后续能力）" "$HTTP_STATUS" "400"
+check_contains "400 文案说明值只支持字符串" "$RESP_BODY" "只支持字符串"
 
 # ------------------------------------------------------------------ 2) 激活与运行时注入
 mock_hit "$ENV_CODE" /api/sc; BODY="$RESP_BODY"
 check_contains "激活前无头命中兜底 base" "$BODY" '"base"'
+mock_hit "$ENV_CODE" /api/sc "fast"; BODY="$RESP_BODY"
+check_contains "激活前显式命中占位符保持字面" "$BODY" '{{var.orderId}}'
 call PUT "/api/projects/$PROJECT_ID/scenarios/active?environment=$ENV_CODE" "{\"scenarioId\":$SCENARIO_ID}"
 check_eq "启用场景返回 200" "$HTTP_STATUS" "200"
 check_eq "返回体指回当前生效场景" "$(printf '%s' "$RESP_BODY" | jq -r '.activeScenarioId')" "$SCENARIO_ID"
@@ -211,16 +220,23 @@ check_eq "列表行同步标注生效中" "$(printf '%s' "$RESP_BODY" | jq -r '.
 mock_hit "$ENV_CODE" /api/sc; BODY="$RESP_BODY"
 check_contains "激活后无头命中场景 Case（fast）" "$BODY" '"fast"'
 check_contains "响应头回显场景选中的 Case" "$MOCK_HDRS" "X-Mock-Case: fast"
+check_contains "场景变量渲染进响应 Body" "$BODY" '"oid":"O-777"'
+check_contains "未知变量保持字面（拼写可见）" "$BODY" '{{var.nope}}'
+check_contains "回显头带生效场景 id" "$MOCK_HDRS" "X-Mock-Scenario-Active: $SCENARIO_ID"
+check_contains "回显头列出变量名（升序）" "$MOCK_HDRS" "X-Mock-Scenario-Vars: orderId,orderPrefix"
 mock_hit "$ENV_CODE" /api/pay; BODY="$RESP_BODY"
 check_contains "场景没显式请求的接口也按场景选 Case" "$BODY" '"quick"'
 mock_hit "$ENV_CODE" /api/sc "slow"; BODY="$RESP_BODY"
 check_contains "显式 X-Mock-Case 头永远优先于场景" "$BODY" '"slow"'
+mock_hit "$ENV_CODE" /api/sc "fast"; BODY="$RESP_BODY"
+check_contains "显式头只豁免注入不豁免变量渲染" "$BODY" '"oid":"O-777"'
 mock_hit "sit" /api/sc; BODY="$RESP_BODY"
 check_contains "同项目其他环境不受影响（按环境生效）" "$BODY" '"base2"'
 config_get "$ENV_CODE"
 check_eq "SDK config 下发 scenario 名" "$(printf '%s' "$RESP_BODY" | jq -r '.scenario.name')" "$SCENARIO_NAME"
 check_eq "SDK config scenario 成员指回规则" "$(printf '%s' "$RESP_BODY" | jq -r '.scenario.items[0].ruleId')" "$FAST_ID"
 check_eq "SDK config scenario 成员带 Case 名" "$(printf '%s' "$RESP_BODY" | jq -r '.scenario.items[0].case')" "fast"
+check_eq "SDK config scenario 下发变量" "$(printf '%s' "$RESP_BODY" | jq -r '.scenario.variables.orderId')" "O-777"
 
 # ------------------------------------------------------------------ 3) 生产闸门（对不属于本环境的场景）
 call POST "/api/projects/$PROJECT_ID/environments" "{\"code\":\"prod\",\"name\":\"prod env\",\"production\":true}"
@@ -241,6 +257,8 @@ call PUT "/api/projects/$PROJECT_ID/scenarios/active?environment=$ENV_CODE" '{"s
 check_eq "停用场景返回 200" "$HTTP_STATUS" "200"
 mock_hit "$ENV_CODE" /api/sc; BODY="$RESP_BODY"
 check_contains "停用后回到兜底 base" "$BODY" '"base"'
+check_eq "停用后不再回显场景头" \
+  "$([[ "$MOCK_HDRS" == *"X-Mock-Scenario-Active"* ]] && echo yes || echo no)" "no"
 config_get "$ENV_CODE"
 check_eq "停用后 config 不再下发 scenario" "$(printf '%s' "$RESP_BODY" | jq -r 'has("scenario")')" "false"
 

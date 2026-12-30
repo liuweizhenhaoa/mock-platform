@@ -4,8 +4,10 @@ import {
   memberHealth,
   memberHealthText,
   pickCount,
+  rowsToVars,
   scenarioMemberKey,
-  selectionFromItems
+  selectionFromItems,
+  varsToRows
 } from './scenarios.js'
 
 const endpoints = [
@@ -88,5 +90,32 @@ describe('scenarioMemberKey', () => {
   it('与 endpointCases 的接口键保持同构', () => {
     expect(scenarioMemberKey({ method: 'get', path: ' /api/a ' })).toBe('GET /api/a')
     expect(scenarioMemberKey({ path: '/api/b' })).toBe('GET /api/b')
+  })
+})
+
+describe('varsToRows / rowsToVars（场景变量，R22）', () => {
+  it('对象与编辑行可往返，空对象得到空行', () => {
+    const rows = varsToRows({ orderId: 'O-1', tenant: 't1' })
+    expect(rows).toEqual([{ name: 'orderId', value: 'O-1' }, { name: 'tenant', value: 't1' }])
+    expect(varsToRows(null)).toEqual([])
+    expect(rowsToVars(rows).vars).toEqual({ orderId: 'O-1', tenant: 't1' })
+  })
+
+  it('全空行忽略，值缺省为空串', () => {
+    const result = rowsToVars([{ name: '', value: '' }, { name: 'a', value: null }])
+    expect(result.error).toBe('')
+    expect(result.vars).toEqual({ a: '' })
+  })
+
+  it('非法名/重名/有值无名都带中文错误返回', () => {
+    expect(rowsToVars([{ name: '9bad name', value: 'x' }]).error).toContain('不合法')
+    expect(rowsToVars([{ name: 'a', value: '1' }, { name: ' a ', value: '2' }]).error).toContain('重复')
+    expect(rowsToVars([{ name: '', value: 'x' }]).error).toContain('填写名称')
+    expect(rowsToVars([{ name: 'a', value: 'x'.repeat(2049) }]).error).toContain('2048')
+  })
+
+  it('超过 50 个变量被拒', () => {
+    const rows = Array.from({ length: 51 }, (_, i) => ({ name: `v${i}`, value: 'x' }))
+    expect(rowsToVars(rows).error).toContain('50')
   })
 })

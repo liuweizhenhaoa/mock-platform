@@ -228,6 +228,78 @@ class ScenarioIntegrationTest {
                 .andExpect(status().isNotFound());
     }
 
+    @Test
+    void scenarioVariablesRenderBodyHeadersAndEvidence() throws Exception {
+        Fixture f = fixture("SCVAR");
+        long fast = rule(f.project(), f.dev(), "{\"name\":\"case-fast\",\"path\":\"/api/sc\","
+                + "\"method\":\"GET\",\"statusCode\":200,\"contentType\":\"application/json\","
+                + "\"responseBody\":\"{\\\"tier\\\":\\\"fast\\\",\\\"orderId\\\":\\\"{{var.orderId}}\\\","
+                + "\\\"bare\\\":\\\"{{orderId}}\\\",\\\"missing\\\":\\\"{{var.nope}}\\\"}\","
+                + "\"responseHeaders\":{\"Location\":[\"/orders/{{var.orderId}}\"]},"
+                + "\"matchHeaders\":{\"X-Mock-Case\":\"fast\"},\"priority\":10,\"enabled\":true,"
+                + "\"environmentId\":" + f.dev().getId() + ",\"permanent\":true}");
+
+        // 未启用场景：变量上下文不存在，占位符保持字面（显式头命中同口径）
+        hit(f, "/api/sc", "fast")
+                .andExpect(jsonPath("$.orderId").value("{{var.orderId}}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .header().string("Location", "/orders/{{var.orderId}}"));
+        // 未启用场景时也不得出现场景回显头
+        hit(f, "/api/sc", "fast")
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .header().doesNotExist("X-Mock-Scenario-Active"));
+
+        long scenario = create(f.project(), f.dev(),
+                "{\"name\":\"变量场景\",\"items\":[{\"ruleId\":" + fast + "}],"
+                        + "\"variables\":{\"orderId\":\"O-777\"}}");
+        activate(f, scenario, "dev");
+
+        // 无头命中：var. 前缀与裸名都渲染；未知变量保持字面；回显头给出场景 id 与变量名清单
+        hit(f, "/api/sc")
+                .andExpect(jsonPath("$.orderId").value("O-777"))
+                .andExpect(jsonPath("$.bare").value("O-777"))
+                .andExpect(jsonPath("$.missing").value("{{var.nope}}"))
+                .andExpect(jsonPath("$.tier").value("fast"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .header().string("Location", "/orders/O-777"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .header().string("X-Mock-Scenario-Active", String.valueOf(scenario)))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .header().string("X-Mock-Scenario-Vars", "orderId"));
+
+        // 显式 Case 头只豁免「注入」，不豁免「变量」：场景生效期间命中同一规则仍渲染
+        hit(f, "/api/sc", "fast").andExpect(jsonPath("$.orderId").value("O-777"));
+
+        // config 的 scenario 块随场景下发变量
+        config(f).andExpect(jsonPath("$.scenario.variables.orderId").value("O-777"));
+
+        // 停用后回到「无变量上下文」：字面保留、无回显头
+        activate(f, null, "dev");
+        hit(f, "/api/sc", "fast")
+                .andExpect(jsonPath("$.orderId").value("{{var.orderId}}"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .header().doesNotExist("X-Mock-Scenario-Active"));
+    }
+
+    @Test
+    void variableValidationRejectsBadNamesAndNonStringValues() throws Exception {
+        Fixture f = fixture("SCVVAL");
+        long fast = caseRule(f, "/api/sc", "fast", 10, "{\"tier\":\"fast\"}");
+        mockMvc.perform(createReq(f.project(), f.dev(),
+                        "{\"name\":\"坏变量名\",\"items\":[{\"ruleId\":" + fast + "}],"
+                                + "\"variables\":{\"9bad name!\":\"x\"}}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("变量名")));
+        // 结构化值（未来的响应抽取形态）本轮明确拒绝，避免歧义语义
+        mockMvc.perform(createReq(f.project(), f.dev(),
+                        "{\"name\":\"结构化变量\",\"items\":[{\"ruleId\":" + fast + "}],"
+                                + "\"variables\":{\"orderId\":{\"from\":\"rule:1\"}}}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("只支持字符串")));
+    }
+
     // ------------------------------------------------------------------ helpers
 
     /** 兜底 + 一个额外接口（验证注入只影响成员接口）；返回 id 便于断言。 */
