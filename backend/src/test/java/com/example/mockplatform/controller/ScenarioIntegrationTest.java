@@ -3,9 +3,11 @@ package com.example.mockplatform.controller;
 import com.example.mockplatform.dto.EnvironmentRequest;
 import com.example.mockplatform.dto.ProjectRequest;
 import com.example.mockplatform.entity.Environment;
+import com.example.mockplatform.entity.InvocationLog;
 import com.example.mockplatform.entity.MockScenario;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.repository.MockScenarioRepository;
+import com.example.mockplatform.service.LogService;
 import com.example.mockplatform.service.ProjectService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -18,18 +20,22 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * 场景化 Case 组合（backlog #2 / R21）：CRUD 校验、按环境激活/停用、无头请求的场景注入与
  * 显式头优先、成员失效后的自然回落、config 下发的增量 scenario 块、生产环境拒绝启用。
+ * R22 加入场景变量渲染；R23 加入「前一步命中响应 → 抽取字段 → 后一步模板渲染」的动态联动。
  */
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:scenarios;DB_CLOSE_DELAY=-1",
@@ -47,6 +53,8 @@ class ScenarioIntegrationTest {
     private ProjectService projectService;
     @Autowired
     private MockScenarioRepository scenarioRepository;
+    @Autowired
+    private LogService logService;
 
     @Test
     void createsValidatesMembersAndLists() throws Exception {
@@ -291,13 +299,219 @@ class ScenarioIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(
                         org.hamcrest.Matchers.containsString("变量名")));
-        // 结构化值（未来的响应抽取形态）本轮明确拒绝，避免歧义语义
+        // 静态变量的值形态仍只接受字符串；跨接口联动走成员的「响应字段抽取」配置（R23）
         mockMvc.perform(createReq(f.project(), f.dev(),
                         "{\"name\":\"结构化变量\",\"items\":[{\"ruleId\":" + fast + "}],"
                                 + "\"variables\":{\"orderId\":{\"from\":\"rule:1\"}}}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(
                         org.hamcrest.Matchers.containsString("只支持字符串")));
+    }
+
+    // ------------------------------------------------------------------ R23 响应字段抽取
+
+    @Test
+    void extractedValueFlowsFromSourceStepToConsumerStep() throws Exception {
+        Fixture f = fixture("SCEXTR");
+        // 成员 A（来源步）：响应里带嵌套标量，配两条抽取
+        long fast = rule(f.project(), f.dev(), "{\"name\":\"case-fast\",\"path\":\"/api/sc\","
+                + "\"method\":\"GET\",\"statusCode\":200,\"contentType\":\"application/json\","
+                + "\"responseBody\":\"{\\\"tier\\\":\\\"fast\\\","
+                + "\\\"data\\\":{\\\"orderId\\\":\\\"O-2026\\\"},"
+                + "\\\"items\\\":[{\\\"sku\\\":\\\"S-9\\\"}]}\","
+                + "\"matchHeaders\":{\"X-Mock-Case\":\"fast\"},\"priority\":10,\"enabled\":true,"
+                + "\"environmentId\":" + f.dev().getId() + ",\"permanent\":true}");
+        // 成员 B（消费步）：{{var.x}} 与裸名都会读到动态值
+        long quick = rule(f.project(), f.dev(), "{\"name\":\"case-quick\",\"path\":\"/api/pay\","
+                + "\"method\":\"GET\",\"statusCode\":200,\"contentType\":\"application/json\","
+                + "\"responseBody\":\"{\\\"paid\\\":\\\"{{var.orderId}}\\\",\\\"sku\\\":\\\"{{sku}}\\\"}\","
+                + "\"matchHeaders\":{\"X-Mock-Case\":\"quick\"},\"priority\":10,\"enabled\":true,"
+                + "\"environmentId\":" + f.dev().getId() + ",\"permanent\":true}");
+        long scenario = create(f.project(), f.dev(),
+                "{\"name\":\"抽取联动\",\"items\":["
+                        + "{\"ruleId\":" + fast + ",\"extract\":["
+                        + "{\"var\":\"orderId\",\"from\":\"data.orderId\"},"
+                        + "{\"var\":\"sku\",\"from\":\"items[0].sku\"}]},"
+                        + "{\"ruleId\":" + quick + "}],"
+                        + "\"variables\":{\"orderId\":\"STATIC\"}}");
+
+        // 抽取配置随场景持久化，view 原样回读
+        mockMvc.perform(get("/api/projects/{id}/scenarios", f.project().getId())
+                        .header("Host", "localhost").param("environment", "dev"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].items[0].extract[0].var").value("orderId"))
+                .andExpect(jsonPath("$[0].items[0].extract[0].from").value("data.orderId"))
+                .andExpect(jsonPath("$[0].items[0].extract[1].from").value("items[0].sku"))
+                .andExpect(jsonPath("$[0].items[1].extract").isEmpty());
+
+        // 未启用场景：抽取配置完全不生效（无上下文、无回显头）
+        hit(f, "/api/sc", "fast")
+                .andExpect(header().doesNotExist("X-Mock-Scenario-Extract"));
+
+        activate(f, scenario, "dev");
+        // 启用后、来源步命中前：消费步只能看到静态值；未定义变量保持字面
+        hit(f, "/api/pay").andExpect(jsonPath("$.paid").value("STATIC"))
+                .andExpect(jsonPath("$.sku").value("{{sku}}"));
+
+        // 命中来源步（无头 → 注入 fast）：回显头声明两条抽取都成功
+        hit(f, "/api/sc")
+                .andExpect(header().string("X-Mock-Scenario-Extract", "orderId=ok,sku=ok"))
+                .andExpect(header().string("X-Mock-Scenario-Active", String.valueOf(scenario)));
+
+        // 后续步：动态值覆盖同名静态值，裸名同样生效；变量名清单并入 sku
+        hit(f, "/api/pay")
+                .andExpect(jsonPath("$.paid").value("O-2026"))
+                .andExpect(jsonPath("$.sku").value("S-9"))
+                .andExpect(header().string("X-Mock-Scenario-Vars", "orderId,sku"));
+
+        // config 下发的是「当前生效值」：动态覆盖静态
+        config(f).andExpect(jsonPath("$.scenario.variables.orderId").value("O-2026"))
+                .andExpect(jsonPath("$.scenario.variables.sku").value("S-9"));
+
+        // 重新启用即清空（内存联动状态从干净开始）；显式 Case 头不豁免抽取
+        activate(f, scenario, "dev");
+        hit(f, "/api/pay").andExpect(jsonPath("$.paid").value("STATIC"));
+        hit(f, "/api/sc", "fast")
+                .andExpect(header().string("X-Mock-Scenario-Extract", "orderId=ok,sku=ok"));
+        hit(f, "/api/pay").andExpect(jsonPath("$.paid").value("O-2026"));
+
+        // 停用场景：动态与静态一起消失，回到「无变量上下文」
+        activate(f, null, "dev");
+        hit(f, "/api/pay", "quick").andExpect(jsonPath("$.paid").value("{{var.orderId}}"));
+    }
+
+    @Test
+    void extractionFailuresKeepOldValueAndLogEvidence() throws Exception {
+        Fixture f = fixture("SCEXFL");
+        // 来源步 1：一条路径命中、一条断裂；断裂只记状态、不产生变量也不影响别的值
+        long good = rule(f.project(), f.dev(), "{\"name\":\"case-good\",\"path\":\"/api/src1\","
+                + "\"method\":\"GET\",\"statusCode\":200,\"contentType\":\"application/json\","
+                + "\"responseBody\":\"{\\\"data\\\":{\\\"orderId\\\":\\\"O-1\\\"}}\","
+                + "\"matchHeaders\":{\"X-Mock-Case\":\"good\"},\"priority\":10,\"enabled\":true,"
+                + "\"environmentId\":" + f.dev().getId() + ",\"permanent\":true}");
+        // 来源步 2：与来源步 1 同名变量、路径断裂 → 失败保留旧值 O-1
+        long broken = rule(f.project(), f.dev(), "{\"name\":\"case-broken\",\"path\":\"/api/src2\","
+                + "\"method\":\"GET\",\"statusCode\":200,\"contentType\":\"application/json\","
+                + "\"responseBody\":\"{\\\"data\\\":{}}\","
+                + "\"matchHeaders\":{\"X-Mock-Case\":\"broken\"},\"priority\":10,\"enabled\":true,"
+                + "\"environmentId\":" + f.dev().getId() + ",\"permanent\":true}");
+        // 来源步 3：响应不是 JSON → fail:not-json
+        long raw = rule(f.project(), f.dev(), "{\"name\":\"case-raw\",\"path\":\"/api/src3\","
+                + "\"method\":\"GET\",\"statusCode\":200,\"contentType\":\"text/plain\","
+                + "\"responseBody\":\"plain text\","
+                + "\"matchHeaders\":{\"X-Mock-Case\":\"raw\"},\"priority\":10,\"enabled\":true,"
+                + "\"environmentId\":" + f.dev().getId() + ",\"permanent\":true}");
+        // 消费步：读取 orderId
+        long consumer = rule(f.project(), f.dev(), "{\"name\":\"case-use\",\"path\":\"/api/use\","
+                + "\"method\":\"GET\",\"statusCode\":200,\"contentType\":\"application/json\","
+                + "\"responseBody\":\"{\\\"used\\\":\\\"{{var.orderId}}\\\"}\","
+                + "\"matchHeaders\":{\"X-Mock-Case\":\"use\"},\"priority\":10,\"enabled\":true,"
+                + "\"environmentId\":" + f.dev().getId() + ",\"permanent\":true}");
+        mockMvc.perform(createReq(f.project(), f.dev(),
+                        "{\"name\":\"失败语义\",\"items\":["
+                                + "{\"ruleId\":" + good + ",\"extract\":["
+                                + "{\"var\":\"orderId\",\"from\":\"data.orderId\"},"
+                                + "{\"var\":\"ghost\",\"from\":\"data.nope\"}]},"
+                                + "{\"ruleId\":" + broken + ",\"extract\":["
+                                + "{\"var\":\"orderId\",\"from\":\"data.orderId\"}]},"
+                                + "{\"ruleId\":" + raw + ",\"extract\":["
+                                + "{\"var\":\"orderId\",\"from\":\"data.orderId\"}]},"
+                                + "{\"ruleId\":" + consumer + "}]}"))
+                .andExpect(status().isCreated());
+        JsonNode rows = JSON.readTree(mockMvc.perform(get("/api/projects/{id}/scenarios",
+                        f.project().getId()).header("Host", "localhost").param("environment", "dev"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+        long scenario = rows.get(0).get("id").asLong();
+        activate(f, scenario, "dev");
+
+        // 来源步 1：orderId=ok、ghost=fail:not-found（升序回显）
+        hit(f, "/api/src1").andExpect(header().string("X-Mock-Scenario-Extract",
+                "ghost=fail:not-found,orderId=ok"));
+        // 来源步 2：路径断裂 → 旧值 O-1 保留，消费步照常渲染
+        hit(f, "/api/src2").andExpect(header().string("X-Mock-Scenario-Extract", "orderId=fail:not-found"));
+        hit(f, "/api/use").andExpect(jsonPath("$.used").value("O-1"));
+        // 来源步 3：非 JSON → 依旧不动旧值
+        hit(f, "/api/src3").andExpect(header().string("X-Mock-Scenario-Extract", "orderId=fail:not-json"));
+        hit(f, "/api/use").andExpect(jsonPath("$.used").value("O-1"));
+
+        // 日志证据：来源步记录 extractions 明细（按规则过滤，避免并发写入干扰；稍等落库提交）。
+        Thread.sleep(150);
+        JsonNode rawDiag = JSON.readTree(hitLogFor(f, raw).getDiagnostics());
+        assertThat(rawDiag.at("/scenario/extractions/0/var").asText()).isEqualTo("orderId");
+        assertThat(rawDiag.at("/scenario/extractions/0/status").asText()).isEqualTo("fail:not-json");
+        assertThat(rawDiag.at("/scenario/extractions/0/from").asText()).isEqualTo("data.orderId");
+        // 再命中带多条抽取的来源步：extractions 两行、顺序按配置（orderId、ghost）
+        hit(f, "/api/src1");
+        Thread.sleep(150);
+        JsonNode srcDiag = JSON.readTree(hitLogFor(f, good).getDiagnostics());
+        assertThat(srcDiag.at("/scenario/extractions/0/var").asText()).isEqualTo("orderId");
+        assertThat(srcDiag.at("/scenario/extractions/0/status").asText()).isEqualTo("ok");
+        assertThat(srcDiag.at("/scenario/extractions/1/var").asText()).isEqualTo("ghost");
+        assertThat(srcDiag.at("/scenario/extractions/1/status").asText()).isEqualTo("fail:not-found");
+        // 消费步日志：extractedNames 说明 orderId 此刻来自抽取；variables 里是合并后的生效值
+        hit(f, "/api/use");
+        Thread.sleep(150);
+        JsonNode useDiag = JSON.readTree(hitLogFor(f, consumer).getDiagnostics());
+        assertThat(useDiag.path("scenario").path("extractedNames").asText()).isEqualTo("orderId");
+        assertThat(useDiag.at("/scenario/variables/orderId").asText()).isEqualTo("O-1");
+    }
+
+    @Test
+    void extractionConfigValidationRejectsIllegalRules() throws Exception {
+        Fixture f = fixture("SCEXVAL");
+        long fast = caseRule(f, "/api/sc", "fast", 10, "{\"tier\":\"fast\"}");
+
+        // 路径不合法（通配/表达式一概拒绝）
+        mockMvc.perform(createReq(f.project(), f.dev(),
+                        "{\"name\":\"坏路径\",\"items\":[{\"ruleId\":" + fast
+                                + ",\"extract\":[{\"var\":\"v\",\"from\":\"data[*].id\"}]}]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("抽取路径")));
+        // 变量名口径与静态变量一致
+        mockMvc.perform(createReq(f.project(), f.dev(),
+                        "{\"name\":\"坏变量\",\"items\":[{\"ruleId\":" + fast
+                                + ",\"extract\":[{\"var\":\"9bad!\",\"from\":\"a.b\"}]}]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("变量名")));
+        // 同成员内变量名重复
+        mockMvc.perform(createReq(f.project(), f.dev(),
+                        "{\"name\":\"重复变量\",\"items\":[{\"ruleId\":" + fast + ",\"extract\":["
+                                + "{\"var\":\"v\",\"from\":\"a\"},{\"var\":\"v\",\"from\":\"b\"}]}]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("重复")));
+        // 单成员超过 10 条
+        String eleven = IntStream.rangeClosed(1, 11)
+                .mapToObj(i -> "{\"var\":\"v" + i + "\",\"from\":\"a" + i + "\"}")
+                .collect(Collectors.joining(","));
+        mockMvc.perform(createReq(f.project(), f.dev(),
+                        "{\"name\":\"超条数\",\"items\":[{\"ruleId\":" + fast
+                                + ",\"extract\":[" + eleven + "]}]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("单个成员")));
+        // 全场景超过 50 个：6 个成员各 10 条（成员间同名变量是合法的，超限点在总量）
+        List<String> members = new ArrayList<>();
+        for (int m = 0; m < 6; m++) {
+            final int member = m;
+            long ruleId = caseRule(f, "/api/ex" + m, "c" + m, 10, "{\"tier\":\"x\"}");
+            String rowsJson = IntStream.rangeClosed(1, 10)
+                    .mapToObj(i -> "{\"var\":\"w" + member + i + "\",\"from\":\"a.b\"}")
+                    .collect(Collectors.joining(","));
+            members.add("{\"ruleId\":" + ruleId + ",\"extract\":[" + rowsJson + "]}");
+        }
+        mockMvc.perform(createReq(f.project(), f.dev(),
+                        "{\"name\":\"超总量\",\"items\":[" + String.join(",", members) + "]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("全场景")));
+        // 空行（两个字段都没填）容忍跳过，不算非法
+        mockMvc.perform(createReq(f.project(), f.dev(),
+                        "{\"name\":\"空行容忍\",\"items\":[{\"ruleId\":" + fast
+                                + ",\"extract\":[{\"var\":\"\",\"from\":\"\"}]}]}"))
+                .andExpect(status().isCreated());
     }
 
     // ------------------------------------------------------------------ helpers
@@ -389,6 +603,13 @@ class ScenarioIntegrationTest {
                 .header("Host", "localhost")
                 .param("projectCode", f.project().getCode())
                 .param("envCode", "dev"));
+    }
+
+    /** 指定规则最近一条命中日志：按 ruleId 过滤读证据，不受其它写入干扰。 */
+    private InvocationLog hitLogFor(Fixture f, long ruleId) {
+        return logService.query(f.project().getId(), "HTTP", true, null, null, null,
+                        ruleId, null, 0, 1)
+                .getContent().get(0);
     }
 
     private Project project(String prefix) {

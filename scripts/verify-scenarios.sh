@@ -7,8 +7,11 @@
 # activation, runtime Case injection for header-less /mock traffic, explicit X-Mock-Case precedence,
 # {{var.x}} rendering into the response body, scenario echo headers (id + var names), the
 # `scenario.variables` block in the SDK config payload, graceful fallback when a member rule is
-# disabled, per-environment isolation and the production activation guard. It never contacts
-# or restarts the resident 8081 / 5173 services.
+# disabled, per-environment isolation and the production activation guard. R23 adds response-field
+# extraction: per-member extract config, dynamic variable override of static values, failure
+# semantics (fail:not-found / fail:not-json keep the old value), the X-Mock-Scenario-Extract echo
+# header and the extractions/extractedNames evidence in invocation-log diagnostics.
+# It never contacts or restarts the resident 8081 / 5173 services.
 #
 # Requirements: backend jar, java, curl, jq, node (free port picker).
 # Optional knobs: KEEP_TEMP=1, JAR=/path/to.jar.
@@ -204,7 +207,7 @@ scenario_post "{\"environmentId\":$ENV_ID,\"name\":\"坏变量名\",\"items\":[{
 check_eq "非法变量名被拒（400）" "$HTTP_STATUS" "400"
 check_contains "400 文案指向变量名规则" "$RESP_BODY" "变量名"
 scenario_post "{\"environmentId\":$ENV_ID,\"name\":\"对象变量\",\"items\":[{\"ruleId\":$FAST_ID}],\"variables\":{\"obj\":{\"a\":1}}}"
-check_eq "对象值变量被拒（400，响应字段抽取为后续能力）" "$HTTP_STATUS" "400"
+check_eq "对象值变量被拒（400，联动走成员抽取配置）" "$HTTP_STATUS" "400"
 check_contains "400 文案说明值只支持字符串" "$RESP_BODY" "只支持字符串"
 
 # ------------------------------------------------------------------ 2) 激活与运行时注入
@@ -278,6 +281,77 @@ call GET "/api/projects/$PROJECT_ID/scenarios?environment=$ENV_CODE" ""
 check_eq "删除后列表为空" "$(printf '%s' "$RESP_BODY" | jq -r 'length')" "0"
 mock_hit "$ENV_CODE" /api/sc; BODY="$RESP_BODY"
 check_contains "删除生效场景后环境回到无场景（兜底服务）" "$BODY" '"base"'
+
+# ------------------------------------------------------------------ 5) R23 响应字段抽取
+seed_rule "ex-src" "/api/exsrc" 10 "src" '{"data":{"orderId":"O-EX-1","nested":{"sku":"S-7"}}}'
+SRC_ID="$(printf '%s' "$RESP_BODY" | jq -r '.id')"
+seed_rule "ex-use" "/api/exuse" 10 "use" '{"paid":"{{var.orderId}}","sku":"{{var.sku}}","ghost":"{{var.ghost}}"}'
+USE_ID="$(printf '%s' "$RESP_BODY" | jq -r '.id')"
+seed_rule "ex-broken" "/api/exbroken" 10 "broken" '{"data":{}}'
+BROKEN_ID="$(printf '%s' "$RESP_BODY" | jq -r '.id')"
+seed_rule "ex-raw" "/api/exraw" 10 "raw" 'not-a-json-body'
+RAW_ID="$(printf '%s' "$RESP_BODY" | jq -r '.id')"
+
+# 非法抽取配置：路径语法、变量名、同成员重名、单成员条数
+scenario_post "{\"environmentId\":$ENV_ID,\"name\":\"坏抽取路径\",\"items\":[{\"ruleId\":$SRC_ID,\"extract\":[{\"var\":\"v\",\"from\":\"data[*].id\"}]}]}"
+check_eq "通配路径被拒（400）" "$HTTP_STATUS" "400"
+check_contains "400 文案说明点号+下标语法" "$RESP_BODY" "抽取路径"
+scenario_post "{\"environmentId\":$ENV_ID,\"name\":\"坏抽取变量名\",\"items\":[{\"ruleId\":$SRC_ID,\"extract\":[{\"var\":\"9bad!\",\"from\":\"a.b\"}]}]}"
+check_eq "抽取变量名沿用静态变量口径（400）" "$HTTP_STATUS" "400"
+scenario_post "{\"environmentId\":$ENV_ID,\"name\":\"重名抽取\",\"items\":[{\"ruleId\":$SRC_ID,\"extract\":[{\"var\":\"v\",\"from\":\"a\"},{\"var\":\"v\",\"from\":\"b\"}]}]}"
+check_eq "同成员抽取变量重名被拒（400）" "$HTTP_STATUS" "400"
+check_contains "400 文案提到重复" "$RESP_BODY" "重复"
+ELEVEN="$(node -e 'const r=[];for(let i=1;i<=11;i++)r.push(JSON.stringify({var:"v"+i,from:"a"+i}));process.stdout.write("["+r.join(",")+"]")')"
+scenario_post "{\"environmentId\":$ENV_ID,\"name\":\"抽取超条数\",\"items\":[{\"ruleId\":$SRC_ID,\"extract\":$ELEVEN}]}"
+check_eq "单成员超过 10 条被拒（400）" "$HTTP_STATUS" "400"
+
+scenario_post "{\"environmentId\":$ENV_ID,\"name\":\"抽取联动\",\"variables\":{\"orderId\":\"STATIC-777\"},\"items\":["\
+"{\"ruleId\":$SRC_ID,\"extract\":[{\"var\":\"orderId\",\"from\":\"data.orderId\"},{\"var\":\"sku\",\"from\":\"data.nested.sku\"}]},"\
+"{\"ruleId\":$USE_ID},{\"ruleId\":$BROKEN_ID,\"extract\":[{\"var\":\"orderId\",\"from\":\"data.orderId\"}]},"\
+"{\"ruleId\":$RAW_ID,\"extract\":[{\"var\":\"orderId\",\"from\":\"data.orderId\"}]}]}"
+check_eq "带抽取配置的场景创建成功（201）" "$HTTP_STATUS" "201"
+EX_SCENARIO_ID="$(printf '%s' "$RESP_BODY" | jq -r '.id')"
+check_eq "抽取配置随场景持久化回读" "$(printf '%s' "$RESP_BODY" | jq -r '.items[0].extract | length')" "2"
+check_eq "抽取路径原样回读" "$(printf '%s' "$RESP_BODY" | jq -r '.items[0].extract[1].from')" "data.nested.sku"
+
+mock_hit "$ENV_CODE" /api/exsrc "src"; BODY="$RESP_BODY"
+check_eq "启用前抽取配置完全不生效" \
+  "$([[ "$MOCK_HDRS" == *"X-Mock-Scenario-Extract"* ]] && echo yes || echo no)" "no"
+call PUT "/api/projects/$PROJECT_ID/scenarios/active?environment=$ENV_CODE" "{\"scenarioId\":$EX_SCENARIO_ID}"
+check_eq "启用抽取场景返回 200" "$HTTP_STATUS" "200"
+mock_hit "$ENV_CODE" /api/exuse; BODY="$RESP_BODY"
+check_contains "抽取发生前消费步只见静态值" "$BODY" '"paid":"STATIC-777"'
+check_contains "未定义变量保持字面" "$BODY" '{{var.ghost}}'
+mock_hit "$ENV_CODE" /api/exsrc; BODY="$RESP_BODY"
+check_contains "来源步回显抽取结果（升序 ok）" "$MOCK_HDRS" "X-Mock-Scenario-Extract: orderId=ok,sku=ok"
+mock_hit "$ENV_CODE" /api/exuse; BODY="$RESP_BODY"
+check_contains "动态抽取值覆盖同名静态值" "$BODY" '"paid":"O-EX-1"'
+check_contains "新抽取变量裸点号可读" "$BODY" '"sku":"S-7"'
+check_contains "消费步变量名清单并入抽取变量" "$MOCK_HDRS" "X-Mock-Scenario-Vars: orderId,sku"
+mock_hit "$ENV_CODE" /api/exbroken; BODY="$RESP_BODY"
+check_contains "路径断裂记 fail 且不产生变量" "$MOCK_HDRS" "X-Mock-Scenario-Extract: orderId=fail:not-found"
+mock_hit "$ENV_CODE" /api/exuse; BODY="$RESP_BODY"
+check_contains "抽取失败保留旧值（不清空）" "$BODY" '"paid":"O-EX-1"'
+mock_hit "$ENV_CODE" /api/exraw; BODY="$RESP_BODY"
+check_contains "非 JSON 响应记 fail:not-json" "$MOCK_HDRS" "X-Mock-Scenario-Extract: orderId=fail:not-json"
+config_get "$ENV_CODE"
+check_eq "config 下发的是当前生效值（动态覆盖静态）" "$(printf '%s' "$RESP_BODY" | jq -r '.scenario.variables.orderId')" "O-EX-1"
+# 调用日志的 diagnostics 证据：来源步 extractions、消费步 extractedNames
+sleep 1
+call GET "/api/projects/$PROJECT_ID/logs?matched=true&ruleId=$RAW_ID&page=0&size=1" ""
+RAW_DIAG="$(printf '%s' "$RESP_BODY" | jq -r '.content[0].diagnostics | fromjson | .scenario.extractions[0] | "\(.var)=\(.status)"')"
+check_eq "来源步日志 diagnostics 记录 extractions" "$RAW_DIAG" "orderId=fail:not-json"
+call GET "/api/projects/$PROJECT_ID/logs?matched=true&ruleId=$USE_ID&page=0&size=1" ""
+USE_NAMES="$(printf '%s' "$RESP_BODY" | jq -r '.content[0].diagnostics | fromjson | .scenario.extractedNames')"
+check_contains "消费步日志 diagnostics 记录 extractedNames" "$USE_NAMES" "orderId"
+# 重新启用即清空（内存联动状态从干净开始）
+call PUT "/api/projects/$PROJECT_ID/scenarios/active?environment=$ENV_CODE" "{\"scenarioId\":$EX_SCENARIO_ID}"
+check_eq "重新启用抽取场景返回 200" "$HTTP_STATUS" "200"
+mock_hit "$ENV_CODE" /api/exuse; BODY="$RESP_BODY"
+check_contains "重新启用后动态值已清空回到静态视图" "$BODY" '"paid":"STATIC-777"'
+call PUT "/api/projects/$PROJECT_ID/scenarios/active?environment=$ENV_CODE" '{"scenarioId":null}'
+call DELETE "/api/projects/$PROJECT_ID/scenarios/$EX_SCENARIO_ID" ""
+check_eq "抽取场景可正常删除（200）" "$HTTP_STATUS" "200"
 
 # 跨项目隔离
 call POST /api/projects "{\"code\":\"${PROJECT_CODE}X\",\"name\":\"scenarios gate other\",\"description\":\"throwaway\"}"

@@ -1,9 +1,10 @@
-// 场景切换页的常备 CDP 门禁（配套 ui_frontend_scenarios_smoke.sh，backlog #2 / R21+R22）。
+// 场景切换页的常备 CDP 门禁（配套 ui_frontend_scenarios_smoke.sh，backlog #2 / R21+R22+R23）。
 // 环境契约：UI_APP（preview 地址）、UI_CDP（Chrome devtools 地址）、UI_BASE（隔离后端）、
 // UI_SHOT_DIR（截图目录）。临时项目由本脚本经 API 种入「兜底 + 两个接口各一个可切换 Case」，
-// 全程只走浏览器完成：新建场景（接口勾选 + 每接口一个 Case + 场景变量）、必填校验、启用后横幅与
-// 成员芯片、无头请求真实按场景应答且变量渲染进 Body 并带回显头（经 UI_BASE 复核）、显式头优先、
-// 停用回落、编辑回填（成员与变量行）、删除清空引用，以及生产环境「启用」按钮禁用。
+// 全程只走浏览器完成：新建场景（接口勾选 + 每接口一个 Case + 场景变量 + R23 响应字段抽取）、
+// 必填校验、启用后横幅与成员芯片、无头请求真实按场景应答且变量/抽取值渲染进 Body 并带回显头
+// （经 UI_BASE 复核）、显式头优先、停用回落、编辑回填（成员/变量/抽取行）、删除清空引用，
+// 以及生产环境「启用」按钮禁用。
 // 常驻 8081/5173 全程不参与。
 import fs from 'node:fs'
 
@@ -52,8 +53,10 @@ const mkRule = async (name, path, caseName, priority, body) => (await jget(`/api
   })
 })).body
 const fallbackRule = await mkRule('ui-fallback', '/api/sc', null, 0, '{"tier":"base"}')
-const fastRule = await mkRule('ui-fast', '/api/sc', 'fast', 10, '{"tier":"fast","oid":"{{var.orderId}}"}')
-const quickRule = await mkRule('ui-quick', '/api/pay', 'quick', 10, '{"pay":"quick"}')
+// R23：/api/sc 是「来源步」（响应里带可抽取字段），/api/pay 是「消费步」（渲染抽取变量）
+const fastRule = await mkRule('ui-fast', '/api/sc', 'fast', 10,
+  '{"tier":"fast","oid":"{{var.orderId}}","data":{"orderNo":"EX-9527"}}')
+const quickRule = await mkRule('ui-quick', '/api/pay', 'quick', 10, '{"pay":"quick","from":"{{var.orderNo}}"}')
 if (!fallbackRule?.id || !fastRule?.id || !quickRule?.id) throw new Error('rule seeding failed')
 
 const mockHit = async (hitEnv, path, caseHeader) => {
@@ -201,6 +204,27 @@ try {
     '填写变量名 orderId')
   check(await evaluate(setInputValue(`(${dlgByTitle(CREATE)})?.querySelectorAll('.var-row .el-input__inner')[1]`, 'O-777')) === 'set',
     '填写变量值 O-777')
+
+  // 抽取区（R23）：给「来源步」/api/sc（fastRule）配一条 orderNo ← data.orderNo。
+  // 勾选行的 DOM 顺序是分组排序（/api/pay 在前），不能靠「第一个按钮」定位，改按 ruleId 找行。
+  const dlgHas = await evaluate(`(() => { const d = ${dlgByTitle(CREATE)}; return d ? d.innerText : '' })()`)
+  check(dlgHas.includes('响应字段抽取'), '勾选的成员出现「响应字段抽取」入口')
+  const addOnSc = `(() => {
+    const d = ${dlgByTitle(CREATE)}; if (!d) return 'missing-dialog'
+    const row = [...d.querySelectorAll('.pick-row')].find((r) => r.innerText.includes('/api/sc'))
+    const btn = row && [...row.querySelectorAll('button')].find((b) => (b.innerText || '').includes('响应字段抽取'))
+    if (!btn) return 'missing'
+    btn.click(); return 'clicked'
+  })()`
+  check(await evaluate(addOnSc) === 'clicked', '在 /api/sc 成员上点「响应字段抽取」加行')
+  await new Promise((r) => setTimeout(r, 300))
+  const scExtractInput = (idx) => `(() => {
+    const d = ${dlgByTitle(CREATE)}; if (!d) return null
+    const row = [...d.querySelectorAll('.pick-row')].find((r) => r.innerText.includes('/api/sc'))
+    return row ? row.querySelectorAll('.extract-row .el-input__inner')[${idx}] : null
+  })()`
+  check(await evaluate(setInputValue(scExtractInput(0), 'orderNo')) === 'set', '填写抽取目标变量 orderNo')
+  check(await evaluate(setInputValue(scExtractInput(1), 'data.orderNo')) === 'set', '填写抽取路径 data.orderNo')
   await shot('02-scenarios-editor')
 
   await evaluate(clickInDlg(CREATE, '创建场景'))
@@ -209,6 +233,7 @@ try {
   check(listText.includes('登录成功→下单→支付失败'), '场景卡片出现在列表')
   check(!listText.includes('生效中'), '新建场景默认未生效')
   check(listText.includes('变量 1 个'), '卡片标注变量数', listText.slice(0, 200))
+  check(listText.includes('抽取 1 个字段'), '卡片标注抽取字段数（R23）', listText.slice(0, 240))
 
   // 4) 启用 → 横幅 + 芯片 + 真实按场景应答
   check(await evaluate(clickWhere('.scenario-card button', '启用')) === 'clicked', '点击「启用」')
@@ -223,15 +248,20 @@ try {
   check(bannerText.includes('当前生效') && bannerText.includes('登录成功→下单→支付失败'), '横幅标注当前生效场景')
   check(bannerText.includes('/api/sc') && bannerText.includes('fast'), '横幅芯片展示接口→Case')
   check(bannerText.includes('变量 1 个'), '横幅标注变量数', bannerText.slice(0, 200))
+  check(bannerText.includes('抽取 1 个字段'), '横幅标注抽取字段数（R23）', bannerText.slice(0, 240))
   const hitActive = await mockHit(envCode, '/api/sc')
   check(hitActive.text.includes('"fast"'), '无头请求真实按场景 Case 应答（API 复核）', hitActive.text.slice(0, 60))
   check(hitActive.text.includes('"oid":"O-777"'), '场景变量渲染进命中响应 Body（UI 创建的场景）', hitActive.text.slice(0, 80))
   const echoRes = await fetch(`${base}/mock/${code}/api/sc`, { headers: { 'X-Mock-Env': envCode } })
   const echoVars = echoRes.headers.get('X-Mock-Scenario-Vars') || ''
   const echoActive = echoRes.headers.get('X-Mock-Scenario-Active') || ''
+  const echoExtract = echoRes.headers.get('X-Mock-Scenario-Extract') || ''
   await echoRes.text().catch(() => {})
   check(/^\d+$/.test(echoActive), '命中回显 X-Mock-Scenario-Active 为场景 id', echoActive)
-  check(echoVars === 'orderId', '命中回显 X-Mock-Scenario-Vars 列出变量名', echoVars)
+  check(echoVars === 'orderId,orderNo', '命中回显并入抽取变量名（R23）', echoVars)
+  check(echoExtract === 'orderNo=ok', '来源步回显 X-Mock-Scenario-Extract（R23）', echoExtract)
+  const hitPay = await mockHit(envCode, '/api/pay')
+  check(hitPay.text.includes('"from":"EX-9527"'), '后续步渲染前一步的抽取值（R23 主路径）', hitPay.text.slice(0, 90))
   const hitExplicit = await mockHit(envCode, '/api/sc', 'not-a-scenario-case')
   check(hitExplicit.text.includes('"base"'), '显式未知 Case 头照旧回落（未被场景劫持）')
   await shot('03-scenarios-active')
@@ -243,6 +273,8 @@ try {
   check(editText.includes('已选 2 个接口') && !editText.includes('已失效'), '编辑回填仍有效的成员且不报失效')
   const varNameBackfill = await evaluate(`(() => { const d = ${dlgByTitle('编辑场景')}; const el = d?.querySelector('.var-row .el-input__inner'); return el ? el.value : '' })()`)
   check(varNameBackfill === 'orderId', '编辑回填带回变量行（名称可见可改）', varNameBackfill)
+  const extractBackfill = await evaluate(`(() => { const d = ${dlgByTitle('编辑场景')}; const els = [...(d?.querySelectorAll('.extract-row .el-input__inner') || [])]; return els.map((e) => e.value).join('|') })()`)
+  check(extractBackfill === 'orderNo|data.orderNo', '编辑回填带回抽取行（R23）', extractBackfill)
   await evaluate(clickInDlg('编辑场景', '保存修改'))
   await waitFor(`!${dlgByTitle('编辑场景')}`, 12000, 'edit dialog close')
   ok('编辑保存成功（未激活态也能改）')

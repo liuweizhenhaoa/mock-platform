@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildItems,
+  EXTRACT_PATH_RE,
+  extractCount,
+  extractsToRows,
   itemsFromPicks,
   memberHealth,
   memberHealthText,
   pickCount,
+  rowsToExtracts,
   rowsToVars,
   scenarioMemberKey,
   selectionFromItems,
@@ -117,5 +122,72 @@ describe('varsToRows / rowsToVars（场景变量，R22）', () => {
   it('超过 50 个变量被拒', () => {
     const rows = Array.from({ length: 51 }, (_, i) => ({ name: `v${i}`, value: 'x' }))
     expect(rowsToVars(rows).error).toContain('50')
+  })
+})
+
+describe('响应字段抽取（R23）', () => {
+  it('EXTRACT_PATH_RE 与后端 JsonPathLite 同口径', () => {
+    expect(EXTRACT_PATH_RE.test('data.order.id')).toBe(true)
+    expect(EXTRACT_PATH_RE.test('items[0].sku')).toBe(true)
+    expect(EXTRACT_PATH_RE.test('a[12][3].b')).toBe(true)
+    expect(EXTRACT_PATH_RE.test('data[*].id')).toBe(false)
+    expect(EXTRACT_PATH_RE.test('a[-1]')).toBe(false)
+    expect(EXTRACT_PATH_RE.test('9bad')).toBe(false)
+    expect(EXTRACT_PATH_RE.test('')).toBe(false)
+  })
+
+  it('extractsToRows / rowsToExtracts 可往返，空行容忍', () => {
+    const rows = extractsToRows([{ var: 'orderId', from: 'data.orderId' }])
+    expect(rows).toEqual([{ var: 'orderId', from: 'data.orderId' }])
+    expect(extractsToRows(null)).toEqual([])
+    const result = rowsToExtracts([...rows, { var: '', from: '' }])
+    expect(result.error).toBe('')
+    expect(result.extract).toEqual([{ var: 'orderId', from: 'data.orderId' }])
+  })
+
+  it('非法路径/非法变量名/重名/超限都返回中文错误', () => {
+    expect(rowsToExtracts([{ var: 'v', from: 'data..x' }]).error).toContain('抽取路径')
+    expect(rowsToExtracts([{ var: '9bad!', from: 'a.b' }]).error).toContain('变量名')
+    expect(rowsToExtracts([{ var: 'v', from: 'a' }, { var: ' v ', from: 'b' }]).error).toContain('重复')
+    expect(rowsToExtracts([{ var: '', from: 'a' }]).error).toContain('目标变量名')
+    const many = Array.from({ length: 11 }, (_, i) => ({ var: `v${i}`, from: `a${i}` }))
+    expect(rowsToExtracts(many).error).toContain('10')
+  })
+
+  it('buildItems 把抽取按 ruleId 挂到成员上', () => {
+    const { items, error } = buildItems(
+      { 'GET /api/order': 12, 'GET /api/sc': 31 },
+      { 12: [{ var: 'orderId', from: 'data.orderId' }] }
+    )
+    expect(error).toBe('')
+    expect(items).toEqual([
+      { ruleId: 12, extract: [{ var: 'orderId', from: 'data.orderId' }] },
+      { ruleId: 31 }
+    ])
+  })
+
+  it('buildItems 传播成员校验错误并限制全场景总量 50', () => {
+    expect(buildItems({ 'GET /api/order': 12 }, { 12: [{ var: 'v', from: 'bad path' }] }).error)
+      .toContain('抽取路径')
+    const byRule = {}
+    const picks = {}
+    for (let m = 0; m < 6; m++) {
+      picks[`GET /api/e${m}`] = 100 + m
+      byRule[100 + m] = Array.from({ length: 10 }, (_, i) => ({ var: `v${m}_${i}`, from: 'a.b' }))
+    }
+    expect(buildItems(picks, byRule).error).toContain('50')
+  })
+
+  it('itemsFromPicks 旧形态不变（无抽取时只有 ruleId）', () => {
+    expect(itemsFromPicks({ 'GET /api/order': 12, 'POST /api/login': null })).toEqual([{ ruleId: 12 }])
+  })
+
+  it('extractCount 汇总场景各成员的抽取条数', () => {
+    expect(extractCount([
+      { extract: [{ var: 'a', from: 'x' }, { var: 'b', from: 'y' }] },
+      { extract: [] },
+      {}
+    ])).toBe(2)
+    expect(extractCount(null)).toBe(0)
   })
 })
