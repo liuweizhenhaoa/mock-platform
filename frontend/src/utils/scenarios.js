@@ -40,11 +40,31 @@ export function selectionFromItems(items, endpoints) {
   return { picks, detached }
 }
 
-/** 勾选表 → 保存载荷的 items（保持接口维度，每接口恰好一个 ruleId）。 */
+/** 勾选表 → 保存载荷的 items（保持接口维度，每接口恰好一个 ruleId；不带抽取配置的旧调用形态）。 */
 export function itemsFromPicks(picks) {
-  return Object.values(picks || {})
-    .filter((ruleId) => ruleId != null && ruleId !== '')
-    .map((ruleId) => ({ ruleId: Number(ruleId) }))
+  return buildItems(picks).items
+}
+
+/**
+ * 勾选表 + 每成员的抽取行 → 保存载荷 items（R23）。抽取按 ruleId 关联，非法行立即报错；
+ * 全场景抽取总量受 MAX_EXTRACTED_VARIABLES 约束（与后端 chooseItems 同口径）。
+ * 返回 {items, error}，error 非空时不保存。
+ */
+export function buildItems(picks, extractsByRule = {}) {
+  const items = []
+  let total = 0
+  for (const ruleId of Object.values(picks || {})
+    .filter((id) => id != null && id !== '')
+    .map((id) => Number(id))) {
+    const { extract, error } = rowsToExtracts(extractsByRule[ruleId])
+    if (error) return { items: null, error }
+    total += extract.length
+    if (total > MAX_EXTRACTED_VARIABLES) {
+      return { items: null, error: `全场景的响应字段抽取不能超过 ${MAX_EXTRACTED_VARIABLES} 个变量。` }
+    }
+    items.push(extract.length ? { ruleId, extract } : { ruleId })
+  }
+  return { items, error: '' }
 }
 
 export function pickCount(picks) {
@@ -116,4 +136,61 @@ export function rowsToVars(rows) {
     return { vars: null, error: `场景变量不能超过 ${MAX_VARIABLES} 个。` }
   }
   return { vars, error: '' }
+}
+
+// ---------------------------------------------------------------- 响应字段抽取（R23）
+
+/** 与后端 JsonPathLite.PATH_PATTERN 同口径：点号字段 + 数字下标，无通配/过滤/表达式。 */
+export const EXTRACT_PATH_RE = /^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_-]*|\[\d{1,6}\])*$/
+export const MAX_EXTRACT_PATH_LENGTH = 256
+export const MAX_EXTRACTS_PER_ITEM = 10
+/** 全场景抽取变量总量，与后端 ScenarioExtractionService.MAX_EXTRACTED_VARIABLES 同口径。 */
+export const MAX_EXTRACTED_VARIABLES = 50
+
+/** 场景视图 item.extract → 编辑器行数组（回填用）。 */
+export function extractsToRows(extract) {
+  return (extract || []).map((row) => ({
+    var: String(row?.var ?? ''),
+    from: String(row?.from ?? ''),
+  }))
+}
+
+/**
+ * 编辑器行数组 → 成员的 extract 载荷，口径对齐后端 validateExtracts：空行（两格都没填）容忍
+ * 跳过；变量名与静态变量同口径；路径必须匹配 EXTRACT_PATH_RE 且 ≤256 字符；同成员不重名；
+ * 条数 ≤10。返回 {extract, error}，error 非空时不保存。
+ */
+export function rowsToExtracts(rows) {
+  const out = []
+  const seen = new Set()
+  for (const row of rows || []) {
+    const name = String(row?.var ?? '').trim()
+    const from = String(row?.from ?? '').trim()
+    if (!name && !from) continue
+    if (!name) return { extract: null, error: '抽取行需要填写目标变量名（或删除该行）。' }
+    if (!VARIABLE_NAME_RE.test(name)) {
+      return {
+        extract: null,
+        error: `抽取变量名「${name}」不合法：需以字母或下划线开头，仅含字母/数字/_.-，长度 1–64。`,
+      }
+    }
+    if (from.length > MAX_EXTRACT_PATH_LENGTH || !EXTRACT_PATH_RE.test(from)) {
+      return {
+        extract: null,
+        error: `变量「${name}」的抽取路径不合法：需为点号字段与数字下标组合，如 data.order.id 或 items[0].sku。`,
+      }
+    }
+    if (seen.has(name)) return { extract: null, error: `抽取变量「${name}」重复定义。` }
+    seen.add(name)
+    out.push({ var: name, from })
+    if (out.length > MAX_EXTRACTS_PER_ITEM) {
+      return { extract: null, error: `单个成员的响应字段抽取不能超过 ${MAX_EXTRACTS_PER_ITEM} 条。` }
+    }
+  }
+  return { extract: out, error: '' }
+}
+
+/** 场景行（view items）里的抽取总条数：列表卡片与生效横幅的摘要用。 */
+export function extractCount(items) {
+  return (items || []).reduce((total, item) => total + ((item?.extract || []).length), 0)
 }

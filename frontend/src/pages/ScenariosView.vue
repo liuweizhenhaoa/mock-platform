@@ -12,7 +12,9 @@ import {
 } from '../api/scenarios'
 import { filterEndpoints, groupByEndpoint } from '../utils/endpointCases'
 import {
-  itemsFromPicks,
+  buildItems,
+  extractCount,
+  extractsToRows,
   memberHealth,
   memberHealthText,
   pickCount,
@@ -58,9 +60,10 @@ const editingId = ref(null)
 const saving = ref(false)
 const saveError = ref('')
 const search = ref('')
-const form = reactive({ name: '', description: '', picks: {}, vars: [] })
+const form = reactive({ name: '', description: '', picks: {}, vars: [], extracts: {} })
 // 模板里直接写 {{ 会被 Vue 当作插值起点，占位符示例统一从这个常量渲染。
 const varHint = '{{var.名称}}'
+const extractHint = '{{var.orderId}}'
 
 const visibleEndpoints = computed(() => filterEndpoints(endpoints.value, search.value))
 const pickedCount = computed(() => pickCount(form.picks))
@@ -127,6 +130,7 @@ function openCreate() {
   form.description = ''
   form.picks = {}
   form.vars = []
+  form.extracts = {}
   saveError.value = ''
   search.value = ''
   dialogVisible.value = true
@@ -139,6 +143,13 @@ function openEdit(row) {
   const { picks, detached } = selectionFromItems(row.items || [], endpoints.value)
   form.picks = picks
   form.vars = varsToRows(row.variables)
+  // 抽取配置回填（R23）：按 ruleId 归组，成员掉出候选时行自然不被引用
+  const extracts = {}
+  for (const item of row.items || []) {
+    const rows = extractsToRows(item.extract)
+    if (rows.length && item.ruleId != null) extracts[Number(item.ruleId)] = rows
+  }
+  form.extracts = extracts
   saveError.value = detached.length
     ? `有 ${detached.length} 个成员规则已删除或不再是可切换 Case，保存前请重新勾选。`
     : ''
@@ -153,6 +164,22 @@ function addVarRow() {
 
 function removeVarRow(index) {
   form.vars.splice(index, 1)
+}
+
+/** 某成员（ruleId）当前的抽取行数组（只读视图；创建只发生在 addExtractRow，避免渲染期写状态）。 */
+function extractRows(ruleId) {
+  return form.extracts[Number(ruleId)] || []
+}
+
+function addExtractRow(ruleId) {
+  const key = Number(ruleId)
+  if (!form.extracts[key]) form.extracts[key] = []
+  if (form.extracts[key].length >= 10) return
+  form.extracts[key].push({ var: '', from: '' })
+}
+
+function removeExtractRow(ruleId, index) {
+  extractRows(ruleId).splice(index, 1)
 }
 
 function closeDialog() {
@@ -182,11 +209,16 @@ async function submit() {
     saveError.value = varsError
     return
   }
+  const { items, error: extractError } = buildItems(form.picks, form.extracts)
+  if (extractError) {
+    saveError.value = extractError
+    return
+  }
   const payload = {
     environmentId: store.currentEnvironmentId,
     name: form.name.trim(),
     description: form.description.trim() || null,
-    items: itemsFromPicks(form.picks),
+    items,
     variables: Object.keys(vars).length ? vars : null
   }
   saving.value = true
@@ -273,7 +305,9 @@ async function remove(row) {
       ：启用后，<code>/mock/**</code> 上<strong>没带</strong> <code>X-Mock-Case</code> 头的请求会按场景为每个接口
       选定的 Case 应答；带了显式头的请求仍以头为准，SDK/插件手动选 Case 的行为不变。停用或成员规则被停用/过期时，
       对应接口自然回落到默认 Case，不会 404。场景变量（<code>{{ varHint }}</code>）会在命中时渲染进
-      成员响应的 Body 与自定义响应头；从上一个接口响应自动抽取变量为后续能力。
+      成员响应的 Body 与自定义响应头；给成员配「响应字段抽取」后，该接口命中时会从响应里按路径
+      （如 <code>data.order.id</code>）抽标量进场景变量，后续接口命中即用 <code>{{ extractHint }}</code>
+      读到最新值——动态值覆盖同名静态值，停用/重新启用场景后清空。
       <span v-if="isProduction" class="prod">生产环境不允许启用场景。</span>
     </div>
 
@@ -285,6 +319,9 @@ async function remove(row) {
           {{ (activeScenario.items || []).length }} 个接口
           <template v-if="activeScenario.variables && Object.keys(activeScenario.variables).length">
             · 变量 {{ Object.keys(activeScenario.variables).length }} 个
+          </template>
+          <template v-if="extractCount(activeScenario.items)">
+            · 抽取 {{ extractCount(activeScenario.items) }} 个字段
           </template>
           <span v-if="activeHealthText"> · {{ activeHealthText }}</span>
         </small>
@@ -301,6 +338,10 @@ async function remove(row) {
           <el-tag size="small" :type="methodType(item.method)" disable-transitions>{{ item.method }}</el-tag>
           <code>{{ item.path }}</code>
           → <b>{{ item.caseName }}</b>
+          <em v-if="item.extract && item.extract.length" class="extract-tag"
+              :title="`命中后抽取：${item.extract.map((e) => `${e.var} ← ${e.from}`).join('，')}`">
+            抽取 {{ item.extract.length }} 个
+          </em>
           <i v-if="item.expired">已过期</i>
           <i v-else-if="!item.enabled">已停用</i>
         </span>
@@ -354,6 +395,10 @@ async function remove(row) {
             <code>{{ item.path }}</code>
             → <b>{{ item.caseName }}</b>
             <span class="rule-name">{{ item.ruleName }}</span>
+            <em v-if="item.extract && item.extract.length" class="extract-tag"
+                :title="`命中后抽取：${item.extract.map((e) => `${e.var} ← ${e.from}`).join('，')}`">
+              抽取 {{ item.extract.length }} 个
+            </em>
             <i v-if="item.expired">已过期</i>
             <i v-else-if="!item.enabled">已停用</i>
           </li>
@@ -363,6 +408,9 @@ async function remove(row) {
             {{ (row.items || []).length }} 个成员
             <template v-if="row.variables && Object.keys(row.variables).length">
               · 变量 {{ Object.keys(row.variables).length }} 个
+            </template>
+            <template v-if="extractCount(row.items)">
+              · 抽取 {{ extractCount(row.items) }} 个字段
             </template>
             · 更新于 {{ formatDateTime(row.updatedAt) }}
           </small>
@@ -420,6 +468,36 @@ async function remove(row) {
                   </i>
                 </el-radio>
               </el-radio-group>
+              <!-- 响应字段抽取（R23）：该成员命中时从响应体抽标量进场景变量 -->
+              <div v-if="form.picks[endpoint.key] != null" class="extract-block">
+                <div
+                  v-for="(row, index) in extractRows(form.picks[endpoint.key])"
+                  :key="index"
+                  class="extract-row"
+                >
+                  <el-input v-model="row.var" size="small" placeholder="目标变量，如 orderId" class="extract-var" />
+                  <el-input v-model="row.from" size="small" placeholder="来源路径，如 data.order.id" class="extract-from" />
+                  <el-button size="small" text type="danger" @click="removeExtractRow(form.picks[endpoint.key], index)">
+                    移除
+                  </el-button>
+                </div>
+                <el-button
+                  v-if="!extractRows(form.picks[endpoint.key]).length"
+                  size="small"
+                  plain
+                  class="extract-add"
+                  @click="addExtractRow(form.picks[endpoint.key])"
+                >
+                  响应字段抽取
+                </el-button>
+                <small v-else class="extract-hint">
+                  命中该 Case 后按路径抽取（点号字段 + 数字下标，如 items[0].sku）·
+                  {{ extractRows(form.picks[endpoint.key]).length }}/10
+                  <el-button size="small" text type="primary" @click="addExtractRow(form.picks[endpoint.key])">
+                    再加一条
+                  </el-button>
+                </small>
+              </div>
             </div>
             <p v-if="!visibleEndpoints.length" class="pick-empty">
               {{ endpoints.length ? '没有匹配的接口，换个关键词试试。' : '当前环境还没有可切换的 Case 规则。' }}
@@ -647,6 +725,38 @@ async function remove(row) {
 }
 .var-value {
   flex: 1;
+}
+.extract-block {
+  margin: 6px 0 2px 24px;
+  display: grid;
+  gap: 6px;
+}
+.extract-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.extract-var {
+  width: 180px;
+}
+.extract-from {
+  flex: 1;
+}
+.extract-add {
+  justify-self: start;
+}
+.extract-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--pt-text-3, #9ca3af);
+  font-size: 12px;
+}
+.extract-tag {
+  font-style: normal;
+  font-size: 12px;
+  color: var(--el-color-primary);
+  white-space: nowrap;
 }
 .dialog-error {
   margin-top: 4px;
