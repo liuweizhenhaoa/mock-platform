@@ -494,6 +494,33 @@ else
   tail -30 "$batch_ui_log"
 fi
 
+echo "== 录制批量转规则 API (isolated) =="
+# R24 delivery, permanent gate: isolated backend proving the recordings->rules contract end to
+# end — preview never writes, value-pattern masking (phone/ID/Luhn card/email) with wildcard path
+# segments, in-batch dedupe to the newest recording, binary refusal, disabled drafts that only
+# serve masked bodies once enabled, skip/overwrite/duplicate strategies, selector filtering and
+# the production refusal on both endpoints.
+rec2rules_log="$ROOT/logs/verify-recordings-to-rules.log"
+if bash "$ROOT/scripts/verify-recordings-to-rules.sh" > "$rec2rules_log" 2>&1; then
+  ok "录制批量转规则：预检零写入、值级脱敏、三策略、selector、命中占位符与生产拒绝 (isolated)"
+else
+  bad "录制批量转规则：预检零写入、值级脱敏、三策略、selector、命中占位符与生产拒绝 (isolated)"
+  tail -40 "$rec2rules_log"
+fi
+
+echo "== Admin console 录制批量转规则向导 =="
+# CDP half of the R24 delivery: everything through the browser on the 流量录制 page — batch
+# checkbox mode, wizard scope/strategy/masking copy, preview stats without plaintext, commit to
+# disabled drafts (re-checked over API), skip re-run with the commit button disabled, the
+# overwrite-merge strategy, selector bulk pick and the production page refusing the entry.
+rec2rules_ui_log="$ROOT/logs/verify-frontend-recordings-to-rules-ui.log"
+if bash "$ROOT/scripts/ui_frontend_recordings_to_rules_smoke.sh" > "$rec2rules_ui_log" 2>&1; then
+  ok "录制转规则向导：批量勾选、预检脱敏、草稿停用、skip/覆盖、selector 与生产禁用一致 (CDP)"
+else
+  bad "录制转规则向导：批量勾选、预检脱敏、草稿停用、skip/覆盖、selector 与生产禁用一致 (CDP)"
+  tail -30 "$rec2rules_ui_log"
+fi
+
 echo "== Frontend SDK unit tests =="
 if (cd "$ROOT/mock-frontend-sdk" && npm test > "../logs/verify-sdk-tests.log" 2>&1); then
   ok "mock-frontend-sdk node --test suite"
