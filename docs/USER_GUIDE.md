@@ -385,7 +385,7 @@ trace / 日志 id。口径全部沿用调用日志表，不新增表也不新增
 
 **把 Case 打包成场景：整套一键切换**
 
-每个接口有了可切换 Case 之后，可以到左侧「场景切换」页把多个接口打包成一个业务场景（如「登录成功→下单→支付失败」）：新建场景 → 勾选接口 → 每个接口单选一个 Case → 点「启用」。启用后当前环境里**没带** `X-Mock-Case` 头的 `/mock/**` 请求就按场景选定的 Case 应答；带了显式头的请求仍以头为准，SDK/插件里手动选 Case 的行为完全不变。成员规则被停用、过期或删除时，对应接口自然回落到默认 Case，不会 404。「当前生效」是环境级状态：dev 和 sit 可以各启用各的场景。停用场景或删除场景（会自动清理生效引用）后一切照旧。场景启用时 `/api/mock-client/config` 还会附带 `scenario` 块把 Case 映射下发给前端（旧版 SDK 会忽略这个新增字段）。跨接口变量联动是后续能力，数据模型已预留。生产环境不允许启用场景。对应 API：`GET/POST /api/projects/{projectId}/scenarios`、`PUT/DELETE /api/projects/{projectId}/scenarios/{id}`、`PUT /api/projects/{projectId}/scenarios/active?environment=dev`（body `{"scenarioId":N|null}`）。
+每个接口有了可切换 Case 之后，可以到左侧「场景切换」页把多个接口打包成一个业务场景（如「登录成功→下单→支付失败」）：新建场景 → 勾选接口 → 每个接口单选一个 Case →（可选）添加场景变量 → 点「启用」。启用后当前环境里**没带** `X-Mock-Case` 头的 `/mock/**` 请求就按场景选定的 Case 应答；带了显式头的请求仍以头为准，SDK/插件里手动选 Case 的行为完全不变。成员规则被停用、过期或删除时，对应接口自然回落到默认 Case，不会 404。「当前生效」是环境级状态：dev 和 sit 可以各启用各的场景。停用场景或删除场景（会自动清理生效引用）后一切照旧。场景启用时 `/api/mock-client/config` 还会附带 `scenario` 块把 Case 映射与变量下发给前端（旧版 SDK 会忽略这些新增字段）。**场景变量**（如 `orderId=O-777`）会在命中时渲染进响应 Body 与自定义响应头里的 `{{var.orderId}}` 占位符（裸名 `{{orderId}}` 也可以，未知名字原样保留方便发现拼写错误）；命中响应带 `X-Mock-Scenario-Active: <场景id>` 与 `X-Mock-Scenario-Vars: <变量名>` 回显头，调用日志的场景证据同样可见。从上一个接口的响应里自动抽取字段作为变量是后续能力。生产环境不允许启用场景。对应 API：`GET/POST /api/projects/{projectId}/scenarios`、`PUT/DELETE /api/projects/{projectId}/scenarios/{id}`、`PUT /api/projects/{projectId}/scenarios/active?environment=dev`（body `{"scenarioId":N|null}`）。
 
 #### 5）平台下发配置接口
 
@@ -712,8 +712,9 @@ HTTP 规则支持两套条件字段，可同时存在，所有条件按 **AND** 
 | `{{request.header.<name>}}` | 请求头，例如 `{{request.header.X-Trace-Id}}` |
 | `{{request.pathvar.<name>}}` | 路径变量，例如规则 `/users/{id}` 可用 `{{request.pathvar.id}}` |
 | `{{request.body}}` | 平台捕获并脱敏、截断后的请求体文本（日志预览上限 4KB），不要依赖它还原大报文或敏感原文 |
+| `{{var.<name>}}` | 场景静态变量（如 `{{var.orderId}}`，裸名 `{{orderId}}` 亦可），仅当环境启用了带该变量的场景时渲染；未启用或名字未定义时原样保留，详见「把 Case 打包成场景」 |
 
-`request.*` 的名称不区分大小写；请求里不存在的值会展开为空字符串；无法识别的变量会原样保留。命中响应中会带 `X-Mock-Result: HIT`、`X-Mock-Rule-Id`、`X-Mock-Delay-Ms`，有规则版本时带 `X-Mock-Rule-Version`，并带 `X-Mock-Trace-Id`。规则用 `X-Mock-Case` 头条件表达 Case 时，响应还会回显 `X-Mock-Case: <name>`（只有真的按该 Case 命中才回显），前端浮窗据此区分「切到了」和「被兜底忽略了」。
+`request.*` 的名称不区分大小写；请求里不存在的值会展开为空字符串；无法识别的变量会原样保留。命中响应中会带 `X-Mock-Result: HIT`、`X-Mock-Rule-Id`、`X-Mock-Delay-Ms`，有规则版本时带 `X-Mock-Rule-Version`，并带 `X-Mock-Trace-Id`。规则用 `X-Mock-Case` 头条件表达 Case 时，响应还会回显 `X-Mock-Case: <name>`（只有真的按该 Case 命中才回显），前端浮窗据此区分「切到了」和「被兜底忽略了」；环境有生效场景时另带 `X-Mock-Scenario-Active: <场景id>` 与 `X-Mock-Scenario-Vars: <变量名清单>`。
 
 ### 4.3 有状态响应序列
 
@@ -1178,7 +1179,7 @@ Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制�
 | 规则体检 | `GET /api/projects/{projectId}/http-rules/diagnostics?environment=dev` |
 | 覆盖率 / 契约校验 | `POST /api/projects/{projectId}/http-rules/coverage/openapi`、`POST /api/projects/{projectId}/http-rules/contract/openapi`（multipart：`file`、`environmentId`） |
 | 契约差异一键同步 | `POST /api/projects/{projectId}/http-rules/contract/sync`（multipart：`file`、`environmentId`、`createMissing`/`updateChanged`/`disableExtra`；需 EDIT，生产环境拒绝） |
-| 场景 CRUD / 整套切换 | `GET/POST /api/projects/{projectId}/scenarios?environment=dev`、`PUT/DELETE /api/projects/{projectId}/scenarios/{id}`、`PUT /api/projects/{projectId}/scenarios/active?environment=dev`（body `{"scenarioId":N\|null}`；「当前生效」是环境级，显式 `X-Mock-Case` 头永远优先，生产禁止启用） |
+| 场景 CRUD / 整套切换 / 变量 | `GET/POST /api/projects/{projectId}/scenarios?environment=dev`、`PUT/DELETE /api/projects/{projectId}/scenarios/{id}`（body 可带 `variables:{名:字符串值}`）、`PUT /api/projects/{projectId}/scenarios/active?environment=dev`（body `{"scenarioId":N\|null}`；「当前生效」是环境级，显式 `X-Mock-Case` 头只豁免注入不豁免变量渲染，生产禁止启用） |
 | 日志查询 / 导出 | `GET /api/projects/{projectId}/logs?type=HTTP&environment=dev&page=0&size=20`、`GET /api/projects/{projectId}/logs/export?...` |
 | 近 24h 命中聚合 | `GET /api/projects/{projectId}/http-rules/hit-stats?environment=dev&hours=24`（`hours` 1–720；返回 `totals` + 按规则的 `rules[]`、按接口的 `endpoints[]`、按具体 URL 的 `paths[]`，只算 `type=HTTP` 的调用日志；`totals` 仅计现存规则，已删除规则的命中在 `orphanRules`/`orphanHits` 单列；命中快照带 `lastCaseHeader` / `lastCaseName` / `lastCaseClaimed` 说明请求要的 Case 到底有没有被认领） |
 | 录制设置 / 列表 | `GET/PUT /api/projects/{projectId}/recording-settings?environment=dev`、`GET /api/projects/{projectId}/recordings?environment=dev` |
