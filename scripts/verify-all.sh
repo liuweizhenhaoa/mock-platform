@@ -392,6 +392,20 @@ else
   tail -30 "$cache_replay_ui_log"
 fi
 
+echo "== Admin console Overview 调用趋势（hit-trend 同源读数） =="
+# Round-19 delivery: the Overview trend chart and the 近 1 小时命中率 card read the same hit-trend
+# endpoint as the workbench dialog (minute/hour/day windows) instead of bucketing the newest 200
+# logs client-side. Over CDP this pins: legend and card numbers equal the endpoint totals (hit /
+# miss / fault), 24-hour and 7-day modes render 24/7 bars, the tooltip carries the fault line, and
+# fresh traffic shows up after reload.
+overview_trend_ui_log="$ROOT/logs/verify-frontend-overview-trend-ui.log"
+if bash "$ROOT/scripts/ui_frontend_overview_trend_smoke.sh" > "$overview_trend_ui_log" 2>&1; then
+  ok "Overview 趋势与命中率卡走服务端 hit-trend，两档柱数与故障读数正确 (CDP)"
+else
+  bad "Overview 趋势与命中率卡走服务端 hit-trend，两档柱数与故障读数正确 (CDP)"
+  tail -30 "$overview_trend_ui_log"
+fi
+
 echo "== Batch mock API (isolated) =="
 # Isolated temporary H2 backend on random loopback ports: never touches the resident 8081 data.
 batch_api_log="$ROOT/logs/verify-batch-mock.log"
