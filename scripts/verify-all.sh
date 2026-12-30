@@ -406,6 +406,32 @@ else
   tail -30 "$overview_trend_ui_log"
 fi
 
+echo "== OpenAPI 契约同步 API (isolated) =="
+# Round-20 delivery: the coverage dialog's 一键同步 turns missing/extra rows into scoped writes.
+# Isolated backend proves create-missing + idempotent re-sync, drift stays in pendingReview until
+# updateChanged is opted in, extra rules get disabled (never deleted), and the guards (no action
+# checked, broken doc, production environment, cross-project environment) reject without writes.
+contract_sync_log="$ROOT/logs/verify-contract-sync.log"
+if bash "$ROOT/scripts/verify-contract-sync.sh" > "$contract_sync_log" 2>&1; then
+  ok "契约同步：补缺失/漂移需确认/停用文档外不删除/生产与跨项目拒绝 (isolated)"
+else
+  bad "契约同步：补缺失/漂移需确认/停用文档外不删除/生产与跨项目拒绝 (isolated)"
+  tail -40 "$contract_sync_log"
+fi
+
+echo "== Admin console OpenAPI 覆盖率弹窗（一键同步契约差异） =="
+# CDP half of the R20 delivery: inject the document into the coverage dialog, sync with only
+# 补缺失 (no confirm dialog, direct run), then with 停用文档外 (must confirm), and assert the
+# alert counts, the auto re-analysis (缺失归零), backend-side create/disable evidence and the
+# all-unchecked front-end guard.
+contract_sync_ui_log="$ROOT/logs/verify-frontend-contract-sync-ui.log"
+if bash "$ROOT/scripts/ui_frontend_contract_sync_smoke.sh" > "$contract_sync_ui_log" 2>&1; then
+  ok "覆盖率弹窗一键同步：默认勾选、二次确认、结果回读与后端核账一致 (CDP)"
+else
+  bad "覆盖率弹窗一键同步：默认勾选、二次确认、结果回读与后端核账一致 (CDP)"
+  tail -30 "$contract_sync_ui_log"
+fi
+
 echo "== Batch mock API (isolated) =="
 # Isolated temporary H2 backend on random loopback ports: never touches the resident 8081 data.
 batch_api_log="$ROOT/logs/verify-batch-mock.log"
