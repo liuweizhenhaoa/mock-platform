@@ -154,17 +154,25 @@ public class OpenApiImportService {
 
     // ------------------------------------------------------------------ classification
 
-    private record PreviewRow(
+    /**
+     * One classified document operation. {@code conflictKind} refines the {@code conflict}
+     * status for callers that must not treat every conflict alike: {@code batch-duplicate}
+     * (same identity twice inside the document), {@code foreign} (an existing rule owned by
+     * another actor) and {@code drift} (same-owner rule whose content differs). Package-private
+     * so {@link OpenApiContractSyncService} can reuse the exact classification the wizard shows.
+     */
+    record PreviewRow(
             OpenApiSpecParser.ParsedOperation operation,
             HttpRuleRequest rule,
             String status,
             String reason,
             Long existingRuleId,
-            String identity
+            String identity,
+            String conflictKind
     ) {
     }
 
-    private List<PreviewRow> classify(OpenApiSpecParser.ParsedSpec parsed, Environment environment) {
+    List<PreviewRow> classify(OpenApiSpecParser.ParsedSpec parsed, Environment environment) {
         List<HttpMockRule> existing = ruleRepository
                 .findByProjectIdAndEnvironmentIdOrderByPriorityDescIdAsc(
                         environment.getProjectId(), environment.getId());
@@ -178,19 +186,19 @@ public class OpenApiImportService {
         for (OpenApiSpecParser.ParsedOperation operation : parsed.operations()) {
             if (!"new".equals(operation.status()) || operation.rule() == null) {
                 rows.add(new PreviewRow(operation, operation.rule(), "unsupported",
-                        operation.reason(), null, null));
+                        operation.reason(), null, null, null));
                 continue;
             }
             String identity = identityOf(operation.rule());
             if (!seenInBatch.add(identity)) {
                 rows.add(new PreviewRow(operation, operation.rule(), "conflict",
                         "本批次内重复（同一 method+path+targetHost），后出现的条目会被跳过或覆盖", null,
-                        identity));
+                        identity, "batch-duplicate"));
                 continue;
             }
             List<HttpMockRule> matches = byIdentity.getOrDefault(identity, List.of());
             if (matches.isEmpty()) {
-                rows.add(new PreviewRow(operation, operation.rule(), "new", "", null, identity));
+                rows.add(new PreviewRow(operation, operation.rule(), "new", "", null, identity, null));
                 continue;
             }
             HttpMockRule other = matches.stream()
@@ -199,18 +207,19 @@ public class OpenApiImportService {
             if (other != null) {
                 rows.add(new PreviewRow(operation, operation.rule(), "conflict",
                         "已存在他人创建的相同规则（#" + other.getId() + "，"
-                                + ownerOf(other) + "），覆盖会改写对方规则", other.getId(), identity));
+                                + ownerOf(other) + "），覆盖会改写对方规则", other.getId(), identity,
+                        "foreign"));
                 continue;
             }
             HttpMockRule sameOwner = matches.get(0);
             if (sameContent(sameOwner, operation.rule())) {
                 rows.add(new PreviewRow(operation, operation.rule(), "unchanged",
                         "已存在内容一致的规则（#" + sameOwner.getId() + "），无需重复导入",
-                        sameOwner.getId(), identity));
+                        sameOwner.getId(), identity, null));
             } else {
                 rows.add(new PreviewRow(operation, operation.rule(), "conflict",
                         "已存在相同身份规则（#" + sameOwner.getId() + "），选择覆盖会更新该规则",
-                        sameOwner.getId(), identity));
+                        sameOwner.getId(), identity, "drift"));
             }
         }
         return rows;
@@ -244,7 +253,7 @@ public class OpenApiImportService {
 
     // ------------------------------------------------------------------ helpers
 
-    private HttpRuleRequest withTarget(HttpRuleRequest rule, Long environmentId, Instant expiresAt) {
+    HttpRuleRequest withTarget(HttpRuleRequest rule, Long environmentId, Instant expiresAt) {
         if (!Objects.equals(rule.environmentId(), environmentId)
                 || !Objects.equals(rule.expiresAt(), expiresAt)) {
             return new HttpRuleRequest(

@@ -163,7 +163,8 @@ public class OpenApiCoverageService {
         return rule.getExpiresAt() != null && !rule.getExpiresAt().isAfter(now);
     }
 
-    private boolean methodMatches(HttpMockRule rule, String method) {
+    /** Shared with {@link OpenApiContractSyncService} so both read "covered" identically. */
+    static boolean methodMatches(HttpMockRule rule, String method) {
         if (rule.getMethod() == null || "ANY".equalsIgnoreCase(rule.getMethod())) {
             return true;
         }
