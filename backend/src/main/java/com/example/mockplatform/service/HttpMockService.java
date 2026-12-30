@@ -72,6 +72,14 @@ public class HttpMockService {
     public static final String CLIENT_TRACE_HEADER = "X-Trace-Id";
     /** TradeAgent batch id used only as an extra log filter. */
     public static final String TRADE_BATCH_HEADER = "X-Trade-Batch";
+    /** 命中回显（R22）：当前环境生效中的场景 id（头值须 ASCII，场景名可能含中文）。这是响应头，与冻结的入站 X-Mock-Scenario 机制无关。 */
+    public static final String SCENARIO_ACTIVE_HEADER = "X-Mock-Scenario-Active";
+    /** 命中回显（R22）：生效场景声明的变量名（升序、逗号分隔），值不进响应头避免噪音。 */
+    public static final String SCENARIO_VARS_HEADER = "X-Mock-Scenario-Vars";
+
+    /** 本请求的场景运行时上下文（R22）：生效场景 id/名、静态变量、为本请求注入的 Case（可 null）。 */
+    record ScenarioContext(Long id, String name, Map<String, String> variables, String injectedCase) {
+    }
 
     private final ProjectRepository projectRepository;
     private final HttpMockRuleRepository ruleRepository;
@@ -142,7 +150,7 @@ public class HttpMockService {
         Project project = projectRepository.findByCode(projectCode).orElse(null);
         if (project == null) {
             String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
-                    requestBody, List.of(), null);
+                    requestBody, List.of(), null, null);
             String traceId = logService.recordDetailed(null, null, "HTTP", target, false, null, null,
                     "PROJECT_NOT_FOUND", requestSummary(method, path, queryString), headers, body,
                     "404 project code '" + projectCode + "' not found", elapsedMsCeil(startedAt),
@@ -173,7 +181,7 @@ public class HttpMockService {
                             .findFirst())
                     .orElse(null);
             String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
-                    requestBody, List.of(), null);
+                    requestBody, List.of(), null, null);
             String traceId = logService.recordDetailed(project.getId(), null, "HTTP", target,
                     false, null, null, "MISSING_ENV",
                     requestSummary(method, path, queryString), headers, body,
@@ -195,7 +203,7 @@ public class HttpMockService {
                 .findEnvironment(project.getId(), requestedEnvironment).orElse(null);
         if (environment == null) {
             String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
-                    requestBody, List.of(), null);
+                    requestBody, List.of(), null, null);
             String traceId = logService.recordDetailed(project.getId(), requestedEnvironment, "HTTP",
                     target, false, null, null, "ENV_NOT_FOUND",
                     requestSummary(method, path, queryString), headers, body,
@@ -215,7 +223,7 @@ public class HttpMockService {
             // Defense in depth: even a direct /mock call (or an agent forwarding from an older
             // rule cache) must not receive a mock response in production.
             String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
-                    requestBody, List.of(), null);
+                    requestBody, List.of(), null, null);
             String traceId = logService.recordDetailed(project.getId(), environmentCode, "HTTP", target,
                     false, null, null, ProductionGuard.REASON,
                     requestSummary(method, path, queryString), headers, body,
@@ -241,25 +249,33 @@ public class HttpMockService {
                 .toList();
         rules = orderBySpecificity(rules);
 
-        // 场景化 Case 注入（backlog #2 / R21）：只有「本环境启用了场景」且「调用方没有显式带
-        // X-Mock-Case 头」时才发生。按分层后的匹配顺序取第一条「场景成员且能命中本请求」的规则，
-        // 把它的 Case 名当作请求头注入——之后的匹配、回显、认领判定、回落全部走既有链路，等同于
-        // 「调用方自己带了这个 Case」。显式头永远优先；成员规则被停用/删除后不在候选集里，
-        // 自然回落兜底。环境无场景时这里是一次字段判空，热路径零开销。
-        if (environment.getActiveScenarioId() != null
-                && request.getHeader(MockClientConfigService.CASE_HEADER) == null) {
-            Map<Long, String> scenarioCases = scenarioService.activeCaseMap(environment);
-            if (!scenarioCases.isEmpty()) {
-                for (HttpMockRule rule : rules) {
-                    String injected = scenarioCases.get(rule.getId());
-                    if (injected != null
-                            && ("ANY".equalsIgnoreCase(rule.getMethod())
-                                || method.equalsIgnoreCase(rule.getMethod()))
-                            && pathMatches(rule.getPath(), path)) {
-                        request = new InjectedHeaderRequest(request,
-                                MockClientConfigService.CASE_HEADER, injected);
-                        headers = LogSanitizer.headers(request);
-                        break;
+        // 场景化运行时上下文（backlog #2 / R21 注入 + R22 变量渲染）：「有生效场景」即建立上下文。
+        // Case 注入只发生在「调用方没有显式带 X-Mock-Case 头」时：按分层后的匹配顺序取第一条
+        // 「场景成员且能命中本请求」的规则，把它的 Case 名当作请求头注入——之后的匹配、回显、
+        // 认领判定、回落全部走既有链路，等同于「调用方自己带了这个 Case」。显式头永远优先；成员
+        // 规则被停用/删除后不在候选集里，自然回落兜底。变量渲染跟着「场景生效」走：命中响应的
+        // Body 与自定义响应头里的 {{var.x}} 按场景静态变量替换，未知名字保持字面（R22）。
+        // 环境无场景时这里只是一次字段判空，热路径零开销。
+        ScenarioContext scenarioCtx = null;
+        if (environment.getActiveScenarioId() != null) {
+            ScenarioService.ActiveScenario active = scenarioService.activeScenario(environment);
+            if (active != null) {
+                scenarioCtx = new ScenarioContext(active.id(), active.name(), active.variables(), null);
+                if (!active.cases().isEmpty()
+                        && request.getHeader(MockClientConfigService.CASE_HEADER) == null) {
+                    for (HttpMockRule rule : rules) {
+                        String injected = active.cases().get(rule.getId());
+                        if (injected != null
+                                && ("ANY".equalsIgnoreCase(rule.getMethod())
+                                    || method.equalsIgnoreCase(rule.getMethod()))
+                                && pathMatches(rule.getPath(), path)) {
+                            request = new InjectedHeaderRequest(request,
+                                    MockClientConfigService.CASE_HEADER, injected);
+                            headers = LogSanitizer.headers(request);
+                            scenarioCtx = new ScenarioContext(active.id(), active.name(),
+                                    active.variables(), injected);
+                            break;
+                        }
                     }
                 }
             }
@@ -288,7 +304,7 @@ public class HttpMockService {
             }
             return dispatch(project, environmentCode, rules, request, method, path, queryString,
                     safeQuery, headers, body, requestBody, startedAt, remoteIp, target,
-                    clientTraceId, tradeBatch, servletResponse);
+                    clientTraceId, tradeBatch, servletResponse, scenarioCtx);
         }
 
         // Opt-in idempotency: the fingerprint must cover the full (capped) body, not only the
@@ -302,7 +318,7 @@ public class HttpMockService {
                 request.getContentType(), request.getContentLengthLong(), rawBody);
         return dispatchIdempotent(project, environmentCode, idemKey, fingerprint, rules, request,
                 method, path, queryString, safeQuery, headers, body, requestBody, startedAt,
-                remoteIp, target, clientTraceId, tradeBatch, servletResponse);
+                remoteIp, target, clientTraceId, tradeBatch, servletResponse, scenarioCtx);
     }
 
     private ResponseEntity<byte[]> dispatchIdempotent(Project project, String environmentCode,
@@ -314,7 +330,8 @@ public class HttpMockService {
                                                       BodyContext requestBody, long startedAt,
                                                       String remoteIp, String target,
                                                       String clientTraceId, String tradeBatch,
-                                                      HttpServletResponse servletResponse) {
+                                                      HttpServletResponse servletResponse,
+                                                      ScenarioContext scenarioCtx) {
         RequestIdempotencyService.AcquireResult result = requestIdempotencyService.acquire(
                 project.getId(), environmentCode, idemKey, fingerprint);
         switch (result.status()) {
@@ -353,7 +370,7 @@ public class HttpMockService {
                         response = dispatch(project, environmentCode, rules, request, method, path,
                                 queryString, safeQuery, headers, body, requestBody,
                                 startedAt, remoteIp, target, clientTraceId, tradeBatch,
-                                servletResponse);
+                                servletResponse, scenarioCtx);
                     } catch (RuntimeException e) {
                         logService.discardDeferredLogs();
                         requestIdempotencyService.release(claim);
@@ -422,7 +439,8 @@ public class HttpMockService {
                                             BodyContext requestBody, long startedAt,
                                             String remoteIp, String target,
                                             String clientTraceId, String tradeBatch,
-                                            HttpServletResponse servletResponse) {
+                                            HttpServletResponse servletResponse,
+                                            ScenarioContext scenarioCtx) {
         String missReason = "NO_RULE";
         // Compatibility fallback: when the only failing condition is the body, the first rule that
         // matches every other condition still answers, so older callers that do not send the new
@@ -431,10 +449,10 @@ public class HttpMockService {
         for (HttpMockRule rule : rules) {
             if (matches(rule, request, path, requestBody)) {
                 String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
-                        requestBody, rules, rule);
+                        requestBody, rules, rule, scenarioCtx);
                 return respond(project, environmentCode, rule, request, method, path, queryString,
                         headers, body, startedAt, diagnostics, "exact",
-                        clientTraceId, tradeBatch, servletResponse);
+                        clientTraceId, tradeBatch, servletResponse, scenarioCtx);
             }
             String reason = missReasonFor(rule, request, path, requestBody);
             if ("NO_RULE".equals(missReason) && reason != null) {
@@ -448,14 +466,14 @@ public class HttpMockService {
 
         if (fallbackRule != null) {
             String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
-                    requestBody, rules, fallbackRule);
+                    requestBody, rules, fallbackRule, scenarioCtx);
             return respond(project, environmentCode, fallbackRule, request, method, path, queryString,
                     headers, body, startedAt, diagnostics, "fallback",
-                    clientTraceId, tradeBatch, servletResponse);
+                    clientTraceId, tradeBatch, servletResponse, scenarioCtx);
         }
 
         String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
-                requestBody, rules, null);
+                requestBody, rules, null, scenarioCtx);
         String traceId = logService.recordDetailed(project.getId(), environmentCode, "HTTP", target, false,
                 null, null, missReason,
                 requestSummary(method, path, queryString), headers, body,
@@ -545,7 +563,9 @@ public class HttpMockService {
                                            String headers, String body, long startedAt,
                                            String diagnostics, String matchMode,
                                            String clientTraceId, String tradeBatch,
-                                           HttpServletResponse servletResponse) {
+                                           HttpServletResponse servletResponse,
+                                           ScenarioContext scenarioCtx) {
+        Map<String, String> scenarioVars = scenarioCtx == null ? null : scenarioCtx.variables();
         // Reserved before any delay: each matched call consumes exactly one step. Idempotency
         // replays never reach respond(), so replaying a stored response does not advance it.
         ResponseSequenceService.Selection sequence = responseSequenceService.select(rule);
@@ -583,7 +603,7 @@ public class HttpMockService {
 
         String responseBody = templateRenderer.render(
                 bodySource == null ? "" : bodySource,
-                templateContext(request, method, path, body, rule));
+                templateContext(request, method, path, body, rule), scenarioVars);
         HttpHeaders responseHeaders = new HttpHeaders();
         // Custom headers first; Content-Type and platform headers below always win.
         ResponseHeaderPolicy.apply(responseHeaders, rule.getResponseHeaders());
@@ -604,6 +624,20 @@ public class HttpMockService {
         } catch (IllegalArgumentException e) {
             responseHeaders.setContentType(MediaType.APPLICATION_JSON);
         }
+        if (scenarioVars != null && !scenarioVars.isEmpty()) {
+            // 自定义响应头的值同样支持场景占位符（R22，如 Location: /orders/{{var.orderId}}）。
+            // 平台自有头在这之后才写入，因此这里只会渲染规则配置的值。
+            Map<String, String> requestCtx = templateContext(request, method, path, body, rule);
+            for (Map.Entry<String, List<String>> entry
+                    : new java.util.ArrayList<>(responseHeaders.entrySet())) {
+                List<String> rendered = entry.getValue() == null ? List.of()
+                        : entry.getValue().stream()
+                                .map(value -> templateRenderer.render(
+                                        value == null ? "" : value, requestCtx, scenarioVars))
+                                .toList();
+                responseHeaders.put(entry.getKey(), rendered);
+            }
+        }
         responseHeaders.set("X-Mock-Rule-Id", String.valueOf(rule.getId()));
         responseHeaders.set("X-Mock-Delay-Ms", String.valueOf(delayMs));
         if (delayThrottled) {
@@ -613,6 +647,16 @@ public class HttpMockService {
         // so the agent cannot infer "rewritten" from the status code alone.
         responseHeaders.set("X-Mock-Result", "HIT");
         responseHeaders.set(MATCH_MODE_HEADER, matchMode);
+        // 场景回显（R22）：命中发生在「生效场景」之下时，回显场景 id 与声明的变量名（值不进头，
+        // 避免噪音；场景名可能含中文，头值须 ASCII，名字在日志 diagnostics 与 config 里）。
+        // 与冻结的入站 X-Mock-Scenario 无关。
+        if (scenarioCtx != null) {
+            responseHeaders.set(SCENARIO_ACTIVE_HEADER, String.valueOf(scenarioCtx.id()));
+            if (scenarioCtx.variables() != null && !scenarioCtx.variables().isEmpty()) {
+                responseHeaders.set(SCENARIO_VARS_HEADER,
+                        String.join(",", new java.util.TreeSet<>(scenarioCtx.variables().keySet())));
+            }
+        }
         // Which Case answered. Only the rule's own marker value is echoed: a fallback rule that never
         // read the header must not claim the Case the browser asked for, so the SDK panel can tell
         // "this Case exists" apart from "my selection was ignored" by comparing the two.
@@ -1423,12 +1467,25 @@ public class HttpMockService {
      */
     private String buildDiagnostics(String method, String path, String sanitizedQuery,
                                     HttpServletRequest request, BodyContext body,
-                                    List<HttpMockRule> rules, HttpMockRule matchedRule) {
+                                    List<HttpMockRule> rules, HttpMockRule matchedRule,
+                                    ScenarioContext scenarioCtx) {
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("method", method);
         root.put("path", path);
         if (sanitizedQuery != null && !sanitizedQuery.isBlank()) {
             root.put("query", sanitizedQuery);
+        }
+        // 场景证据（R22）：日志详情里能看到当时生效的场景、是否由场景注入了 Case、以及变量表。
+        if (scenarioCtx != null) {
+            Map<String, Object> scenarioEvidence = new LinkedHashMap<>();
+            scenarioEvidence.put("name", scenarioCtx.name());
+            if (scenarioCtx.injectedCase() != null) {
+                scenarioEvidence.put("injectedCase", scenarioCtx.injectedCase());
+            }
+            if (scenarioCtx.variables() != null && !scenarioCtx.variables().isEmpty()) {
+                scenarioEvidence.put("variables", scenarioCtx.variables());
+            }
+            root.put("scenario", scenarioEvidence);
         }
         root.put("totalRules", rules.size());
         List<Map<String, Object>> candidates = new ArrayList<>();

@@ -31,8 +31,9 @@ import java.util.regex.Pattern;
  * 请求注入对应 Case 名，其余全部交给既有规则匹配（优先级、回落、认领判定都由 {@link MockCaseMarker}
  * 单点说了算）。场景从不复制/改写规则，删除场景或停用场景只是让注入消失。</p>
  *
- * <p>{@code variablesJson} 只是为 R22 的跨接口变量联动预留的存储，本服务负责透传与格式校验，
- * 运行时不解释。</p>
+ * <p>{@code variablesJson} 自 R22 起是「场景静态变量」：启用场景后，命中响应的 Body 与自定义
+ * 响应头里的 {@code {{var.名称}}}（裸名 {@code {{名称}}} 亦可，内置 token 优先）按变量值渲染；
+ * 未知名称保持字面。结构化的「从上一个接口响应抽取」值形态预留给后续轮次，当前只接受字符串值。</p>
  */
 @Service
 public class ScenarioService {
@@ -41,8 +42,12 @@ public class ScenarioService {
     private static final int MAX_NAME_LENGTH = 128;
     private static final int MAX_DESCRIPTION_LENGTH = 512;
     private static final int MAX_VARIABLES_JSON_LENGTH = 64 * 1024;
+    public static final int MAX_VARIABLES = 50;
+    public static final int MAX_VARIABLE_VALUE_LENGTH = 2048;
     /** Case 名要能作为 HTTP 头值由 SDK 发出，口径与配置下发 caseLabel 一致。 */
     private static final Pattern CASE_NAME_PATTERN = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,63}");
+    /** 变量名要能进 {{var.x}} 占位符且不与内置 token 前缀冲突：字母/下划线开头，允许 -。 */
+    private static final Pattern VARIABLE_NAME_PATTERN = Pattern.compile("[A-Za-z_][A-Za-z0-9_.-]{0,63}");
 
     private final MockScenarioRepository scenarioRepository;
     private final EnvironmentRepository environmentRepository;
@@ -92,23 +97,39 @@ public class ScenarioService {
      */
     @Transactional(readOnly = true)
     public Map<Long, String> activeCaseMap(Environment environment) {
+        ActiveScenario active = activeScenario(environment);
+        return active == null ? Map.of() : active.cases();
+    }
+
+    /**
+     * 一次点查取回生效场景的运行时快照（注入 Case 表 + 变量表 + 名字）；无生效场景返回 null。
+     * 热路径由调用方先判 {@code environment.getActiveScenarioId()} 是否为空来避免多余查询。
+     */
+    @Transactional(readOnly = true)
+    public ActiveScenario activeScenario(Environment environment) {
         Long activeId = environment == null ? null : environment.getActiveScenarioId();
         if (activeId == null) {
-            return Map.of();
+            return null;
         }
         MockScenario scenario = scenarioRepository.findById(activeId).orElse(null);
         if (scenario == null || !scenario.getEnvironmentId().equals(environment.getId())) {
-            return Map.of();
+            return null;
         }
-        Map<Long, String> out = new LinkedHashMap<>();
+        Map<Long, String> cases = new LinkedHashMap<>();
         for (Map<String, Object> item : parseItems(scenario.getItemsJson())) {
             Long ruleId = longOf(item.get("ruleId"));
             String caseName = textOf(item.get("caseName"));
             if (ruleId != null && caseName != null && CASE_NAME_PATTERN.matcher(caseName).matches()) {
-                out.putIfAbsent(ruleId, caseName);
+                cases.putIfAbsent(ruleId, caseName);
             }
         }
-        return out;
+        return new ActiveScenario(scenario.getId(), scenario.getName(),
+                Map.copyOf(cases), parseVariables(scenario.getVariablesJson()));
+    }
+
+    /** 生效场景的运行时快照（不可变）。{@code injectedCase} 由命中链路按请求补记，不在这里算。 */
+    public record ActiveScenario(Long id, String name,
+                                 Map<Long, String> cases, Map<String, String> variables) {
     }
 
     /** 配置下发的只读增量块（生产环境由调用方屏蔽）；无生效场景返回 null（non_null 序列化会省略）。 */
@@ -135,6 +156,11 @@ public class ScenarioService {
         block.put("id", scenario.getId());
         block.put("name", scenario.getName());
         block.put("items", items);
+        Map<String, String> variables = parseVariables(scenario.getVariablesJson());
+        if (!variables.isEmpty()) {
+            // 变量随场景下发：前端 SDK / 脚本可以直接看到当前环境的场景上下文值。
+            block.put("variables", variables);
+        }
         return block;
     }
 
@@ -325,11 +351,59 @@ public class ScenarioService {
         if (variables == null || variables.isEmpty()) {
             return null;
         }
+        if (variables.size() > MAX_VARIABLES) {
+            throw new IllegalArgumentException("场景变量不能超过 " + MAX_VARIABLES + " 个");
+        }
+        for (Map.Entry<String, Object> entry : variables.entrySet()) {
+            String name = entry.getKey();
+            if (name == null || !VARIABLE_NAME_PATTERN.matcher(name.trim()).matches()) {
+                throw new IllegalArgumentException("变量名「" + name + "」不合法："
+                        + "需以字母或下划线开头，仅含字母/数字/_.-，长度 1–64");
+            }
+            Object value = entry.getValue();
+            if (!(value instanceof String text)) {
+                // 「从上一个接口响应抽取」的结构化值形态预留给后续轮次，提前拒绝避免歧义语义。
+                throw new IllegalArgumentException("变量「" + name + "」的值目前只支持字符串"
+                        + "（响应字段抽取为后续能力）");
+            }
+            if (text.length() > MAX_VARIABLE_VALUE_LENGTH) {
+                throw new IllegalArgumentException("变量「" + name + "」的值不能超过 "
+                        + MAX_VARIABLE_VALUE_LENGTH + " 字符");
+            }
+        }
         String json = jsonSupport.write(variables);
         if (json.length() > MAX_VARIABLES_JSON_LENGTH) {
             throw new IllegalArgumentException("变量定义不能超过 " + MAX_VARIABLES_JSON_LENGTH + " 字节");
         }
         return json;
+    }
+
+    /** 运行时读变量：只取字符串值，存储被外部改坏时坏条目跳过而不是让 /mock 出错。 */
+    private Map<String, String> parseVariables(String variablesJson) {
+        if (variablesJson == null || variablesJson.isBlank()) {
+            return Map.of();
+        }
+        Map<String, Object> parsed;
+        try {
+            parsed = jsonSupport.read(variablesJson, new TypeReference<Map<String, Object>>() {
+            });
+        } catch (RuntimeException e) {
+            return Map.of();
+        }
+        if (parsed == null || parsed.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : parsed.entrySet()) {
+            String name = entry.getKey();
+            if (name == null || name.isBlank() || !(entry.getValue() instanceof String text)) {
+                continue;
+            }
+            if (VARIABLE_NAME_PATTERN.matcher(name.trim()).matches()) {
+                out.putIfAbsent(name.trim(), text);
+            }
+        }
+        return Map.copyOf(out);
     }
 
     private List<Map<String, Object>> parseItems(String itemsJson) {

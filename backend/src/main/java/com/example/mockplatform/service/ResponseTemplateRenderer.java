@@ -19,12 +19,17 @@ import java.util.regex.Pattern;
  *   <li>{@code {{now}}} – current time as an ISO-8601 instant (UTC)</li>
  *   <li>{@code {{seq}}} – process-wide monotonically increasing counter starting at 1</li>
  *   <li>{@code {{request.*}}} – values captured from the actual request (method, path, body,
- *       query.<name>, header.<name>, pathvar.<name>); missing values render as an empty string</li>
+ *       query.&lt;name&gt;, header.&lt;name&gt;, pathvar.&lt;name&gt;); missing values render as an empty string</li>
+ *   <li>{@code {{var.<name>}}} / {@code {{<name>}}} – scenario variables of the active scenario
+ *       (backlog #2 / R22); {@code var.} prefixed tokens are only resolved against the supplied
+ *       variable map, bare names resolve after every built-in token. Unknown names stay literal so
+ *       a typo never silently empties a response.</li>
  * </ul>
  *
  * <p>Unknown tokens and malformed arguments are kept literally so a typo never silently turns
  * into an empty response. Request tokens are only resolved when a request context is supplied;
- * without it they stay literal, which keeps older call sites backward compatible.</p>
+ * without it they stay literal, which keeps older call sites backward compatible. Scenario
+ * variable tokens behave the same way: no variable map (no active scenario) means literal.</p>
  */
 @Component
 public class ResponseTemplateRenderer {
@@ -38,6 +43,15 @@ public class ResponseTemplateRenderer {
     }
 
     public String render(String template, Map<String, String> requestContext) {
+        return render(template, requestContext, null);
+    }
+
+    /**
+     * @param scenarioVars active scenario variables (name → value); null means "no scenario in
+     *                     play" and every {@code var.*} / bare-name token stays literal.
+     */
+    public String render(String template, Map<String, String> requestContext,
+                         Map<String, String> scenarioVars) {
         if (template == null || !template.contains("{{")) {
             return template;
         }
@@ -49,7 +63,7 @@ public class ResponseTemplateRenderer {
         StringBuilder out = new StringBuilder(template.length() + 32);
         while (matcher.find()) {
             String token = matcher.group(1);
-            String replacement = renderToken(token, context, requestAware);
+            String replacement = renderToken(token, context, requestAware, scenarioVars);
             matcher.appendReplacement(out, Matcher.quoteReplacement(
                     replacement == null ? matcher.group() : replacement));
         }
@@ -58,7 +72,7 @@ public class ResponseTemplateRenderer {
     }
 
     private String renderToken(String token, Map<String, String> requestContext,
-                               boolean requestAware) {
+                               boolean requestAware, Map<String, String> scenarioVars) {
         if ("random.uuid".equals(token)) {
             return UUID.randomUUID().toString();
         }
@@ -79,6 +93,13 @@ public class ResponseTemplateRenderer {
             // Header names and query keys are case-insensitive by contract; emitters store them
             // lower-cased. A missing field intentionally expands to an empty string.
             return requestContext.getOrDefault(key, "");
+        }
+        if (scenarioVars != null && !scenarioVars.isEmpty()) {
+            if (token.startsWith("var.")) {
+                return scenarioVars.get(token.substring("var.".length()));
+            }
+            // Bare names resolve last so {{now}}/{{seq}}/{{random.*}} keep their built-in meaning.
+            return scenarioVars.get(token);
         }
         return null;
     }
