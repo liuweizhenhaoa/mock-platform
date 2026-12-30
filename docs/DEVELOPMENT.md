@@ -1376,6 +1376,23 @@ HTTP Mock 支持可选的请求级幂等，**只有显式携带 `Idempotency-Key
 - `DELETE /api/recordings/{recordingId}` 删除单条；`DELETE /api/projects/{projectId}/recordings?environment=<code>` 清空当前环境。
 - `POST /api/recordings/{recordingId}/generate-rule?allowDuplicate=false` 生成草稿规则：规则名 `录制 {METHOD} {path}`、`enabled=false`，拷贝响应状态/Content-Type/响应体/响应头/targetHost/环境，不拷贝请求匹配条件；同 method+path+targetHost 重复时返回 hint，UI 确认后传 `allowDuplicate=true`。
 
+### 7.5 录制批量转规则与值级脱敏（R24）
+
+单条 `generate-rule` 之外，批量端点把「真实录制」直接变成可审阅的规则草稿（backlog #1 / R24）。
+
+- 端点：`POST /api/projects/{projectId}/recordings/to-rules/preview`（dry-run，保证零写入）与 `POST /api/projects/{projectId}/recordings/to-rules`（同一事务提交，失败整体回滚）。body `RecordingsToRulesRequest{environmentId, recordingIds?, selector?, conflictStrategy}`。
+- 来源二选一：`recordingIds`（勾选模式，≤200 条，Bean Validation 直接拒绝超限）或 `selector{path, method, from, to, limit}`（按条件批量选，命中最新优先）。selector 至少要含一个真实条件才算「提供了 selector」，空对象会得到「需要提供至少一个过滤条件」的可自解释 400；两者并存同样 400。
+- 守卫：控制器按 `requireRequestedEnvironment(projectId, environmentId, EDIT)` 校验环境与权限；服务层 preview/commit 都执行 `ProductionGuard.requireMockAllowed(environment, "录制批量转规则")`——生产环境连预检都拒绝（400 含「生产环境禁止」），且零读取规则写入。
+- 冲突身份 = `method`（忽略大小写）+ 脱敏泛化后的 `path` + 归一化 `targetHost`（null==null 视为相等）。三种策略：
+  - `skip`（默认）：已有同身份规则时不生成也不改动，跳过行报 `EXISTING_RULE`；重跑稳定不新增。
+  - `overwrite`（合并）：只替换已有规则的 statusCode/Content-Type/响应体/响应头，名称、匹配条件、优先级、启用状态保持不变；带响应序列或故障注入的复杂规则拒绝覆盖并报 `EXISTING_COMPLEX`。
+  - `duplicate`：保留已有规则，在旁再生成一条停用草稿，候选标注 `create-duplicate` 并回指 `existingRuleId`。
+- 值级脱敏（`SensitiveValueMasker`，与 §7.3 的入库按名脱敏互补）：占位符 `<REDACTED:kind>`，kind ∈ phone/idcard/card/email/jwt/token/key。手机号、身份证、邮箱按整段/边界正则识别；卡号需通过 Luhn 校验（13–19 位，允许数字间分隔符），不满足的长数字不脱敏；JWT 与 `Bearer`/`Basic` 凭证整体替换。JSON 体递归改写：敏感字段名（`LogSanitizer.isSensitiveName` 口径）→ `<REDACTED:key>`，字符串值与数值节点按模式替换，已是 `***` 或占位符的值幂等跳过；非 JSON 体退化为自由文本模式替换。路径中整段敏感值泛化为单段 `*` 通配（如 `/users/13800138000/orders` → `/users/*/orders`）；响应头过滤掉敏感名、`***` 与值命中敏感模式的头。注意录制定口径：请求/响应头与 body 在**入库时**已按字段名写成 `***`，所以 `key` 类命中多出现在历史数据与值模式补漏上。
+- 行语义：跳过原因码 ∈ `NOT_AVAILABLE` / `BATCH_DUPLICATE`（与本批内更新的录制重复，保留最新并回指 `keptRecordingId`）/ `RESPONSE_SKIPPED` / `RESPONSE_BINARY` / `INVALID_PATH` / `EXISTING_RULE` / `EXISTING_COMPLEX` / `CANDIDATE_INVALID`。响应形状 `{environmentId, environmentCode, conflictStrategy, dryRun, stats{requested,scanned,candidates,creates,updates,skipped,maskedKinds}, candidates[], skipped[], warnings[], results[], message}`；`results` 按扫描顺序（最新在前）返回。**预览与跳过行的路径回显均已脱敏，整个响应不含敏感明文**；新规则一律 `enabled=false`、不设过期，需要人工确认后启用。
+- 控制台：录制页「批量转规则」进入多选（勾选 ≤200、超限告警、全选当前列表/清除勾选/按条件批量选），向导三步「选择范围与策略 → 预检（不落库）→ 生成结果」；预检页展示扫描/将新建/将覆盖响应/跳过计数与脱敏汇总，无可写入项时「确认生成」禁用；结果页可一键跳规则页逐条检查（`?editRuleId=`）。
+- 当轮边界（取舍）：批量转换源只用 MockRecording（InvocationLog 日志无响应体，无法生成可服务规则，弃用）；HAR/mock.config.json 等流量文件导入、录制转方法规则两个切片留 backlog；提交端点不做幂等键——默认 skip 策略下重跑天然稳定幂等。
+
+
 ---
 
 ## 8. 测试、构建与验收
@@ -1578,6 +1595,8 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - `ui_frontend_contract_sync_smoke.sh` + `verify-frontend-contract-sync-ui.mjs`：覆盖率弹窗「一键同步契约差异」CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP）——深链规则页 hover 打开「规则分析」下拉、弹窗注入文档分析后动作区计数与端点报告一致、默认只开补缺失、纯补缺失不弹确认直接同步且 alert 数字正确、同步后自动重算缺失归零、新规则真实可命中、勾「停用文档外规则」必须二次确认、确认后文档外规则停用但仍在列表、三勾全空前端直接拦截。
 - `verify-scenarios.sh`：场景化 Case 组合与变量/抽取的 API 隔离门禁（随机端口 + 临时 file db，R23 后 87 项）——兜底规则不能当成员/空场景/同接口两个 Case/同环境重名/非法变量名/对象值变量各自 400、跨接口建场景 201 且场景变量保存回读、列表行同步标注生效中、启用前显式命中占位符保持字面、启用后无头请求真实按场景应答并回显 `X-Mock-Case`、变量渲染进 Body（未知变量留字面）且回显头带场景 id 与变量名清单、场景没选到的接口也按场景选 Case、显式头永远优先且只豁免注入不豁免变量、其他环境不受影响、config 下发 scenario 成员指回规则并带变量、生产环境连停用态新规则都拒绝且 dev 场景不能在生产启用（停用允许）、停用场景后 config 不再带 scenario 且不再回显场景头、成员被停用后命中回落兜底而非 404、删除场景回到兜底、跨项目隔离；R23 追加：坏抽取路径/坏变量名/同成员重名/单成员超 10 条各自 400、抽取配置随场景持久化回读、启用前抽取完全不生效、来源步回显 `X-Mock-Scenario-Extract: orderId=ok,sku=ok`、消费步动态值覆盖同名静态值且裸点号可读、断裂路径 `fail:not-found` 与非 JSON `fail:not-json` 均保留旧值、config 下发当前生效值、日志 diagnostics 记 extractions/extractedNames、重新启用即清空、抽取场景可正常删除。
 - `ui_frontend_scenarios_smoke.sh` + `verify-frontend-scenarios-ui.mjs`：「场景切换」页 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP；R23 后 49 项）——导航入口与 scoped 直达路由、空态引导与「显式头优先」说明文案、编辑器纯兜底接口不进候选、空名提交被拦、勾选两个接口默认各选首个可切换 Case、变量区可添加 orderId 行、按 ruleId 定位来源步行添加「抽取 orderNo ← data.orderNo」、创建后卡片未生效且标注「变量 1 个 / 抽取 1 个字段」、启用即出现横幅且芯片展示接口→Case、无头请求真实命中 fast 且变量渲染进 Body、回显头为场景 id + 变量名清单并入抽取变量 + `X-Mock-Scenario-Extract: orderNo=ok`、后续步 /api/pay 渲染前一步抽取值 EX-9527（R23 主路径端到端）、显式未知 Case 照旧回落未被场景劫持、编辑回填不报失效且带回变量行与抽取行、停用后回到兜底、API 停用成员后横幅可见「已停用」且命中兜底非 404、删除清空生效引用、生产页提示「生产环境不允许启用场景」。
+- `verify-recordings-to-rules.sh`：录制批量转规则的 API 隔离门禁（随机端口 + 临时 file db，R24，63 项）——校验类 400（缺来源/二选一/非法策略/缺环境/201 条超限）、预览零写入且手机号/身份证/卡号/邮箱按值脱敏、路径段泛化 `/users/*/orders`、批内重复指向最新、二进制拒绝、提交生成停用草稿后落库体无明文且 /mock 命中返回占位符、重跑 skip 不新增、overwrite 只并响应保留名称与匹配、duplicate 标注 create-duplicate、selector 按路径/方法过滤、生产环境预览与提交各自 400 且零写入。
+- `ui_frontend_recordings_to_rules_smoke.sh` + `verify-frontend-recordings-to-rules-ui.mjs`：录制页「批量转规则」向导 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP；R24，61 项）——批量模式入口与「已勾选 n / 200」计数、勾选三条打开向导后范围/策略/脱敏说明齐备、预检计数「扫描 3 / 将新建 1 / 跳过 2」且弹窗内无敏感明文、API 复核预检零写入、确认生成后仅新增 1 条停用草稿且落库体脱敏、敏感响应头 X-Trace 丢弃而 X-Page 保留、重跑冲突录制默认 skip 时「确认生成」禁用、改「覆盖响应（合并）」只并响应体保留名称/优先级、selector 填 /report 命中 1 条且非 JSON 体脱敏为「call <REDACTED:phone> or mail <REDACTED:email> done」、API 启用草稿后原敏感路径请求真实命中通配规则并回显规则 id、生产环境列表非空仍禁用入口并给禁用口径说明。
 - `verify-http-outbound-e2e.sh`、`verify-large-response-db-e2e.sh`、`verify-rule-templates.sh`、`verify-user-isolation.sh`、`verify-annotation-mock.sh`：见上文各节。
 - `verify-*-ui.mjs`（`verify-annotation-ui.mjs`、`verify-entry-ui.mjs`、`verify-http-outbound-ui.mjs`、`verify-p08-ui.mjs`、`verify-p09-ui.mjs`、`verify-p1-usability-ui.mjs`、`verify-instance-filter-ui.mjs`）：对应的无头浏览器 UI 冒烟脚本。
 - `deploy-clone-container.sh`：常驻容器形态的发布/回滚脚本——候选容器先过健康门禁再切换，失败自动回退旧容器（§1.10）。

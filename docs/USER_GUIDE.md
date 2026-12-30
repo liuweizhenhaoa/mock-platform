@@ -1109,6 +1109,29 @@ curl -sS "http://localhost:8081/api/projects/${PROJECT_ID}/recordings?environmen
 - 若同环境已存在相同 method + path + targetHost 的规则，接口返回重复提示；页面确认“仍然生成草稿”后调用 `?allowDuplicate=true` 强制生成。
 - 删除单条：`DELETE /api/recordings/{recordingId}`；清空某环境全部录制：`DELETE /api/projects/{projectId}/recordings?environment=dev`。
 
+### 6.5 录制批量转规则（批量向导）
+
+一条一条点“生成规则”太慢时，用「流量录制」页右上角的**批量转规则**：进入批量模式后勾选录制（一次最多 200 条，可「全选当前列表」），或点「按条件批量选…」用路径包含 / 方法 / 时间窗 / 条数直接圈选最新流量，然后走三步向导：
+
+1. **选择范围与策略**：确认来源，并选冲突策略——已有同 method + path + 目标服务的规则时，默认 `跳过已有规则`（重跑不产生任何改动）；`覆盖响应（合并）` 只替换已有规则的状态码/Content-Type/响应体/响应头，名称、匹配条件、启用状态保持不变（带响应序列或故障注入的复杂规则会被拒绝覆盖并在预检标出）；`仍然新建副本` 在已有规则旁再生成一条停用草稿供合并。
+2. **预检（不落库）**：展示将扫描/新建/覆盖/跳过的数量与每条的原因，以及**脱敏汇总**（手机号×n、邮箱×n……）。转换会按值自动脱敏：手机号、身份证号、银行卡号（Luhn 校验通过才脱敏）、邮箱、JWT、Bearer/Basic 凭证替换为 `<REDACTED:类型>` 占位符；路径里的敏感段泛化为 `*` 通配段（如 `/users/13800138000/orders` → `/users/*/orders`）；含敏感值的响应头直接丢弃。预览与提示中不会出现任何原始敏感明文，二进制响应、超大被跳过的录制会被逐条说明并跳过。
+3. **确认生成**：一次性写入（失败整体回滚），新规则一律**默认停用**，去「HTTP Mock」逐条检查补条件后再启用；结果页可直接跳转规则页。
+
+命令行等价接口（`recordingIds` 与 `selector` 二选一）：
+
+```bash
+# 预检：保证零写入
+curl -sS -X POST "http://localhost:8081/api/projects/${PROJECT_ID}/recordings/to-rules/preview" \
+  -H 'Content-Type: application/json' \
+  -d '{"environmentId":2,"recordingIds":[11,12,13],"conflictStrategy":"skip"}'
+# 确认生成
+curl -sS -X POST "http://localhost:8081/api/projects/${PROJECT_ID}/recordings/to-rules" \
+  -H 'Content-Type: application/json' \
+  -d '{"environmentId":2,"selector":{"path":"/orders","method":"POST","limit":50}}'
+```
+
+生产环境不允许批量转规则（预检也会被拒绝）；录制转规则只读取录制，不会删除录制。
+
 ---
 
 ## 7. 常见问题与限制
@@ -1184,5 +1207,6 @@ Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制�
 | 近 24h 命中聚合 | `GET /api/projects/{projectId}/http-rules/hit-stats?environment=dev&hours=24`（`hours` 1–720；返回 `totals` + 按规则的 `rules[]`、按接口的 `endpoints[]`、按具体 URL 的 `paths[]`，只算 `type=HTTP` 的调用日志；`totals` 仅计现存规则，已删除规则的命中在 `orphanRules`/`orphanHits` 单列；命中快照带 `lastCaseHeader` / `lastCaseName` / `lastCaseClaimed` 说明请求要的 Case 到底有没有被认领） |
 | 录制设置 / 列表 | `GET/PUT /api/projects/{projectId}/recording-settings?environment=dev`、`GET /api/projects/{projectId}/recordings?environment=dev` |
 | 生成录制规则 | `POST /api/recordings/{recordingId}/generate-rule`（重复时加 `?allowDuplicate=true`） |
+| 录制批量转规则 | `POST /api/projects/{projectId}/recordings/to-rules/preview`（预检零写入）/ `POST /api/projects/{projectId}/recordings/to-rules`（提交），body 含 `environmentId` + `recordingIds` 或 `selector` + `conflictStrategy`（skip/overwrite/duplicate） |
 | 批量 Mock | `POST /api/projects/{projectId}/http-rules/batch/preview`、`POST .../batch`（原子创建）、`POST .../batch/conditions`、`POST .../batch/response`；根级 `/**` 与生产环境都会被拒绝 |
 | 生产环境 | 禁止 Mock：`/mock` 返回 403 `PRODUCTION_ENVIRONMENT`，探针不下发规则，录制不可开启 |
