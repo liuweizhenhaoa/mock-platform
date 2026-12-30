@@ -2,12 +2,15 @@ package com.example.mockplatform.controller;
 
 import com.example.mockplatform.dto.GenerateRuleResult;
 import com.example.mockplatform.dto.RecordingSettingsView;
+import com.example.mockplatform.dto.RecordingsToRulesRequest;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.MockRecording;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.security.AccessLevel;
 import com.example.mockplatform.security.ProjectGuard;
 import com.example.mockplatform.service.RecordingService;
+import com.example.mockplatform.service.RecordingsToRulesService;
+import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.LinkedHashMap;
@@ -19,10 +22,14 @@ import java.util.Map;
 public class RecordingController {
 
     private final RecordingService recordingService;
+    private final RecordingsToRulesService recordingsToRulesService;
     private final ProjectGuard projectGuard;
 
-    public RecordingController(RecordingService recordingService, ProjectGuard projectGuard) {
+    public RecordingController(RecordingService recordingService,
+                               RecordingsToRulesService recordingsToRulesService,
+                               ProjectGuard projectGuard) {
         this.recordingService = recordingService;
+        this.recordingsToRulesService = recordingsToRulesService;
         this.projectGuard = projectGuard;
     }
 
@@ -76,5 +83,27 @@ public class RecordingController {
         projectGuard.requireRequestedEnvironment(recording.getProjectId(),
                 recording.getEnvironmentId(), AccessLevel.EDIT);
         return recordingService.generateRule(recording, allowDuplicate);
+    }
+
+    /**
+     * Dry-run preview of the batch conversion: selection, value-pattern redaction, in-batch
+     * dedupe and per-recording conflict decisions. Never writes and rejects production envs,
+     * exactly like the commit endpoint.
+     */
+    @PostMapping("/projects/{projectId}/recordings/to-rules/preview")
+    public Map<String, Object> toRulesPreview(@PathVariable Long projectId,
+                                              @Valid @RequestBody RecordingsToRulesRequest request) {
+        Environment environment = projectGuard.requireRequestedEnvironment(projectId,
+                request.environmentId(), AccessLevel.EDIT);
+        return recordingsToRulesService.preview(projectId, environment, request);
+    }
+
+    /** Applies the previewed plan atomically: created rules are disabled drafts. */
+    @PostMapping("/projects/{projectId}/recordings/to-rules")
+    public Map<String, Object> toRulesCommit(@PathVariable Long projectId,
+                                             @Valid @RequestBody RecordingsToRulesRequest request) {
+        Environment environment = projectGuard.requireRequestedEnvironment(projectId,
+                request.environmentId(), AccessLevel.EDIT);
+        return recordingsToRulesService.commit(projectId, environment, request);
     }
 }
