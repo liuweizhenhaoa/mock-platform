@@ -33,7 +33,9 @@ import java.util.regex.Pattern;
  *
  * <p>{@code variablesJson} 自 R22 起是「场景静态变量」：启用场景后，命中响应的 Body 与自定义
  * 响应头里的 {@code {{var.名称}}}（裸名 {@code {{名称}}} 亦可，内置 token 优先）按变量值渲染；
- * 未知名称保持字面。结构化的「从上一个接口响应抽取」值形态预留给后续轮次，当前只接受字符串值。</p>
+ * 未知名称保持字面。R23 在此之上加「响应字段抽取」：成员的 {@code extract} 配置在该规则命中时
+ * 从渲染后的响应里抽标量进<b>动态变量</b>（{@link ScenarioExtractionService}，内存级、随场景
+ * 启用/停用/删除清空），渲染时动态值覆盖同名静态值——即「前一步命中 → 抽取 → 后一步渲染」。</p>
  */
 @Service
 public class ScenarioService {
@@ -44,6 +46,8 @@ public class ScenarioService {
     private static final int MAX_VARIABLES_JSON_LENGTH = 64 * 1024;
     public static final int MAX_VARIABLES = 50;
     public static final int MAX_VARIABLE_VALUE_LENGTH = 2048;
+    /** 单成员的抽取条数上限；全场景抽取总条数受 MAX_EXTRACTED_VARIABLES(50) 约束。 */
+    public static final int MAX_EXTRACTS_PER_ITEM = 10;
     /** Case 名要能作为 HTTP 头值由 SDK 发出，口径与配置下发 caseLabel 一致。 */
     private static final Pattern CASE_NAME_PATTERN = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,63}");
     /** 变量名要能进 {{var.x}} 占位符且不与内置 token 前缀冲突：字母/下划线开头，允许 -。 */
@@ -54,17 +58,20 @@ public class ScenarioService {
     private final HttpMockRuleRepository ruleRepository;
     private final JsonSupport jsonSupport;
     private final ActivityService activityService;
+    private final ScenarioExtractionService extractionService;
 
     public ScenarioService(MockScenarioRepository scenarioRepository,
                            EnvironmentRepository environmentRepository,
                            HttpMockRuleRepository ruleRepository,
                            JsonSupport jsonSupport,
-                           ActivityService activityService) {
+                           ActivityService activityService,
+                           ScenarioExtractionService extractionService) {
         this.scenarioRepository = scenarioRepository;
         this.environmentRepository = environmentRepository;
         this.ruleRepository = ruleRepository;
         this.jsonSupport = jsonSupport;
         this.activityService = activityService;
+        this.extractionService = extractionService;
     }
 
     // ------------------------------------------------------------------ reads
@@ -116,20 +123,30 @@ public class ScenarioService {
             return null;
         }
         Map<Long, String> cases = new LinkedHashMap<>();
+        Map<Long, List<ExtractRule>> extracts = new LinkedHashMap<>();
         for (Map<String, Object> item : parseItems(scenario.getItemsJson())) {
             Long ruleId = longOf(item.get("ruleId"));
             String caseName = textOf(item.get("caseName"));
             if (ruleId != null && caseName != null && CASE_NAME_PATTERN.matcher(caseName).matches()) {
                 cases.putIfAbsent(ruleId, caseName);
+                List<ExtractRule> rules = parseExtracts(item.get("extract"));
+                if (!rules.isEmpty()) {
+                    extracts.putIfAbsent(ruleId, rules);
+                }
             }
         }
         return new ActiveScenario(scenario.getId(), scenario.getName(),
-                Map.copyOf(cases), parseVariables(scenario.getVariablesJson()));
+                Map.copyOf(cases), parseVariables(scenario.getVariablesJson()), Map.copyOf(extracts));
     }
 
     /** 生效场景的运行时快照（不可变）。{@code injectedCase} 由命中链路按请求补记，不在这里算。 */
     public record ActiveScenario(Long id, String name,
-                                 Map<Long, String> cases, Map<String, String> variables) {
+                                 Map<Long, String> cases, Map<String, String> variables,
+                                 Map<Long, List<ExtractRule>> extracts) {
+    }
+
+    /** 单条响应字段抽取规则（R23）：命中该成员时用 {@code from} 路径抽标量写入变量 {@code variable}。 */
+    public record ExtractRule(String variable, String from) {
     }
 
     /** 配置下发的只读增量块（生产环境由调用方屏蔽）；无生效场景返回 null（non_null 序列化会省略）。 */
@@ -156,7 +173,9 @@ public class ScenarioService {
         block.put("id", scenario.getId());
         block.put("name", scenario.getName());
         block.put("items", items);
-        Map<String, String> variables = parseVariables(scenario.getVariablesJson());
+        Map<String, String> variables = new LinkedHashMap<>(parseVariables(scenario.getVariablesJson()));
+        // R23：动态抽取值覆盖同名静态值——config 呈现的是「当前生效值」，重启/停用后回到静态视图。
+        variables.putAll(extractionService.snapshot(scenario.getId()));
         if (!variables.isEmpty()) {
             // 变量随场景下发：前端 SDK / 脚本可以直接看到当前环境的场景上下文值。
             block.put("variables", variables);
@@ -176,8 +195,8 @@ public class ScenarioService {
     public ScenarioView create(Long projectId, Environment environment, ScenarioRequest request) {
         String name = requireName(request.name(), projectId, environment.getId(), null);
         String description = requireDescription(request.description());
-        List<Long> ruleIds = requireItemRuleIds(request.items());
-        List<Map<String, Object>> items = snapshotItems(projectId, environment.getId(), ruleIds);
+        List<ScenarioRequest.Item> chosen = chooseItems(request.items());
+        List<Map<String, Object>> items = snapshotItems(projectId, environment.getId(), chosen);
         String variablesJson = serializeVariables(request.variables());
 
         MockScenario scenario = new MockScenario();
@@ -198,8 +217,8 @@ public class ScenarioService {
         MockScenario scenario = requireScenario(projectId, scenarioId);
         String name = requireName(request.name(), projectId, scenario.getEnvironmentId(), scenarioId);
         String description = requireDescription(request.description());
-        List<Long> ruleIds = requireItemRuleIds(request.items());
-        List<Map<String, Object>> items = snapshotItems(projectId, scenario.getEnvironmentId(), ruleIds);
+        List<ScenarioRequest.Item> chosen = chooseItems(request.items());
+        List<Map<String, Object>> items = snapshotItems(projectId, scenario.getEnvironmentId(), chosen);
         scenario.setName(name);
         scenario.setDescription(description);
         scenario.setItemsJson(jsonSupport.write(items));
@@ -220,6 +239,7 @@ public class ScenarioService {
                     environmentRepository.save(env);
                 });
         scenarioRepository.delete(scenario);
+        extractionService.clear(scenario.getId());
         recordActivity(scenario, "SCENARIO_DELETED", "删除场景 " + scenario.getName());
     }
 
@@ -230,6 +250,8 @@ public class ScenarioService {
     @Transactional
     public Long setActive(Long projectId, Environment environment, Long scenarioId) {
         if (scenarioId == null) {
+            // 停用同样清空联动状态：下次启用从干净开始（R23 的确定性语义）。
+            extractionService.clear(environment.getActiveScenarioId());
             environment.setActiveScenarioId(null);
             environmentRepository.save(environment);
             activityService.record(projectId, environment.getId(), "SCENARIO_DEACTIVATED",
@@ -242,6 +264,7 @@ public class ScenarioService {
                     + environment.getCode() + "，不能在该环境启用");
         }
         ProductionGuard.requireMockAllowed(environment, "启用场景");
+        extractionService.clear(scenario.getId());
         environment.setActiveScenarioId(scenario.getId());
         environmentRepository.save(environment);
         activityService.record(projectId, environment.getId(), "SCENARIO_ACTIVATED",
@@ -283,29 +306,44 @@ public class ScenarioService {
         return description;
     }
 
-    private List<Long> requireItemRuleIds(List<ScenarioRequest.Item> items) {
+    /**
+     * 成员入参的预校验（R23 起带抽取）：ruleId 必填且去重（保留首次出现的抽取配置），
+     * 条数上限沿用 MAX_ITEMS。返回的列表按输入顺序进入 snapshotItems。
+     */
+    private List<ScenarioRequest.Item> chooseItems(List<ScenarioRequest.Item> items) {
         if (items == null || items.isEmpty()) {
             throw new IllegalArgumentException("场景至少需要一个接口成员");
         }
         if (items.size() > MAX_ITEMS) {
             throw new IllegalArgumentException("场景成员不能超过 " + MAX_ITEMS + " 个");
         }
-        Set<Long> ruleIds = new LinkedHashSet<>();
+        Set<Long> seen = new LinkedHashSet<>();
+        List<ScenarioRequest.Item> chosen = new ArrayList<>();
+        int totalExtracts = 0;
         for (ScenarioRequest.Item item : items) {
             Long ruleId = item == null ? null : item.ruleId();
             if (ruleId == null) {
                 throw new IllegalArgumentException("场景成员必须携带 ruleId");
             }
-            ruleIds.add(ruleId);
+            int size = item.extract() == null ? 0 : item.extract().size();
+            totalExtracts += size;
+            if (totalExtracts > ScenarioExtractionService.MAX_EXTRACTED_VARIABLES) {
+                throw new IllegalArgumentException("全场景的响应字段抽取不能超过 "
+                        + ScenarioExtractionService.MAX_EXTRACTED_VARIABLES + " 个变量");
+            }
+            if (seen.add(ruleId)) {
+                chosen.add(item);
+            }
         }
-        return List.copyOf(ruleIds);
+        return chosen;
     }
 
     /**
      * 校验成员并落快照：每条必须是本环境的规则、且是「可切换 Case」（MockCaseMarker 判名）。
-     * 快照记下当时的 method/path/caseName/规则名，供列表展示与运行时注入。
+     * 快照记下当时的 method/path/caseName/规则名与抽取配置，供列表展示、运行时注入与 R23 抽取。
      */
-    private List<Map<String, Object>> snapshotItems(Long projectId, Long environmentId, List<Long> ruleIds) {
+    private List<Map<String, Object>> snapshotItems(Long projectId, Long environmentId,
+                                                    List<ScenarioRequest.Item> chosen) {
         Map<Long, HttpMockRule> byId = new LinkedHashMap<>();
         for (HttpMockRule rule : ruleRepository
                 .findByProjectIdAndEnvironmentIdOrderByPriorityDescIdAsc(projectId, environmentId)) {
@@ -313,7 +351,8 @@ public class ScenarioService {
         }
         List<Map<String, Object>> items = new ArrayList<>();
         Map<String, String> byEndpoint = new LinkedHashMap<>();
-        for (Long ruleId : ruleIds) {
+        for (ScenarioRequest.Item chosenItem : chosen) {
+            Long ruleId = chosenItem.ruleId();
             HttpMockRule rule = byId.get(ruleId);
             if (rule == null) {
                 throw new IllegalArgumentException("规则 " + ruleId + " 不存在或不属于该环境");
@@ -330,10 +369,10 @@ public class ScenarioService {
             String method = rule.getMethod() == null || rule.getMethod().isBlank()
                     ? "GET" : rule.getMethod().trim().toUpperCase(Locale.ROOT);
             String endpoint = method + " " + rule.getPath();
-            String chosen = byEndpoint.putIfAbsent(endpoint, caseName);
-            if (chosen != null) {
+            String existing = byEndpoint.putIfAbsent(endpoint, caseName);
+            if (existing != null) {
                 // 「每个接口各选一个 Case」是场景的基本语义；同接口放两个 Case 只会让注入歧义。
-                throw new IllegalArgumentException("接口 " + endpoint + " 已选择 Case「" + chosen
+                throw new IllegalArgumentException("接口 " + endpoint + " 已选择 Case「" + existing
                         + "」，同一接口在场景里只能选一个 Case");
             }
             Map<String, Object> item = new LinkedHashMap<>();
@@ -342,9 +381,87 @@ public class ScenarioService {
             item.put("path", rule.getPath());
             item.put("caseName", caseName);
             item.put("ruleName", rule.getName());
+            List<Map<String, String>> extracts = validateExtracts(chosenItem.extract());
+            if (!extracts.isEmpty()) {
+                item.put("extract", extracts);
+            }
             items.add(item);
         }
         return items;
+    }
+
+    /**
+     * 成员抽取配置的保存时校验（R23）：条数、变量名口径（同静态变量）、路径口径
+     * （JsonPathLite.PATH_PATTERN）、同成员变量名去重。非法即 400，绝不带病落盘。
+     */
+    private List<Map<String, String>> validateExtracts(List<ScenarioRequest.Extract> extract) {
+        if (extract == null || extract.isEmpty()) {
+            return List.of();
+        }
+        if (extract.size() > MAX_EXTRACTS_PER_ITEM) {
+            throw new IllegalArgumentException("单个成员的响应字段抽取不能超过 " + MAX_EXTRACTS_PER_ITEM + " 条");
+        }
+        List<Map<String, String>> out = new ArrayList<>();
+        Set<String> names = new LinkedHashSet<>();
+        for (ScenarioRequest.Extract entry : extract) {
+            String var = entry == null ? null : entry.var();
+            String from = entry == null ? null : entry.from();
+            var = var == null ? "" : var.trim();
+            from = from == null ? "" : from.trim();
+            if (var.isEmpty() && from.isEmpty()) {
+                continue; // 空行容忍：前端未填完的行不阻塞保存
+            }
+            if (var.isEmpty() || !VARIABLE_NAME_PATTERN.matcher(var).matches()) {
+                throw new IllegalArgumentException("抽取变量名「" + var + "」不合法："
+                        + "需以字母或下划线开头，仅含字母/数字/_.-，长度 1–64");
+            }
+            if (from.isEmpty() || from.length() > JsonPathLite.MAX_PATH_LENGTH
+                    || !JsonPathLite.PATH_PATTERN.matcher(from).matches()) {
+                throw new IllegalArgumentException("变量「" + var + "」的抽取路径「" + from
+                        + "」不合法：需为点号字段与数字下标组合，如 data.order.id 或 items[0].sku");
+            }
+            if (!names.add(var)) {
+                throw new IllegalArgumentException("同一成员里抽取变量「" + var + "」重复定义");
+            }
+            Map<String, String> row = new LinkedHashMap<>();
+            row.put("var", var);
+            row.put("from", from);
+            out.add(row);
+        }
+        return out;
+    }
+
+    /** 运行时读抽取配置：保存后存储被外部改坏时坏条目跳过，绝不让 /mock 报错。 */
+    private List<ExtractRule> parseExtracts(Object raw) {
+        if (!(raw instanceof List<?> list) || list.isEmpty()) {
+            return List.of();
+        }
+        List<ExtractRule> out = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (Object row : list) {
+            if (!(row instanceof Map<?, ?> map)) {
+                continue;
+            }
+            String var = textOf(map.get("var"));
+            String from = textOf(map.get("from"));
+            if (var == null || from == null) {
+                continue;
+            }
+            var = var.trim();
+            from = from.trim();
+            if (!VARIABLE_NAME_PATTERN.matcher(var).matches()
+                    || from.length() > JsonPathLite.MAX_PATH_LENGTH
+                    || !JsonPathLite.PATH_PATTERN.matcher(from).matches()) {
+                continue;
+            }
+            if (seen.add(var)) {
+                out.add(new ExtractRule(var, from));
+            }
+            if (out.size() >= MAX_EXTRACTS_PER_ITEM) {
+                break;
+            }
+        }
+        return List.copyOf(out);
     }
 
     private String serializeVariables(Map<String, Object> variables) {
@@ -362,9 +479,9 @@ public class ScenarioService {
             }
             Object value = entry.getValue();
             if (!(value instanceof String text)) {
-                // 「从上一个接口响应抽取」的结构化值形态预留给后续轮次，提前拒绝避免歧义语义。
-                throw new IllegalArgumentException("变量「" + name + "」的值目前只支持字符串"
-                        + "（响应字段抽取为后续能力）");
+                // 「前一步响应抽取到变量」已由 R23 的成员 extract 配置承载；静态值本身仍只接受字符串。
+                throw new IllegalArgumentException("变量「" + name + "」的值只支持字符串"
+                        + "（跨接口联动请用成员的「响应字段抽取」配置）");
             }
             if (text.length() > MAX_VARIABLE_VALUE_LENGTH) {
                 throw new IllegalArgumentException("变量「" + name + "」的值不能超过 "
@@ -430,6 +547,10 @@ public class ScenarioService {
             Long ruleId = longOf(item.get("ruleId"));
             HttpMockRule rule = ruleId == null ? null
                     : ruleRepository.findById(ruleId).orElse(null);
+            List<ScenarioView.Extract> extracts = new ArrayList<>();
+            for (ExtractRule rule2 : parseExtracts(item.get("extract"))) {
+                extracts.add(new ScenarioView.Extract(rule2.variable(), rule2.from()));
+            }
             items.add(new ScenarioView.Item(
                     ruleId,
                     textOf(item.get("method")),
@@ -438,7 +559,8 @@ public class ScenarioService {
                     textOf(item.get("ruleName")),
                     rule == null ? null : rule.isEnabled(),
                     rule == null ? null
-                            : rule.getExpiresAt() != null && !rule.getExpiresAt().isAfter(now)));
+                            : rule.getExpiresAt() != null && !rule.getExpiresAt().isAfter(now),
+                    extracts));
         }
         Map<String, Object> variables = null;
         if (scenario.getVariablesJson() != null && !scenario.getVariablesJson().isBlank()) {

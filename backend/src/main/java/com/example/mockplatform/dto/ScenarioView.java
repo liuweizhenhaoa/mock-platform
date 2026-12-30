@@ -28,6 +28,11 @@ public record ScenarioView(
             String caseName,
             String ruleName,
             Boolean enabled,
-            Boolean expired) {
+            Boolean expired,
+            /** 该成员的响应字段抽取配置（R23）；未配置时为空列表。 */
+            List<Extract> extract) {
+    }
+
+    public record Extract(String var, String from) {
     }
 }

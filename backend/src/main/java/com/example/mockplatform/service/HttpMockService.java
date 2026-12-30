@@ -76,9 +76,17 @@ public class HttpMockService {
     public static final String SCENARIO_ACTIVE_HEADER = "X-Mock-Scenario-Active";
     /** 命中回显（R22）：生效场景声明的变量名（升序、逗号分隔），值不进响应头避免噪音。 */
     public static final String SCENARIO_VARS_HEADER = "X-Mock-Scenario-Vars";
+    /** 抽取回显（R23）：本请求作为「来源步」执行的抽取及结果（var=ok / var=fail:原因），升序逗号分隔。 */
+    public static final String SCENARIO_EXTRACT_HEADER = "X-Mock-Scenario-Extract";
 
-    /** 本请求的场景运行时上下文（R22）：生效场景 id/名、静态变量、为本请求注入的 Case（可 null）。 */
-    record ScenarioContext(Long id, String name, Map<String, String> variables, String injectedCase) {
+    /**
+     * 本请求的场景运行时上下文（R22/R23）：生效场景 id/名、合并后的变量表（静态值被动态抽取值
+     * 覆盖）、当前动态抽取值、成员的抽取规则、为本请求注入的 Case（可 null）。
+     */
+    record ScenarioContext(Long id, String name, Map<String, String> variables,
+                           Map<String, String> extracted,
+                           Map<Long, List<ScenarioService.ExtractRule>> extracts,
+                           String injectedCase) {
     }
 
     private final ProjectRepository projectRepository;
@@ -92,6 +100,7 @@ public class HttpMockService {
     private final ResponseSequenceService responseSequenceService;
     private final HoldConcurrencyGuard holdConcurrencyGuard;
     private final ScenarioService scenarioService;
+    private final ScenarioExtractionService extractionService;
     private final TransactionTemplate ownedTransaction;
 
     public HttpMockService(ProjectRepository projectRepository,
@@ -105,6 +114,7 @@ public class HttpMockService {
                            ResponseSequenceService responseSequenceService,
                            HoldConcurrencyGuard holdConcurrencyGuard,
                            ScenarioService scenarioService,
+                           ScenarioExtractionService extractionService,
                            PlatformTransactionManager transactionManager) {
         this.projectRepository = projectRepository;
         this.ruleRepository = ruleRepository;
@@ -117,6 +127,7 @@ public class HttpMockService {
         this.responseSequenceService = responseSequenceService;
         this.holdConcurrencyGuard = holdConcurrencyGuard;
         this.scenarioService = scenarioService;
+        this.extractionService = extractionService;
         this.ownedTransaction = new TransactionTemplate(transactionManager);
     }
 
@@ -260,7 +271,12 @@ public class HttpMockService {
         if (environment.getActiveScenarioId() != null) {
             ScenarioService.ActiveScenario active = scenarioService.activeScenario(environment);
             if (active != null) {
-                scenarioCtx = new ScenarioContext(active.id(), active.name(), active.variables(), null);
+                // R23：动态抽取值覆盖同名静态值，抽取配置随场景快照带下来供命中时执行。
+                Map<String, String> dynamic = extractionService.snapshot(active.id());
+                Map<String, String> mergedVars = new LinkedHashMap<>(active.variables());
+                mergedVars.putAll(dynamic);
+                scenarioCtx = new ScenarioContext(active.id(), active.name(),
+                        Map.copyOf(mergedVars), dynamic, active.extracts(), null);
                 if (!active.cases().isEmpty()
                         && request.getHeader(MockClientConfigService.CASE_HEADER) == null) {
                     for (HttpMockRule rule : rules) {
@@ -273,7 +289,7 @@ public class HttpMockService {
                                     MockClientConfigService.CASE_HEADER, injected);
                             headers = LogSanitizer.headers(request);
                             scenarioCtx = new ScenarioContext(active.id(), active.name(),
-                                    active.variables(), injected);
+                                    Map.copyOf(mergedVars), dynamic, active.extracts(), injected);
                             break;
                         }
                     }
@@ -448,11 +464,12 @@ public class HttpMockService {
         HttpMockRule fallbackRule = null;
         for (HttpMockRule rule : rules) {
             if (matches(rule, request, path, requestBody)) {
-                String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
-                        requestBody, rules, rule, scenarioCtx);
+                Map<String, Object> diagnosticsRoot = diagnosticsRoot(method, path, sanitizeQuery(queryString),
+                        request, requestBody, rules, rule, scenarioCtx);
+                String diagnostics = serializeDiagnostics(diagnosticsRoot);
                 return respond(project, environmentCode, rule, request, method, path, queryString,
                         headers, body, startedAt, diagnostics, "exact",
-                        clientTraceId, tradeBatch, servletResponse, scenarioCtx);
+                        clientTraceId, tradeBatch, servletResponse, scenarioCtx, diagnosticsRoot);
             }
             String reason = missReasonFor(rule, request, path, requestBody);
             if ("NO_RULE".equals(missReason) && reason != null) {
@@ -465,11 +482,12 @@ public class HttpMockService {
         }
 
         if (fallbackRule != null) {
-            String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
-                    requestBody, rules, fallbackRule, scenarioCtx);
+            Map<String, Object> diagnosticsRoot = diagnosticsRoot(method, path, sanitizeQuery(queryString),
+                    request, requestBody, rules, fallbackRule, scenarioCtx);
+            String diagnostics = serializeDiagnostics(diagnosticsRoot);
             return respond(project, environmentCode, fallbackRule, request, method, path, queryString,
                     headers, body, startedAt, diagnostics, "fallback",
-                    clientTraceId, tradeBatch, servletResponse, scenarioCtx);
+                    clientTraceId, tradeBatch, servletResponse, scenarioCtx, diagnosticsRoot);
         }
 
         String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
@@ -564,7 +582,8 @@ public class HttpMockService {
                                            String diagnostics, String matchMode,
                                            String clientTraceId, String tradeBatch,
                                            HttpServletResponse servletResponse,
-                                           ScenarioContext scenarioCtx) {
+                                           ScenarioContext scenarioCtx,
+                                           Map<String, Object> diagnosticsRoot) {
         Map<String, String> scenarioVars = scenarioCtx == null ? null : scenarioCtx.variables();
         // Reserved before any delay: each matched call consumes exactly one step. Idempotency
         // replays never reach respond(), so replaying a stored response does not advance it.
@@ -604,6 +623,17 @@ public class HttpMockService {
         String responseBody = templateRenderer.render(
                 bodySource == null ? "" : bodySource,
                 templateContext(request, method, path, body, rule), scenarioVars);
+        // R23 响应字段抽取：本请求命中的成员若配了抽取，就从「渲染后的最终响应」抽标量写入场景
+        // 动态变量。抽取跟着「响应已生成」这件事走——即便随后故障注入掐断连接，联动状态也已推进，
+        // 日志与回显头会如实记录；幂等重放不走 respond，因此不会重复抽取。
+        List<Map<String, Object>> extractions = runScenarioExtractions(scenarioCtx, rule, responseBody);
+        if (!extractions.isEmpty() && diagnosticsRoot != null
+                && diagnosticsRoot.get("scenario") instanceof Map) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> evidence = (Map<String, Object>) diagnosticsRoot.get("scenario");
+            evidence.put("extractions", extractions);
+            diagnostics = serializeDiagnostics(diagnosticsRoot);
+        }
         HttpHeaders responseHeaders = new HttpHeaders();
         // Custom headers first; Content-Type and platform headers below always win.
         ResponseHeaderPolicy.apply(responseHeaders, rule.getResponseHeaders());
@@ -655,6 +685,12 @@ public class HttpMockService {
             if (scenarioCtx.variables() != null && !scenarioCtx.variables().isEmpty()) {
                 responseHeaders.set(SCENARIO_VARS_HEADER,
                         String.join(",", new java.util.TreeSet<>(scenarioCtx.variables().keySet())));
+            }
+            if (!extractions.isEmpty()) {
+                // 抽取结果回显（R23）：只放变量名与状态，值不进头（可能含敏感/长内容）。
+                responseHeaders.set(SCENARIO_EXTRACT_HEADER, extractions.stream()
+                        .map(row -> row.get("var") + "=" + row.get("status"))
+                        .sorted().collect(java.util.stream.Collectors.joining(",")));
             }
         }
         // Which Case answered. Only the rule's own marker value is echoed: a fallback rule that never
@@ -763,6 +799,50 @@ public class HttpMockService {
         return ResponseEntity.status(statusCode)
                 .headers(responseHeaders)
                 .body(responseBytes);
+    }
+
+    /**
+     * 场景响应字段抽取（backlog #2 / R23）：本请求命中的成员若配了抽取规则，就从「最终渲染后的
+     * 响应体」按 from 路径抽标量写入场景动态变量。每条规则产出一行审计记录 {var, from, status}：
+     * {@code ok} 已写入；{@code fail:not-json} 响应体不是可解析的 JSON；{@code fail:not-found}
+     * 路径断裂或指向的不是标量；{@code fail:limit} 场景抽取变量数已达上限且是新变量名。
+     * 失败一律保留旧值（不写入、不清空），因此「半坏联动」事后仍可从日志与回显头复现。
+     */
+    private List<Map<String, Object>> runScenarioExtractions(ScenarioContext scenarioCtx,
+                                                             HttpMockRule rule, String responseBody) {
+        if (scenarioCtx == null || rule == null
+                || scenarioCtx.extracts() == null || scenarioCtx.extracts().isEmpty()) {
+            return List.of();
+        }
+        List<ScenarioService.ExtractRule> extractRules =
+                scenarioCtx.extracts().getOrDefault(rule.getId(), List.of());
+        if (extractRules.isEmpty()) {
+            return List.of();
+        }
+        JsonNode root = jsonSupport.readTreeStrictOrNull(responseBody);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (ScenarioService.ExtractRule extractRule : extractRules) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("var", extractRule.variable());
+            row.put("from", extractRule.from());
+            String status;
+            if (root == null) {
+                status = "fail:not-json";
+            } else {
+                java.util.Optional<String> value = JsonPathLite.readScalar(root, extractRule.from());
+                if (value.isEmpty()) {
+                    status = "fail:not-found";
+                } else if (!extractionService.put(
+                        scenarioCtx.id(), extractRule.variable(), value.get())) {
+                    status = "fail:limit";
+                } else {
+                    status = "ok";
+                }
+            }
+            row.put("status", status);
+            rows.add(row);
+        }
+        return rows;
     }
 
     /**
@@ -1469,6 +1549,15 @@ public class HttpMockService {
                                     HttpServletRequest request, BodyContext body,
                                     List<HttpMockRule> rules, HttpMockRule matchedRule,
                                     ScenarioContext scenarioCtx) {
+        return serializeDiagnostics(diagnosticsRoot(method, path, sanitizedQuery, request,
+                body, rules, matchedRule, scenarioCtx));
+    }
+
+    /** diagnostics 的可变骨架（R23）：命中链路把根 Map 交给 respond，抽取结果在写日志前补进去。 */
+    private Map<String, Object> diagnosticsRoot(String method, String path, String sanitizedQuery,
+                                    HttpServletRequest request, BodyContext body,
+                                    List<HttpMockRule> rules, HttpMockRule matchedRule,
+                                    ScenarioContext scenarioCtx) {
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("method", method);
         root.put("path", path);
@@ -1484,6 +1573,11 @@ public class HttpMockService {
             }
             if (scenarioCtx.variables() != null && !scenarioCtx.variables().isEmpty()) {
                 scenarioEvidence.put("variables", scenarioCtx.variables());
+            }
+            if (scenarioCtx.extracted() != null && !scenarioCtx.extracted().isEmpty()) {
+                // R23：哪些变量此刻来自「前一步响应抽取」而不是静态定义——值已在 variables 里。
+                scenarioEvidence.put("extractedNames",
+                        String.join(",", new java.util.TreeSet<>(scenarioCtx.extracted().keySet())));
             }
             root.put("scenario", scenarioEvidence);
         }
@@ -1603,6 +1697,10 @@ public class HttpMockService {
         if (matchedRule != null) {
             root.put("matchedRuleId", matchedRule.getId());
         }
+        return root;
+    }
+
+    private String serializeDiagnostics(Map<String, Object> root) {
         try {
             return jsonSupport.write(root);
         } catch (RuntimeException e) {
