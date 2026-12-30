@@ -61,6 +61,7 @@ const LEGACY_PATHS = {
   agent: '/agent',
   'frontend-onboard': '/frontend-onboard',
   recordings: '/recordings',
+  scenarios: '/scenarios',
   'active-rules': '/active-rules',
   activity: '/activity',
   recycle: '/recycle'
@@ -83,6 +84,7 @@ const SECTION_LABELS = {
   agent: '探针接入',
   'frontend-onboard': '前端接入',
   recordings: '流量录制',
+  scenarios: '场景切换',
   'active-rules': '生效中的 Mock',
   activity: '活动流',
   recycle: '回收站',
@@ -123,6 +125,7 @@ const menuGroups = computed(() => [
     items: [
       { key: 'overview', label: '概览', icon: 'grid' },
       { key: 'http-rules', label: 'HTTP Mock', icon: 'link' },
+      { key: 'scenarios', label: '场景切换', icon: 'layers' },
       { key: 'method-rules', label: '方法 Mock', icon: 'zap', badge: invalidRuleCount.value },
       { key: 'logs', label: '调用日志', icon: 'file' },
       { key: 'debug', label: '调试台', icon: 'terminal' }

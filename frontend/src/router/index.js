@@ -12,6 +12,7 @@ const DebugView = () => import('../pages/DebugView.vue')
 const AgentView = () => import('../pages/AgentView.vue')
 const FrontendOnboardView = () => import('../pages/FrontendOnboardView.vue')
 const RecordingsView = () => import('../pages/RecordingsView.vue')
+const ScenariosView = () => import('../pages/ScenariosView.vue')
 const ActiveRulesView = () => import('../pages/ActiveRulesView.vue')
 const ActivityView = () => import('../pages/ActivityView.vue')
 const RecycleView = () => import('../pages/RecycleView.vue')
@@ -45,6 +46,7 @@ const router = createRouter({
     { path: '/agent', name: 'agent-legacy', component: AgentView },
     { path: '/frontend-onboard', name: 'frontend-onboard-legacy', component: FrontendOnboardView },
     { path: '/recordings', name: 'recordings-legacy', component: RecordingsView },
+    { path: '/scenarios', name: 'scenarios-legacy', component: ScenariosView },
     { path: '/active-rules', name: 'active-rules', component: ActiveRulesView },
     { path: '/activity', name: 'activity', component: ActivityView },
     { path: '/recycle', name: 'recycle', component: RecycleView },
@@ -61,6 +63,7 @@ const router = createRouter({
     { path: '/p/:projectCode/e/:envCode/agent', name: 'scoped-agent', component: AgentView, meta: { scoped: true, section: 'agent' } },
     { path: '/p/:projectCode/e/:envCode/frontend-onboard', name: 'scoped-frontend-onboard', component: FrontendOnboardView, meta: { scoped: true, section: 'frontend-onboard' } },
     { path: '/p/:projectCode/e/:envCode/recordings', name: 'scoped-recordings', component: RecordingsView, meta: { scoped: true, section: 'recordings' } },
+    { path: '/p/:projectCode/e/:envCode/scenarios', name: 'scoped-scenarios', component: ScenariosView, meta: { scoped: true, section: 'scenarios' } },
     { path: '/p/:projectCode/e/:envCode/active-rules', name: 'scoped-active-rules', component: ActiveRulesView, meta: { scoped: true, section: 'active-rules' } },
     { path: '/p/:projectCode/e/:envCode/activity', name: 'scoped-activity', component: ActivityView, meta: { scoped: true, section: 'activity' } },
     { path: '/p/:projectCode/e/:envCode/recycle', name: 'scoped-recycle', component: RecycleView, meta: { scoped: true, section: 'recycle' } },
