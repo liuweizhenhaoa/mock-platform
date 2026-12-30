@@ -8,9 +8,10 @@ import { getHealth } from '../api/system'
 import { listAgents } from '../api/projects'
 import { getActiveRules } from '../api/collaboration'
 import { listLogs } from '../api/logs'
-import { listHttpRules } from '../api/httpRules'
+import { listHttpRules, getHitTrend } from '../api/httpRules'
 import { listMethodRules } from '../api/methodRules'
 import { describeApiError } from '../api/client'
+import { normalizeTrend, toOverviewBuckets } from '../utils/hitTrend'
 import { mockBaseUrl, environmentHint } from '../utils/endpoint'
 import { buildAccessSnippets } from '../utils/mockAccess'
 import { isTemplateRule } from '../utils/rulePrecedence'
@@ -37,7 +38,11 @@ const activeError = ref('')
 const agents = ref([])
 const agentsError = ref('')
 const recentLogs = ref([])
-const hourLogs = ref([])
+// 趋势三档读数（normalizeTrend 形态；null = 本档加载失败），数据全部来自 hit-trend 端点
+const trendLastHour = ref(null)
+const trendHour = ref(null)
+const trendDay = ref(null)
+const trendError = ref('')
 const allRules = ref([])
 const rulesError = ref('')
 const loading = ref(false)
@@ -81,16 +86,13 @@ const serviceSub = computed(() => {
 })
 
 const hourStats = computed(() => {
-  const cutoff = Date.now() - 60 * 60 * 1000
-  const items = hourLogs.value.filter((log) => {
-    const time = new Date(log.createdAt).getTime()
-    return Number.isFinite(time) && time >= cutoff
-  })
-  const matched = items.filter((log) => log.matched).length
-  return { matched, unmatched: items.length - matched, total: items.length }
+  // 近 1 小时命中率改走 hit-trend 分钟档：端点固定覆盖最近 60 分钟，不再受「只拉 200 条日志」截断
+  if (!trendLastHour.value) return null
+  const { hits, misses } = trendLastHour.value.totals
+  return { matched: hits, unmatched: misses, total: hits + misses }
 })
 const hitRate = computed(() =>
-  hourStats.value.total ? Math.round((hourStats.value.matched / hourStats.value.total) * 100) : null
+  hourStats.value?.total ? Math.round((hourStats.value.matched / hourStats.value.total) * 100) : null
 )
 
 function isExpired(rule) {
@@ -145,10 +147,12 @@ const progressRows = computed(() => {
       icon: 'zap',
       tone: 'ok',
       rate: hitRate.value,
-      detail: hourStats.value.total
-        ? `${hourStats.value.matched} / ${hourStats.value.total} 次命中`
-        : '近 1 小时暂无调用',
-      empty: !hourStats.value.total,
+      detail: hourStats.value === null
+        ? '命中率数据加载失败'
+        : hourStats.value.total
+          ? `${hourStats.value.matched} / ${hourStats.value.total} 次命中`
+          : '近 1 小时暂无调用',
+      empty: !hourStats.value?.total,
       section: 'logs'
     },
     {
@@ -168,74 +172,20 @@ const progressRows = computed(() => {
   ]
 })
 
-function bucketStart(date, hourly) {
-  const copy = new Date(date)
-  if (hourly) copy.setMinutes(0, 0, 0)
-  else copy.setHours(0, 0, 0, 0)
-  return copy
-}
+// 当前档位的趋势读数；null 表示该档加载失败（空数组柱形 = 真的没流量，两者文案不同）
+const activeTrend = computed(() =>
+  (chartMode.value === '24h' ? trendHour.value : trendDay.value) || normalizeTrend(null)
+)
+const activeTrendFailed = computed(() =>
+  (chartMode.value === '24h' ? trendHour.value : trendDay.value) === null
+)
 
-const chartBuckets = computed(() => {
-  const hourly = chartMode.value === '24h'
-  const count = hourly ? 24 : 7
-  const anchor = bucketStart(new Date(), hourly)
-  const now = new Date()
+const chartBuckets = computed(() => toOverviewBuckets(activeTrend.value))
 
-  const starts = Array.from({ length: count }, (_, index) => {
-    const offset = count - 1 - index
-    const date = new Date(anchor)
-    if (hourly) date.setHours(anchor.getHours() - offset)
-    else date.setDate(anchor.getDate() - offset)
-    return date
-  })
-
-  const counts = new Map(starts.map((date) => [date.toISOString(), { hit: 0, miss: 0 }]))
-  for (const log of hourLogs.value) {
-    const time = new Date(log.createdAt).getTime()
-    if (!Number.isFinite(time) || time > now.getTime() + 60 * 1000) continue
-    const start = bucketStart(new Date(time), hourly)
-    const bucket = counts.get(start.toISOString())
-    if (!bucket) continue
-    if (log.matched) bucket.hit += 1
-    else bucket.miss += 1
-  }
-
-  const rows = starts.map((date, index) => {
-    const { hit, miss } = counts.get(date.toISOString())
-    const total = hit + miss
-    const hour = `${String(date.getHours()).padStart(2, '0')}:00`
-    const day = `${date.getMonth() + 1}-${String(date.getDate()).padStart(2, '0')}`
-    return {
-      key: date.toISOString(),
-      hit,
-      miss,
-      total,
-      rate: total ? Math.round((hit / total) * 100) : null,
-      fullLabel: hourly
-        ? `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${hour}`
-        : `${date.getMonth() + 1} 月 ${date.getDate()} 日`,
-      axisLabel: hourly
-        ? (index % 4 === 0 || index === count - 1 ? `${String(date.getHours()).padStart(2, '0')}时` : '')
-        : day,
-      hourly
-    }
-  })
-
-  const peak = Math.max(1, ...rows.map((row) => row.total))
-  return rows.map((row) => ({
-    ...row,
-    heightPct: row.total ? Math.max(3, Math.round((row.total / peak) * 100)) : 0,
-    hitPct: row.total ? Math.round((row.hit / row.total) * 1000) / 10 : 0,
-    missPct: row.total ? Math.round((row.miss / row.total) * 1000) / 10 : 0,
-    peak
-  }))
+const chartTotals = computed(() => {
+  const { hits, misses, faults } = activeTrend.value.totals
+  return { hit: hits, miss: misses, fault: faults, total: hits + misses }
 })
-
-const chartTotals = computed(() => chartBuckets.value.reduce((totals, bucket) => ({
-  hit: totals.hit + bucket.hit,
-  miss: totals.miss + bucket.miss,
-  total: totals.total + bucket.total
-}), { hit: 0, miss: 0, total: 0 }))
 
 const chartPeak = computed(() => Math.max(0, ...chartBuckets.value.map((bucket) => bucket.total)))
 const activeChartKey = computed(() => chartHovered.value || chartSelected.value)
@@ -253,6 +203,7 @@ function toggleChartBucket(bucket) {
 
 function chartAriaLabel(bucket) {
   return `${bucket.fullLabel}：调用 ${bucket.total} 次，命中 ${bucket.hit} 次，未命中 ${bucket.miss} 次`
+    + (bucket.fault ? `，其中 ${bucket.fault} 次被故障注入` : '')
 }
 
 const mockBase = computed(() => mockBaseUrl(project.value?.code))
@@ -300,11 +251,13 @@ async function load() {
   chartHovered.value = ''
   chartSelected.value = ''
   const environment = environmentCode.value || undefined
-  const [activeResult, agentsResult, recentResult, hourResult, httpRulesResult, methodRulesResult] = await Promise.allSettled([
+  const [activeResult, agentsResult, recentResult, minuteTrendResult, hourTrendResult, dayTrendResult, httpRulesResult, methodRulesResult] = await Promise.allSettled([
     getActiveRules(store.currentId, environment),
     listAgents(store.currentId),
     listLogs(store.currentId, { environment, type: 'HTTP', page: 0, size: 20 }),
-    listLogs(store.currentId, { environment, type: 'HTTP', page: 0, size: 200 }),
+    getHitTrend(store.currentId, environment || '', { granularity: 'minute' }),
+    getHitTrend(store.currentId, environment || '', { granularity: 'hour', hours: 24 }),
+    getHitTrend(store.currentId, environment || '', { granularity: 'day', hours: 168 }),
     listHttpRules(store.currentId),
     listMethodRules(store.currentId)
   ])
@@ -331,9 +284,11 @@ async function load() {
     recentLogs.value = []
     loadError.value = describeApiError(recentResult.reason, '最近调用加载失败')
   }
-  hourLogs.value = hourResult.status === 'fulfilled'
-    ? hourResult.value.data?.content || []
-    : recentLogs.value
+  trendLastHour.value = minuteTrendResult.status === 'fulfilled' ? normalizeTrend(minuteTrendResult.value.data) : null
+  trendHour.value = hourTrendResult.status === 'fulfilled' ? normalizeTrend(hourTrendResult.value.data) : null
+  trendDay.value = dayTrendResult.status === 'fulfilled' ? normalizeTrend(dayTrendResult.value.data) : null
+  const trendFailure = [minuteTrendResult, hourTrendResult, dayTrendResult].find((r) => r.status === 'rejected')
+  trendError.value = trendFailure ? describeApiError(trendFailure.reason, '趋势数据加载失败') : ''
 
   if (httpRulesResult.status === 'fulfilled' && methodRulesResult.status === 'fulfilled') {
     allRules.value = [
@@ -645,8 +600,8 @@ async function copyAccessSnippet(kind) {
             <div>
               <h2>调用趋势</h2>
               <p>
-                {{ chartMode === '24h' ? '最近 24 小时 · 按小时聚合' : '最近 7 天 · 按天聚合' }}
-                · 基于最近 {{ hourLogs.length }} 次调用
+                {{ chartMode === '24h' ? '最近 24 小时 · 按小时聚合' : '最近 7 天 · 按自然日聚合（UTC 日桶）' }}
+                · 与规则页「时间趋势」同一服务端口径
               </p>
             </div>
             <div class="chart-toggle" role="group" aria-label="趋势粒度">
@@ -668,13 +623,14 @@ async function copyAccessSnippet(kind) {
           <div class="chart-meta">
             <span class="chart-legend"><i class="legend-dot hit" />命中 {{ chartTotals.hit }}</span>
             <span class="chart-legend"><i class="legend-dot miss" />未命中 {{ chartTotals.miss }}</span>
+            <span v-if="chartTotals.fault" class="chart-legend"><i class="legend-dot hit" />其中故障注入 {{ chartTotals.fault }}</span>
             <span class="chart-peak-label">峰值 {{ chartPeak }} 次</span>
             <span class="chart-hint">悬停看读数 · 点击柱子锁定</span>
           </div>
 
           <div v-if="!chartTotals.total" class="chart-empty">
-            <p>{{ loading ? '趋势加载中…' : '当前时段还没有 HTTP 调用' }}</p>
-            <button v-if="!loading" type="button" class="chart-empty-link" @click="go('debug')">
+            <p>{{ loading ? '趋势加载中…' : activeTrendFailed ? trendError || '趋势数据加载失败' : '当前时段还没有 HTTP 调用' }}</p>
+            <button v-if="!loading && !activeTrendFailed" type="button" class="chart-empty-link" @click="go('debug')">
               去调试 <PtIcon name="chev" :size="12" />
             </button>
           </div>
@@ -722,6 +678,7 @@ async function copyAccessSnippet(kind) {
                         <span class="tip-hit">命中 {{ bucket.hit }}</span>
                         <span class="tip-miss">未命中 {{ bucket.miss }}</span>
                       </span>
+                      <span v-if="bucket.fault" class="tip-miss">含 {{ bucket.fault }} 次被故障注入</span>
                       <span v-if="bucket.rate !== null" class="tip-rate">命中率 {{ bucket.rate }}%</span>
                     </span>
                     <span class="chart-bar">

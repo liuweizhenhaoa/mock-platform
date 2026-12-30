@@ -93,6 +93,45 @@ export function bucketTooltip(bar) {
   return parts.join(' · ')
 }
 
+/**
+ * Overview「调用趋势」专用行形态：把 normalizeTrend 的结果换成总览图的柱（hit/miss/total/rate/
+ * fullLabel/axisLabel/heightPct…）。数据全部来自 hit-trend 端点，不再有「拉最近 200 条日志
+ * 客户端分桶」的截断口径；故障注入是命中的子集，这里只在 tooltip/aria 里追加一行，柱高仍按
+ * 调用总数归一。小时档沿用「每 4 根一刻度、末柱必显」的旧轴标签节奏，日档每柱都标日期。
+ */
+export function toOverviewBuckets(trend) {
+  const hourly = trend.granularity === 'hour'
+  const last = trend.bars.length - 1
+  const rows = trend.bars.map((bar, index) => {
+    const date = new Date(bar.t)
+    const valid = Number.isFinite(date.getTime())
+    const hh = valid ? String(date.getHours()).padStart(2, '0') : ''
+    const monthDay = valid ? `${date.getMonth() + 1} 月 ${date.getDate()} 日` : bar.label
+    const total = bar.hits + bar.misses
+    return {
+      key: bar.t || `bar-${index}`,
+      hit: bar.hits,
+      miss: bar.misses,
+      fault: bar.faults,
+      total,
+      rate: total ? Math.round((bar.hits / total) * 100) : null,
+      fullLabel: hourly ? `${monthDay} ${hh}:00` : monthDay,
+      axisLabel: hourly
+        ? (index % 4 === 0 || index === last ? `${hh}时` : '')
+        : (valid ? `${date.getMonth() + 1}-${String(date.getDate()).padStart(2, '0')}` : bar.label),
+      hourly
+    }
+  })
+  const peak = Math.max(1, ...rows.map((row) => row.total))
+  return rows.map((row) => ({
+    ...row,
+    heightPct: row.total ? Math.max(3, Math.round((row.total / peak) * 100)) : 0,
+    hitPct: row.total ? Math.round((row.hit / row.total) * 1000) / 10 : 0,
+    missPct: row.total ? Math.round((row.miss / row.total) * 1000) / 10 : 0,
+    peak
+  }))
+}
+
 function nonNegative(value) {
   const num = Number(value)
   return Number.isFinite(num) && num > 0 ? Math.round(num) : 0

@@ -7,6 +7,7 @@ import {
   bucketLabel,
   bucketTooltip,
   normalizeTrend,
+  toOverviewBuckets,
   trendWindow,
   trendTotalsText
 } from './hitTrend.js'
@@ -134,4 +135,56 @@ test('unknown or legacy granularity values fold back to hour instead of blanking
   assert.equal(legacy.granularity, 'hour')
   assert.equal(legacy.bucketMinutes, 60)
   assert.equal(legacy.empty, false)
+})
+
+test('toOverviewBuckets maps hour-granularity rows into overview bars without inventing numbers', () => {
+  const trend = normalizeTrend({
+    granularity: 'hour',
+    buckets: [
+      { t: '2026-12-28T05:00:00Z', hits: 8, misses: 2, faults: 3 },
+      { t: '2026-12-28T06:00:00Z', hits: 0, misses: 0 },
+      { t: '2026-12-28T07:00:00Z', hits: 1, misses: 0 }
+    ],
+    totals: { hits: 9, misses: 2, faults: 3 }
+  })
+  const rows = toOverviewBuckets(trend)
+  assert.equal(rows.length, 3)
+  const date = new Date('2026-12-28T05:00:00Z')
+  const hh = String(date.getHours()).padStart(2, '0')
+  assert.equal(rows[0].key, '2026-12-28T05:00:00Z')
+  assert.equal(rows[0].hit, 8)
+  assert.equal(rows[0].miss, 2)
+  assert.equal(rows[0].total, 10)
+  assert.equal(rows[0].rate, 80)
+  assert.equal(rows[0].fault, 3, '故障注入是命中的子集，原样透传给 tooltip/aria')
+  assert.ok(rows[0].fullLabel.includes(`${date.getMonth() + 1} 月 ${date.getDate()} 日`))
+  assert.ok(rows[0].fullLabel.endsWith(`${hh}:00`), '小时档 fullLabel 用本地时区的小时')
+  assert.equal(rows[0].axisLabel, `${hh}时`, 'index 0 是刻度柱')
+  assert.equal(rows[1].axisLabel, '', '中间柱不挤轴标签')
+  assert.match(rows[2].axisLabel, /^\d{2}时$/, '最后一柱必有刻度')
+  assert.equal(rows[0].heightPct, 100, '峰值柱归一到 100%')
+  assert.equal(rows[1].heightPct, 0, '空柱没有高度')
+  assert.equal(rows[1].rate, null, '空柱不编命中率')
+  assert.equal(rows[2].heightPct, 10)
+})
+
+test('day-granularity rows label every bar with its local calendar day and no hour', () => {
+  const trend = normalizeTrend({
+    granularity: 'day',
+    buckets: [
+      { t: '2026-12-27T00:00:00Z', hits: 4, misses: 1 },
+      { t: '2026-12-28T00:00:00Z', hits: 2, misses: 0 }
+    ],
+    totals: { hits: 6, misses: 1 }
+  })
+  const rows = toOverviewBuckets(trend)
+  const d = new Date('2026-12-28T00:00:00Z')
+  assert.equal(rows[1].hourly, false)
+  assert.equal(rows[1].axisLabel, `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}`)
+  assert.ok(rows[0].fullLabel.includes('月'), '日档 fullLabel 也带月日')
+  assert.ok(!rows[0].fullLabel.includes(':00'), '日档标签不应混入小时')
+})
+
+test('toOverviewBuckets reads an unread trend as an empty series instead of throwing', () => {
+  assert.deepEqual(toOverviewBuckets(normalizeTrend(null)), [])
 })
