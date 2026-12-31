@@ -26,6 +26,12 @@ import {
   tsSnippet,
   viteSnippet
 } from '../utils/frontendOnboard'
+import {
+  diffMockConfig,
+  formatNormalizedConfig,
+  importSummary,
+  validateMockConfigText
+} from '../utils/mockConfigImport'
 import PageHeader from '../components/ui/PageHeader.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
@@ -213,6 +219,65 @@ async function loadSdk() {
   } finally {
     sdkLoading.value = false
   }
+}
+
+const importText = ref('')
+const importResult = ref(null)
+const importDiff = computed(() =>
+  importResult.value?.parsed
+    ? diffMockConfig({
+        config: importResult.value.normalized,
+        platformAnswer: platformAnswer.value,
+        projectCode: project.value?.code || '',
+        envCode: envCode.value
+      })
+    : null
+)
+const importSummaryInfo = computed(() => importSummary(importResult.value, importDiff.value))
+const importIssues = computed(() => importResult.value?.issues || [])
+const importDiffRows = computed(() => importDiff.value?.rows || [])
+const importNormalizedText = computed(() =>
+  importResult.value?.parsed ? formatNormalizedConfig(importResult.value.normalized) : ''
+)
+const ISSUE_LEVEL_LABEL = { error: '错误', warn: '提醒', info: '说明' }
+const DIFF_LEVEL_LABEL = { ok: '通过', error: '阻塞', warn: '提醒', info: '说明' }
+
+function levelLabel(map, level) {
+  return map[level] || level
+}
+
+function runImportCheck() {
+  importResult.value = validateMockConfigText(importText.value)
+}
+
+function fillImportSample() {
+  importText.value = configText.value
+  runImportCheck()
+  ElMessage.success(`已填入本页生成的 ${CONFIG_FILE_NAME}，可直接查看校验结果`)
+}
+
+function clearImport() {
+  importText.value = ''
+  importResult.value = null
+}
+
+async function onImportFile(event) {
+  const file = event.target.files?.[0]
+  if (!file) return
+  try {
+    importText.value = await file.text()
+    runImportCheck()
+    ElMessage.success(`已读取 ${file.name}`)
+  } catch (error) {
+    ElMessage.error(`读取文件失败：${error.message || error}`)
+  } finally {
+    event.target.value = ''
+  }
+}
+
+function copyImportNormalized() {
+  if (!importNormalizedText.value) return
+  copyText(importNormalizedText.value, '规范化后的配置')
 }
 
 onMounted(() => {
@@ -467,6 +532,99 @@ watch(
         </el-card>
       </el-col>
     </el-row>
+
+    <el-card shadow="never" class="section-card" data-testid="config-import-card">
+      <template #header>
+        <div class="card-head">
+          <b>{{ CONFIG_FILE_NAME }} 校验与导入向导</b>
+          <PtBadge :tone="importSummaryInfo.tone" data-testid="config-import-state">{{ importSummaryInfo.label }}</PtBadge>
+        </div>
+      </template>
+      <div class="muted import-hint">
+        粘贴或选择已有的 {{ CONFIG_FILE_NAME }}，按 SDK 同口径一次列出全部问题（SDK 只抛第一个错误），
+        再与平台当前下发的路径、作用域对齐，确认这份配置放到前端项目里真的会命中。
+      </div>
+      <div class="import-toolbar">
+        <label class="import-file-btn">
+          <input type="file" accept=".json,application/json" data-testid="config-import-file" @change="onImportFile" />
+          选择文件
+        </label>
+        <el-button size="small" plain data-testid="config-import-sample" @click="fillImportSample">
+          填入本页生成的配置
+        </el-button>
+        <el-button size="small" type="primary" data-testid="config-import-validate" @click="runImportCheck">
+          校验并对齐
+        </el-button>
+        <el-button size="small" text data-testid="config-import-clear" @click="clearImport">清空</el-button>
+      </div>
+      <el-input
+        v-model="importText"
+        type="textarea"
+        :rows="9"
+        class="import-textarea"
+        data-testid="config-import-text"
+        placeholder='把 mock.config.json 的内容粘到这里，例如 {"enabled":true,"projectCode":"shop","envCode":"dev","paths":["/api/pay/**"]}'
+        @input="importResult = null"
+      />
+      <div class="import-summary" data-testid="config-import-summary">
+        <PtBadge :tone="importSummaryInfo.tone" data-testid="config-import-summary-badge">{{ importSummaryInfo.label }}</PtBadge>
+        <span class="muted" data-testid="config-import-summary-text">{{ importSummaryInfo.text }}</span>
+      </div>
+
+      <template v-if="importResult">
+        <div v-if="importIssues.length" class="import-issues" data-testid="config-import-issues">
+          <div
+            v-for="(issue, index) in importIssues"
+            :key="issue.code + issue.field + index"
+            class="import-issue"
+            :data-level="issue.level"
+            data-testid="config-import-issue"
+          >
+            <span class="issue-level" :data-level="issue.level">{{ levelLabel(ISSUE_LEVEL_LABEL, issue.level) }}</span>
+            <code class="mono issue-code">{{ issue.code }}</code>
+            <span class="issue-text">{{ issue.message }}</span>
+          </div>
+        </div>
+        <div v-else class="import-ok muted" data-testid="config-import-no-issues">没有任何校验问题，这份配置可直接被 SDK 加载。</div>
+
+        <template v-if="importDiff">
+          <div class="import-section-title">
+            与平台当前答案对齐
+            <span class="muted">平台路径 {{ importDiff.platformPathCount }} 条 · 配置路径 {{ importDiff.configPathCount }} 条</span>
+          </div>
+          <div class="import-diff" data-testid="config-import-diff">
+            <div
+              v-for="row in importDiffRows"
+              :key="row.key"
+              class="import-diff-row"
+              :data-level="row.level"
+              data-testid="config-import-diff-row"
+              :data-key="row.key"
+            >
+              <span class="issue-level" :data-level="row.level">{{ levelLabel(DIFF_LEVEL_LABEL, row.level) }}</span>
+              <b class="diff-title">{{ row.title }}</b>
+              <span class="issue-text">{{ row.detail }}</span>
+            </div>
+          </div>
+          <div v-if="importDiff.missingPaths.length" class="import-path-list" data-testid="config-import-missing">
+            <span class="muted">未被本地 paths 覆盖的平台路径：</span>
+            <code v-for="item in importDiff.missingPaths" :key="item" class="path-chip mono" data-testid="config-import-missing-path">{{ item }}</code>
+          </div>
+          <div v-if="importDiff.extraPaths.length" class="import-path-list" data-testid="config-import-extra">
+            <span class="muted">平台当前没有对应规则的本地路径：</span>
+            <code v-for="item in importDiff.extraPaths" :key="item" class="path-chip mono" data-testid="config-import-extra-path">{{ item }}</code>
+          </div>
+        </template>
+
+        <template v-if="importNormalizedText">
+          <div class="import-section-title">
+            规范化后的配置（SDK 实际读取的值）
+            <el-button size="small" text data-testid="config-import-copy" @click="copyImportNormalized">复制</el-button>
+          </div>
+          <pre class="command-box" data-testid="config-import-normalized">{{ importNormalizedText }}</pre>
+        </template>
+      </template>
+    </el-card>
 
     <el-card shadow="never" class="section-card" data-testid="onboard-snippets">
       <template #header>
@@ -803,4 +961,161 @@ watch(
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.import-hint {
+  line-height: 1.6;
+  margin-bottom: 10px;
+}
+
+.import-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.import-file-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+  background: var(--el-fill-color-blank);
+  cursor: pointer;
+}
+
+.import-file-btn:hover {
+  color: var(--el-color-primary);
+  border-color: var(--el-color-primary);
+}
+
+.import-file-btn input[type='file'] {
+  max-width: 150px;
+  font-size: 12px;
+}
+
+.import-textarea :deep(.el-textarea__inner) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.import-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  flex-wrap: wrap;
+}
+
+.import-issues,
+.import-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.import-issue,
+.import-diff-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--el-border-color-lighter);
+  font-size: 13px;
+  line-height: 1.55;
+  flex-wrap: wrap;
+}
+
+.import-issue[data-level='error'],
+.import-diff-row[data-level='error'] {
+  border-color: var(--el-color-danger-light-5);
+  background: var(--el-color-danger-light-9);
+}
+
+.import-issue[data-level='warn'],
+.import-diff-row[data-level='warn'] {
+  border-color: var(--el-color-warning-light-5);
+  background: var(--el-color-warning-light-9);
+}
+
+.import-diff-row[data-level='ok'] {
+  border-color: var(--el-color-success-light-5);
+  background: var(--el-color-success-light-9);
+}
+
+.issue-level {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 3px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--el-color-info);
+}
+
+.issue-level[data-level='error'] {
+  background: var(--el-color-danger);
+}
+
+.issue-level[data-level='warn'] {
+  background: var(--el-color-warning);
+}
+
+.issue-level[data-level='ok'] {
+  background: var(--el-color-success);
+}
+
+.issue-level[data-level='info'] {
+  background: var(--el-color-info);
+}
+
+.issue-code {
+  flex: none;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.diff-title {
+  flex: none;
+}
+
+.issue-text {
+  flex: 1 1 320px;
+  color: var(--el-text-color-regular);
+  word-break: break-word;
+}
+
+.import-ok {
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.import-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 13px;
+  margin: 12px 0 8px;
+  flex-wrap: wrap;
+}
+
+.import-path-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
 </style>

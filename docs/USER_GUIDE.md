@@ -1094,6 +1094,15 @@ curl -sS "http://localhost:8081/api/projects/${PROJECT_ID}/http-rules/expiry-rem
 - 提醒本身只读：不改规则、不写调用日志；口径与自动停用调度器无关，已过期的规则即使已被自动停用也仍会在窗口内出现，方便续期或清理。
 - 责任人只对 HTTP 规则生效；项目导出导入、回收站恢复不会带责任人。
 
+### 5.11 mock.config.json 校验与导入向导
+
+手里已经有一份 `mock.config.json`（同事给的、从旧项目拷的、手工改过的）时，先别急着放进前端项目：在「前端接入」页的「mock.config.json 校验与导入向导」卡片里粘进去或选文件，点「校验并对齐」，一次看清这份配置能不能用、和平台当前下发对得上吗。
+
+- **校验**：和 SDK 用同一套规则，但 SDK 只抛第一个错误，这里一次全部列出，每条带中文说明和错误码。分为三级：**错误**必须改（启用时缺项目 / 环境编码、根级通配 `/**`、Case 名含中文、`enabled` 写成字符串 `"false"`——SDK 会把它当成开启）；**提醒**建议改（未知字段拼错、配置里带 `configToken` 小心别提交、关了开发守卫、`readyTimeoutMs` 超 10000 会被截断、关了刷新等）；**说明**只是告诉你 SDK 会怎么规范化（补前导斜杠、重复路径去重、首尾空格裁掉）。
+- **对齐平台**：用本页当前项目 / 环境去比平台当前下发的路径。作用域写错会提示「项目 / 环境不一致」；平台未开启（生产环境或该环境关闭）会说明原因；平台生效规则里有路径没被配置的 `paths` 覆盖时，开了刷新只提醒，没开刷新直接标为阻塞（这些接口永远不会被 mock 拦截）；配置里多出的路径会说明会被拦截但可能回退真实后端。切换顶部项目 / 环境后对齐结论自动重算。
+- **帮你起稿**：「填入本页生成的配置」把页面按当前环境生成的配置填进文本框，先看一份合格配置长什么样再改；「选择文件」直接读本地 `mock.config.json`；校验通过后下方给出「规范化后的配置」（SDK 实际读取的值），可一键复制。
+- 整个校验只在浏览器里完成，不上传、不改平台数据。
+
 ## 6. 代理录制 / 回放
 
 录制用于把业务应用真实发出的出站 HTTP 调用抓下来，再一键生成一条停用的 HTTP Mock 草稿规则。
@@ -1292,6 +1301,7 @@ Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制�
 | 规则影响范围 | `GET /api/projects/{projectId}/http-rules/{ruleId}/impact?hours=24`（`hours` 1–168；返回风险等级、场景引用、同接口接管规则、近期命中与 trace 证据，只读） |
 | 规则责任人 | `PUT /api/http-rules/{ruleId}/owner`（body `{"owner":"alice"}`；空串清除，最多 64 字符；不写版本快照） |
 | 到期提醒 | `GET /api/projects/{projectId}/http-rules/expiry-reminders?environment=dev&days=7`（`days` 1–90；返回窗口内已过期 + 启用中即将到期的规则，按责任人分组，只读） |
+| 配置对齐源 | `GET /api/mock-client/config?projectCode=…&envCode=…`（返回 `enabled`、`paths` 字面量、`patterns` 通配、生产 / 未知目标时 `enabled=false` 与 `message`；「mock.config.json 校验与导入向导」的对齐数据来源，只读） |
 | 覆盖率 / 契约校验 | `POST /api/projects/{projectId}/http-rules/coverage/openapi`、`POST /api/projects/{projectId}/http-rules/contract/openapi`（multipart：`file`、`environmentId`） |
 | 契约差异一键同步 | `POST /api/projects/{projectId}/http-rules/contract/sync`（multipart：`file`、`environmentId`、`createMissing`/`updateChanged`/`disableExtra`；需 EDIT，生产环境拒绝） |
 | 场景 CRUD / 整套切换 / 变量 / 抽取 / 步骤编排 | `GET/POST /api/projects/{projectId}/scenarios?environment=dev`、`PUT/DELETE /api/projects/{projectId}/scenarios/{id}`（body 可带 `variables:{名:字符串值}`；成员可带 `extract:[{var,from}]` 响应字段抽取、`when:{var,op,value?}` 条件；顶层可带 `orchestration:{mode:"ordered",loop}`；非法路径/变量名/算子/超条数/循环组合 400）、`PUT /api/projects/{projectId}/scenarios/active?environment=dev`（body `{"scenarioId":N\|null}`；「当前生效」是环境级，显式 `X-Mock-Case` 头只豁免注入不豁免变量/抽取，生产禁止启用；重新启用即清空抽取状态与步骤游标） |

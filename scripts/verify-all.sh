@@ -548,6 +548,20 @@ else
   tail -40 "$trace_log"
 fi
 
+echo "== mock.config.json validation & import wizard platform answer (isolated) =="
+# Round-32 delivery: GET /api/mock-client/config is what the wizard's alignment step compares against:
+# literal enabled rules -> paths, wildcard rules -> patterns (ascending), disabled rules excluded,
+# empty env answers enabled=true with empty arrays, production and unknown targets answer
+# enabled=false with readable messages and no paths, and add/edit/disable/delete/lockstep updates
+# show up on the next read.
+config_import_log="$ROOT/logs/verify-config-import.log"
+if bash "$ROOT/scripts/verify-config-import.sh" > "$config_import_log" 2>&1; then
+  ok "配置导入向导对齐源：paths/patterns 聚合、停用与生产不下发、未知目标不枚举、规则变更实时反映 (isolated)"
+else
+  bad "配置导入向导对齐源：paths/patterns 聚合、停用与生产不下发、未知目标不枚举、规则变更实时反映 (isolated)"
+  tail -40 "$config_import_log"
+fi
+
 echo "== Rule owner + expiry reminders API (isolated) =="
 # Round-31 delivery: PUT /api/http-rules/{id}/owner trims / clears / stays idempotent / rejects
 # 65 chars (400) and unknown rules (404); normal updates keep the owner and clones inherit it.
@@ -711,6 +725,18 @@ if bash "$ROOT/scripts/ui_frontend_onboard_smoke.sh" > "$onboard_ui_log" 2>&1; t
 else
   bad "前端接入 page renders, generates and copies the real config (CDP)"
   tail -30 "$onboard_ui_log"
+fi
+
+
+echo "== mock.config.json import wizard card (CDP) =="
+# Round-32 console half: 前端接入页「mock.config.json 校验与导入向导」——SDK 同口径一次列出全部错误、
+# 与平台当前答案对齐作用域与路径覆盖、文件选择与粘贴同一校验、规范化预览与复制、清空重置。
+config_import_ui_log="$ROOT/logs/verify-frontend-config-import-ui.log"
+if bash "$ROOT/scripts/ui_frontend_config_import_smoke.sh" > "$config_import_ui_log" 2>&1; then
+  ok "配置导入向导：样例行通过并对齐、非法 JSON、多错误清单、缺失路径阻塞、通配覆盖、文件选择规范化、复制与清空 (CDP)"
+else
+  bad "配置导入向导：样例行通过并对齐、非法 JSON、多错误清单、缺失路径阻塞、通配覆盖、文件选择规范化、复制与清空 (CDP)"
+  tail -30 "$config_import_ui_log"
 fi
 
 echo "== Interface multi-Case switching (X-Mock-Case) =="
