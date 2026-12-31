@@ -17,6 +17,7 @@ import ErrorState from '../components/ui/ErrorState.vue'
 import PtBadge from '../components/ui/PtBadge.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
 import RecordingsToRulesDialog from '../components/RecordingsToRulesDialog.vue'
+import HarImportDialog from '../components/HarImportDialog.vue'
 import { MAX_BATCH_CONVERSION } from '../utils/recordingsToRules'
 import { formatDateTime } from '../utils/time'
 
@@ -52,6 +53,8 @@ const batchIds = ref(new Set())
 const batchCount = computed(() => batchIds.value.size)
 const batchChecked = computed(() => [...batchIds.value].map(Number))
 const toRulesVisible = ref(false)
+// HAR 流量文件导入（R27）：任意环境（生产除外）可打开，不依赖当前录制列表
+const harVisible = ref(false)
 
 function toggleBatchMode() {
   batchMode.value = !batchMode.value
@@ -101,6 +104,16 @@ function openToRulesDialog(mode = 'auto') {
 function onRulesGenerated({ ruleIds }) {
   batchMode.value = false
   batchIds.value = new Set()
+  load()
+  if (project.value && environment.value && ruleIds.length) {
+    router.push({
+      path: `/p/${project.value.code}/e/${environment.value.code}/http-rules`,
+      query: { editRuleId: String(ruleIds[0]) }
+    })
+  }
+}
+
+function onHarImported({ ruleIds }) {
   load()
   if (project.value && environment.value && ruleIds.length) {
     router.push({
@@ -321,6 +334,12 @@ function methodType(method) {
           class="batch-rules-btn"
           @click="batchMode ? openToRulesDialog() : toggleBatchMode()"
         >{{ batchMode ? '转换向导…' : '批量转规则' }}</el-button>
+        <el-button
+          :disabled="isProduction"
+          :title="isProduction ? '生产环境不允许导入 HAR 生成规则' : '导入浏览器 DevTools 导出的 HAR 文件，预检后生成停用规则草稿'"
+          class="har-import-btn"
+          @click="harVisible = true"
+        >导入 HAR</el-button>
         <el-button :disabled="!items.length" @click="clearAll">清空</el-button>
         <span class="switch-label">录制</span>
         <el-switch
@@ -549,6 +568,13 @@ function methodType(method) {
       :environment="environment"
       :checked-ids="batchChecked"
       @done="onRulesGenerated"
+    />
+
+    <HarImportDialog
+      v-model="harVisible"
+      :project-id="store.currentId"
+      :environment="environment"
+      @done="onHarImported"
     />
   </div>
 </template>

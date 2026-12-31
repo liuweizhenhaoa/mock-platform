@@ -1,6 +1,7 @@
 package com.example.mockplatform.controller;
 
 import com.example.mockplatform.dto.GenerateRuleResult;
+import com.example.mockplatform.dto.HarImportRequest;
 import com.example.mockplatform.dto.RecordingSettingsView;
 import com.example.mockplatform.dto.RecordingsToRulesRequest;
 import com.example.mockplatform.entity.Environment;
@@ -8,6 +9,7 @@ import com.example.mockplatform.entity.MockRecording;
 import com.example.mockplatform.entity.Project;
 import com.example.mockplatform.security.AccessLevel;
 import com.example.mockplatform.security.ProjectGuard;
+import com.example.mockplatform.service.HarImportService;
 import com.example.mockplatform.service.RecordingService;
 import com.example.mockplatform.service.RecordingsToRulesService;
 import jakarta.validation.Valid;
@@ -23,13 +25,16 @@ public class RecordingController {
 
     private final RecordingService recordingService;
     private final RecordingsToRulesService recordingsToRulesService;
+    private final HarImportService harImportService;
     private final ProjectGuard projectGuard;
 
     public RecordingController(RecordingService recordingService,
                                RecordingsToRulesService recordingsToRulesService,
+                               HarImportService harImportService,
                                ProjectGuard projectGuard) {
         this.recordingService = recordingService;
         this.recordingsToRulesService = recordingsToRulesService;
+        this.harImportService = harImportService;
         this.projectGuard = projectGuard;
     }
 
@@ -105,5 +110,26 @@ public class RecordingController {
         Environment environment = projectGuard.requireRequestedEnvironment(projectId,
                 request.environmentId(), AccessLevel.EDIT);
         return recordingsToRulesService.commit(projectId, environment, request);
+    }
+
+    /**
+     * HAR 流量文件导入（R27）预检：解析 log.entries、值级脱敏、批内去重与冲突决策，永不写入；
+     * 与提交共用同一计划，生产环境拒绝。
+     */
+    @PostMapping("/projects/{projectId}/recordings/har/preview")
+    public Map<String, Object> harPreview(@PathVariable Long projectId,
+                                          @Valid @RequestBody HarImportRequest request) {
+        Environment environment = projectGuard.requireRequestedEnvironment(projectId,
+                request.environmentId(), AccessLevel.EDIT);
+        return harImportService.preview(projectId, environment, request);
+    }
+
+    /** 应用 HAR 预检计划：单事务落库，新规则一律停用草稿。 */
+    @PostMapping("/projects/{projectId}/recordings/har/import")
+    public Map<String, Object> harImport(@PathVariable Long projectId,
+                                         @Valid @RequestBody HarImportRequest request) {
+        Environment environment = projectGuard.requireRequestedEnvironment(projectId,
+                request.environmentId(), AccessLevel.EDIT);
+        return harImportService.commit(projectId, environment, request);
     }
 }

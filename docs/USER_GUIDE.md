@@ -1132,6 +1132,29 @@ curl -sS -X POST "http://localhost:8081/api/projects/${PROJECT_ID}/recordings/to
 
 生产环境不允许批量转规则（预检也会被拒绝）；录制转规则只读取录制，不会删除录制。
 
+### 6.6 导入 HAR 流量文件生成规则
+
+已经有抓包或浏览器导出的 HAR 文件时，不必先开录制：在「流量录制」页点右上角**导入 HAR**，走三步向导：
+
+1. **选择 HAR 与策略**：选择 `.har` 文件（Chrome DevTools → Network → 右键「Save all as HAR with content」）或直接粘贴 HAR JSON；弹窗会即时提示 JSON 是否合法与识别到的条目数（一次最多 200 条）。冲突策略与批量转规则相同（跳过已有规则 / 覆盖响应（合并）/ 仍然新建副本）。
+2. **预检（不落库）**：只接受 http/https 请求；没有响应、缺少响应体、base64/二进制响应、超过 2MB、站点根路径的条目会被逐条跳过并给出中文原因；HAR 内同一接口重复时保留最后一条（最新一次）。脱敏口径与录制转规则一致：手机号/身份证号/卡号/邮箱等敏感值替换为 `<REDACTED:类型>` 占位符、路径里的敏感段泛化为 `*`、敏感响应头直接丢弃。预检页列出将新建/覆盖的规则、已有规则名与脱敏明细，不会出现任何原始敏感明文。
+3. **确认写入**：新规则一律**默认停用**，去「HTTP Mock」检查后再启用；结果页可直接跳到规则页。已有同名规则时按所选策略处理：默认跳过不改动它；覆盖响应只替换状态码/Content-Type/响应体/响应头（带响应序列或故障注入的复杂规则会被拒绝覆盖并在预检标出）。
+
+命令行等价接口：
+
+```bash
+# 预检：保证零写入
+curl -sS -X POST "http://localhost:8081/api/projects/${PROJECT_ID}/recordings/har/preview" \
+  -H 'Content-Type: application/json' \
+  -d "$(jq -nc --argjson env 2 --argjson har "$(cat flow.har)" '{environmentId:$env,har:$har,conflictStrategy:"skip"}')"
+# 确认写入
+curl -sS -X POST "http://localhost:8081/api/projects/${PROJECT_ID}/recordings/har/import" \
+  -H 'Content-Type: application/json' \
+  -d "$(jq -nc --argjson env 2 --argjson har "$(cat flow.har)" '{environmentId:$env,har:$har,conflictStrategy:"skip"}')"
+```
+
+生产环境不允许导入 HAR：按钮禁用，接口预检与提交也都会被拒绝且不写入任何规则。
+
 ---
 
 ## 7. 常见问题与限制
@@ -1208,5 +1231,6 @@ Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制�
 | 录制设置 / 列表 | `GET/PUT /api/projects/{projectId}/recording-settings?environment=dev`、`GET /api/projects/{projectId}/recordings?environment=dev` |
 | 生成录制规则 | `POST /api/recordings/{recordingId}/generate-rule`（重复时加 `?allowDuplicate=true`） |
 | 录制批量转规则 | `POST /api/projects/{projectId}/recordings/to-rules/preview`（预检零写入）/ `POST /api/projects/{projectId}/recordings/to-rules`（提交），body 含 `environmentId` + `recordingIds` 或 `selector` + `conflictStrategy`（skip/overwrite/duplicate）+ 可选 `idempotencyKey`（同键同请求回放、不同请求 409） |
+| HAR 流量文件导入 | `POST /api/projects/{projectId}/recordings/har/preview`（预检零写入）/ `POST /api/projects/{projectId}/recordings/har/import`（提交），body `{environmentId, har, conflictStrategy?}`（完整 HAR JSON，最多 200 条；脏条目逐条跳过并给原因码；生产环境拒绝） |
 | 批量 Mock | `POST /api/projects/{projectId}/http-rules/batch/preview`、`POST .../batch`（原子创建）、`POST .../batch/conditions`、`POST .../batch/response`；根级 `/**` 与生产环境都会被拒绝 |
 | 生产环境 | 禁止 Mock：`/mock` 返回 403 `PRODUCTION_ENVIRONMENT`，探针不下发规则，录制不可开启 |

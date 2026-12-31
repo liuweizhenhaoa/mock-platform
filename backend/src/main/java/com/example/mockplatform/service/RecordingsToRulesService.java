@@ -63,10 +63,6 @@ public class RecordingsToRulesService {
     /** 幂等键字符集：与 HTTP 头值友好，允许字母数字与 . _ : -，长度 1–128（DTO 已限 128）。 */
     private static final Pattern IDEMPOTENCY_KEY_PATTERN = Pattern.compile("[A-Za-z0-9._:-]{1,128}");
 
-    private static final List<String> BINARY_CONTENT_HINTS = List.of(
-            "image/", "audio/", "video/", "application/pdf", "application/zip",
-            "application/gzip", "application/octet-stream", "application/x-protobuf");
-
     private final MockRecordingRepository recordingRepository;
     private final HttpMockRuleRepository ruleRepository;
     private final HttpRuleService ruleService;
@@ -324,7 +320,7 @@ public class RecordingsToRulesService {
         // Batch dedupe on the raw identity: same method+path+target host keeps the newest only.
         Map<String, MockRecording> kept = new LinkedHashMap<>();
         for (MockRecording recording : picked) {
-            String key = identityKey(recording.getMethod(), recording.getPath(), recording.getTargetHost());
+            String key = TrafficRuleDraftSupport.identityKey(recording.getMethod(), recording.getPath(), recording.getTargetHost());
             MockRecording previous = kept.get(key);
             if (previous == null) {
                 kept.put(key, recording);
@@ -347,7 +343,7 @@ public class RecordingsToRulesService {
         Set<String> plannedIdentities = new LinkedHashSet<>();
 
         for (MockRecording recording : kept.values()) {
-            Conversion conversion = convert(recording);
+            TrafficRuleDraftSupport.Conversion conversion = convert(recording);
             if (conversion.error() != null) {
                 skipped.add(skipRow(recording.getId(), conversion.errorCode(), conversion.error(),
                         "method", recording.getMethod(),
@@ -355,7 +351,7 @@ public class RecordingsToRulesService {
                 continue;
             }
             // After masking two raw paths can collide (e.g. two phone segments -> /users/*).
-            String plannedKey = identityKey(conversion.method(), conversion.path(), conversion.targetHost());
+            String plannedKey = TrafficRuleDraftSupport.identityKey(conversion.method(), conversion.path(), conversion.targetHost());
             if (!plannedIdentities.add(plannedKey)) {
                 skipped.add(skipRow(recording.getId(), "BATCH_DUPLICATE",
                         "脱敏泛化后与本次已生成的候选规则重复（" + conversion.method() + " "
@@ -363,7 +359,7 @@ public class RecordingsToRulesService {
                         "method", conversion.method(), "path", conversion.path()));
                 continue;
             }
-            HttpMockRule conflict = findConflict(existingRules, conversion.method(),
+            HttpMockRule conflict = TrafficRuleDraftSupport.findConflict(existingRules, conversion.method(),
                     conversion.path(), conversion.targetHost());
             if (recording.isResponseTruncated()) {
                 warnings.add("规则「" + conversion.name() + "」：录制时响应体已被截断，生成的 mock 内容不完整");
@@ -381,7 +377,7 @@ public class RecordingsToRulesService {
                                 "method", conversion.method(), "path", conversion.path()));
                 continue;
             }
-            if (conflict != null && "overwrite".equals(strategy) && isComplex(conflict)) {
+            if (conflict != null && "overwrite".equals(strategy) && TrafficRuleDraftSupport.isComplex(conflict)) {
                 skipped.add(skipRow(recording.getId(), "EXISTING_COMPLEX",
                                 "已有规则配置了响应序列或故障注入，批量覆盖会误伤，请人工合并",
                                 "existingRuleId", conflict.getId(),
@@ -389,7 +385,7 @@ public class RecordingsToRulesService {
                 continue;
             }
             if (conflict != null && "overwrite".equals(strategy)) {
-                HttpRuleRequest merged = mergeResponse(ruleService.snapshotOf(conflict), conversion);
+                HttpRuleRequest merged = TrafficRuleDraftSupport.mergeResponse(ruleService.snapshotOf(conflict), conversion);
                 try {
                     ruleService.prepareCandidate(projectId, merged);
                 } catch (IllegalArgumentException invalid) {
@@ -432,116 +428,13 @@ public class RecordingsToRulesService {
 
     // ------------------------------------------------------------------ conversion
 
-    private record Conversion(String error, String errorCode, String name, String method, String path,
-                              String targetHost, int statusCode, String contentType, String body,
-                              Map<String, List<String>> responseHeaders,
-                              List<SensitiveValueMasker.Masking> maskings) {
-
-        HttpRuleRequest toRequest(Long environmentId) {
-            return new HttpRuleRequest(
-                    name, path, method, null, null, "NONE", null,
-                    statusCode, contentType, body, responseHeaders,
-                    0, 0, false, environmentId, null, true, null, targetHost,
-                    null, null, null, null);
-        }
-    }
-
-    private Conversion convert(MockRecording recording) {
-        String method = recording.getMethod() == null || recording.getMethod().isBlank()
-                ? "GET" : recording.getMethod().trim().toUpperCase(Locale.ROOT);
-        String contentTypeRaw = recording.getContentType();
-        String contentType = contentTypeRaw == null || contentTypeRaw.isBlank()
-                ? "application/json" : contentTypeRaw;
-        int semicolon = contentType.indexOf(';');
-        if (semicolon > 0) {
-            contentType = contentType.substring(0, semicolon).trim();
-        }
-        if (contentType.length() > 128) {
-            contentType = contentType.substring(0, 128);
-        }
-        if (recording.isResponseSkipped()) {
-            return new Conversion("响应体未录制（二进制或超大被跳过），无法生成有效 mock 响应",
-                    "RESPONSE_SKIPPED", null, null, null, null, 0, null, null, null, List.of());
-        }
-        String lowerType = contentType.toLowerCase(Locale.ROOT);
-        for (String hint : BINARY_CONTENT_HINTS) {
-            if (lowerType.contains(hint)) {
-                return new Conversion("响应是二进制类型（" + contentType + "），不适合转成 mock 规则",
-                        "RESPONSE_BINARY", null, null, null, null, 0, null, null, null, List.of());
-            }
-        }
-        SensitiveValueMasker.Result pathResult = SensitiveValueMasker.maskPath(recording.getPath());
-        String path = pathResult.text() == null ? "" : pathResult.text().trim();
-        if (path.isEmpty() || "/".equals(path)) {
-            return new Conversion("录制路径为空或只到站点根，直接转成规则会吞掉整站请求，请手工创建",
-                    "INVALID_PATH", null, null, null, null, 0, null, null, null, List.of());
-        }
-        if (!path.startsWith("/")) {
-            path = "/" + path;
-        }
-        if (path.length() > 512) {
-            return new Conversion("录制路径超过 512 字符，无法作为规则路径",
-                    "INVALID_PATH", null, null, null, null, 0, null, null, null, List.of());
-        }
-        SensitiveValueMasker.Result normalizedPath =
-                new SensitiveValueMasker.Result(path, pathResult.maskings());
-        SensitiveValueMasker.Result bodyResult = SensitiveValueMasker.maskBody(recording.getResponseBody());
-        return finishConversion(recording, method, contentType, normalizedPath, bodyResult);
-    }
-
-    private Conversion finishConversion(MockRecording recording, String method, String contentType,
-                                        SensitiveValueMasker.Result pathResult,
-                                        SensitiveValueMasker.Result bodyResult) {
-        List<SensitiveValueMasker.Masking> maskings = new ArrayList<>(pathResult.maskings());
-        maskings.addAll(bodyResult.maskings());
-        List<SensitiveValueMasker.Masking> headerMaskings = new ArrayList<>();
-        Map<String, List<String>> headers = SensitiveValueMasker.filterHeaders(
-                jsonSupport.readStringListMap(recording.getResponseHeaders()), headerMaskings);
-        maskings.addAll(headerMaskings);
-        String path = pathResult.text();
-        String name = trim("录制 " + method + " " + path, 128);
-        int status = recording.getResponseStatus() == null ? 200 : recording.getResponseStatus();
-        return new Conversion(null, null, name, method, path, recording.getTargetHost(),
-                status, contentType, bodyResult.text(), headers, List.copyOf(maskings));
-    }
-
-    private HttpRuleRequest mergeResponse(HttpRuleRequest snapshot, Conversion conversion) {
-        return new HttpRuleRequest(
-                snapshot.name(), snapshot.path(), snapshot.method(),
-                snapshot.matchHeaders(), snapshot.matchQuery(),
-                snapshot.bodyMatchType(), snapshot.bodyMatchValue(),
-                conversion.statusCode(), conversion.contentType(), conversion.body(),
-                conversion.responseHeaders(), snapshot.delayMs(), snapshot.priority(),
-                snapshot.enabled(), snapshot.environmentId(), snapshot.expiresAt(),
-                snapshot.permanent(), snapshot.sourceIps(), snapshot.targetHost(),
-                snapshot.matchBody(), snapshot.responseSequence(),
-                snapshot.matchConditions(), snapshot.faultInjection());
-    }
-
-    private static boolean isComplex(HttpMockRule rule) {
-        boolean sequence = rule.getResponseSequence() != null && !rule.getResponseSequence().isEmpty();
-        boolean fault = rule.getFaultInjection() != null
-                && rule.getFaultInjection().mode() != null
-                && !"none".equalsIgnoreCase(rule.getFaultInjection().mode());
-        return sequence || fault;
-    }
-
-    private static HttpMockRule findConflict(List<HttpMockRule> rules, String method, String path,
-                                             String targetHost) {
-        String normalizedTarget = HttpRuleService.normalizeTargetHost(targetHost);
-        for (HttpMockRule rule : rules) {
-            if (rule.getMethod() != null && rule.getMethod().equalsIgnoreCase(method)
-                    && Objects.equals(rule.getPath(), path)
-                    && Objects.equals(rule.getTargetHost(), normalizedTarget)) {
-                return rule;
-            }
-        }
-        return null;
-    }
-
-    private static String identityKey(String method, String path, String targetHost) {
-        return String.valueOf(method == null ? "GET" : method.toUpperCase(Locale.ROOT))
-                + " " + path + " " + (targetHost == null ? "" : targetHost);
+    /** 录制 → 共享转换内核的输入（响应头 JSON 在这里解析）。 */
+    private TrafficRuleDraftSupport.Conversion convert(MockRecording recording) {
+        return TrafficRuleDraftSupport.convert(new TrafficRuleDraftSupport.Source(
+                recording.getId(), recording.getMethod(), recording.getPath(), recording.getTargetHost(),
+                recording.getResponseStatus(), recording.getContentType(), recording.getResponseBody(),
+                jsonSupport.readStringListMap(recording.getResponseHeaders()),
+                recording.isResponseSkipped(), recording.isResponseTruncated()));
     }
 
     private static boolean matchesSelector(MockRecording item, RecordingsToRulesRequest.Selector selector) {
@@ -573,13 +466,6 @@ public class RecordingsToRulesService {
             throw new IllegalArgumentException("冲突策略只支持 skip / overwrite / duplicate");
         }
         return strategy;
-    }
-
-    private static String trim(String value, int max) {
-        if (value == null) {
-            return null;
-        }
-        return value.length() <= max ? value : value.substring(0, max);
     }
 
     // ------------------------------------------------------------------ response shaping

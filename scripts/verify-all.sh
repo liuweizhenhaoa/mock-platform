@@ -520,6 +520,21 @@ else
   tail -30 "$batch_ui_log"
 fi
 
+echo "== HAR 流量文件导入 API (isolated) =="
+# Round-27 delivery: browser DevTools HAR (log.entries) -> disabled rule drafts. Isolated backend
+# proving shape/limit validation, per-entry skip codes (INVALID_ENTRY / UNSUPPORTED_URL /
+# NO_RESPONSE / RESPONSE_BINARY / RESPONSE_SKIPPED / INVALID_PATH), value-level masking + path
+# wildcard segments, in-batch dedupe keeping the last entry, preview zero-write, disabled drafts
+# that serve masked bodies once enabled, skip/overwrite/duplicate strategies, complex-rule
+# overwrite refusal and the production refusal on both endpoints.
+har_log="$ROOT/logs/verify-har-import.log"
+if bash "$ROOT/scripts/verify-har-import.sh" > "$har_log" 2>&1; then
+  ok "HAR 导入：格式校验、逐条跳过原因、脱敏泛化、批内去重、预检零写入与三策略 (isolated)"
+else
+  bad "HAR 导入：格式校验、逐条跳过原因、脱敏泛化、批内去重、预检零写入与三策略 (isolated)"
+  tail -40 "$har_log"
+fi
+
 echo "== 录制批量转规则 API (isolated) =="
 # R24 delivery, permanent gate: isolated backend proving the recordings->rules contract end to
 # end — preview never writes, value-pattern masking (phone/ID/Luhn card/email) with wildcard path
@@ -558,6 +573,20 @@ if bash "$ROOT/scripts/ui_frontend_recordings_to_rules_smoke.sh" > "$rec2rules_u
 else
   bad "录制转规则向导：批量勾选、预检脱敏、草稿停用、skip/覆盖、selector 与生产禁用一致 (CDP)"
   tail -30 "$rec2rules_ui_log"
+fi
+
+echo "== Admin console 导入 HAR 生成规则 (CDP) =="
+# Round-27 console half: the 流量录制 page gains an 导入 HAR entry + three-step wizard (HAR paste /
+# file, conflict strategy, preview stats & skip reasons, commit result). Over CDP it pins local
+# JSON validation, preview without plaintext or writes, disabled drafts re-checked over API,
+# skip re-run disabling the commit button, overwrite merging only response fields, the real
+# /mock hit returning masked placeholders and the production page disabling the entry.
+har_ui_log="$ROOT/logs/verify-frontend-har-import-ui.log"
+if bash "$ROOT/scripts/ui_frontend_har_import_smoke.sh" > "$har_ui_log" 2>&1; then
+  ok "HAR 导入向导：本地校验、预检脱敏、草稿停用、覆盖策略、命中占位符与生产禁用一致 (CDP)"
+else
+  bad "HAR 导入向导：本地校验、预检脱敏、草稿停用、覆盖策略、命中占位符与生产禁用一致 (CDP)"
+  tail -30 "$har_ui_log"
 fi
 
 echo "== Frontend SDK unit tests =="
