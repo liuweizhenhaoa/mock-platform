@@ -140,3 +140,7 @@ export const getExpiryReminders = (projectId, environment, days = 7) =>
 // 重复规则检测（R33）：当前环境生效规则里的完全重复、被更宽规则遮蔽、响应相同副本，只读。
 export const getDuplicateRules = (projectId, environment) =>
   api.get(`/projects/${projectId}/http-rules/duplicates`, { params: { environment } })
+
+// 契约漂移主动提示（R35）：用最近一次契约同步保存的快照与当前环境规则比对，只读。
+export const getContractDriftStatus = (projectId, environment) =>
+  api.get(`/projects/${projectId}/http-rules/contract/status`, { params: { environment } })

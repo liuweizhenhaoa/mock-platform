@@ -5,13 +5,17 @@ import com.example.mockplatform.dto.ImportError;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.security.AccessLevel;
 import com.example.mockplatform.security.ProjectGuard;
+import com.example.mockplatform.service.OpenApiContractDriftService;
 import com.example.mockplatform.service.OpenApiContractSyncService;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
@@ -34,11 +38,14 @@ public class OpenApiContractSyncController {
     private static final long MAX_FILE_BYTES = 20L * 1024 * 1024;
 
     private final OpenApiContractSyncService syncService;
+    private final OpenApiContractDriftService driftService;
     private final ProjectGuard projectGuard;
 
     public OpenApiContractSyncController(OpenApiContractSyncService syncService,
+                                         OpenApiContractDriftService driftService,
                                          ProjectGuard projectGuard) {
         this.syncService = syncService;
+        this.driftService = driftService;
         this.projectGuard = projectGuard;
     }
 
@@ -56,6 +63,20 @@ public class OpenApiContractSyncController {
         byte[] bytes = read(file);
         return syncService.sync(environment, bytes, createMissing, updateChanged, disableExtra,
                 file.getOriginalFilename());
+    }
+
+    /**
+     * 契约漂移主动提示（R35）：用最近一次成功同步保存的契约快照与当前环境规则比对，
+     * 返回契约缺失、响应漂移、文档外启用规则。只读。
+     */
+    @GetMapping("/projects/{projectId}/http-rules/contract/status")
+    public Map<String, Object> status(@PathVariable Long projectId,
+                                      @RequestParam(required = false) String environment) {
+        if (environment == null || environment.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "environment is required");
+        }
+        Environment env = projectGuard.requireEnvironmentByCodeForRead(projectId, environment.trim());
+        return driftService.status(env);
     }
 
     private byte[] read(MultipartFile file) {

@@ -33,10 +33,13 @@ public class OpenApiContractSyncService {
 
     private final OpenApiImportService importService;
     private final HttpRuleService ruleService;
+    private final OpenApiContractDriftService driftService;
 
-    public OpenApiContractSyncService(OpenApiImportService importService, HttpRuleService ruleService) {
+    public OpenApiContractSyncService(OpenApiImportService importService, HttpRuleService ruleService,
+                                      OpenApiContractDriftService driftService) {
         this.importService = importService;
         this.ruleService = ruleService;
+        this.driftService = driftService;
     }
 
     @Transactional
@@ -208,6 +211,10 @@ public class OpenApiContractSyncService {
         result.put("disabled", disabled);
         result.put("pendingReview", pendingReview);
         result.put("notes", notes);
+
+        // R35：同步成功后保存契约快照，供「契约漂移主动提示」随时复查。
+        driftService.saveSnapshot(environment, bytes, sourceName, parsed.operations().size(),
+                com.example.mockplatform.security.AuditSupport.currentActor());
         return result;
     }
 

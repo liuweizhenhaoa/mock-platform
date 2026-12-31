@@ -562,6 +562,18 @@ else
   tail -40 "$config_import_log"
 fi
 
+echo "== Contract drift status API (isolated) =="
+# Round-35 delivery: contract sync saves the latest OpenAPI snapshot; GET /http-rules/contract/status
+# re-checks snapshot vs current rules without re-upload (missing / drift / extra / ok), 400/404
+# boundaries, read-only.
+contract_drift_log="$ROOT/logs/verify-contract-drift.log"
+if bash "$ROOT/scripts/verify-contract-drift.sh" > "$contract_drift_log" 2>&1; then
+  ok "契约漂移主动提示：快照保存、缺失/不一致/文档外三类、参数边界与只读 (isolated)"
+else
+  bad "契约漂移主动提示：快照保存、缺失/不一致/文档外三类、参数边界与只读 (isolated)"
+  tail -40 "$contract_drift_log"
+fi
+
 echo "== Duplicate & shadowed rule detection API (isolated) =="
 # Round-33 delivery: GET /api/projects/{id}/http-rules/duplicates?environment=dev finds identical rules
 # (same conditions incl. header-name case and JSON key order, winner = priority desc/id asc),
@@ -695,6 +707,18 @@ if bash "$ROOT/scripts/ui_frontend_sample_project_smoke.sh" > "$sample_project_u
 else
   bad "示例项目按钮：一键创建并进入项目、规则/场景页可见、真实 /mock 动态模板与多 Case 命中 (CDP)"
   tail -30 "$sample_project_ui_log"
+fi
+
+
+echo "== Contract drift dialog (CDP) =="
+# Round-35 console half: 规则分析 → 契约漂移检查：同步后契约一致 → 经 API 制造漂移后「重新检查」
+# 三类问题 → 不一致行「打开规则」进编辑器。
+contract_drift_ui_log="$ROOT/logs/verify-frontend-contract-drift-ui.log"
+if bash "$ROOT/scripts/ui_frontend_contract_drift_smoke.sh" > "$contract_drift_ui_log" 2>&1; then
+  ok "契约漂移检查弹窗：一致判定、三类漂移计数、重新检查、打开规则进编辑器 (CDP)"
+else
+  bad "契约漂移检查弹窗：一致判定、三类漂移计数、重新检查、打开规则进编辑器 (CDP)"
+  tail -30 "$contract_drift_ui_log"
 fi
 
 echo "== Duplicate rules dialog (CDP) =="

@@ -87,6 +87,7 @@ import HttpRuleDiagnosticsDialog from '../components/HttpRuleDiagnosticsDialog.v
 import RuleImpactDialog from '../components/RuleImpactDialog.vue'
 import ExpiryReminderDialog from '../components/ExpiryReminderDialog.vue'
 import DuplicateRulesDialog from '../components/DuplicateRulesDialog.vue'
+import ContractDriftDialog from '../components/ContractDriftDialog.vue'
 import OpenApiCoverageDialog from '../components/OpenApiCoverageDialog.vue'
 import OpenApiContractDialog from '../components/OpenApiContractDialog.vue'
 import PlatformJumpLinks from '../components/PlatformJumpLinks.vue'
@@ -168,6 +169,7 @@ const impactVisible = ref(false)
 const impactRule = ref(null)
 const expiryVisible = ref(false)
 const duplicatesVisible = ref(false)
+const contractDriftVisible = ref(false)
 const coverageVisible = ref(false)
 const contractVisible = ref(false)
 
@@ -2030,6 +2032,7 @@ function onAnalyzeCommand(command) {
   if (command === 'diagnostics') openDiagnostics()
   else if (command === 'expiry') openExpiryReminder()
   else if (command === 'duplicates') openDuplicates()
+  else if (command === 'contract-drift') contractDriftVisible.value = true
   else if (command === 'coverage') openCoverage()
   else if (command === 'contract') openContract()
 }
@@ -2041,6 +2044,7 @@ function openDiagnosticRule(ruleId) {
   contractVisible.value = false
   expiryVisible.value = false
   duplicatesVisible.value = false
+  contractDriftVisible.value = false
   openEdit(rule, { editing: true })
 }
 
@@ -3612,6 +3616,7 @@ function testStatusType(code) {
               <el-dropdown-item command="diagnostics">规则体检</el-dropdown-item>
               <el-dropdown-item command="expiry">到期提醒</el-dropdown-item>
               <el-dropdown-item command="duplicates" data-testid="analyze-duplicates">重复规则检测</el-dropdown-item>
+              <el-dropdown-item command="contract-drift" data-testid="analyze-contract-drift">契约漂移检查</el-dropdown-item>
               <el-dropdown-item command="coverage">OpenAPI 覆盖率</el-dropdown-item>
               <el-dropdown-item command="contract">响应契约校验</el-dropdown-item>
             </el-dropdown-menu>
@@ -5775,6 +5780,13 @@ function testStatusType(code) {
 
     <DuplicateRulesDialog
       v-model:visible="duplicatesVisible"
+      :project-id="store.currentId"
+      :environment-code="currentEnvironment?.code || ''"
+      @open-rule="openDiagnosticRule"
+    />
+
+    <ContractDriftDialog
+      v-model:visible="contractDriftVisible"
       :project-id="store.currentId"
       :environment-code="currentEnvironment?.code || ''"
       @open-rule="openDiagnosticRule"
