@@ -100,6 +100,11 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
 
     long countByProjectId(Long projectId);
 
+    /** 自监控（R36）：最近窗口内的调用日志条数与未命中条数。 */
+    long countByCreatedAtAfter(Instant since);
+
+    long countByCreatedAtAfterAndMatchedFalse(Instant since);
+
     long countByProjectIdAndMatchedTrue(Long projectId);
 
     long countByProjectIdAndEnvironment(Long projectId, String environment);

@@ -562,6 +562,18 @@ else
   tail -40 "$config_import_log"
 fi
 
+echo "== Self monitor API (isolated) =="
+# Round-36 delivery: GET /api/self-check is unauthenticated and read-only; every check
+# (database / invocationLog / ruleVersions / recycleBin) degrades independently, and real
+# /mock hit + miss traffic shows up in the last-hour counters.
+self_monitor_log="$ROOT/logs/verify-self-monitor.log"
+if bash "$ROOT/scripts/verify-self-monitor.sh" > "$self_monitor_log" 2>&1; then
+  ok "自监控端点：免登录只读、四项检查独立容错、最近 1 小时命中与未命中计数 (isolated)"
+else
+  bad "自监控端点：免登录只读、四项检查独立容错、最近 1 小时命中与未命中计数 (isolated)"
+  tail -40 "$self_monitor_log"
+fi
+
 echo "== Contract drift status API (isolated) =="
 # Round-35 delivery: contract sync saves the latest OpenAPI snapshot; GET /http-rules/contract/status
 # re-checks snapshot vs current rules without re-upload (missing / drift / extra / ok), 400/404
