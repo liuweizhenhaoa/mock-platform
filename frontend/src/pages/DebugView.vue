@@ -19,6 +19,8 @@ import EmptyState from '../components/ui/EmptyState.vue'
 import ErrorState from '../components/ui/ErrorState.vue'
 import StatusTag from '../components/ui/StatusTag.vue'
 import PlatformJumpLinks from '../components/PlatformJumpLinks.vue'
+import TraceExplainDialog from '../components/TraceExplainDialog.vue'
+import { missCandidatesFromBody, missHintText } from '../utils/requestTrace'
 
 const store = useProjectStore()
 const route = useRoute()
@@ -46,6 +48,8 @@ const loading = ref(false)
 const response = ref(null)
 const traceId = ref('')
 const matchedRule = ref(null)
+// 命中追踪（R28）：未命中候选提示 + 请求级追踪解释弹窗
+const traceVisible = ref(false)
 
 const returnTo = computed(() => {
   const value = route.query.returnTo
@@ -152,6 +156,9 @@ const isMissResponse = computed(() => {
   if (mockResultHeader.value === 'miss') return true
   return response.value.status === 404
 })
+
+const missCandidates = computed(() => missCandidatesFromBody(responseJson.value))
+const missHint = computed(() => missHintText(responseJson.value))
 
 const missReasonText = computed(() => {
   if (!isMissResponse.value) return ''
@@ -508,6 +515,8 @@ function statusLabel(code, text) {
         <div class="panel-head">
           <h3 class="panel-title">响应</h3>
           <div class="toolbar">
+            <el-button v-if="traceId" size="small" text type="primary" data-testid="debug-trace-explain"
+              @click="traceVisible = true">追踪解释</el-button>
             <el-button v-if="traceId" size="small" text type="primary" @click="openLogs">查看本次日志</el-button>
           </div>
         </div>
@@ -531,12 +540,23 @@ function statusLabel(code, text) {
               <code v-if="missReasonCode" class="miss-code mono">{{ missReasonCode }}</code>
             </div>
             <p class="miss-reason">{{ missReasonText }}</p>
+            <p v-if="missHint" class="miss-hint" data-testid="debug-miss-hint">{{ missHint }}</p>
+            <div v-if="missCandidates.length" class="miss-candidates" data-testid="debug-miss-candidates">
+              <div class="miss-candidates-title">最接近的候选（{{ missCandidates.length }} 条）</div>
+              <div v-for="row in missCandidates" :key="`miss-${row.ruleId}`" class="miss-candidate-row">
+                <span class="mono miss-candidate-rule">{{ row.label }}</span>
+                <PtBadge tone="warn">差 {{ row.failedCount }} 个条件</PtBadge>
+                <span class="miss-candidate-reason">{{ row.firstFailure || '条件全部满足但未被选中' }}</span>
+              </div>
+            </div>
             <ol class="miss-steps">
               <li><b>环境头</b><span>本次发送 {{ missEnvText }}</span></li>
               <li><b>路径</b><span>请求 {{ form.path || '/' }} 是否与规则路径一致</span></li>
               <li><b>规则状态</b><span>目标规则是否已停用或过期</span></li>
             </ol>
             <div class="miss-actions">
+              <el-button v-if="traceId" size="small" type="primary" plain data-testid="debug-miss-trace"
+                @click="traceVisible = true">追踪解释</el-button>
               <el-button size="small" data-testid="debug-related-logs" @click="openRelatedLogs">查看相关日志</el-button>
             </div>
           </div>
@@ -562,6 +582,12 @@ function statusLabel(code, text) {
         </div>
       </section>
     </div>
+
+    <TraceExplainDialog
+      v-model="traceVisible"
+      :project-id="store.currentId"
+      :initial-trace-id="traceId"
+    />
   </div>
 </template>
 
@@ -733,6 +759,44 @@ function statusLabel(code, text) {
   font-size: var(--pt-font-xs);
   line-height: var(--pt-lh-xs);
   color: var(--pt-text);
+}
+
+.miss-hint {
+  margin: 6px 0 8px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.miss-candidates {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--pt-line);
+  border-radius: var(--pt-r-sm);
+  background: var(--pt-surface-2);
+}
+
+.miss-candidates-title {
+  margin-bottom: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.miss-candidate-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.miss-candidate-rule {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.miss-candidate-reason {
+  color: var(--pt-muted);
 }
 
 .miss-steps {

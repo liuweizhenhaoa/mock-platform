@@ -535,6 +535,19 @@ else
   tail -40 "$har_log"
 fi
 
+echo "== 命中追踪 API (isolated) =="
+# Round-28 delivery: a miss is never silent. The /mock 404 body carries nearest candidates,
+# hint, candidateTotal and fallbackToReal, response headers expose miss reason and candidate
+# count, and GET /api/projects/{id}/trace/{traceId} explains hit/miss (incl. MISSING_ENV and
+# empty-env NO_RULE) read-only, by platform trace id or caller X-Trace-Id, with 404/400 guards.
+trace_log="$ROOT/logs/verify-request-trace.log"
+if bash "$ROOT/scripts/verify-request-trace.sh" > "$trace_log" 2>&1; then
+  ok "命中追踪：未命中候选提示/诊断头、按追踪号解释命中与未命中、空环境与缺环境头、只读校验 (isolated)"
+else
+  bad "命中追踪：未命中候选提示/诊断头、按追踪号解释命中与未命中、空环境与缺环境头、只读校验 (isolated)"
+  tail -40 "$trace_log"
+fi
+
 echo "== 录制批量转规则 API (isolated) =="
 # R24 delivery, permanent gate: isolated backend proving the recordings->rules contract end to
 # end — preview never writes, value-pattern masking (phone/ID/Luhn card/email) with wildcard path
@@ -587,6 +600,18 @@ if bash "$ROOT/scripts/ui_frontend_har_import_smoke.sh" > "$har_ui_log" 2>&1; th
 else
   bad "HAR 导入向导：本地校验、预检脱敏、草稿停用、覆盖策略、命中占位符与生产禁用一致 (CDP)"
   tail -30 "$har_ui_log"
+fi
+
+echo "== Admin console 命中追踪与追踪解释 (CDP) =="
+# Round-28 console half: the debug console miss card lists nearest candidates with failure
+# reasons and a 追踪解释 entry; the trace dialog explains miss/hit (nearest, full candidates,
+# unknown/empty trace errors, requery) and the logs page header exposes the same lookup.
+trace_ui_log="$ROOT/logs/verify-frontend-request-trace-ui.log"
+if bash "$ROOT/scripts/ui_frontend_request_trace_smoke.sh" > "$trace_ui_log" 2>&1; then
+  ok "命中追踪页：未命中候选提示、追踪解释弹窗（未命中/命中/校验）与调用日志入口一致 (CDP)"
+else
+  bad "命中追踪页：未命中候选提示、追踪解释弹窗（未命中/命中/校验）与调用日志入口一致 (CDP)"
+  tail -30 "$trace_ui_log"
 fi
 
 echo "== Frontend SDK unit tests =="

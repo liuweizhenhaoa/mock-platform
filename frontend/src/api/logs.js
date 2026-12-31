@@ -19,3 +19,8 @@ export const exportLogs = (projectId, params) =>
     timeout: READ_TIMEOUT_MS * 3,
     skipGlobalError: true
   })
+
+// 请求级追踪解释（R28）：按追踪号还原命中规则 / 未命中原委；错误在弹窗内展示。
+export const fetchRequestTrace = (projectId, traceId) =>
+  api.get(`/projects/${projectId}/trace/${encodeURIComponent(traceId)}`,
+    { timeout: READ_TIMEOUT_MS, skipGlobalError: true })

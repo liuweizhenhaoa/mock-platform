@@ -512,8 +512,12 @@ public class HttpMockService {
                     clientTraceId, tradeBatch, servletResponse, scenarioCtx, diagnosticsRoot);
         }
 
-        String diagnostics = buildDiagnostics(method, path, sanitizeQuery(queryString), request,
-                requestBody, rules, null, scenarioCtx);
+        // R28：未命中不再只是 404 —— 响应体直接给出最接近的候选规则与失败条件（候选提示），
+        // 探针/调用方据此知道自己会回退真实服务；完整逐条诊断仍落在调用日志里供追踪解释。
+        Map<String, Object> missRoot = diagnosticsRoot(method, path, sanitizeQuery(queryString),
+                request, requestBody, rules, null, scenarioCtx);
+        String diagnostics = serializeDiagnostics(missRoot);
+        List<Map<String, Object>> missCandidates = nearestCandidates(missRoot, MISS_CANDIDATE_LIMIT);
         String traceId = logService.recordDetailed(project.getId(), environmentCode, "HTTP", target, false,
                 null, null, missReason,
                 requestSummary(method, path, queryString), headers, body,
@@ -526,11 +530,101 @@ public class HttpMockService {
         payload.put("missReason", missReason);
         payload.put("environment", environmentCode);
         payload.put("message", "No mock rule matched this request in environment '" + environmentCode + "'");
+        payload.put("hint", missHint(environmentCode, rules.size(), missCandidates));
+        payload.put("candidateTotal", rules.size());
+        payload.put("candidates", missCandidates);
+        payload.put("fallbackToReal", true);
         payload.put("project", project.getCode());
         payload.put("method", method);
         payload.put("path", path);
         payload.put("traceId", traceId);
-        return error(HttpStatus.NOT_FOUND, payload, traceId);
+        Map<String, String> missHeaders = new LinkedHashMap<>();
+        missHeaders.put("X-Mock-Miss-Reason", missReason);
+        missHeaders.put("X-Mock-Candidate-Count", String.valueOf(missCandidates.size()));
+        return error(HttpStatus.NOT_FOUND, payload, traceId, missHeaders);
+    }
+
+    /** How many nearest candidates are echoed on a miss response body. */
+    private static final int MISS_CANDIDATE_LIMIT = 3;
+
+    /**
+     * R28：从完整诊断里挑出最接近的候选（按失败条件数升序、保持原有优先级顺序），每条只带
+     * 前 3 个失败条件，便于未命中响应体保持紧凑又能说清「差在哪」。
+     */
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> nearestCandidates(Map<String, Object> root, int limit) {
+        Object raw = root == null ? null : root.get("candidates");
+        if (!(raw instanceof List<?> list) || list.isEmpty()) {
+            return List.of();
+        }
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Object item : list) {
+            if (item instanceof Map<?, ?> map) {
+                rows.add((Map<String, Object>) map);
+            }
+        }
+        rows.sort(Comparator.comparingInt(row -> row.get("failedConditions") instanceof List<?> f
+                ? f.size() : 0));
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            if (out.size() >= limit) {
+                break;
+            }
+            Object failuresObj = row.get("failedConditions");
+            List<Map<String, Object>> failures = new ArrayList<>();
+            int failedCount = 0;
+            if (failuresObj instanceof List<?> f) {
+                failedCount = f.size();
+                for (Object o : f) {
+                    if (failures.size() >= 3) {
+                        break;
+                    }
+                    if (o instanceof Map<?, ?> m) {
+                        Map<String, Object> condition = new LinkedHashMap<>();
+                        condition.put("type", m.get("type"));
+                        if (m.get("key") != null) {
+                            condition.put("key", m.get("key"));
+                        }
+                        condition.put("message", m.get("message"));
+                        if (m.get("expected") != null) {
+                            condition.put("expected", m.get("expected"));
+                        }
+                        if (m.get("actual") != null) {
+                            condition.put("actual", m.get("actual"));
+                        }
+                        failures.add(condition);
+                    }
+                }
+            }
+            Map<String, Object> compact = new LinkedHashMap<>();
+            compact.put("ruleId", row.get("ruleId"));
+            compact.put("ruleName", row.get("ruleName"));
+            compact.put("method", row.get("method"));
+            compact.put("path", row.get("path"));
+            compact.put("failedCount", failedCount);
+            compact.put("failedConditions", failures);
+            if (!failures.isEmpty()) {
+                compact.put("firstFailure", failures.get(0).get("message"));
+            }
+            out.add(compact);
+        }
+        return out;
+    }
+
+    private String missHint(String environmentCode, int totalRules,
+                            List<Map<String, Object>> candidates) {
+        String tail = "探针拦截业务出站请求时会回退真实服务；/mock 入口不会透传，直接返回 404。";
+        if (totalRules == 0) {
+            return "环境 '" + environmentCode + "' 下没有生效规则。" + tail;
+        }
+        if (candidates.isEmpty()) {
+            return "环境 '" + environmentCode + "' 下共 " + totalRules + " 条规则，但都没有成为候选。" + tail;
+        }
+        Map<String, Object> top = candidates.get(0);
+        Object failure = top.get("firstFailure");
+        String reason = failure == null ? "条件均满足但未生效（可能已停用或过期）" : String.valueOf(failure);
+        return "未命中任何规则。最接近的是 #" + top.get("ruleId") + "「" + top.get("ruleName")
+                + "」：" + reason + "。" + tail;
     }
 
     /** All non-body conditions that a rule declares matched. Used only for compatibility fallback. */
@@ -1775,6 +1869,11 @@ public class HttpMockService {
     }
 
     private ResponseEntity<byte[]> error(HttpStatus status, Map<String, Object> payload, String traceId) {
+        return error(status, payload, traceId, null);
+    }
+
+    private ResponseEntity<byte[]> error(HttpStatus status, Map<String, Object> payload, String traceId,
+                                        Map<String, String> extraHeaders) {
         byte[] body;
         try {
             body = jsonSupport.write(payload).getBytes(StandardCharsets.UTF_8);
@@ -1789,6 +1888,9 @@ public class HttpMockService {
         headers.set("X-Mock-Result", "MISS");
         if (traceId != null) {
             headers.set("X-Mock-Trace-Id", traceId);
+        }
+        if (extraHeaders != null) {
+            extraHeaders.forEach(headers::set);
         }
         return ResponseEntity.status(status)
                 .headers(headers)

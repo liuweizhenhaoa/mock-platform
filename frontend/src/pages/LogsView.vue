@@ -31,9 +31,13 @@ import PtBadge from '../components/ui/PtBadge.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
 import PlatformJumpLinks from '../components/PlatformJumpLinks.vue'
 import DeepLinkBanner from '../components/DeepLinkBanner.vue'
+import TraceExplainDialog from '../components/TraceExplainDialog.vue'
 
 const store = useProjectStore()
 const deepLink = useDeepLinkStore()
+// 请求级追踪解释（R28）：按追踪号还原命中规则 / 未命中原委
+const traceVisible = ref(false)
+const traceInitialId = ref('')
 const route = useRoute()
 const router = useRouter()
 const project = computed(() => store.currentProject)
@@ -359,6 +363,11 @@ async function loadDetail(row) {
 
 function closeDetail() {
   selection.clear()
+}
+
+function openTraceDialog() {
+  traceInitialId.value = String(traceFilter.value || detail.value?.traceId || '').trim()
+  traceVisible.value = true
 }
 
 function filterByTrace(traceId) {
@@ -808,6 +817,7 @@ async function applyDisable() {
     <PageHeader title="调用日志" :subtitle="`HTTP / 方法 / 消息 / 缓存命中记录 · 当前环境 ${store.currentEnvironment ? store.currentEnvironment.name + ' (' + store.currentEnvironment.code + ')' : '默认环境'}`">
       <template #actions>
         <el-button v-if="returnTo" @click="router.push(returnTo)">返回来源</el-button>
+        <el-button data-testid="logs-trace-explain" @click="openTraceDialog">追踪解释</el-button>
         <el-button :loading="exporting" @click="exportCsv">导出 CSV</el-button>
         <el-button @click="load">刷新</el-button>
       </template>
@@ -1421,6 +1431,12 @@ async function applyDisable() {
         <el-button size="small" @click="replayVisible = false">关闭</el-button>
       </template>
     </el-dialog>
+
+    <TraceExplainDialog
+      v-model="traceVisible"
+      :project-id="store.currentId"
+      :initial-trace-id="traceInitialId"
+    />
   </div>
 </template>
 

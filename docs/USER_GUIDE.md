@@ -1157,6 +1157,19 @@ curl -sS -X POST "http://localhost:8081/api/projects/${PROJECT_ID}/recordings/ha
 
 ---
 
+### 6.7 未命中候选提示与追踪解释
+
+请求没有命中任何规则时，平台不会只丢回一个 404：
+
+- **未命中响应自带线索**：`/mock/**` 未命中的响应体会带上 `hint`（一句话说明未命中并点名最接近的规则）、`candidates`（最接近的 3 条规则及各自差几个条件）、`fallbackToReal: true`；响应头带 `X-Mock-Miss-Reason`（未命中原因码）、`X-Mock-Candidate-Count`（候选数）与 `X-Mock-Trace-Id`（追踪号）。探针拦截的业务出站请求未命中时仍会回退真实服务，`/mock` 入口不会透传。
+- **调试台**：未命中卡片列出最接近的候选规则、差几个条件与具体失败原因，点「追踪解释」即可看完整解释；命中时工具条也有「追踪解释」入口。
+- **请求级追踪解释**：用追踪号（响应头 `X-Mock-Trace-Id`，或调用方自己带的 `X-Trace-Id`）还原一次请求的全部结论——命中了哪条规则（含责任人）或为什么没命中（原因码 + 中文解释）、最接近的候选、全量候选与每条失败的条件（期望值 vs 实际值）、生效场景。入口有两个：调试台/未命中卡片的「追踪解释」按钮，或「调用日志」页顶部的「追踪解释」按钮（会带入当前追踪号筛选）。查询是只读的，不会重放请求或产生新日志。
+
+```bash
+# 命令行等价：按追踪号查看解释
+curl -sS "http://localhost:8081/api/projects/${PROJECT_ID}/trace/${TRACE_ID}"
+```
+
 ## 7. 常见问题与限制
 
 **生产环境为什么什么都做不了？**
@@ -1232,5 +1245,6 @@ Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制�
 | 生成录制规则 | `POST /api/recordings/{recordingId}/generate-rule`（重复时加 `?allowDuplicate=true`） |
 | 录制批量转规则 | `POST /api/projects/{projectId}/recordings/to-rules/preview`（预检零写入）/ `POST /api/projects/{projectId}/recordings/to-rules`（提交），body 含 `environmentId` + `recordingIds` 或 `selector` + `conflictStrategy`（skip/overwrite/duplicate）+ 可选 `idempotencyKey`（同键同请求回放、不同请求 409） |
 | HAR 流量文件导入 | `POST /api/projects/{projectId}/recordings/har/preview`（预检零写入）/ `POST /api/projects/{projectId}/recordings/har/import`（提交），body `{environmentId, har, conflictStrategy?}`（完整 HAR JSON，最多 200 条；脏条目逐条跳过并给原因码；生产环境拒绝） |
+| 请求追踪解释 | `GET /api/projects/{projectId}/trace/{traceId}`（traceId 可为 `X-Mock-Trace-Id` 或调用方 `X-Trace-Id`；只读，返回命中规则或未命中原委、最接近候选与逐条失败条件；查无记录 404） |
 | 批量 Mock | `POST /api/projects/{projectId}/http-rules/batch/preview`、`POST .../batch`（原子创建）、`POST .../batch/conditions`、`POST .../batch/response`；根级 `/**` 与生产环境都会被拒绝 |
 | 生产环境 | 禁止 Mock：`/mock` 返回 403 `PRODUCTION_ENVIRONMENT`，探针不下发规则，录制不可开启 |

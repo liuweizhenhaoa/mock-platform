@@ -63,6 +63,13 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
                                      @Param("ruleId") Long ruleId,
                                      @Param("pathPattern") String pathPattern,
                                      Pageable pageable);
+    /** R28：按平台追踪号或调用方 X-Trace-Id 取该项目最新的若干条日志，用于请求级追踪解释。 */
+    @Query("select l from InvocationLog l where l.projectId = :projectId "
+            + "and (l.traceId = :traceId or l.clientTraceId = :traceId) order by l.id desc")
+    List<InvocationLog> findByTrace(@Param("projectId") Long projectId,
+                                    @Param("traceId") String traceId,
+                                    Pageable pageable);
+
     Page<InvocationLog> findByProjectId(Long projectId, Pageable pageable);
 
     Page<InvocationLog> findByProjectIdAndType(Long projectId, String type, Pageable pageable);
