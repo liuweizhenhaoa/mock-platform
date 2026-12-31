@@ -3,6 +3,7 @@ package com.example.mockplatform.controller;
 import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.security.ProjectGuard;
 import com.example.mockplatform.service.HttpRuleDiagnosticsService;
+import com.example.mockplatform.service.HttpRuleDuplicateService;
 import com.example.mockplatform.service.HttpRuleExpiryReminderService;
 import com.example.mockplatform.service.HttpRuleImpactService;
 import org.springframework.http.HttpStatus;
@@ -22,15 +23,18 @@ public class HttpRuleDiagnosticsController {
     private final HttpRuleDiagnosticsService diagnosticsService;
     private final HttpRuleImpactService impactService;
     private final HttpRuleExpiryReminderService expiryReminderService;
+    private final HttpRuleDuplicateService duplicateService;
     private final ProjectGuard projectGuard;
 
     public HttpRuleDiagnosticsController(HttpRuleDiagnosticsService diagnosticsService,
                                          HttpRuleImpactService impactService,
                                          HttpRuleExpiryReminderService expiryReminderService,
+                                         HttpRuleDuplicateService duplicateService,
                                          ProjectGuard projectGuard) {
         this.diagnosticsService = diagnosticsService;
         this.impactService = impactService;
         this.expiryReminderService = expiryReminderService;
+        this.duplicateService = duplicateService;
         this.projectGuard = projectGuard;
     }
 
@@ -64,6 +68,20 @@ public class HttpRuleDiagnosticsController {
         }
         projectGuard.requireEnvironmentByCodeForRead(projectId, environment);
         return diagnosticsService.diagnose(projectId, environment);
+    }
+
+    /**
+     * 重复规则检测（R33）：当前环境生效规则里的完全重复、被更宽规则遮蔽、响应相同的多副本。
+     * 只读；不写调用日志。
+     */
+    @GetMapping("/projects/{projectId}/http-rules/duplicates")
+    public Map<String, Object> duplicates(@PathVariable Long projectId,
+                                          @RequestParam(required = false) String environment) {
+        if (environment == null || environment.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "environment is required");
+        }
+        projectGuard.requireEnvironmentByCodeForRead(projectId, environment);
+        return duplicateService.duplicates(projectId, environment.trim());
     }
 
     /**

@@ -562,6 +562,20 @@ else
   tail -40 "$config_import_log"
 fi
 
+echo "== Duplicate & shadowed rule detection API (isolated) =="
+# Round-33 delivery: GET /api/projects/{id}/http-rules/duplicates?environment=dev finds identical rules
+# (same conditions incl. header-name case and JSON key order, winner = priority desc/id asc),
+# rules shadowed by a broader higher-precedence rule, and distinct rules with identical responses;
+# disabled rules are excluded, environments are isolated, missing environment 400 / unknown env 404,
+# and the check is read-only.
+duplicate_rules_log="$ROOT/logs/verify-duplicate-rules.log"
+if bash "$ROOT/scripts/verify-duplicate-rules.sh" > "$duplicate_rules_log" 2>&1; then
+  ok "重复规则检测：完全重复/被遮蔽/响应相同三类、停用不参与、环境隔离、参数边界与只读 (isolated)"
+else
+  bad "重复规则检测：完全重复/被遮蔽/响应相同三类、停用不参与、环境隔离、参数边界与只读 (isolated)"
+  tail -40 "$duplicate_rules_log"
+fi
+
 echo "== Rule owner + expiry reminders API (isolated) =="
 # Round-31 delivery: PUT /api/http-rules/{id}/owner trims / clears / stays idempotent / rejects
 # 65 chars (400) and unknown rules (404); normal updates keep the owner and clones inherit it.
@@ -655,6 +669,18 @@ if bash "$ROOT/scripts/ui_frontend_request_trace_smoke.sh" > "$trace_ui_log" 2>&
 else
   bad "命中追踪页：未命中候选提示、追踪解释弹窗（未命中/命中/校验）与调用日志入口一致 (CDP)"
   tail -30 "$trace_ui_log"
+fi
+
+
+echo "== Duplicate rules dialog (CDP) =="
+# Round-33 console half: 规则分析 → 重复规则检测：汇总计数、三类问题卡片（胜出/被遮蔽规则与条件摘要、
+# 原因与建议）、无问题分组不列出、重新检测、打开规则进编辑器。
+duplicate_rules_ui_log="$ROOT/logs/verify-frontend-duplicate-rules-ui.log"
+if bash "$ROOT/scripts/ui_frontend_duplicate_rules_smoke.sh" > "$duplicate_rules_ui_log" 2>&1; then
+  ok "重复规则检测弹窗：三类问题、汇总计数、原因与建议、重新检测、打开规则进编辑器 (CDP)"
+else
+  bad "重复规则检测弹窗：三类问题、汇总计数、原因与建议、重新检测、打开规则进编辑器 (CDP)"
+  tail -30 "$duplicate_rules_ui_log"
 fi
 
 echo "== HTTP Mock expiry reminder dialog (CDP) =="

@@ -86,6 +86,7 @@ import OpenApiImportDialog from '../components/OpenApiImportDialog.vue'
 import HttpRuleDiagnosticsDialog from '../components/HttpRuleDiagnosticsDialog.vue'
 import RuleImpactDialog from '../components/RuleImpactDialog.vue'
 import ExpiryReminderDialog from '../components/ExpiryReminderDialog.vue'
+import DuplicateRulesDialog from '../components/DuplicateRulesDialog.vue'
 import OpenApiCoverageDialog from '../components/OpenApiCoverageDialog.vue'
 import OpenApiContractDialog from '../components/OpenApiContractDialog.vue'
 import PlatformJumpLinks from '../components/PlatformJumpLinks.vue'
@@ -166,6 +167,7 @@ const diagnosticsVisible = ref(false)
 const impactVisible = ref(false)
 const impactRule = ref(null)
 const expiryVisible = ref(false)
+const duplicatesVisible = ref(false)
 const coverageVisible = ref(false)
 const contractVisible = ref(false)
 
@@ -2016,9 +2018,18 @@ function openExpiryReminder() {
   expiryVisible.value = true
 }
 
+function openDuplicates() {
+  if (!project.value || !currentEnvironment.value) {
+    ElMessage.warning('请先选择项目与环境')
+    return
+  }
+  duplicatesVisible.value = true
+}
+
 function onAnalyzeCommand(command) {
   if (command === 'diagnostics') openDiagnostics()
   else if (command === 'expiry') openExpiryReminder()
+  else if (command === 'duplicates') openDuplicates()
   else if (command === 'coverage') openCoverage()
   else if (command === 'contract') openContract()
 }
@@ -2029,6 +2040,7 @@ function openDiagnosticRule(ruleId) {
   diagnosticsVisible.value = false
   contractVisible.value = false
   expiryVisible.value = false
+  duplicatesVisible.value = false
   openEdit(rule, { editing: true })
 }
 
@@ -3599,6 +3611,7 @@ function testStatusType(code) {
             <el-dropdown-menu>
               <el-dropdown-item command="diagnostics">规则体检</el-dropdown-item>
               <el-dropdown-item command="expiry">到期提醒</el-dropdown-item>
+              <el-dropdown-item command="duplicates" data-testid="analyze-duplicates">重复规则检测</el-dropdown-item>
               <el-dropdown-item command="coverage">OpenAPI 覆盖率</el-dropdown-item>
               <el-dropdown-item command="contract">响应契约校验</el-dropdown-item>
             </el-dropdown-menu>
@@ -5755,6 +5768,13 @@ function testStatusType(code) {
 
     <ExpiryReminderDialog
       v-model:visible="expiryVisible"
+      :project-id="store.currentId"
+      :environment-code="currentEnvironment?.code || ''"
+      @open-rule="openDiagnosticRule"
+    />
+
+    <DuplicateRulesDialog
+      v-model:visible="duplicatesVisible"
       :project-id="store.currentId"
       :environment-code="currentEnvironment?.code || ''"
       @open-rule="openDiagnosticRule"

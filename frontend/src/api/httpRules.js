@@ -136,3 +136,7 @@ export const getExpiryReminders = (projectId, environment, days = 7) =>
   api.get(`/projects/${projectId}/http-rules/expiry-reminders`, {
     params: { environment, days }
   })
+
+// 重复规则检测（R33）：当前环境生效规则里的完全重复、被更宽规则遮蔽、响应相同副本，只读。
+export const getDuplicateRules = (projectId, environment) =>
+  api.get(`/projects/${projectId}/http-rules/duplicates`, { params: { environment } })
