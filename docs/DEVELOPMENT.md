@@ -1527,6 +1527,19 @@ HTTP Mock 支持可选的请求级幂等，**只有显式携带 `Idempotency-Key
 - 测试与门禁：`SelfCheckIntegrationTest`（结构、UP、真实 /mock 命中 + 未命中后 `lastHour` ≥ +2 且 `lastHourUnmatched` ≥ +1）；`scripts/verify-self-monitor.sh` 13 项隔离验收（免登录 200、四项检查 ok、基线 → 流量 → 计数增长）。脚本已登记 `scripts/verify-all.sh`。
 - 已知边界：不探测 mock-frontend-sdk 与 mock-agent（各自健康由各自部署保证）；不做历史趋势存储（趋势看 Overview 的 hit-trend）；建议运维侧按 30–60s 轮询并在连续 2 次 `DEGRADED` 时告警。
 
+### 7.16 备份恢复演练（R37）
+
+导出 / 导入功能早已存在（P0-7 的 `verify-import-export.sh` 锁功能正确性），但「真出事时能不能恢复」没有演练过：存档放哪、校验和怎么算、恢复到哪、恢复后怎么证明数据没丢。本轮提供一个可直接对线上实例跑的演练脚本。
+
+- 演练脚本：`scripts/backup-restore-drill.sh`（对运行实例只读）——
+  1. 管理员登录源实例（`AUTH_DISABLED=1` 可跳过，隔离演练用）；`GET /api/projects` 列出全部项目；
+  2. 逐个 `GET /api/projects/{id}/export` 存档到 `backups/mock-drill-<时间戳>/<项目编码>.json`，生成 `SHA256SUMS` 校验和文件（可异地保存）；
+  3. 校验每份存档：JSON 可解析、含项目编码、统计 `project.environments` / `project.httpRules` 数量并打印；
+  4. 起一个**隔离的一次性恢复实例**（随机端口 + 临时 file db），对每份存档 `POST /api/import/dry-run` 预览 + `POST /api/import/execute?mode=copy` 真实导入；
+  5. 一致性核对：对比源实例与恢复实例每个项目的规则数，全部一致才算通过；全程不写源实例。
+- 门禁包装：`scripts/verify-backup-restore-drill.sh`——自己起隔离源实例（auth 关闭）、种 2 个示例项目（各 9 条规则 + 1 个场景），再以上述 drill 对它演练，保证门禁不依赖常驻 8081。已登记 `scripts/verify-all.sh`（`logs/verify-backup-restore-drill.log`）。
+- 已知边界：演练只核对规则数（环境 / 场景 / 活动日志等不做逐字段比对——字段级 round-trip 已由 `verify-import-export.sh` 锁定）；`mode=copy` 在恢复实例上生成新编码（源项目编码被占时会带后缀），不影响核对；存档目录 `backups/` 由演练创建，是否纳入 git 与异地备份策略由部署方决定（默认已被 .gitignore 排除时请自行保留）。
+
 ## 8. 测试、构建与验收
 
 ### 8.1 构建验证
@@ -1737,6 +1750,7 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - `ui_frontend_recordings_to_rules_smoke.sh` + `verify-frontend-recordings-to-rules-ui.mjs`：录制页「批量转规则」向导 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP；R24，61 项）——批量模式入口与「已勾选 n / 200」计数、勾选三条打开向导后范围/策略/脱敏说明齐备、预检计数「扫描 3 / 将新建 1 / 跳过 2」且弹窗内无敏感明文、API 复核预检零写入、确认生成后仅新增 1 条停用草稿且落库体脱敏、敏感响应头 X-Trace 丢弃而 X-Page 保留、重跑冲突录制默认 skip 时「确认生成」禁用、改「覆盖响应（合并）」只并响应体保留名称/优先级、selector 填 /report 命中 1 条且非 JSON 体脱敏为「call <REDACTED:phone> or mail <REDACTED:email> done」、API 启用草稿后原敏感路径请求真实命中通配规则并回显规则 id、生产环境列表非空仍禁用入口并给禁用口径说明。
 - `verify-har-import.sh`：HAR 流量文件导入 API 隔离门禁（随机端口 + 临时 file db，R27，89 项）——形状/空数组/超 200 条/非法策略/缺环境各自 400、预检零写入且 11 条混合条目得到 2 条候选（路径泛化 `/users/*/orders`、批内重复保留最后一条、`INVALID_ENTRY`/`UNSUPPORTED_URL`/`NO_RESPONSE`/`RESPONSE_BINARY`/`RESPONSE_SKIPPED`/`INVALID_PATH`/`BATCH_DUPLICATE` 原因码齐备）、预览与提交响应无手机号/邮箱/卡号明文、提交生成 2 条默认停用草稿且落库体为占位符、敏感响应头 `Set-Cookie`/`X-Trace` 丢弃而 `X-Page` 保留、目标服务写入 `targetHost`、启用后 `/mock` 通配路径命中并回显规则 id、重跑默认 skip 全部 `EXISTING_RULE` 且规则数不变、带响应序列的复杂规则 overwrite 报 `EXISTING_COMPLEX` 并保持原样、overwrite 只并响应体/状态码且保留名称与启用状态、duplicate 标注 `create-duplicate` 并旁路新建停用副本、生产环境预检与提交各自 400 且零写入。
 - `ui_frontend_har_import_smoke.sh` + `verify-frontend-har-import-ui.mjs`：流量录制页「导入 HAR 生成规则」向导 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP；R27，52 项）——无录制也能入口可用、非法 JSON 即时提示、粘贴 7 条混合 HAR 显示「已识别 7 条记录（上限 200）」、预检统计「扫描 7 条 · 新建 2 条 · 跳过 5 条」且弹窗内无敏感明文、API 复核预检零写入、确认写入后落库 2 条停用草稿（`HAR GET /users/*/orders`、`targetHost=api.example.com`、响应体含 `<REDACTED:phone>`/`<REDACTED:email>`/`<REDACTED:card>`、敏感头丢弃无害头保留）、重跑同 HAR 全部命中已有规则且「确认写入」禁用、返回调整选「覆盖响应（合并）」只并响应体与状态码并保留名称、API 启用草稿后原敏感路径 `/mock` 命中返回占位符并回显规则 id、生产环境「导入 HAR」禁用。
+- `verify-backup-restore-drill.sh`：备份恢复演练隔离门禁（双层隔离：源实例与恢复实例都是临时 file db，R37，包装层 4 项 + drill 20 项）——隔离源种 2 个示例项目后逐项目导出 HTTP 200、存档可解析且含项目编码、打印 environments/httpRules 计数、生成 SHA256SUMS；隔离恢复实例 dry-run + `mode=copy` 导入全部成功；源与恢复实例规则数逐项目一致（2/9/9）、无一致性偏差；存档目录含校验和文件。
 - `verify-self-monitor.sh`：自监控端点 API 隔离门禁（随机端口 + 临时 file db，R36，13 项）——免登录 200、`status=UP`、`service=mock-platform`、`checkedAt` 非空；`database`/`invocationLog`/`ruleVersions`/`recycleBin` 四项检查 `status=ok` 且计数可读；建立项目 + 规则后一次 `/api/ping` 命中与一次 `/api/nothing-here` 未命中，`lastHour` 增加 ≥2、`lastHourUnmatched` 增加 ≥1，整体仍 `UP`。
 - `verify-contract-drift.sh`：契约漂移主动提示 API 隔离门禁（随机端口 + 临时 file db，R35，33 项）——无快照环境 `hasSnapshot=false` 与引导文案；multipart 契约同步成功补 2 条规则并保存快照（来源名 / 操作数 / checksum）；status 全一致 `clean=true`；改响应 / 删规则 / 加文档外规则后 missing=1（指向 /api/orders）、drift=1（指向 /api/pets 且带规则 id 与原因）、extra=1（/api/extra）、`clean=false`；缺 environment 400、未知环境 404；检查只读。
 - `ui_frontend_contract_drift_smoke.sh` + `verify-frontend-contract-drift-ui.mjs`：契约漂移检查弹窗 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP；R35，14 项）——规则分析打开弹窗后「契约一致」、汇总列契约操作 2 个、快照信息含来源与操作数、无问题行；经 API 改响应 / 删规则 / 加文档外规则后弹窗内「重新检查」徽标分列三类计数、三张清单各 1 行、不一致行带「打开规则」；点击后关闭弹窗并带出编辑器。

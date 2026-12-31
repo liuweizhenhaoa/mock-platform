@@ -1345,6 +1345,7 @@ Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制�
 | 示例项目 | `POST /api/projects/sample`（一键创建 `sample-shop` 示例项目：9 条规则 + 1 个场景，返回规则清单与上手步骤；重复调用生成 `sample-shop-2`…） |
 | 契约漂移检查 | `GET /api/projects/{projectId}/http-rules/contract/status?environment=dev`（用最近一次契约同步的快照对比当前规则：缺失 / 不一致 / 文档外，只读） |
 | 自监控 | `GET /api/self-check`（免登录只读：数据库 / 调用日志 / 版本库 / 回收站四项检查，最近 1 小时命中与未命中计数；`DEGRADED` 表示某项检查失败） |
+| 备份恢复演练 | `bash scripts/backup-restore-drill.sh`（对运行实例只读：全项目导出存档 + SHA256SUMS，起隔离实例 dry-run + 导入恢复并核对规则数；管理员登录或 `AUTH_DISABLED=1`） |
 | 覆盖率 / 契约校验 | `POST /api/projects/{projectId}/http-rules/coverage/openapi`、`POST /api/projects/{projectId}/http-rules/contract/openapi`（multipart：`file`、`environmentId`） |
 | 契约差异一键同步 | `POST /api/projects/{projectId}/http-rules/contract/sync`（multipart：`file`、`environmentId`、`createMissing`/`updateChanged`/`disableExtra`；需 EDIT，生产环境拒绝） |
 | 场景 CRUD / 整套切换 / 变量 / 抽取 / 步骤编排 | `GET/POST /api/projects/{projectId}/scenarios?environment=dev`、`PUT/DELETE /api/projects/{projectId}/scenarios/{id}`（body 可带 `variables:{名:字符串值}`；成员可带 `extract:[{var,from}]` 响应字段抽取、`when:{var,op,value?}` 条件；顶层可带 `orchestration:{mode:"ordered",loop}`；非法路径/变量名/算子/超条数/循环组合 400）、`PUT /api/projects/{projectId}/scenarios/active?environment=dev`（body `{"scenarioId":N\|null}`；「当前生效」是环境级，显式 `X-Mock-Case` 头只豁免注入不豁免变量/抽取，生产禁止启用；重新启用即清空抽取状态与步骤游标） |

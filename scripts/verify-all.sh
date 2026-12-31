@@ -562,6 +562,19 @@ else
   tail -40 "$config_import_log"
 fi
 
+echo "== Backup / restore drill (isolated) =="
+# Round-37 delivery: the drill exports every project from a throwaway SOURCE instance into a
+# timestamped archive dir (+SHA256SUMS), validates each bundle, dry-runs and executes the import
+# on a second ISOLATED restore target, and reconciles rule counts between source and restored.
+# Nothing ever touches resident 8081.
+backup_drill_log="$ROOT/logs/verify-backup-restore-drill.log"
+if bash "$ROOT/scripts/verify-backup-restore-drill.sh" > "$backup_drill_log" 2>&1; then
+  ok "备份恢复演练：全项目导出存档 + 校验和、隔离实例 dry-run/导入恢复、源与恢复规则数一致 (isolated)"
+else
+  bad "备份恢复演练：全项目导出存档 + 校验和、隔离实例 dry-run/导入恢复、源与恢复规则数一致 (isolated)"
+  tail -40 "$backup_drill_log"
+fi
+
 echo "== Self monitor API (isolated) =="
 # Round-36 delivery: GET /api/self-check is unauthenticated and read-only; every check
 # (database / invocationLog / ruleVersions / recycleBin) degrades independently, and real
