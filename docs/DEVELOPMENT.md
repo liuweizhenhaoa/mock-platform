@@ -1797,6 +1797,19 @@ curl -b /tmp/mock-platform.cookie http://localhost:8081/api/projects
 
 ---
 
+### 8.0 门禁分层入口（R38）
+
+`scripts/verify-all.sh` 是完整门禁（61 个块，全量跑一次 30 分钟以上），但日常开发只需要其中一层。本轮加一个分层入口 `scripts/verify-layer.sh`，不改 verify-all 本身（零回归风险）：
+
+- `scripts/verify-layer.sh --list`：列出三层各自包含的脚本；
+- `scripts/verify-layer.sh unit`：前端 vitest 全量（约 20 秒，无后端）；
+- `scripts/verify-layer.sh api`：全部隔离 API 门禁（每个脚本自起随机端口 + 临时 file db，24 个 + 备份恢复演练放最后因为最慢）；
+- `scripts/verify-layer.sh ui`：全部 CDP 冒烟（隔离后端 + vite preview + 无头 Chrome，20 个）；
+- `scripts/verify-layer.sh unit api`：可叠加多层；`all` 等价全部三层。
+- 每个门禁完整输出写 `logs/verify-<脚本名>.log`，失败时 tail 最后 15 行；任一门禁失败整体退出 1，可直接接 CI。
+- 排除项与理由：`verify-all.sh` 是完整超集保持不动；`verify-import-export.sh` 需要预启动带账号的实例（见其脚本头注释）不属于自包含隔离层；`verify-frontend-*.mjs` 是 CDP 断言本体，由 `ui_frontend_*_smoke.sh` 包装后属于 ui 层。
+- 建议用法：改前端 → `verify-layer.sh unit`；改后端 → `verify-layer.sh api`；交付轮次与发布前 → `verify-all.sh`。
+
 ## 9. 已知限制与设计边界
 
 - 账号持久化在 H2 的 `app_users` 表，首次启动按环境变量创建，之后不会被环境变量覆盖；改密通过 UI 或 `/api/auth/change-password`。多用户需显式设置 `MOCK_USER_USER` / `MOCK_USER_PASSWORD`，暂不支持任意多账号与用户管理。
