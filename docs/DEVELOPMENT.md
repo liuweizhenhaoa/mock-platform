@@ -1486,6 +1486,25 @@ HTTP Mock 支持可选的请求级幂等，**只有显式携带 `Idempotency-Key
 - 测试与门禁：`HttpRuleDuplicateIntegrationTest`（13 条规则覆盖三类问题、大小写与 JSON 字段顺序不敏感、停用不参与、环境隔离、400/404、只读）；`frontend/src/utils/duplicateRules.test.js` 5 项；`scripts/verify-duplicate-rules.sh` 50 项隔离验收；`scripts/ui_frontend_duplicate_rules_smoke.sh` + `scripts/verify-frontend-duplicate-rules-ui.mjs` 25 项 CDP 断言。脚本均已登记 `scripts/verify-all.sh`。
 - 已知边界：只做保守的「约束子集」推断——不解析 `matchConditions`/`matchBody` 的算子（正则、大小比较等）与区间重叠，不判断通配路径重叠（`/api/**` 与 `/api/pay` 分属不同分组），也不计算「同一接口多条规则」的优先级冲突（交给规则体检与冲突提示）；`targetHost` 精确（忽略大小写）分组；条件相同但其中一条为响应序列时仍按 `IDENTICAL` 报告（先命中者吃掉全部请求，结论不变）；仅分析当前环境，不跨环境推断。
 
+### 7.13 示例项目（R34）
+
+新接入的人面对空平台要自己编规则、猜模板语法、凑场景；本轮提供「示例项目」一键生成器，点一下得到一个能直接演示的「电商下单链路」项目，并把动态模板、多 Case、通配、路径变量、延迟与场景一次展示全。
+
+- 后端：`POST /api/projects/sample`（`SampleProjectService`，`@Transactional`，本机 / 登录用户同 `POST /api/projects` 权限）。项目编码取 `sample-shop`，已存在时依次尝试 `sample-shop-2`…（不改动已有项目，每次调用都新建）。在项目默认环境（`default`）创建 9 条 HTTP 规则：
+  1. `POST /api/auth/login`「登录成功」优先级 10，响应体带 `{{random.uuid}}` 与 `{{now}}` 模板；
+  2. `GET /api/products`「商品列表」优先级 5；
+  3. `POST /api/orders`「创建订单」优先级 10，响应带 `ORD-{{seq}}` 递增序号；
+  4. `GET /api/orders/{orderId}`「查询订单」优先级 10，演示路径变量；
+  5. `POST /api/pay`「支付成功（Case success）」优先级 10，`matchHeaders {"X-Mock-Case":"success"}`；
+  6. `POST /api/pay`「支付失败（Case declined）」优先级 9，`matchHeaders {"X-Mock-Case":"declined"}`；
+  7. `POST /api/pay`「支付默认兜底」优先级 1，无额外条件；
+  8. `GET /api/recommend/**`「推荐位（通配）」优先级 5；
+  9. `GET /api/coupons`「优惠券（延迟 300ms）」优先级 5，`delayMs=300`。
+  另建 1 个未启用场景「下单支付成功」（成员为 Case success 规则，变量 `orderId=ORD-1001`）。规则用 `ObjectNode → HttpRuleRequest` 构造并经 `HttpRuleService.create(projectId, request, true, "示例项目：…")` 落库，活动日志逐条记录。刻意保证规则分析「重复规则检测」结果为 `clean=true`（支付三条：两个 Case 头值不同、兜底优先级更低不遮蔽）。返回 `{project, environment{id,code,name}, counts{rules:9,caseRules:2,scenarios:1}, rules[{ruleId,name,method,path,priority,highlight}], scenario{id,name,active,ruleId}, entry{mockBase:"/mock/sample-shop",envHeader:"X-Mock-Env: default",caseHeader:"X-Mock-Case: success"}, nextSteps[5]}`，201。
+- 前端：`frontend/src/api/projects.js` 新增 `createSampleProject(config)`；`ProjectsView.vue` 页头新增「创建示例项目」按钮（`data-testid="create-sample-project"`，带 loading 防重复点击，悬停提示说明将生成 9 条规则与 1 个场景）。点击后调用接口 → `refreshProjects()` → `store.selectProject(project.id)` → 成功提示「示例项目「…」已创建：9 条规则、1 个场景」→ 跳转 `/`（自动落到示例项目默认环境概览）；失败用 `describeApiError` 提示。
+- 测试与门禁：`SampleProjectIntegrationTest`（创建返回结构、9 条规则内容与支付优先级 10/9/1、场景成员、动态模板与多 Case 与通配 / 延迟真实 `/mock` 命中、重复规则检测 clean、二次创建新编码且旧项目不变）；`scripts/verify-sample-project.sh` 45 项隔离验收；`scripts/ui_frontend_sample_project_smoke.sh` + `scripts/verify-frontend-sample-project-ui.mjs` 13 项 CDP 断言。脚本均已登记 `scripts/verify-all.sh`。
+- 已知边界：示例项目只生成 HTTP 规则 + 1 个场景，不包含方法级 / MQ 规则、录制、缓存或探针；场景默认不启用（避免一进项目就改变 `/api/pay` 默认响应）；规则统一 `statusCode=200`、`contentType=application/json`，未演示故障注入 / 响应序列 / 条件算子（这些在文档与模板页有示例）；示例项目只是普通项目，可改可删可导出。
+
 ## 8. 测试、构建与验收
 
 ### 8.1 构建验证
@@ -1696,6 +1715,8 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - `ui_frontend_recordings_to_rules_smoke.sh` + `verify-frontend-recordings-to-rules-ui.mjs`：录制页「批量转规则」向导 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP；R24，61 项）——批量模式入口与「已勾选 n / 200」计数、勾选三条打开向导后范围/策略/脱敏说明齐备、预检计数「扫描 3 / 将新建 1 / 跳过 2」且弹窗内无敏感明文、API 复核预检零写入、确认生成后仅新增 1 条停用草稿且落库体脱敏、敏感响应头 X-Trace 丢弃而 X-Page 保留、重跑冲突录制默认 skip 时「确认生成」禁用、改「覆盖响应（合并）」只并响应体保留名称/优先级、selector 填 /report 命中 1 条且非 JSON 体脱敏为「call <REDACTED:phone> or mail <REDACTED:email> done」、API 启用草稿后原敏感路径请求真实命中通配规则并回显规则 id、生产环境列表非空仍禁用入口并给禁用口径说明。
 - `verify-har-import.sh`：HAR 流量文件导入 API 隔离门禁（随机端口 + 临时 file db，R27，89 项）——形状/空数组/超 200 条/非法策略/缺环境各自 400、预检零写入且 11 条混合条目得到 2 条候选（路径泛化 `/users/*/orders`、批内重复保留最后一条、`INVALID_ENTRY`/`UNSUPPORTED_URL`/`NO_RESPONSE`/`RESPONSE_BINARY`/`RESPONSE_SKIPPED`/`INVALID_PATH`/`BATCH_DUPLICATE` 原因码齐备）、预览与提交响应无手机号/邮箱/卡号明文、提交生成 2 条默认停用草稿且落库体为占位符、敏感响应头 `Set-Cookie`/`X-Trace` 丢弃而 `X-Page` 保留、目标服务写入 `targetHost`、启用后 `/mock` 通配路径命中并回显规则 id、重跑默认 skip 全部 `EXISTING_RULE` 且规则数不变、带响应序列的复杂规则 overwrite 报 `EXISTING_COMPLEX` 并保持原样、overwrite 只并响应体/状态码且保留名称与启用状态、duplicate 标注 `create-duplicate` 并旁路新建停用副本、生产环境预检与提交各自 400 且零写入。
 - `ui_frontend_har_import_smoke.sh` + `verify-frontend-har-import-ui.mjs`：流量录制页「导入 HAR 生成规则」向导 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP；R27，52 项）——无录制也能入口可用、非法 JSON 即时提示、粘贴 7 条混合 HAR 显示「已识别 7 条记录（上限 200）」、预检统计「扫描 7 条 · 新建 2 条 · 跳过 5 条」且弹窗内无敏感明文、API 复核预检零写入、确认写入后落库 2 条停用草稿（`HAR GET /users/*/orders`、`targetHost=api.example.com`、响应体含 `<REDACTED:phone>`/`<REDACTED:email>`/`<REDACTED:card>`、敏感头丢弃无害头保留）、重跑同 HAR 全部命中已有规则且「确认写入」禁用、返回调整选「覆盖响应（合并）」只并响应体与状态码并保留名称、API 启用草稿后原敏感路径 `/mock` 命中返回占位符并回显规则 id、生产环境「导入 HAR」禁用。
+- `verify-sample-project.sh`：示例项目 API 隔离门禁（随机端口 + 临时 file db，R34，45 项）——`POST /api/projects/sample` 201 且返回 `sample-shop`、9 条规则 / 2 条 Case / 1 个未启用场景、`entry.envHeader`、5 条上手步骤；规则列表 9 条、`/api/pay` 优先级 10/9/1 且两条带 `X-Mock-Case`、`/api/recommend/**`、`/api/orders/{orderId}`、`/api/coupons` `delayMs=300`、登录响应体含 `random.uuid`；真实 `/mock` 命中登录模板已渲染、商品 2 条、创建订单 `ORD-` 序号、支付 success/declined/无头兜底三种结果、通配推荐位、延迟优惠券；场景成员指向 `/api/pay` 的 `success` 与变量 `orderId`；重复规则检测 `findings=0` 且 `clean=true`；二次创建编码 `sample-shop-2` 且第一个项目规则仍为 9 条、项目列表出现 2 个示例系列项目。
+- `ui_frontend_sample_project_smoke.sh` + `verify-frontend-sample-project-ui.mjs`：示例项目 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP；R34，13 项）——项目页有「创建示例项目」按钮；点击后自动进入 `/p/sample-shop/e/default/` 且提示条含项目名与 9 条规则 / 1 个场景；平台侧项目、9 条规则、1 个「下单支付成功」场景存在；规则页切「按规则」视图后 `.rule-item` 共 9 条并展示两个支付 Case、兜底与延迟示例规则；场景页展示「下单支付成功」；真实 `/mock` 请求按 `X-Mock-Case` 返回 SUCCESS / 1001 余额不足 / 兜底 PENDING，登录 token 非模板字面量。
 - `verify-duplicate-rules.sh`：重复规则检测 API 隔离门禁（随机端口 + 临时 file db，R33，50 项）——dev 13 条规则（含 1 条停用）汇总 rules/active/inactive/groups/identical/shadowed/sameResponse/findings/clean；`/dup` 分组只报 1 条 IDENTICAL 且 winner 为高优先级 R1、target 为 R2、`targetHost` 缺省不输出空串；`/shadow` 报 SHADOWED 且窄规则条件摘要含 `x-flag`、建议提示优先级；`/same` 报 info 级 SAME_RESPONSE；`/case` 与 `/body` 分别因请求头名大小写与 JSON 字段顺序不同判为 IDENTICAL；`/clean` 不进入分组；ops 环境仅统计自身 1 条且 clean=true；缺 environment 400、未知环境 404；检测后规则数量与被遮蔽规则启用 / 优先级不变。
 - `ui_frontend_duplicate_rules_smoke.sh` + `verify-frontend-duplicate-rules-ui.mjs`：重复规则检测弹窗 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP；R33，25 项）——规则分析 → 重复规则检测打开弹窗，徽标「发现 3 处可优化」与汇总（生效 8 条、3 组、三类各 1、停用 1 条未参与）；`/api/clean` 不出现；`/api/dup` 展示 IDENTICAL 双卡片与原因 / 建议；`/api/shadow` 展示 SHADOWED、宽规则无条件与窄规则 `Header {x-flag=1}`；`/api/same` 展示 info 级「可优化」SAME_RESPONSE；重新检测结果不变；点被遮蔽规则的「打开规则」关闭弹窗并带出编辑器。
 - `verify-config-import.sh`：mock.config.json 校验导入向导的对齐源 API 隔离门禁（随机端口 + 临时 file db，R32，40 项）——dev 生效字面量进 `paths`、通配进 `patterns`、停用规则不下发、`interfaces` 列出生效接口；空环境 `enabled=true` 且两组路径为空数组；生产环境 `enabled=false`、带原因、不泄露遗留规则；未知项目 / 环境同一套文案且不枚举；新增 / 编辑 / 停用 / 重新启用 / 删除规则后平台答案实时反映，无通配时 `patterns` 仍是空数组。

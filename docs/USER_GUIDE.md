@@ -1112,6 +1112,28 @@ curl -sS "http://localhost:8081/api/projects/${PROJECT_ID}/http-rules/expiry-rem
 - **响应相同**：两条规则条件不同，但状态码、响应体、响应头、延迟、故障和响应序列全部一样，标为「可优化」，确认是不是漏改了其中一条的响应。
 - 每条问题都列出「先命中 / 更宽」与「被遮蔽 / 副本」两张卡片（规则名、优先级、条件摘要、响应摘要）、原因与建议，点「打开规则」直接进编辑器处理。只检查当前环境「已启用且未过期」的规则，停用 / 过期规则不参与；检测只读，不改规则、不写日志。
 
+### 5.13 示例项目：一键看全平台能力
+
+不知道从哪开始？在「项目与成员」页点「创建示例项目」，平台会生成一个「示例项目：电商下单链路」并自动进入它的默认环境，里面有 9 条规则和 1 个场景，全部可以直接发请求体验。
+
+- **9 条规则覆盖的玩法**：登录（动态模板 `{{random.uuid}}` / `{{now}}`）、商品列表、创建订单（递增序号 `ORD-{{seq}}`）、查询订单（路径变量 `{orderId}`）、支付三个分支（带 `X-Mock-Case: success` 返回成功、带 `declined` 返回银行卡余额不足、什么头都不带走默认兜底 PENDING）、推荐位通配路径 `/api/recommend/**`、优惠券延迟 300ms。
+- **1 个场景**：「下单支付成功」，默认未启用；到「场景切换」页启用后，请求 `/api/pay` 不带 Case 头也会返回成功。
+- **马上试一下**（请求必须带 `X-Mock-Env: default`）：
+
+```bash
+curl -sS -X POST "http://localhost:8081/mock/sample-shop/api/auth/login" \
+  -H 'Content-Type: application/json' -H 'X-Mock-Env: default' -d '{}'
+# 同一个接口看三种支付结果
+curl -sS -X POST "http://localhost:8081/mock/sample-shop/api/pay" \
+  -H 'Content-Type: application/json' -H 'X-Mock-Env: default' -H 'X-Mock-Case: success' -d '{}'
+curl -sS -X POST "http://localhost:8081/mock/sample-shop/api/pay" \
+  -H 'Content-Type: application/json' -H 'X-Mock-Env: default' -H 'X-Mock-Case: declined' -d '{}'
+curl -sS -X POST "http://localhost:8081/mock/sample-shop/api/pay" \
+  -H 'Content-Type: application/json' -H 'X-Mock-Env: default' -d '{}'
+```
+
+- 再点一次「创建示例项目」会生成 `sample-shop-2` 这样的新项目，不会改动已有的示例项目；示例项目就是普通项目，可以随意修改、导出或删除。到「规则分析」→「重复规则检测」看它，会显示「未发现重复或遮蔽」。
+
 ## 6. 代理录制 / 回放
 
 录制用于把业务应用真实发出的出站 HTTP 调用抓下来，再一键生成一条停用的 HTTP Mock 草稿规则。
@@ -1312,6 +1334,7 @@ Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制�
 | 到期提醒 | `GET /api/projects/{projectId}/http-rules/expiry-reminders?environment=dev&days=7`（`days` 1–90；返回窗口内已过期 + 启用中即将到期的规则，按责任人分组，只读） |
 | 配置对齐源 | `GET /api/mock-client/config?projectCode=…&envCode=…`（返回 `enabled`、`paths` 字面量、`patterns` 通配、生产 / 未知目标时 `enabled=false` 与 `message`；「mock.config.json 校验与导入向导」的对齐数据来源，只读） |
 | 重复规则检测 | `GET /api/projects/{projectId}/http-rules/duplicates?environment=dev`（返回完全重复、被遮蔽、响应相同三类问题分组与建议，只读） |
+| 示例项目 | `POST /api/projects/sample`（一键创建 `sample-shop` 示例项目：9 条规则 + 1 个场景，返回规则清单与上手步骤；重复调用生成 `sample-shop-2`…） |
 | 覆盖率 / 契约校验 | `POST /api/projects/{projectId}/http-rules/coverage/openapi`、`POST /api/projects/{projectId}/http-rules/contract/openapi`（multipart：`file`、`environmentId`） |
 | 契约差异一键同步 | `POST /api/projects/{projectId}/http-rules/contract/sync`（multipart：`file`、`environmentId`、`createMissing`/`updateChanged`/`disableExtra`；需 EDIT，生产环境拒绝） |
 | 场景 CRUD / 整套切换 / 变量 / 抽取 / 步骤编排 | `GET/POST /api/projects/{projectId}/scenarios?environment=dev`、`PUT/DELETE /api/projects/{projectId}/scenarios/{id}`（body 可带 `variables:{名:字符串值}`；成员可带 `extract:[{var,from}]` 响应字段抽取、`when:{var,op,value?}` 条件；顶层可带 `orchestration:{mode:"ordered",loop}`；非法路径/变量名/算子/超条数/循环组合 400）、`PUT /api/projects/{projectId}/scenarios/active?environment=dev`（body `{"scenarioId":N\|null}`；「当前生效」是环境级，显式 `X-Mock-Case` 头只豁免注入不豁免变量/抽取，生产禁止启用；重新启用即清空抽取状态与步骤游标） |

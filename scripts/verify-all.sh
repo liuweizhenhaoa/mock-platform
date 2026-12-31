@@ -576,6 +576,19 @@ else
   tail -40 "$duplicate_rules_log"
 fi
 
+echo "== Sample project API (isolated) =="
+# Round-34 delivery: POST /api/projects/sample creates the 电商下单链路 demo — 9 rules (dynamic
+# templates, X-Mock-Case success/declined + fallback, wildcard, path variable, delay), 1 scenario,
+# clean duplicate detection, real /mock hits for every branch, and a second call creates a new
+# suffixed project without touching the first one.
+sample_project_log="$ROOT/logs/verify-sample-project.log"
+if bash "$ROOT/scripts/verify-sample-project.sh" > "$sample_project_log" 2>&1; then
+  ok "示例项目：一键创建 9 条规则 + 1 个场景、真实 /mock 多 Case 命中、重复检测无问题、二次创建不冲突 (isolated)"
+else
+  bad "示例项目：一键创建 9 条规则 + 1 个场景、真实 /mock 多 Case 命中、重复检测无问题、二次创建不冲突 (isolated)"
+  tail -40 "$sample_project_log"
+fi
+
 echo "== Rule owner + expiry reminders API (isolated) =="
 # Round-31 delivery: PUT /api/http-rules/{id}/owner trims / clears / stays idempotent / rejects
 # 65 chars (400) and unknown rules (404); normal updates keep the owner and clones inherit it.
@@ -671,6 +684,18 @@ else
   tail -30 "$trace_ui_log"
 fi
 
+
+
+echo "== Sample project button (CDP) =="
+# Round-34 console half: 项目页「创建示例项目」按钮 → 提示条与自动进入示例项目 → 规则页（按规则视图）
+# 展示 9 条示例规则 → 场景页展示「下单支付成功」→ 真实 /mock 请求按 X-Mock-Case 返回三种结果。
+sample_project_ui_log="$ROOT/logs/verify-frontend-sample-project-ui.log"
+if bash "$ROOT/scripts/ui_frontend_sample_project_smoke.sh" > "$sample_project_ui_log" 2>&1; then
+  ok "示例项目按钮：一键创建并进入项目、规则/场景页可见、真实 /mock 动态模板与多 Case 命中 (CDP)"
+else
+  bad "示例项目按钮：一键创建并进入项目、规则/场景页可见、真实 /mock 动态模板与多 Case 命中 (CDP)"
+  tail -30 "$sample_project_ui_log"
+fi
 
 echo "== Duplicate rules dialog (CDP) =="
 # Round-33 console half: 规则分析 → 重复规则检测：汇总计数、三类问题卡片（胜出/被遮蔽规则与条件摘要、

@@ -10,6 +10,7 @@ import com.example.mockplatform.security.AuthMode;
 import com.example.mockplatform.security.CurrentUser;
 import com.example.mockplatform.security.ProjectGuard;
 import com.example.mockplatform.security.ProjectRole;
+import com.example.mockplatform.service.SampleProjectService;
 import com.example.mockplatform.service.PortabilityService;
 import com.example.mockplatform.service.ProjectService;
 import com.example.mockplatform.service.StatsService;
@@ -29,15 +30,18 @@ public class ProjectController {
     private final ProjectGuard projectGuard;
     private final AuthMode authMode;
     private final PortabilityService portabilityService;
+    private final SampleProjectService sampleProjectService;
 
     public ProjectController(ProjectService projectService, StatsService statsService,
                              ProjectGuard projectGuard, AuthMode authMode,
-                             PortabilityService portabilityService) {
+                             PortabilityService portabilityService,
+                             SampleProjectService sampleProjectService) {
         this.projectService = projectService;
         this.statsService = statsService;
         this.projectGuard = projectGuard;
         this.authMode = authMode;
         this.portabilityService = portabilityService;
+        this.sampleProjectService = sampleProjectService;
     }
 
     @GetMapping
@@ -55,6 +59,15 @@ public class ProjectController {
     @ResponseStatus(HttpStatus.CREATED)
     public Project create(@Valid @RequestBody ProjectRequest request) {
         return annotate(projectService.create(request, CurrentUser.username()));
+    }
+
+    /**
+     * 示例项目（R34）：一键创建带 9 条规则 + 1 个场景的演示项目，返回项目、环境、规则清单与上手步骤。
+     */
+    @PostMapping("/sample")
+    @ResponseStatus(HttpStatus.CREATED)
+    public Map<String, Object> createSample() {
+        return sampleProjectService.createSample(CurrentUser.username());
     }
 
     @GetMapping("/{id}")

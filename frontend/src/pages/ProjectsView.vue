@@ -12,6 +12,7 @@ import {
   cloneProject,
   createEnvironment,
   createProject,
+  createSampleProject,
   deleteEnvironment,
   deleteProject,
   ensurePersonalEnvironment,
@@ -52,6 +53,7 @@ const store = useProjectStore()
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
+const sampleLoading = ref(false)
 const isAdmin = computed(() => (auth.user?.roles || []).includes('ROLE_ADMIN'))
 const projectKeyword = ref('')
 const projectError = ref('')
@@ -623,6 +625,30 @@ function serverFieldOf(error) {
   if (/webhook/i.test(message)) return 'webhookUrl'
   if (/name|名称/i.test(message)) return 'name'
   return ''
+}
+
+async function createSample() {
+  if (sampleLoading.value) return
+  sampleLoading.value = true
+  try {
+    const { data } = await createSampleProject({ skipGlobalError: true })
+    await refreshProjects()
+    if (data?.project?.id) {
+      try {
+        await store.selectProject(data.project.id)
+      } catch (error) {
+        // 列表已经刷新；进入项目失败不影响示例项目本身。
+      }
+    }
+    ElMessage.success(
+      `示例项目「${data.project.name}」已创建：${data.counts?.rules || 0} 条规则、${data.counts?.scenarios || 0} 个场景`
+    )
+    await router.replace('/')
+  } catch (error) {
+    ElMessage.error(describeApiError(error, '创建示例项目失败'))
+  } finally {
+    sampleLoading.value = false
+  }
 }
 
 function openCreate() {
@@ -1221,6 +1247,14 @@ async function removeGrant(member) {
       <template #actions>
         <el-button v-if="isAdmin" @click="openImport">导入配置</el-button>
         <el-button :loading="store.loading" @click="refreshProjects">刷新</el-button>
+        <el-button
+          :loading="sampleLoading"
+          data-testid="create-sample-project"
+          title="一键生成 9 条示例规则与 1 个场景的电商下单链路项目，方便直接体验各功能"
+          @click="createSample"
+        >
+          创建示例项目
+        </el-button>
         <el-button @click="openCreate">新建项目</el-button>
       </template>
     </PageHeader>

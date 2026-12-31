@@ -2,6 +2,8 @@ import api from './client'
 
 export const listProjects = () => api.get('/projects')
 export const createProject = (payload, config = {}) => api.post('/projects', payload, config)
+// 示例项目（R34）：一键生成电商下单链路示例（9 条规则 + 1 个场景），总是新建项目
+export const createSampleProject = (config = {}) => api.post('/projects/sample', null, config)
 export const updateProject = (id, payload, config = {}) => api.put(`/projects/${id}`, payload, config)
 export const deleteProject = (id) => api.delete(`/projects/${id}`)
 export const cloneProject = (id, payload = {}) => api.post(`/projects/${id}/clone`, payload)
