@@ -20,12 +20,14 @@ import {
   getHttpRuleSequenceState,
   listHttpRules,
   resetHttpRuleSequence,
+  setHttpRuleOwner,
   updateHttpRule
 } from '../api/httpRules'
 import { restoreRecycleItem } from '../api/collaboration'
 import { createRuleTemplate, deleteRuleTemplate, listRuleTemplates } from '../api/templates'
 import { EXPIRY_OPTIONS, EXPIRY_OPTIONS_WITH_KEEP, expiryPayload, formatExpiry } from '../utils/expiry'
 import { registerDraftGuard } from '../utils/draftGuard'
+import { normalizeRuleOwner } from '../utils/ruleOwnership'
 import { parseCurl } from '../utils/curl'
 import {
   MATCH_BODY_OPERATORS,
@@ -83,6 +85,7 @@ import RuleVersionPanel from '../components/RuleVersionPanel.vue'
 import OpenApiImportDialog from '../components/OpenApiImportDialog.vue'
 import HttpRuleDiagnosticsDialog from '../components/HttpRuleDiagnosticsDialog.vue'
 import RuleImpactDialog from '../components/RuleImpactDialog.vue'
+import ExpiryReminderDialog from '../components/ExpiryReminderDialog.vue'
 import OpenApiCoverageDialog from '../components/OpenApiCoverageDialog.vue'
 import OpenApiContractDialog from '../components/OpenApiContractDialog.vue'
 import PlatformJumpLinks from '../components/PlatformJumpLinks.vue'
@@ -162,6 +165,7 @@ const exporting = ref(false)
 const diagnosticsVisible = ref(false)
 const impactVisible = ref(false)
 const impactRule = ref(null)
+const expiryVisible = ref(false)
 const coverageVisible = ref(false)
 const contractVisible = ref(false)
 
@@ -180,6 +184,7 @@ const responseMoreOpen = ref([])
 const errors = reactive({
   name: '',
   path: '',
+  owner: '',
   environmentId: '',
   bodyMatchValue: '',
   matchBody: '',
@@ -196,6 +201,7 @@ const sequenceStateLoading = ref(false)
 const form = reactive({
   name: '',
   path: '',
+  owner: '',
   method: 'GET',
   bodyMatchType: 'NONE',
   bodyMatchValue: '',
@@ -1710,6 +1716,7 @@ async function openCreate(skipGuard = false, options = {}) {
   Object.assign(form, {
     name: '',
     path: options.prefillPath || '',
+    owner: '',
     method: 'GET',
     bodyMatchType: 'NONE',
     bodyMatchValue: '',
@@ -2001,8 +2008,17 @@ function openContract() {
   contractVisible.value = true
 }
 
+function openExpiryReminder() {
+  if (!project.value || !currentEnvironment.value) {
+    ElMessage.warning('请先选择项目与环境')
+    return
+  }
+  expiryVisible.value = true
+}
+
 function onAnalyzeCommand(command) {
   if (command === 'diagnostics') openDiagnostics()
+  else if (command === 'expiry') openExpiryReminder()
   else if (command === 'coverage') openCoverage()
   else if (command === 'contract') openContract()
 }
@@ -2012,6 +2028,7 @@ function openDiagnosticRule(ruleId) {
   if (!rule) return
   diagnosticsVisible.value = false
   contractVisible.value = false
+  expiryVisible.value = false
   openEdit(rule, { editing: true })
 }
 
@@ -2232,6 +2249,7 @@ function openEdit(rule, options = {}) {
   Object.assign(form, {
     name: rule.name,
     path: rule.path,
+    owner: rule.owner || '',
     method: rule.method,
     bodyMatchType: rule.bodyMatchType || 'NONE',
     bodyMatchValue: rule.bodyMatchValue || '',
@@ -2319,7 +2337,8 @@ function buildPayload() {
   } catch (error) {
     throw error
   }
-  const { matchBodyText, responseBody, ...ruleForm } = form
+  // owner 是治理字段，走独立的责任人接口，不混进规则保存体。
+  const { matchBodyText, responseBody, owner, ...ruleForm } = form
   // Steps always carry their own body, so the top-level copy would duplicate up to 1MB per
   // save. Keep the field present (empty) for the API contract without resending the text.
   const hasSequence = Boolean(form.responseSequence?.steps?.length)
@@ -2341,6 +2360,7 @@ function buildPayload() {
 function clearErrors() {
   errors.name = ''
   errors.path = ''
+  errors.owner = ''
   errors.environmentId = ''
   errors.bodyMatchValue = ''
   errors.matchBody = ''
@@ -2580,6 +2600,15 @@ async function save(runAfter = false, force = false, options = {}) {
       ? await updateHttpRule(editingId.value, payload, force)
       : await createHttpRule(store.currentId, payload, force)
     const savedId = response.data?.id || editingId.value
+    const ownerValue = normalizeRuleOwner(form.owner)
+    const persistedOwner = normalizeRuleOwner(response.data?.owner)
+    if (ownerValue !== persistedOwner) {
+      try {
+        await setHttpRuleOwner(savedId, ownerValue)
+      } catch (ownerError) {
+        ElMessage.warning(`规则已保存，但责任人更新失败：${ownerError.response?.data?.message || ownerError.message}`)
+      }
+    }
     editingId.value = savedId
     editorMode.value = 'edit'
     selectedRuleId.value = savedId
@@ -3569,6 +3598,7 @@ function testStatusType(code) {
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item command="diagnostics">规则体检</el-dropdown-item>
+              <el-dropdown-item command="expiry">到期提醒</el-dropdown-item>
               <el-dropdown-item command="coverage">OpenAPI 覆盖率</el-dropdown-item>
               <el-dropdown-item command="contract">响应契约校验</el-dropdown-item>
             </el-dropdown-menu>
@@ -3846,6 +3876,7 @@ function testStatusType(code) {
                   title="通配 · 覆盖该前缀下所有接口"
                 >通配</span>
                 <span v-if="rule.sourceIps" class="rule-flag" :title="`来源 IP：${rule.sourceIps}`">IP</span>
+                <span v-if="rule.owner" class="rule-flag" :title="`责任人：${rule.owner}`">责 {{ rule.owner }}</span>
                 <span v-if="rule.targetHost" class="rule-flag" :title="`出站目标：${rule.targetHost}`">出站</span>
                 <span
                   v-if="rule.faultInjection"
@@ -4401,6 +4432,19 @@ function testStatusType(code) {
                       data-testid="rule-name-input"
                     />
                     <div class="field-hint">只影响列表显示；留空会按路径自动生成「pay 接口」这样的名称。</div>
+                  </el-form-item>
+
+                  <el-form-item label="责任人（可选）" class="rule-owner-item">
+                    <el-input
+                      v-model="form.owner"
+                      placeholder="工号 / 姓名 / 邮箱，例如 zhangwei 或 张三"
+                      maxlength="64"
+                      data-testid="rule-owner-input"
+                      @input="errors.owner = ''"
+                    />
+                    <div class="field-hint">
+                      用于到期提醒按责任人分组；留空时回退到环境责任人 / 项目负责人。改责任人不会写入规则版本。
+                    </div>
                   </el-form-item>
 
                   <div v-if="isCreateMode && createStep === 1 && !form.path.trim()" class="example-card">
@@ -5707,6 +5751,13 @@ function testStatusType(code) {
       v-model="impactVisible"
       :project-id="store.currentId"
       :rule="impactRule"
+    />
+
+    <ExpiryReminderDialog
+      v-model:visible="expiryVisible"
+      :project-id="store.currentId"
+      :environment-code="currentEnvironment?.code || ''"
+      @open-rule="openDiagnosticRule"
     />
 
     <HttpRuleDiagnosticsDialog

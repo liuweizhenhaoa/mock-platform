@@ -1,6 +1,7 @@
 package com.example.mockplatform.controller;
 
 import com.example.mockplatform.dto.HttpRuleCloneRequest;
+import com.example.mockplatform.dto.HttpRuleOwnerRequest;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.security.AccessLevel;
@@ -135,6 +136,17 @@ public class HttpRuleController {
                                @RequestParam(defaultValue = "false") boolean force) {
         projectGuard.requireHttpRule(ruleId);
         return ruleService.update(ruleId, request, force, null);
+    }
+
+    /**
+     * 设置 / 清除规则责任人（R31）。只改治理字段，不写版本快照；空串或 null 表示清除。
+     * 允许在生产环境维护（责任人不是 Mock 行为），仍需该环境的 EDIT 权限。
+     */
+    @PutMapping("/http-rules/{ruleId}/owner")
+    public HttpMockRule updateOwner(@PathVariable Long ruleId,
+                                    @Valid @RequestBody HttpRuleOwnerRequest request) {
+        projectGuard.requireHttpRule(ruleId);
+        return ruleService.setOwner(ruleId, request.owner());
     }
 
     /** Copies a rule; the copy is disabled by default and may target another environment. */

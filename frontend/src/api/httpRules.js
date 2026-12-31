@@ -126,3 +126,13 @@ export const getHttpRuleImpact = (projectId, ruleId, hours) =>
   api.get(`/projects/${projectId}/http-rules/${ruleId}/impact`, {
     params: hours ? { hours } : {}
   })
+
+// 规则责任人（R31）：只改治理字段，不影响匹配，不写版本快照；空串表示清除显式责任人。
+export const setHttpRuleOwner = (ruleId, owner) =>
+  api.put(`/http-rules/${ruleId}/owner`, { owner: owner || '' })
+
+// 过期提醒（R31）：当前环境近 days 天内已过期 / 即将过期的生效规则，按责任人分组，只读。
+export const getExpiryReminders = (projectId, environment, days = 7) =>
+  api.get(`/projects/${projectId}/http-rules/expiry-reminders`, {
+    params: { environment, days }
+  })

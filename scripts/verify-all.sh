@@ -548,6 +548,21 @@ else
   tail -40 "$trace_log"
 fi
 
+echo "== Rule owner + expiry reminders API (isolated) =="
+# Round-31 delivery: PUT /api/http-rules/{id}/owner trims / clears / stays idempotent / rejects
+# 65 chars (400) and unknown rules (404); normal updates keep the owner and clones inherit it.
+# GET /api/projects/{id}/http-rules/expiry-reminders?environment=dev&days=7 lists expired (within
+# the window) + enabled upcoming rules sorted by expiresAt with state/hoursLeft, owner fallback
+# RULE -> ENVIRONMENT -> PROJECT, byOwner grouping, days=1/30 windows, days 0/91 400, missing
+# environment 400, unknown environment 404, and is read-only (rules + logs unchanged).
+rule_owner_log="$ROOT/logs/verify-rule-owner-expiry.log"
+if bash "$ROOT/scripts/verify-rule-owner-expiry.sh" > "$rule_owner_log" 2>&1; then
+  ok "规则责任人 + 过期提醒：责任人设置/清除/继承、窗口内已过期与即将到期、责任人回退与分组、参数校验与只读 (isolated)"
+else
+  bad "规则责任人 + 过期提醒：责任人设置/清除/继承、窗口内已过期与即将到期、责任人回退与分组、参数校验与只读 (isolated)"
+  tail -40 "$rule_owner_log"
+fi
+
 echo "== Rule impact API (isolated) =="
 # Round-30 delivery: before disabling/editing/deleting a rule, answer "who depends on this rule" —
 # in-environment scenario references (current vs inactive), same-interface competitors ordered by
@@ -626,6 +641,18 @@ if bash "$ROOT/scripts/ui_frontend_request_trace_smoke.sh" > "$trace_ui_log" 2>&
 else
   bad "命中追踪页：未命中候选提示、追踪解释弹窗（未命中/命中/校验）与调用日志入口一致 (CDP)"
   tail -30 "$trace_ui_log"
+fi
+
+echo "== HTTP Mock expiry reminder dialog (CDP) =="
+# Round-31 console half: 规则分析「到期提醒」打开弹窗，默认 7 天展示已过期 + 即将到期规则与责任人回退
+# （环境责任人 / 规则责任人）及分组；1 天 / 30 天窗口切换；「打开规则」带责任人进编辑器并改责任人保存；
+# 重新打开提醒显示新责任人。
+expiry_ui_log="$ROOT/logs/verify-frontend-expiry-reminder-ui.log"
+if bash "$ROOT/scripts/ui_frontend_expiry_reminder_smoke.sh" > "$expiry_ui_log" 2>&1; then
+  ok "到期提醒弹窗：7/1/30 天窗口、责任人回退与分组、打开规则、改责任人保存后回显一致 (CDP)"
+else
+  bad "到期提醒弹窗：7/1/30 天窗口、责任人回退与分组、打开规则、改责任人保存后回显一致 (CDP)"
+  tail -30 "$expiry_ui_log"
 fi
 
 echo "== HTTP Mock rule impact dialog (CDP) =="

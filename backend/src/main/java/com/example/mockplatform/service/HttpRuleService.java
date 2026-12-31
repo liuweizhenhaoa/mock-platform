@@ -34,6 +34,8 @@ import java.util.Set;
 public class HttpRuleService {
 
     public static final String RESOURCE_TYPE = "HTTP_RULE";
+    /** 责任人字段上限，与 {@code mock_http_rules.rule_owner} 列宽一致。 */
+    public static final int MAX_OWNER_LENGTH = 64;
     private static final long DEFAULT_TTL_SECONDS = 24L * 3600;
 
     private static final Set<String> ALLOWED_METHODS =
@@ -162,8 +164,56 @@ public class HttpRuleService {
                 enabled, environmentId, expiresAt, expiresAt == null, base.sourceIps(), base.targetHost(),
                 base.matchBody(), base.responseSequence(), base.matchConditions(),
                 base.faultInjection());
-        return createInternal(projectId, copy, true,
+        HttpMockRule created = createInternal(projectId, copy, true,
                 "复制 HTTP 规则「" + source.getName() + "」", ActivityService.ACTION_CREATED);
+        // 责任人属于治理信息，副本默认沿用来源规则的责任人，便于到期提醒仍能找到人。
+        if (source.getOwner() != null) {
+            created.setOwner(source.getOwner());
+            ruleRepository.save(created);
+        }
+        return created;
+    }
+
+    /**
+     * 设置 / 清除规则责任人（R31）。只改治理字段：不影响匹配、不写版本快照，只在活动日志留痕；
+     * 值未变化时不产生活动记录（幂等）。空串或 null 表示清除显式责任人。
+     */
+    @Transactional
+    public HttpMockRule setOwner(Long ruleId, String owner) {
+        HttpMockRule rule = ruleRepository.findById(ruleId)
+                .orElseThrow(() -> new NotFoundException("HTTP rule " + ruleId + " not found"));
+        String normalized = normalizeOwner(owner);
+        if (Objects.equals(rule.getOwner(), normalized)) {
+            return rule;
+        }
+        String previous = rule.getOwner();
+        rule.setOwner(normalized);
+        ruleRepository.save(rule);
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("previousOwner", previous);
+        detail.put("owner", normalized);
+        activityService.record(rule.getProjectId(), rule.getEnvironmentId(), ActivityService.ACTION_UPDATED,
+                RESOURCE_TYPE, rule.getId(), rule.getName(),
+                normalized == null
+                        ? "清除 HTTP 规则「" + rule.getName() + "」的责任人"
+                        : "设置 HTTP 规则「" + rule.getName() + "」的责任人为 " + normalized,
+                detail);
+        return rule;
+    }
+
+    /** 责任人归一化：去首尾空白、空串转 null、超长拒绝（400）。 */
+    public static String normalizeOwner(String owner) {
+        if (owner == null) {
+            return null;
+        }
+        String trimmed = owner.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if (trimmed.length() > MAX_OWNER_LENGTH) {
+            throw new IllegalArgumentException("责任人最多 " + MAX_OWNER_LENGTH + " 个字符");
+        }
+        return trimmed;
     }
 
     /** Clones a rule preserving its enabled state (used when cloning a whole environment). */

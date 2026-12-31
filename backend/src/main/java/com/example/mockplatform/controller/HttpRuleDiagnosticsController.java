@@ -3,6 +3,7 @@ package com.example.mockplatform.controller;
 import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.security.ProjectGuard;
 import com.example.mockplatform.service.HttpRuleDiagnosticsService;
+import com.example.mockplatform.service.HttpRuleExpiryReminderService;
 import com.example.mockplatform.service.HttpRuleImpactService;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -20,14 +21,39 @@ public class HttpRuleDiagnosticsController {
 
     private final HttpRuleDiagnosticsService diagnosticsService;
     private final HttpRuleImpactService impactService;
+    private final HttpRuleExpiryReminderService expiryReminderService;
     private final ProjectGuard projectGuard;
 
     public HttpRuleDiagnosticsController(HttpRuleDiagnosticsService diagnosticsService,
                                          HttpRuleImpactService impactService,
+                                         HttpRuleExpiryReminderService expiryReminderService,
                                          ProjectGuard projectGuard) {
         this.diagnosticsService = diagnosticsService;
         this.impactService = impactService;
+        this.expiryReminderService = expiryReminderService;
         this.projectGuard = projectGuard;
+    }
+
+    /**
+     * 过期提醒（R31）：当前环境已过期 / 将在 days 天内过期的生效规则，按责任人分组。
+     * days 默认 7，范围 1–90；只读。
+     */
+    @GetMapping("/projects/{projectId}/http-rules/expiry-reminders")
+    public Map<String, Object> expiryReminders(@PathVariable Long projectId,
+                                               @RequestParam(required = false) String environment,
+                                               @RequestParam(required = false) Integer days) {
+        if (environment == null || environment.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "environment is required");
+        }
+        int windowDays = days == null ? HttpRuleExpiryReminderService.DEFAULT_WINDOW_DAYS : days;
+        if (windowDays < HttpRuleExpiryReminderService.MIN_WINDOW_DAYS
+                || windowDays > HttpRuleExpiryReminderService.MAX_WINDOW_DAYS) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "days 必须在 " + HttpRuleExpiryReminderService.MIN_WINDOW_DAYS
+                            + " 到 " + HttpRuleExpiryReminderService.MAX_WINDOW_DAYS + " 之间");
+        }
+        projectGuard.requireEnvironmentByCodeForRead(projectId, environment);
+        return expiryReminderService.reminders(projectId, environment.trim(), windowDays);
     }
 
     @GetMapping("/projects/{projectId}/http-rules/diagnostics")

@@ -138,6 +138,13 @@ public class HttpMockRule extends Auditable {
     @Column(name = "expires_at")
     private Instant expiresAt;
 
+    /**
+     * 规则责任人（R31）：自由文本工号 / 姓名 / 邮箱，留空时到期提醒回退到环境责任人 /
+     * 项目负责人。属于治理信息，不进版本快照，也不影响匹配与命中。
+     */
+    @Column(name = "rule_owner", length = 64)
+    private String owner;
+
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 
