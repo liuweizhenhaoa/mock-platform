@@ -1505,6 +1505,19 @@ HTTP Mock 支持可选的请求级幂等，**只有显式携带 `Idempotency-Key
 - 测试与门禁：`SampleProjectIntegrationTest`（创建返回结构、9 条规则内容与支付优先级 10/9/1、场景成员、动态模板与多 Case 与通配 / 延迟真实 `/mock` 命中、重复规则检测 clean、二次创建新编码且旧项目不变）；`scripts/verify-sample-project.sh` 45 项隔离验收；`scripts/ui_frontend_sample_project_smoke.sh` + `scripts/verify-frontend-sample-project-ui.mjs` 13 项 CDP 断言。脚本均已登记 `scripts/verify-all.sh`。
 - 已知边界：示例项目只生成 HTTP 规则 + 1 个场景，不包含方法级 / MQ 规则、录制、缓存或探针；场景默认不启用（避免一进项目就改变 `/api/pay` 默认响应）；规则统一 `statusCode=200`、`contentType=application/json`，未演示故障注入 / 响应序列 / 条件算子（这些在文档与模板页有示例）；示例项目只是普通项目，可改可删可导出。
 
+### 7.15 自监控端点（R36）
+
+此前的健康检查只有 `/api/health`（项目数）与 `/api/ready`（启动就绪），运维轮询看不到「数据库读得到吗、最近有没有流量、版本库多大、回收站堆积多少」。本轮补一个结构化自检端点。
+
+- 后端：`GET /api/self-check`（`SelfMonitorService` + `SelfCheckController`，免登录——已加入 `SecurityConfig` 放行名单，与 `/api/health`、`/api/ready` 同级；只读）。四项检查独立容错，单项抛错时该项标记 `status=fail` 并带 `error` 文案，整体状态从 `UP` 降级为 `DEGRADED`，不会让端点本身 500：
+  - `database`：projects / environments / httpRules 计数；
+  - `invocationLog`：总数、`lastHour`（最近 60 分钟条数，新派生查询 `countByCreatedAtAfter`）、`lastHourUnmatched`（最近 60 分钟未命中条数 `countByCreatedAtAfterAndMatchedFalse`）；
+  - `ruleVersions`：版本快照总数；
+  - `recycleBin`：回收站条数。
+  返回 `{status, service, checkedAt, checks{...}}`。未命中计数同时是「无命中候选提示」的运维视角补充：`lastHourUnmatched` 持续偏高说明规则覆盖跟不上真实流量。
+- 测试与门禁：`SelfCheckIntegrationTest`（结构、UP、真实 /mock 命中 + 未命中后 `lastHour` ≥ +2 且 `lastHourUnmatched` ≥ +1）；`scripts/verify-self-monitor.sh` 13 项隔离验收（免登录 200、四项检查 ok、基线 → 流量 → 计数增长）。脚本已登记 `scripts/verify-all.sh`。
+- 已知边界：不探测 mock-frontend-sdk 与 mock-agent（各自健康由各自部署保证）；不做历史趋势存储（趋势看 Overview 的 hit-trend）；建议运维侧按 30–60s 轮询并在连续 2 次 `DEGRADED` 时告警。
+
 ## 8. 测试、构建与验收
 
 ### 8.1 构建验证
@@ -1715,6 +1728,9 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - `ui_frontend_recordings_to_rules_smoke.sh` + `verify-frontend-recordings-to-rules-ui.mjs`：录制页「批量转规则」向导 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP；R24，61 项）——批量模式入口与「已勾选 n / 200」计数、勾选三条打开向导后范围/策略/脱敏说明齐备、预检计数「扫描 3 / 将新建 1 / 跳过 2」且弹窗内无敏感明文、API 复核预检零写入、确认生成后仅新增 1 条停用草稿且落库体脱敏、敏感响应头 X-Trace 丢弃而 X-Page 保留、重跑冲突录制默认 skip 时「确认生成」禁用、改「覆盖响应（合并）」只并响应体保留名称/优先级、selector 填 /report 命中 1 条且非 JSON 体脱敏为「call <REDACTED:phone> or mail <REDACTED:email> done」、API 启用草稿后原敏感路径请求真实命中通配规则并回显规则 id、生产环境列表非空仍禁用入口并给禁用口径说明。
 - `verify-har-import.sh`：HAR 流量文件导入 API 隔离门禁（随机端口 + 临时 file db，R27，89 项）——形状/空数组/超 200 条/非法策略/缺环境各自 400、预检零写入且 11 条混合条目得到 2 条候选（路径泛化 `/users/*/orders`、批内重复保留最后一条、`INVALID_ENTRY`/`UNSUPPORTED_URL`/`NO_RESPONSE`/`RESPONSE_BINARY`/`RESPONSE_SKIPPED`/`INVALID_PATH`/`BATCH_DUPLICATE` 原因码齐备）、预览与提交响应无手机号/邮箱/卡号明文、提交生成 2 条默认停用草稿且落库体为占位符、敏感响应头 `Set-Cookie`/`X-Trace` 丢弃而 `X-Page` 保留、目标服务写入 `targetHost`、启用后 `/mock` 通配路径命中并回显规则 id、重跑默认 skip 全部 `EXISTING_RULE` 且规则数不变、带响应序列的复杂规则 overwrite 报 `EXISTING_COMPLEX` 并保持原样、overwrite 只并响应体/状态码且保留名称与启用状态、duplicate 标注 `create-duplicate` 并旁路新建停用副本、生产环境预检与提交各自 400 且零写入。
 - `ui_frontend_har_import_smoke.sh` + `verify-frontend-har-import-ui.mjs`：流量录制页「导入 HAR 生成规则」向导 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP；R27，52 项）——无录制也能入口可用、非法 JSON 即时提示、粘贴 7 条混合 HAR 显示「已识别 7 条记录（上限 200）」、预检统计「扫描 7 条 · 新建 2 条 · 跳过 5 条」且弹窗内无敏感明文、API 复核预检零写入、确认写入后落库 2 条停用草稿（`HAR GET /users/*/orders`、`targetHost=api.example.com`、响应体含 `<REDACTED:phone>`/`<REDACTED:email>`/`<REDACTED:card>`、敏感头丢弃无害头保留）、重跑同 HAR 全部命中已有规则且「确认写入」禁用、返回调整选「覆盖响应（合并）」只并响应体与状态码并保留名称、API 启用草稿后原敏感路径 `/mock` 命中返回占位符并回显规则 id、生产环境「导入 HAR」禁用。
+- `verify-self-monitor.sh`：自监控端点 API 隔离门禁（随机端口 + 临时 file db，R36，13 项）——免登录 200、`status=UP`、`service=mock-platform`、`checkedAt` 非空；`database`/`invocationLog`/`ruleVersions`/`recycleBin` 四项检查 `status=ok` 且计数可读；建立项目 + 规则后一次 `/api/ping` 命中与一次 `/api/nothing-here` 未命中，`lastHour` 增加 ≥2、`lastHourUnmatched` 增加 ≥1，整体仍 `UP`。
+- `verify-contract-drift.sh`：契约漂移主动提示 API 隔离门禁（随机端口 + 临时 file db，R35，33 项）——无快照环境 `hasSnapshot=false` 与引导文案；multipart 契约同步成功补 2 条规则并保存快照（来源名 / 操作数 / checksum）；status 全一致 `clean=true`；改响应 / 删规则 / 加文档外规则后 missing=1（指向 /api/orders）、drift=1（指向 /api/pets 且带规则 id 与原因）、extra=1（/api/extra）、`clean=false`；缺 environment 400、未知环境 404；检查只读。
+- `ui_frontend_contract_drift_smoke.sh` + `verify-frontend-contract-drift-ui.mjs`：契约漂移检查弹窗 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP；R35，14 项）——规则分析打开弹窗后「契约一致」、汇总列契约操作 2 个、快照信息含来源与操作数、无问题行；经 API 改响应 / 删规则 / 加文档外规则后弹窗内「重新检查」徽标分列三类计数、三张清单各 1 行、不一致行带「打开规则」；点击后关闭弹窗并带出编辑器。
 - `verify-sample-project.sh`：示例项目 API 隔离门禁（随机端口 + 临时 file db，R34，45 项）——`POST /api/projects/sample` 201 且返回 `sample-shop`、9 条规则 / 2 条 Case / 1 个未启用场景、`entry.envHeader`、5 条上手步骤；规则列表 9 条、`/api/pay` 优先级 10/9/1 且两条带 `X-Mock-Case`、`/api/recommend/**`、`/api/orders/{orderId}`、`/api/coupons` `delayMs=300`、登录响应体含 `random.uuid`；真实 `/mock` 命中登录模板已渲染、商品 2 条、创建订单 `ORD-` 序号、支付 success/declined/无头兜底三种结果、通配推荐位、延迟优惠券；场景成员指向 `/api/pay` 的 `success` 与变量 `orderId`；重复规则检测 `findings=0` 且 `clean=true`；二次创建编码 `sample-shop-2` 且第一个项目规则仍为 9 条、项目列表出现 2 个示例系列项目。
 - `ui_frontend_sample_project_smoke.sh` + `verify-frontend-sample-project-ui.mjs`：示例项目 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP；R34，13 项）——项目页有「创建示例项目」按钮；点击后自动进入 `/p/sample-shop/e/default/` 且提示条含项目名与 9 条规则 / 1 个场景；平台侧项目、9 条规则、1 个「下单支付成功」场景存在；规则页切「按规则」视图后 `.rule-item` 共 9 条并展示两个支付 Case、兜底与延迟示例规则；场景页展示「下单支付成功」；真实 `/mock` 请求按 `X-Mock-Case` 返回 SUCCESS / 1001 余额不足 / 兜底 PENDING，登录 token 非模板字面量。
 - `verify-duplicate-rules.sh`：重复规则检测 API 隔离门禁（随机端口 + 临时 file db，R33，50 项）——dev 13 条规则（含 1 条停用）汇总 rules/active/inactive/groups/identical/shadowed/sameResponse/findings/clean；`/dup` 分组只报 1 条 IDENTICAL 且 winner 为高优先级 R1、target 为 R2、`targetHost` 缺省不输出空串；`/shadow` 报 SHADOWED 且窄规则条件摘要含 `x-flag`、建议提示优先级；`/same` 报 info 级 SAME_RESPONSE；`/case` 与 `/body` 分别因请求头名大小写与 JSON 字段顺序不同判为 IDENTICAL；`/clean` 不进入分组；ops 环境仅统计自身 1 条且 clean=true；缺 environment 400、未知环境 404；检测后规则数量与被遮蔽规则启用 / 优先级不变。
