@@ -447,6 +447,20 @@ else
   tail -40 "$scenarios_log"
 fi
 
+echo "== 场景步骤编排 API (isolated) =="
+# Round-26 delivery: scenarios learned ordered steps (items order as step order), loop back to step 1,
+# and per-member conditions evaluated on merged static+extracted variables. Drives validation 400s,
+# ordered waiting/passed/injected/done headers, loop wrap, explicit-header precedence without cursor
+# advance, diagnostics step evidence, re-activation/edit cursor reset, member conditions and
+# extracted-value-driven conditions on a throwaway backend.
+flow_log="$ROOT/logs/verify-scenario-flow.log"
+if bash "$ROOT/scripts/verify-scenario-flow.sh" > "$flow_log" 2>&1; then
+  ok "场景步骤编排：顺序约束/循环/条件门控/回显头/日志证据/重置与校验 (isolated)"
+else
+  bad "场景步骤编排：顺序约束/循环/条件门控/回显头/日志证据/重置与校验 (isolated)"
+  tail -40 "$flow_log"
+fi
+
 echo "== Admin console 场景切换页 =="
 # CDP half of the R21 delivery: the 场景切换 page must seed via API but drive everything in the
 # browser — empty state, editor listing only Case-bearing endpoints, one Case per endpoint picks,
@@ -459,6 +473,18 @@ if bash "$ROOT/scripts/ui_frontend_scenarios_smoke.sh" > "$scenarios_ui_log" 2>&
 else
   bad "场景切换页：编辑器勾选、启用横幅、真实注入、失效提示与生产禁用一致 (CDP)"
   tail -30 "$scenarios_ui_log"
+fi
+
+echo "== Admin console 场景步骤编排与成员条件 (CDP) =="
+# Round-26 console half: the 场景切换 editor gains a step-orchestration section (free/ordered,
+# loop toggle, member order up/down) and per-member condition rows; drives the whole flow in the
+# browser and re-checks runtime step headers / fallbacks / loop wrap / edit back-fill over HTTP.
+flow_ui_log="$ROOT/logs/verify-frontend-scenario-flow-ui.log"
+if bash "$ROOT/scripts/ui_frontend_scenario_flow_smoke.sh" > "$flow_ui_log" 2>&1; then
+  ok "场景步骤编排页：顺序/循环/条件编辑、运行时回显与回落、编辑回填一致 (CDP)"
+else
+  bad "场景步骤编排页：顺序/循环/条件编辑、运行时回显与回落、编辑回填一致 (CDP)"
+  tail -30 "$flow_ui_log"
 fi
 
 echo "== Batch mock API (isolated) =="
@@ -506,6 +532,19 @@ if bash "$ROOT/scripts/verify-recordings-to-rules.sh" > "$rec2rules_log" 2>&1; t
 else
   bad "录制批量转规则：预检零写入、值级脱敏、三策略、selector、命中占位符与生产拒绝 (isolated)"
   tail -40 "$rec2rules_log"
+fi
+
+echo "== 批量转规则提交端点幂等键 (isolated) =="
+# Round-25 delivery: the commit endpoint accepts an optional idempotencyKey. First keyed commit
+# stores the response snapshot in the same transaction as the rule writes; same-key reruns replay
+# it without creating duplicates (even under duplicate strategy), same key + different request
+# fingerprint is 409, preview never consumes keys, and environments are isolated.
+idem_rules_log="$ROOT/logs/verify-to-rules-idempotency.log"
+if bash "$ROOT/scripts/verify-to-rules-idempotency.sh" > "$idem_rules_log" 2>&1; then
+  ok "批量转规则幂等键：同键回放不重复生成、同键换参 409、预检不占键、环境隔离 (isolated)"
+else
+  bad "批量转规则幂等键：同键回放不重复生成、同键换参 409、预检不占键、环境隔离 (isolated)"
+  tail -40 "$idem_rules_log"
 fi
 
 echo "== Admin console 录制批量转规则向导 =="

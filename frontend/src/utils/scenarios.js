@@ -50,19 +50,39 @@ export function itemsFromPicks(picks) {
  * 全场景抽取总量受 MAX_EXTRACTED_VARIABLES 约束（与后端 chooseItems 同口径）。
  * 返回 {items, error}，error 非空时不保存。
  */
-export function buildItems(picks, extractsByRule = {}) {
+export function buildItems(picks, extractsByRule = {}, whensByRule = {}, order = []) {
   const items = []
   let total = 0
-  for (const ruleId of Object.values(picks || {})
-    .filter((id) => id != null && id !== '')
-    .map((id) => Number(id))) {
+  // 顺序（R26）：order 是「已勾选接口 key」的顺序数组；未在 order 里的已勾选接口按原顺序补在末尾。
+  const pickedKeys = Object.keys(picks || {}).filter((key) => picks[key] != null && picks[key] !== '')
+  const orderedKeys = []
+  const seenKeys = new Set()
+  for (const key of order || []) {
+    if (pickedKeys.includes(key) && !seenKeys.has(key)) {
+      seenKeys.add(key)
+      orderedKeys.push(key)
+    }
+  }
+  for (const key of pickedKeys) {
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key)
+      orderedKeys.push(key)
+    }
+  }
+  for (const key of orderedKeys) {
+    const ruleId = Number(picks[key])
     const { extract, error } = rowsToExtracts(extractsByRule[ruleId])
     if (error) return { items: null, error }
     total += extract.length
     if (total > MAX_EXTRACTED_VARIABLES) {
       return { items: null, error: `全场景的响应字段抽取不能超过 ${MAX_EXTRACTED_VARIABLES} 个变量。` }
     }
-    items.push(extract.length ? { ruleId, extract } : { ruleId })
+    const { when, error: whenError } = validateWhenRow(whensByRule[ruleId])
+    if (whenError) return { items: null, error: whenError }
+    const item = { ruleId }
+    if (extract.length) item.extract = extract
+    if (when) item.when = when
+    items.push(item)
   }
   return { items, error: '' }
 }
@@ -193,4 +213,100 @@ export function rowsToExtracts(rows) {
 /** 场景行（view items）里的抽取总条数：列表卡片与生效横幅的摘要用。 */
 export function extractCount(items) {
   return (items || []).reduce((total, item) => total + ((item?.extract || []).length), 0)
+}
+
+// ---------------------------------------------------------------- 步骤编排与条件（R26）
+
+/** 与后端 ScenarioService.CONDITION_OPS 同口径。 */
+export const CONDITION_OPS = [
+  { value: 'equals', label: '等于', needsValue: true },
+  { value: 'notEquals', label: '不等于', needsValue: true },
+  { value: 'exists', label: '存在（有值）', needsValue: false },
+  { value: 'notExists', label: '不存在', needsValue: false }
+]
+
+export const MAX_CONDITION_VALUE_LENGTH = 2048
+
+export function conditionOpNeedsValue(op) {
+  return Boolean(CONDITION_OPS.find((item) => item.value === op)?.needsValue)
+}
+
+/** 场景/成员条件 → 编辑器行（回填用）。 */
+export function whenToRow(when) {
+  if (!when?.var) return { var: '', op: 'equals', value: '' }
+  return {
+    var: String(when.var || ''),
+    op: CONDITION_OPS.some((item) => item.value === when.op) ? when.op : 'equals',
+    value: when.value == null ? '' : String(when.value)
+  }
+}
+
+/**
+ * 编辑器条件行 → 保存载荷的 when。口径对齐后端 validateCondition：
+ * 未填写（变量空 + 默认算子 + 值空）视作无条件；变量名同变量口径；算子白名单；
+ * equals/notEquals 需要比较值（≤2048）；exists/notExists 丢弃比较值。返回 {when, error}。
+ */
+export function validateWhenRow(row) {
+  if (!row) return { when: null, error: '' }
+  const name = String(row.var ?? '').trim()
+  const op = String(row.op ?? '').trim() || 'equals'
+  const value = row.value == null ? '' : String(row.value)
+  if (!name && op === 'equals' && !value) return { when: null, error: '' }
+  if (!name) return { when: null, error: '成员条件需要填写变量名（或清空该条件）。' }
+  if (!VARIABLE_NAME_RE.test(name)) {
+    return {
+      when: null,
+      error: `条件变量名「${name}」不合法：需以字母或下划线开头，仅含字母/数字/_.-，长度 1–64。`
+    }
+  }
+  if (!CONDITION_OPS.some((item) => item.value === op)) {
+    return { when: null, error: `条件算子「${op}」不支持：只支持 equals / notEquals / exists / notExists。` }
+  }
+  if (!conditionOpNeedsValue(op)) return { when: { var: name, op }, error: '' }
+  if (value.length > MAX_CONDITION_VALUE_LENGTH) {
+    return { when: null, error: `条件比较值不能超过 ${MAX_CONDITION_VALUE_LENGTH} 字符。` }
+  }
+  return { when: { var: name, op, value }, error: '' }
+}
+
+/** 场景对象的 orchestration → 编辑器状态（缺省 free / 不循环）。 */
+export function orchestrationFromScenario(row) {
+  const mode = row?.orchestration?.mode === 'ordered' ? 'ordered' : 'free'
+  return { mode, loop: mode === 'ordered' && Boolean(row?.orchestration?.loop) }
+}
+
+/** 编辑器编排状态 → 载荷字段；非法组合（free + loop / 未知模式）本地拦截。返回 {orchestration, error}。 */
+export function orchestrationPayload(mode, loop) {
+  const normalized = mode === 'ordered' ? 'ordered' : mode === 'free' || !mode ? 'free' : null
+  if (!normalized) return { orchestration: null, error: `不支持的编排模式「${mode}」。` }
+  if (normalized === 'free') {
+    if (loop) return { orchestration: null, error: '循环只支持「按步骤顺序」模式。' }
+    return { orchestration: null, error: '' }
+  }
+  return { orchestration: { mode: 'ordered', loop: Boolean(loop) }, error: '' }
+}
+
+/** 卡片/横幅摘要文案：自由模式返回空串（页面据此只显示成员数）。 */
+export function orchestrationSummary(row) {
+  if (row?.orchestration?.mode !== 'ordered') return ''
+  return row.orchestration.loop ? '顺序编排 · 循环' : '顺序编排'
+}
+
+/** 成员条件计数：列表卡片与横幅备注用。 */
+export function conditionCount(items) {
+  return (items || []).filter((item) => item?.when?.var).length
+}
+
+/** 成员条件的一句话文案：equals → 「tier 等于 gold」；exists → 「orderId 存在」。 */
+export function conditionText(when) {
+  if (!when?.var) return ''
+  const labels = {
+    equals: '等于',
+    notEquals: '不等于',
+    exists: '存在',
+    notExists: '不存在'
+  }
+  const opText = labels[when.op] || when.op
+  if (!conditionOpNeedsValue(when.op)) return `${when.var} ${opText}`
+  return `${when.var} ${opText} ${when.value ?? ''}`.trim()
 }

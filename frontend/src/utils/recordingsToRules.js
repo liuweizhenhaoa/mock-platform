@@ -3,6 +3,20 @@
 
 export const MAX_BATCH_CONVERSION = 200
 
+// 幂等键字符集与后端 RecordingsToRulesService.IDEMPOTENCY_KEY_PATTERN 一致：字母数字与 . _ : -
+const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
+
+// 为一次「预检 → 提交」意图生成幂等键：同一意图内的重试（网络超时后再次点确认）复用同一个键，
+// 服务端据此回放上次结果而不重复生成；重新预检则换新键。
+export function newIdempotencyKey() {
+  const rand = Math.random().toString(36).slice(2, 10)
+  return `r2r-${Date.now().toString(36)}-${rand}`
+}
+
+export function isValidIdempotencyKey(key) {
+  return typeof key === 'string' && IDEMPOTENCY_KEY_PATTERN.test(key)
+}
+
 export const STRATEGY_OPTIONS = [
   {
     value: 'skip',
@@ -87,13 +101,20 @@ export function selectorFromHours(hours) {
 }
 
 // 构建请求载荷。返回 { payload } 或 { error }；environmentId 必填。
-// form: { mode: 'ids'|'selector', ids: number[], selector: {path,method,hours,limit}, strategy }
+// form: { mode: 'ids'|'selector', ids: number[], selector: {path,method,hours,limit}, strategy, idempotencyKey? }
 export function buildToRulesPayload(form, environmentId) {
   if (!environmentId) return { error: '缺少环境信息，请先选择项目环境' }
   const strategy = STRATEGY_OPTIONS.some((option) => option.value === form?.strategy)
     ? form.strategy
     : 'skip'
   const base = { environmentId, conflictStrategy: strategy }
+  const idempotencyKey = typeof form?.idempotencyKey === 'string' ? form.idempotencyKey.trim() : ''
+  if (idempotencyKey) {
+    if (!isValidIdempotencyKey(idempotencyKey)) {
+      return { error: '幂等键只允许 1–128 位字母、数字与 . _ : - 字符' }
+    }
+    base.idempotencyKey = idempotencyKey
+  }
   if (form?.mode === 'selector') {
     const selector = {}
     const path = String(form.selector?.path ?? '').trim()

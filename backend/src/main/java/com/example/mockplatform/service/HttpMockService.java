@@ -39,6 +39,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 @Slf4j
 @Service
@@ -79,14 +80,19 @@ public class HttpMockService {
     /** 抽取回显（R23）：本请求作为「来源步」执行的抽取及结果（var=ok / var=fail:原因），升序逗号分隔。 */
     public static final String SCENARIO_EXTRACT_HEADER = "X-Mock-Scenario-Extract";
 
+    /** 步骤回显（R26）：{@code <步骤序号1基>/<总数>:<injected|waiting|passed|done|condition-false>}。 */
+    public static final String SCENARIO_STEP_HEADER = "X-Mock-Scenario-Step";
+
     /**
-     * 本请求的场景运行时上下文（R22/R23）：生效场景 id/名、合并后的变量表（静态值被动态抽取值
-     * 覆盖）、当前动态抽取值、成员的抽取规则、为本请求注入的 Case（可 null）。
+     * 本请求的场景运行时上下文（R22/R23/R26）：生效场景 id/名、合并后的变量表（静态值被动态抽取值
+     * 覆盖）、当前动态抽取值、成员的抽取规则、为本请求注入的 Case（可 null）、步骤判定（可 null）。
      */
     record ScenarioContext(Long id, String name, Map<String, String> variables,
                            Map<String, String> extracted,
                            Map<Long, List<ScenarioService.ExtractRule>> extracts,
-                           String injectedCase) {
+                           String injectedCase,
+                           ScenarioService.StepDecision step,
+                           Long stepRuleId) {
     }
 
     private final ProjectRepository projectRepository;
@@ -101,6 +107,7 @@ public class HttpMockService {
     private final HoldConcurrencyGuard holdConcurrencyGuard;
     private final ScenarioService scenarioService;
     private final ScenarioExtractionService extractionService;
+    private final ScenarioFlowService flowService;
     private final TransactionTemplate ownedTransaction;
 
     public HttpMockService(ProjectRepository projectRepository,
@@ -115,6 +122,7 @@ public class HttpMockService {
                            HoldConcurrencyGuard holdConcurrencyGuard,
                            ScenarioService scenarioService,
                            ScenarioExtractionService extractionService,
+                           ScenarioFlowService flowService,
                            PlatformTransactionManager transactionManager) {
         this.projectRepository = projectRepository;
         this.ruleRepository = ruleRepository;
@@ -128,6 +136,7 @@ public class HttpMockService {
         this.holdConcurrencyGuard = holdConcurrencyGuard;
         this.scenarioService = scenarioService;
         this.extractionService = extractionService;
+        this.flowService = flowService;
         this.ownedTransaction = new TransactionTemplate(transactionManager);
     }
 
@@ -275,24 +284,37 @@ public class HttpMockService {
                 Map<String, String> dynamic = extractionService.snapshot(active.id());
                 Map<String, String> mergedVars = new LinkedHashMap<>(active.variables());
                 mergedVars.putAll(dynamic);
-                scenarioCtx = new ScenarioContext(active.id(), active.name(),
-                        Map.copyOf(mergedVars), dynamic, active.extracts(), null);
+                Map<String, String> frozenVars = Map.copyOf(mergedVars);
+                // R26：先找出本请求命中的「场景成员规则」（同接口每场景只有一个 Case 成员），
+                // 再做步骤判定：自由模式只看条件；有序模式还必须轮到当前期望步（游标）。
+                HttpMockRule memberRule = null;
                 if (!active.cases().isEmpty()
                         && request.getHeader(MockClientConfigService.CASE_HEADER) == null) {
                     for (HttpMockRule rule : rules) {
-                        String injected = active.cases().get(rule.getId());
-                        if (injected != null
+                        String candidateCase = active.cases().get(rule.getId());
+                        if (candidateCase != null
                                 && ("ANY".equalsIgnoreCase(rule.getMethod())
                                     || method.equalsIgnoreCase(rule.getMethod()))
                                 && pathMatches(rule.getPath(), path)) {
-                            request = new InjectedHeaderRequest(request,
-                                    MockClientConfigService.CASE_HEADER, injected);
-                            headers = LogSanitizer.headers(request);
-                            scenarioCtx = new ScenarioContext(active.id(), active.name(),
-                                    Map.copyOf(mergedVars), dynamic, active.extracts(), injected);
+                            memberRule = rule;
                             break;
                         }
                     }
+                }
+                ScenarioService.StepDecision decision = memberRule == null ? null
+                        : scenarioService.decideStep(active, memberRule.getId(), frozenVars,
+                                flowService.cursor(active.id()));
+                if (memberRule != null && decision != null && decision.injected()) {
+                    String injected = active.cases().get(memberRule.getId());
+                    request = new InjectedHeaderRequest(request,
+                            MockClientConfigService.CASE_HEADER, injected);
+                    headers = LogSanitizer.headers(request);
+                    scenarioCtx = new ScenarioContext(active.id(), active.name(), frozenVars,
+                            dynamic, active.extracts(), injected, decision, memberRule.getId());
+                } else {
+                    scenarioCtx = new ScenarioContext(active.id(), active.name(), frozenVars,
+                            dynamic, active.extracts(), null, decision,
+                            memberRule == null ? null : memberRule.getId());
                 }
             }
         }
@@ -627,6 +649,15 @@ public class HttpMockService {
         // 动态变量。抽取跟着「响应已生成」这件事走——即便随后故障注入掐断连接，联动状态也已推进，
         // 日志与回显头会如实记录；幂等重放不走 respond，因此不会重复抽取。
         List<Map<String, Object>> extractions = runScenarioExtractions(scenarioCtx, rule, responseBody);
+        // R26 步骤推进：只有「期望步注入的 Case 真的由对应成员规则应答」才推进游标——回落默认应答
+        // 不算走完这一步。幂等重放不走 respond，因此不会重复推进（与抽取同口径）。
+        if (scenarioCtx != null && scenarioCtx.step() != null && scenarioCtx.step().injected()
+                && Objects.equals(scenarioCtx.stepRuleId(), rule.getId())) {
+            Integer nextCursor = scenarioCtx.step().nextCursor();
+            if (nextCursor != null) {
+                flowService.setCursor(scenarioCtx.id(), nextCursor);
+            }
+        }
         if (!extractions.isEmpty() && diagnosticsRoot != null
                 && diagnosticsRoot.get("scenario") instanceof Map) {
             @SuppressWarnings("unchecked")
@@ -691,6 +722,10 @@ public class HttpMockService {
                 responseHeaders.set(SCENARIO_EXTRACT_HEADER, extractions.stream()
                         .map(row -> row.get("var") + "=" + row.get("status"))
                         .sorted().collect(java.util.stream.Collectors.joining(",")));
+            }
+            if (scenarioCtx.step() != null && scenarioCtx.step().reportable()) {
+                // 步骤回显（R26）：interpretable 的步骤结果（有序模式或有条件时才有这个头）。
+                responseHeaders.set(SCENARIO_STEP_HEADER, scenarioCtx.step().headerValue());
             }
         }
         // Which Case answered. Only the rule's own marker value is echoed: a fallback rule that never
@@ -1578,6 +1613,19 @@ public class HttpMockService {
                 // R23：哪些变量此刻来自「前一步响应抽取」而不是静态定义——值已在 variables 里。
                 scenarioEvidence.put("extractedNames",
                         String.join(",", new java.util.TreeSet<>(scenarioCtx.extracted().keySet())));
+            }
+            if (scenarioCtx.step() != null && scenarioCtx.step().reportable()) {
+                // R26 步骤证据：第几步、期望第几步（1 基）、结果；有序模式附是否循环。
+                ScenarioService.StepDecision step = scenarioCtx.step();
+                Map<String, Object> stepEvidence = new LinkedHashMap<>();
+                stepEvidence.put("index", step.index() + 1);
+                stepEvidence.put("total", step.total());
+                stepEvidence.put("expected", Math.min(step.expected() + 1, step.total()));
+                stepEvidence.put("outcome", step.outcome());
+                if (step.ordered()) {
+                    stepEvidence.put("loop", step.loop());
+                }
+                scenarioEvidence.put("step", stepEvidence);
             }
             root.put("scenario", scenarioEvidence);
         }

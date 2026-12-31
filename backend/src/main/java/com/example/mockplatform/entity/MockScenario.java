@@ -52,9 +52,13 @@ public class MockScenario extends Auditable {
     @Column(name = "items_json", nullable = false, columnDefinition = "text")
     private String itemsJson;
 
-    /** 预留：跨接口变量联动定义（R22+），当前仅存储透传，运行时不参与命中。 */
+    /** 场景静态变量（R22 起参与运行时渲染）；null 表示未定义。 */
     @Column(name = "variables_json", columnDefinition = "text")
     private String variablesJson;
+
+    /** 步骤编排（R26）：{"mode":"free|ordered","loop":true}；null 等价 free 且不循环。 */
+    @Column(name = "orchestration_json", columnDefinition = "text")
+    private String orchestrationJson;
 
     @Column(nullable = false, updatable = false)
     private Instant createdAt;

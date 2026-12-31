@@ -17,6 +17,7 @@ public record ScenarioView(
         boolean active,
         List<Item> items,
         Map<String, Object> variables,
+        Orchestration orchestration,
         String createdBy,
         Instant createdAt,
         Instant updatedAt) {
@@ -30,9 +31,18 @@ public record ScenarioView(
             Boolean enabled,
             Boolean expired,
             /** 该成员的响应字段抽取配置（R23）；未配置时为空列表。 */
-            List<Extract> extract) {
+            List<Extract> extract,
+            /** 该成员的条件（R26）；未配置时为 null。 */
+            When when) {
     }
 
     public record Extract(String var, String from) {
+    }
+
+    public record When(String var, String op, String value) {
+    }
+
+    /** 步骤编排（R26）：始终返回规范化对象（未配置时为 free / loop=false）。 */
+    public record Orchestration(String mode, boolean loop) {
     }
 }

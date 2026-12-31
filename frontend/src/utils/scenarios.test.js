@@ -1,18 +1,27 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildItems,
+  CONDITION_OPS,
   EXTRACT_PATH_RE,
+  conditionCount,
+  conditionOpNeedsValue,
+  conditionText,
   extractCount,
   extractsToRows,
   itemsFromPicks,
   memberHealth,
   memberHealthText,
+  orchestrationFromScenario,
+  orchestrationPayload,
+  orchestrationSummary,
   pickCount,
   rowsToExtracts,
   rowsToVars,
   scenarioMemberKey,
   selectionFromItems,
-  varsToRows
+  validateWhenRow,
+  varsToRows,
+  whenToRow
 } from './scenarios.js'
 
 const endpoints = [
@@ -189,5 +198,73 @@ describe('响应字段抽取（R23）', () => {
       {}
     ])).toBe(2)
     expect(extractCount(null)).toBe(0)
+  })
+})
+
+describe('步骤编排与成员条件（R26）', () => {
+  it('buildItems 按 order 排列成员顺序，未列入的已选接口补在末尾', () => {
+    const picks = { 'GET /a': 1, 'POST /b': 2, 'GET /c': 3, 'GET /off': null }
+    const { items, error } = buildItems(picks, {}, {}, ['GET /c', 'GET /a', 'POST /b'])
+    expect(error).toBe('')
+    expect(items).toEqual([{ ruleId: 3 }, { ruleId: 1 }, { ruleId: 2 }])
+    const partial = buildItems(picks, {}, {}, ['POST /b'])
+    expect(partial.items.map((i) => i.ruleId)).toEqual([2, 1, 3])
+  })
+
+  it('buildItems 把 when 按 ruleId 挂到成员上，并传染条件校验错误', () => {
+    const { items, error } = buildItems(
+      { 'GET /a': 1, 'GET /b': 2 },
+      {},
+      { 1: { var: 'tier', op: 'equals', value: 'gold' }, 2: { var: 'orderId', op: 'exists', value: 'ignored' } },
+      ['GET /a', 'GET /b']
+    )
+    expect(error).toBe('')
+    expect(items[0]).toEqual({ ruleId: 1, when: { var: 'tier', op: 'equals', value: 'gold' } })
+    expect(items[1]).toEqual({ ruleId: 2, when: { var: 'orderId', op: 'exists' } })
+    expect(buildItems({ 'GET /a': 1 }, {}, { 1: { var: '9bad', op: 'exists' } }).error).toContain('条件变量名')
+  })
+
+  it('validateWhenRow：空行视作无条件，其余按后端口径校验', () => {
+    expect(validateWhenRow(undefined)).toEqual({ when: null, error: '' })
+    expect(validateWhenRow({ var: '', op: 'equals', value: '' })).toEqual({ when: null, error: '' })
+    expect(validateWhenRow({ var: 'tier', op: '', value: '' }).when).toEqual({ var: 'tier', op: 'equals', value: '' })
+    expect(validateWhenRow({ var: 'tier', op: 'equals' }).when).toEqual({ var: 'tier', op: 'equals', value: '' })
+    expect(validateWhenRow({ var: 'tier', op: 'notEquals', value: 'vip' }).when)
+      .toEqual({ var: 'tier', op: 'notEquals', value: 'vip' })
+    expect(validateWhenRow({ var: 'tier', op: 'exists', value: 'x' }).when)
+      .toEqual({ var: 'tier', op: 'exists' })
+    expect(validateWhenRow({ var: '', op: 'exists' }).error).toContain('变量名')
+    expect(validateWhenRow({ var: 'tier', op: 'like', value: 'x' }).error).toContain('算子')
+    expect(validateWhenRow({ var: 'tier', op: 'equals', value: 'x'.repeat(2049) }).error).toContain('2048')
+  })
+
+  it('whenToRow / conditionText / conditionCount / CONDITION_OPS 文案', () => {
+    expect(whenToRow(null)).toEqual({ var: '', op: 'equals', value: '' })
+    expect(whenToRow({ var: 'tier', op: 'exists' })).toEqual({ var: 'tier', op: 'exists', value: '' })
+    expect(conditionText({ var: 'tier', op: 'equals', value: 'gold' })).toBe('tier 等于 gold')
+    expect(conditionText({ var: 'orderId', op: 'notExists' })).toBe('orderId 不存在')
+    expect(conditionCount([{ when: { var: 'a', op: 'exists' } }, {}, { when: null }])).toBe(1)
+    expect(CONDITION_OPS.map((o) => o.value)).toEqual(['equals', 'notEquals', 'exists', 'notExists'])
+    expect(conditionOpNeedsValue('equals')).toBe(true)
+    expect(conditionOpNeedsValue('exists')).toBe(false)
+  })
+
+  it('orchestrationFromScenario / orchestrationPayload / orchestrationSummary', () => {
+    expect(orchestrationFromScenario({})).toEqual({ mode: 'free', loop: false })
+    expect(orchestrationFromScenario({ orchestration: { mode: 'ordered', loop: true } }))
+      .toEqual({ mode: 'ordered', loop: true })
+    expect(orchestrationFromScenario({ orchestration: { mode: 'ordered', loop: false } }))
+      .toEqual({ mode: 'ordered', loop: false })
+    expect(orchestrationPayload('free', false)).toEqual({ orchestration: null, error: '' })
+    expect(orchestrationPayload('free', true).error).toContain('循环')
+    expect(orchestrationPayload('weird', false).error).toContain('不支持')
+    expect(orchestrationPayload('ordered', true))
+      .toEqual({ orchestration: { mode: 'ordered', loop: true }, error: '' })
+    expect(orchestrationPayload('ordered', false))
+      .toEqual({ orchestration: { mode: 'ordered', loop: false }, error: '' })
+    expect(orchestrationSummary({ orchestration: { mode: 'ordered', loop: true } })).toBe('顺序编排 · 循环')
+    expect(orchestrationSummary({ orchestration: { mode: 'ordered', loop: false } })).toBe('顺序编排')
+    expect(orchestrationSummary({ orchestration: { mode: 'free', loop: false } })).toBe('')
+    expect(orchestrationSummary({})).toBe('')
   })
 })

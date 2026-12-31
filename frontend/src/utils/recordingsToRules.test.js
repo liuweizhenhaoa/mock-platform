@@ -7,8 +7,10 @@ import {
   actionLabel,
   buildToRulesPayload,
   conversionSummary,
+  isValidIdempotencyKey,
   maskedKindsText,
   maskingKindLabel,
+  newIdempotencyKey,
   reasonTitle,
   selectorFromHours,
   summarizeMaskings
@@ -109,5 +111,33 @@ describe('文案与聚合', () => {
     })
     expect(text).toBe('新建 1 条 · 覆盖 1 条 · 跳过 3 条 · 手机号×2')
     expect(conversionSummary({})).toContain('新建 0 条')
+  })
+})
+
+describe('幂等键（R25）', () => {
+  it('newIdempotencyKey 生成合法且互不相同的键', () => {
+    const a = newIdempotencyKey()
+    const b = newIdempotencyKey()
+    expect(a).not.toBe(b)
+    expect(isValidIdempotencyKey(a)).toBe(true)
+    expect(isValidIdempotencyKey(b)).toBe(true)
+    expect(a.length).toBeLessThanOrEqual(128)
+  })
+
+  it('isValidIdempotencyKey 校验字符集与长度', () => {
+    expect(isValidIdempotencyKey('key-1:a_b.c')).toBe(true)
+    expect(isValidIdempotencyKey('bad key')).toBe(false)
+    expect(isValidIdempotencyKey('')).toBe(false)
+    expect(isValidIdempotencyKey('a'.repeat(129))).toBe(false)
+    expect(isValidIdempotencyKey(null)).toBe(false)
+  })
+
+  it('buildToRulesPayload 透传幂等键，缺省不带；非法键本地拦截', () => {
+    const withKey = buildToRulesPayload({ mode: 'ids', ids: [1], idempotencyKey: ' r2r-abc ' }, 7)
+    expect(withKey.payload.idempotencyKey).toBe('r2r-abc')
+    const without = buildToRulesPayload({ mode: 'ids', ids: [1] }, 7)
+    expect(without.payload.idempotencyKey).toBeUndefined()
+    const bad = buildToRulesPayload({ mode: 'ids', ids: [1], idempotencyKey: 'bad key' }, 7)
+    expect(bad.error).toContain('幂等键')
   })
 })

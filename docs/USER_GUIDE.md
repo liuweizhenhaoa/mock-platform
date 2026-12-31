@@ -385,7 +385,7 @@ trace / 日志 id。口径全部沿用调用日志表，不新增表也不新增
 
 **把 Case 打包成场景：整套一键切换**
 
-每个接口有了可切换 Case 之后，可以到左侧「场景切换」页把多个接口打包成一个业务场景（如「登录成功→下单→支付失败」）：新建场景 → 勾选接口 → 每个接口单选一个 Case →（可选）添加场景变量、给成员配「响应字段抽取」→ 点「启用」。启用后当前环境里**没带** `X-Mock-Case` 头的 `/mock/**` 请求就按场景选定的 Case 应答；带了显式头的请求仍以头为准，SDK/插件里手动选 Case 的行为完全不变。成员规则被停用、过期或删除时，对应接口自然回落到默认 Case，不会 404。「当前生效」是环境级状态：dev 和 sit 可以各启用各的场景。停用场景或删除场景（会自动清理生效引用）后一切照旧。场景启用时 `/api/mock-client/config` 还会附带 `scenario` 块把 Case 映射与变量下发给前端（旧版 SDK 会忽略这些新增字段）。**场景变量**（如 `orderId=O-777`）会在命中时渲染进响应 Body 与自定义响应头里的 `{{var.orderId}}` 占位符（裸名 `{{orderId}}` 也可以，未知名字原样保留方便发现拼写错误）；命中响应带 `X-Mock-Scenario-Active: <场景id>` 与 `X-Mock-Scenario-Vars: <变量名>` 回显头，调用日志的场景证据同样可见。**响应字段抽取**让变量跟着真实响应走：给某个成员配「目标变量 + 来源路径」（路径只认点号字段与数字下标，如 `data.order.id`、`items[0].sku`），该接口 Case 命中时就会从返回的响应体里抽出这个字段值存进场景变量，后续接口命中时用 `{{var.变量名}}` 直接读到最新值——动态抽取值会覆盖同名静态变量。抽取只支持标量（字符串/数字/布尔），失败不会破坏旧值：路径没命中记 `fail:not-found`、响应不是 JSON 记 `fail:not-json`，来源步响应的 `X-Mock-Scenario-Extract: <变量>=<结果>` 回显头与调用日志的场景证据都会如实记录。抽取值只存在服务进程内存里：停用场景、重新启用或服务重启后回到只有静态变量的状态。生产环境不允许启用场景。对应 API：`GET/POST /api/projects/{projectId}/scenarios`、`PUT/DELETE /api/projects/{projectId}/scenarios/{id}`、`PUT /api/projects/{projectId}/scenarios/active?environment=dev`（body `{"scenarioId":N|null}`）。
+每个接口有了可切换 Case 之后，可以到左侧「场景切换」页把多个接口打包成一个业务场景（如「登录成功→下单→支付失败」）：新建场景 → 勾选接口 → 每个接口单选一个 Case →（可选）添加场景变量、给成员配「响应字段抽取」→ 点「启用」。启用后当前环境里**没带** `X-Mock-Case` 头的 `/mock/**` 请求就按场景选定的 Case 应答；带了显式头的请求仍以头为准，SDK/插件里手动选 Case 的行为完全不变。成员规则被停用、过期或删除时，对应接口自然回落到默认 Case，不会 404。「当前生效」是环境级状态：dev 和 sit 可以各启用各的场景。停用场景或删除场景（会自动清理生效引用）后一切照旧。场景启用时 `/api/mock-client/config` 还会附带 `scenario` 块把 Case 映射与变量下发给前端（旧版 SDK 会忽略这些新增字段）。**场景变量**（如 `orderId=O-777`）会在命中时渲染进响应 Body 与自定义响应头里的 `{{var.orderId}}` 占位符（裸名 `{{orderId}}` 也可以，未知名字原样保留方便发现拼写错误）；命中响应带 `X-Mock-Scenario-Active: <场景id>` 与 `X-Mock-Scenario-Vars: <变量名>` 回显头，调用日志的场景证据同样可见。**响应字段抽取**让变量跟着真实响应走：给某个成员配「目标变量 + 来源路径」（路径只认点号字段与数字下标，如 `data.order.id`、`items[0].sku`），该接口 Case 命中时就会从返回的响应体里抽出这个字段值存进场景变量，后续接口命中时用 `{{var.变量名}}` 直接读到最新值——动态抽取值会覆盖同名静态变量。抽取只支持标量（字符串/数字/布尔），失败不会破坏旧值：路径没命中记 `fail:not-found`、响应不是 JSON 记 `fail:not-json`，来源步响应的 `X-Mock-Scenario-Extract: <变量>=<结果>` 回显头与调用日志的场景证据都会如实记录。抽取值只存在服务进程内存里：停用场景、重新启用或服务重启后回到只有静态变量的状态。**步骤编排与成员条件**：场景编辑器里可以把成员从默认的「自由」切到「按步骤顺序」——之后只有按成员列表顺序依次命中才算数（例如必须先登录接口再下单接口，跳过或重复上一步都会回落到默认 Case），可勾选「循环」在走完最后一步后回到第 1 步；每个成员还能加一个条件（如 `tier` 等于 `gold`、`orderId` 存在），条件按「静态变量 + 前一步抽取的动态值」判断，不满足时该成员不注入、回落默认 Case。命中响应的 `X-Mock-Scenario-Step` 头（有序或有条件时出现）形如 `2/3:injected` / `1/3:waiting` / `3/3:done` / `1/2:condition-false`，一眼看出走到了第几步、为什么没注入；停用再启用或编辑保存场景后进度从第 1 步重新开始。生产环境不允许启用场景。对应 API：`GET/POST /api/projects/{projectId}/scenarios`、`PUT/DELETE /api/projects/{projectId}/scenarios/{id}`、`PUT /api/projects/{projectId}/scenarios/active?environment=dev`（body `{"scenarioId":N|null}`）。
 
 #### 5）平台下发配置接口
 
@@ -714,7 +714,7 @@ HTTP 规则支持两套条件字段，可同时存在，所有条件按 **AND** 
 | `{{request.body}}` | 平台捕获并脱敏、截断后的请求体文本（日志预览上限 4KB），不要依赖它还原大报文或敏感原文 |
 | `{{var.<name>}}` | 场景变量（如 `{{var.orderId}}`，裸名 `{{orderId}}` 亦可）：静态定义值与「响应字段抽取」的动态值都会参与渲染（动态覆盖同名静态），仅当环境启用场景时生效；未启用或名字未定义时原样保留，详见「把 Case 打包成场景」 |
 
-`request.*` 的名称不区分大小写；请求里不存在的值会展开为空字符串；无法识别的变量会原样保留。命中响应中会带 `X-Mock-Result: HIT`、`X-Mock-Rule-Id`、`X-Mock-Delay-Ms`，有规则版本时带 `X-Mock-Rule-Version`，并带 `X-Mock-Trace-Id`。规则用 `X-Mock-Case` 头条件表达 Case 时，响应还会回显 `X-Mock-Case: <name>`（只有真的按该 Case 命中才回显），前端浮窗据此区分「切到了」和「被兜底忽略了」；环境有生效场景时另带 `X-Mock-Scenario-Active: <场景id>` 与 `X-Mock-Scenario-Vars: <变量名清单>`；该请求执行了响应字段抽取时再带 `X-Mock-Scenario-Extract: <变量>=<ok|fail:原因>`。
+`request.*` 的名称不区分大小写；请求里不存在的值会展开为空字符串；无法识别的变量会原样保留。命中响应中会带 `X-Mock-Result: HIT`、`X-Mock-Rule-Id`、`X-Mock-Delay-Ms`，有规则版本时带 `X-Mock-Rule-Version`，带 `X-Mock-Trace-Id`；场景开启步骤编排或有成员条件时另带 `X-Mock-Scenario-Step: <步>/<总数>:<injected|waiting|passed|done|condition-false>`。规则用 `X-Mock-Case` 头条件表达 Case 时，响应还会回显 `X-Mock-Case: <name>`（只有真的按该 Case 命中才回显），前端浮窗据此区分「切到了」和「被兜底忽略了」；环境有生效场景时另带 `X-Mock-Scenario-Active: <场景id>` 与 `X-Mock-Scenario-Vars: <变量名清单>`；该请求执行了响应字段抽取时再带 `X-Mock-Scenario-Extract: <变量>=<ok|fail:原因>`。
 
 ### 4.3 有状态响应序列
 
@@ -1115,7 +1115,7 @@ curl -sS "http://localhost:8081/api/projects/${PROJECT_ID}/recordings?environmen
 
 1. **选择范围与策略**：确认来源，并选冲突策略——已有同 method + path + 目标服务的规则时，默认 `跳过已有规则`（重跑不产生任何改动）；`覆盖响应（合并）` 只替换已有规则的状态码/Content-Type/响应体/响应头，名称、匹配条件、启用状态保持不变（带响应序列或故障注入的复杂规则会被拒绝覆盖并在预检标出）；`仍然新建副本` 在已有规则旁再生成一条停用草稿供合并。
 2. **预检（不落库）**：展示将扫描/新建/覆盖/跳过的数量与每条的原因，以及**脱敏汇总**（手机号×n、邮箱×n……）。转换会按值自动脱敏：手机号、身份证号、银行卡号（Luhn 校验通过才脱敏）、邮箱、JWT、Bearer/Basic 凭证替换为 `<REDACTED:类型>` 占位符；路径里的敏感段泛化为 `*` 通配段（如 `/users/13800138000/orders` → `/users/*/orders`）；含敏感值的响应头直接丢弃。预览与提示中不会出现任何原始敏感明文，二进制响应、超大被跳过的录制会被逐条说明并跳过。
-3. **确认生成**：一次性写入（失败整体回滚），新规则一律**默认停用**，去「HTTP Mock」逐条检查补条件后再启用；结果页可直接跳转规则页。
+3. **确认生成**：一次性写入（失败整体回滚），新规则一律**默认停用**，去「HTTP Mock」逐条检查补条件后再启用；结果页可直接跳转规则页。每次预检会生成一个**幂等键**随提交带上：网络抖动后重试同一次提交会回放上次结果（结果页提示「幂等命中」）而不会重复生成，`仍然新建副本` 策略重跑也安全；重新预检会换新键，视为一次新提交。
 
 命令行等价接口（`recordingIds` 与 `selector` 二选一）：
 
@@ -1202,11 +1202,11 @@ Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制�
 | 规则体检 | `GET /api/projects/{projectId}/http-rules/diagnostics?environment=dev` |
 | 覆盖率 / 契约校验 | `POST /api/projects/{projectId}/http-rules/coverage/openapi`、`POST /api/projects/{projectId}/http-rules/contract/openapi`（multipart：`file`、`environmentId`） |
 | 契约差异一键同步 | `POST /api/projects/{projectId}/http-rules/contract/sync`（multipart：`file`、`environmentId`、`createMissing`/`updateChanged`/`disableExtra`；需 EDIT，生产环境拒绝） |
-| 场景 CRUD / 整套切换 / 变量 / 抽取 | `GET/POST /api/projects/{projectId}/scenarios?environment=dev`、`PUT/DELETE /api/projects/{projectId}/scenarios/{id}`（body 可带 `variables:{名:字符串值}`；成员可带 `extract:[{var,from}]` 响应字段抽取，非法路径/变量名/超条数 400）、`PUT /api/projects/{projectId}/scenarios/active?environment=dev`（body `{"scenarioId":N\|null}`；「当前生效」是环境级，显式 `X-Mock-Case` 头只豁免注入不豁免变量/抽取，生产禁止启用；重新启用即清空抽取状态） |
+| 场景 CRUD / 整套切换 / 变量 / 抽取 / 步骤编排 | `GET/POST /api/projects/{projectId}/scenarios?environment=dev`、`PUT/DELETE /api/projects/{projectId}/scenarios/{id}`（body 可带 `variables:{名:字符串值}`；成员可带 `extract:[{var,from}]` 响应字段抽取、`when:{var,op,value?}` 条件；顶层可带 `orchestration:{mode:"ordered",loop}`；非法路径/变量名/算子/超条数/循环组合 400）、`PUT /api/projects/{projectId}/scenarios/active?environment=dev`（body `{"scenarioId":N\|null}`；「当前生效」是环境级，显式 `X-Mock-Case` 头只豁免注入不豁免变量/抽取，生产禁止启用；重新启用即清空抽取状态与步骤游标） |
 | 日志查询 / 导出 | `GET /api/projects/{projectId}/logs?type=HTTP&environment=dev&page=0&size=20`、`GET /api/projects/{projectId}/logs/export?...` |
 | 近 24h 命中聚合 | `GET /api/projects/{projectId}/http-rules/hit-stats?environment=dev&hours=24`（`hours` 1–720；返回 `totals` + 按规则的 `rules[]`、按接口的 `endpoints[]`、按具体 URL 的 `paths[]`，只算 `type=HTTP` 的调用日志；`totals` 仅计现存规则，已删除规则的命中在 `orphanRules`/`orphanHits` 单列；命中快照带 `lastCaseHeader` / `lastCaseName` / `lastCaseClaimed` 说明请求要的 Case 到底有没有被认领） |
 | 录制设置 / 列表 | `GET/PUT /api/projects/{projectId}/recording-settings?environment=dev`、`GET /api/projects/{projectId}/recordings?environment=dev` |
 | 生成录制规则 | `POST /api/recordings/{recordingId}/generate-rule`（重复时加 `?allowDuplicate=true`） |
-| 录制批量转规则 | `POST /api/projects/{projectId}/recordings/to-rules/preview`（预检零写入）/ `POST /api/projects/{projectId}/recordings/to-rules`（提交），body 含 `environmentId` + `recordingIds` 或 `selector` + `conflictStrategy`（skip/overwrite/duplicate） |
+| 录制批量转规则 | `POST /api/projects/{projectId}/recordings/to-rules/preview`（预检零写入）/ `POST /api/projects/{projectId}/recordings/to-rules`（提交），body 含 `environmentId` + `recordingIds` 或 `selector` + `conflictStrategy`（skip/overwrite/duplicate）+ 可选 `idempotencyKey`（同键同请求回放、不同请求 409） |
 | 批量 Mock | `POST /api/projects/{projectId}/http-rules/batch/preview`、`POST .../batch`（原子创建）、`POST .../batch/conditions`、`POST .../batch/response`；根级 `/**` 与生产环境都会被拒绝 |
 | 生产环境 | 禁止 Mock：`/mock` 返回 403 `PRODUCTION_ENVIRONMENT`，探针不下发规则，录制不可开启 |

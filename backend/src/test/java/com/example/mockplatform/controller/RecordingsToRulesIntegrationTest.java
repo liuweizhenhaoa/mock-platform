@@ -269,6 +269,85 @@ class RecordingsToRulesIntegrationTest {
     }
 
     @Test
+    void commitIdempotencyKeyReplaysRerunsAndRejectsDifferentPayload() throws Exception {
+        Fixture f = fixture("rtridem");
+        ingest(f, item("GET", "/idem/a", 200, "application/json", "{\"a\":1}", now(0)));
+        long rec = recordingForPath(f, "/idem/a");
+        String base = "{\"environmentId\":" + f.env().getId()
+                + ",\"recordingIds\":[" + rec + "],\"conflictStrategy\":\"duplicate\"";
+
+        // 预检携带幂等键也只是预检：零写入、不占用键
+        mockMvc.perform(toRules("/preview", f, base + ",\"idempotencyKey\":\"key-1\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.stats.creates").value(1));
+        assertThat(rulesOf(f)).isEmpty();
+
+        // 首次提交：真正创建 1 条，并标记 idempotentReplay=false
+        MvcResult firstResult = mockMvc.perform(toRules("", f, base + ",\"idempotencyKey\":\"key-1\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.idempotentReplay").value(false))
+                .andExpect(jsonPath("$.idempotencyKey").value("key-1"))
+                .andExpect(jsonPath("$.results.length()").value(1))
+                .andReturn();
+        long firstRuleId = JSON.readTree(firstResult.getResponse().getContentAsByteArray())
+                .get("results").get(0).get("ruleId").asLong();
+        assertThat(rulesOf(f)).hasSize(1);
+
+        // 同键重跑（duplicate 策略最危险）：回放快照，不重复生成
+        mockMvc.perform(toRules("", f, base + ",\"idempotencyKey\":\"key-1\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.idempotentReplay").value(true))
+                .andExpect(jsonPath("$.results.length()").value(1))
+                .andExpect(jsonPath("$.results[0].ruleId").value(firstRuleId))
+                .andExpect(jsonPath("$.message").value(Matchers.containsString("幂等命中")));
+        assertThat(rulesOf(f)).hasSize(1);
+
+        // 同键不同请求指纹（策略不同 / 来源不同）：409，不覆盖首次快照、不写入
+        mockMvc.perform(toRules("", f, base.replace("duplicate", "skip")
+                        + ",\"idempotencyKey\":\"key-1\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.conflicts[0].idempotencyKey").value("key-1"));
+        mockMvc.perform(toRules("", f, base.replace("\"recordingIds\":[" + rec + "]",
+                        "\"selector\":{\"path\":\"/idem\"}")
+                        + ",\"idempotencyKey\":\"key-1\"}"))
+                .andExpect(status().isConflict());
+        assertThat(rulesOf(f)).hasSize(1);
+        // 指纹冲突后原键的快照仍有效
+        mockMvc.perform(toRules("", f, base + ",\"idempotencyKey\":\"key-1\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.idempotentReplay").value(true));
+
+        // 不带幂等键保持旧行为：duplicate 再来一次就多一条
+        mockMvc.perform(toRules("", f, base + "}")).andExpect(status().isOk());
+        assertThat(rulesOf(f)).hasSize(2);
+
+        // 非法幂等键字符：400
+        mockMvc.perform(toRules("", f, base + ",\"idempotencyKey\":\"bad key\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(Matchers.containsString("idempotencyKey")));
+        // 超过 128 字符：400（DTO 校验）
+        mockMvc.perform(toRules("", f, base + ",\"idempotencyKey\":\"" + "a".repeat(129) + "\"}"))
+                .andExpect(status().isBadRequest());
+
+        // 同键在另一环境互不影响
+        Environment otherEnv = projectService.createEnvironment(f.project().getId(),
+                new EnvironmentRequest("test", "test env", null, false));
+        recordingService.ingest(f.project(), otherEnv, new AgentRecordingUpload(
+                f.project().getCode(), otherEnv.getCode(), "agent-1",
+                List.of(item("GET", "/idem/b", 200, "application/json", "{\"b\":2}", now(0)))));
+        long otherRec = recordingService.list(f.project(), otherEnv).get(0).getId();
+        mockMvc.perform(post("/api/projects/{id}/recordings/to-rules", f.project().getId())
+                        .header("Host", "localhost").contentType("application/json")
+                        .content("{\"environmentId\":" + otherEnv.getId()
+                                + ",\"recordingIds\":[" + otherRec + "],"
+                                + "\"idempotencyKey\":\"key-1\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.idempotentReplay").value(false))
+                .andExpect(jsonPath("$.results.length()").value(1));
+        assertThat(rulesOf(f)).hasSize(2);
+    }
+
+    @Test
     void productionEnvironmentRejectedWithoutWrites() throws Exception {
         Fixture f = fixture("rtrprod");
         Environment prod = projectService.createEnvironment(f.project().getId(),

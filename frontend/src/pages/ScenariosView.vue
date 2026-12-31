@@ -12,15 +12,23 @@ import {
 } from '../api/scenarios'
 import { filterEndpoints, groupByEndpoint } from '../utils/endpointCases'
 import {
+  CONDITION_OPS,
   buildItems,
+  conditionCount,
+  conditionOpNeedsValue,
+  conditionText,
   extractCount,
   extractsToRows,
   memberHealth,
   memberHealthText,
+  orchestrationFromScenario,
+  orchestrationPayload,
+  orchestrationSummary,
   pickCount,
   rowsToVars,
   selectionFromItems,
-  varsToRows
+  varsToRows,
+  whenToRow
 } from '../utils/scenarios'
 import PageHeader from '../components/ui/PageHeader.vue'
 import EmptyState from '../components/ui/EmptyState.vue'
@@ -60,7 +68,10 @@ const editingId = ref(null)
 const saving = ref(false)
 const saveError = ref('')
 const search = ref('')
-const form = reactive({ name: '', description: '', picks: {}, vars: [], extracts: {} })
+const form = reactive({
+  name: '', description: '', picks: {}, vars: [], extracts: {},
+  orchestrationMode: 'free', loop: false, whens: {}, order: []
+})
 // 模板里直接写 {{ 会被 Vue 当作插值起点，占位符示例统一从这个常量渲染。
 const varHint = '{{var.名称}}'
 const extractHint = '{{var.orderId}}'
@@ -70,6 +81,18 @@ const pickedCount = computed(() => pickCount(form.picks))
 const pickedEndpoints = computed(() =>
   endpoints.value.filter((endpoint) => form.picks[endpoint.key] != null)
 )
+// R26：成员步骤顺序（已勾选接口按 form.order 排列；不在 order 里的已勾选接口兜底追加）。
+const orderedEndpoints = computed(() => {
+  const byKey = new Map(endpoints.value.map((endpoint) => [endpoint.key, endpoint]))
+  const keys = []
+  for (const key of form.order) {
+    if (form.picks[key] != null && byKey.has(key) && !keys.includes(key)) keys.push(key)
+  }
+  for (const key of Object.keys(form.picks)) {
+    if (form.picks[key] != null && byKey.has(key) && !keys.includes(key)) keys.push(key)
+  }
+  return keys.map((key) => byKey.get(key))
+})
 const pickedSummary = computed(() => pickedEndpoints.value
   .map((endpoint) => {
     const entry = endpoint.cases.find((c) => Number(c.id) === Number(form.picks[endpoint.key]))
@@ -131,6 +154,10 @@ function openCreate() {
   form.picks = {}
   form.vars = []
   form.extracts = {}
+  form.orchestrationMode = 'free'
+  form.loop = false
+  form.whens = {}
+  form.order = []
   saveError.value = ''
   search.value = ''
   dialogVisible.value = true
@@ -150,6 +177,30 @@ function openEdit(row) {
     if (rows.length && item.ruleId != null) extracts[Number(item.ruleId)] = rows
   }
   form.extracts = extracts
+  // 编排与条件回填（R26）：成员条件按接口 key 保存，步骤顺序按 items 原顺序
+  const orchestration = orchestrationFromScenario(row)
+  form.orchestrationMode = orchestration.mode
+  form.loop = orchestration.loop
+  const ruleToEndpoint = new Map()
+  for (const endpoint of endpoints.value) {
+    for (const entry of endpoint.cases || []) {
+      if (entry.switchable) ruleToEndpoint.set(Number(entry.id), endpoint.key)
+    }
+  }
+  const whens = {}
+  const order = []
+  for (const key of Object.keys(picks)) whens[key] = { var: '', op: 'equals', value: '' }
+  for (const item of row.items || []) {
+    const key = ruleToEndpoint.get(Number(item.ruleId))
+    if (!key || picks[key] == null) continue
+    if (!order.includes(key)) order.push(key)
+    if (item.when?.var) whens[key] = whenToRow(item.when)
+  }
+  for (const key of Object.keys(picks)) {
+    if (!order.includes(key)) order.push(key)
+  }
+  form.whens = whens
+  form.order = order
   saveError.value = detached.length
     ? `有 ${detached.length} 个成员规则已删除或不再是可切换 Case，保存前请重新勾选。`
     : ''
@@ -189,10 +240,29 @@ function closeDialog() {
 function toggleEndpoint(endpoint) {
   if (form.picks[endpoint.key] != null) {
     delete form.picks[endpoint.key]
+    form.order = form.order.filter((key) => key !== endpoint.key)
+    delete form.whens[endpoint.key]
   } else {
     const first = endpoint.cases.find((entry) => entry.switchable)
-    if (first) form.picks[endpoint.key] = Number(first.id)
+    if (first) {
+      form.picks[endpoint.key] = Number(first.id)
+      if (!form.order.includes(endpoint.key)) form.order.push(endpoint.key)
+      if (!form.whens[endpoint.key]) form.whens[endpoint.key] = { var: '', op: 'equals', value: '' }
+    }
   }
+}
+
+function moveMember(index, delta) {
+  const keys = orderedEndpoints.value.map((endpoint) => endpoint.key)
+  const target = index + delta
+  if (target < 0 || target >= keys.length) return
+  ;[keys[index], keys[target]] = [keys[target], keys[index]]
+  form.order = keys
+}
+
+function caseNameOf(endpoint) {
+  const entry = endpoint.cases.find((c) => Number(c.id) === Number(form.picks[endpoint.key]))
+  return entry ? entry.name : ''
 }
 
 async function submit() {
@@ -209,7 +279,21 @@ async function submit() {
     saveError.value = varsError
     return
   }
-  const { items, error: extractError } = buildItems(form.picks, form.extracts)
+  const { orchestration, error: orchestrationError } = orchestrationPayload(
+    form.orchestrationMode, form.loop
+  )
+  if (orchestrationError) {
+    saveError.value = orchestrationError
+    return
+  }
+  const whensByRule = {}
+  for (const [key, row] of Object.entries(form.whens)) {
+    const ruleId = form.picks[key]
+    if (ruleId != null) whensByRule[Number(ruleId)] = row
+  }
+  const { items, error: extractError } = buildItems(
+    form.picks, form.extracts, whensByRule, form.order
+  )
   if (extractError) {
     saveError.value = extractError
     return
@@ -219,7 +303,8 @@ async function submit() {
     name: form.name.trim(),
     description: form.description.trim() || null,
     items,
-    variables: Object.keys(vars).length ? vars : null
+    variables: Object.keys(vars).length ? vars : null,
+    orchestration
   }
   saving.value = true
   try {
@@ -307,7 +392,9 @@ async function remove(row) {
       对应接口自然回落到默认 Case，不会 404。场景变量（<code>{{ varHint }}</code>）会在命中时渲染进
       成员响应的 Body 与自定义响应头；给成员配「响应字段抽取」后，该接口命中时会从响应里按路径
       （如 <code>data.order.id</code>）抽标量进场景变量，后续接口命中即用 <code>{{ extractHint }}</code>
-      读到最新值——动态值覆盖同名静态值，停用/重新启用场景后清空。
+      读到最新值——动态值覆盖同名静态值，停用/重新启用场景后清空。开启<strong>顺序编排</strong>后成员必须按
+      列表顺序依次命中（可选循环回到第 1 步）；给成员加<strong>条件</strong>后只有场景变量满足条件才会注入
+      该 Case，否则回落默认应答（响应头 <code>X-Mock-Scenario-Step</code> 说明是第几步、轮没轮到）。
       <span v-if="isProduction" class="prod">生产环境不允许启用场景。</span>
     </div>
 
@@ -323,24 +410,34 @@ async function remove(row) {
           <template v-if="extractCount(activeScenario.items)">
             · 抽取 {{ extractCount(activeScenario.items) }} 个字段
           </template>
+          <template v-if="orchestrationSummary(activeScenario)">
+            · {{ orchestrationSummary(activeScenario) }}
+          </template>
+          <template v-if="conditionCount(activeScenario.items)">
+            · 条件 {{ conditionCount(activeScenario.items) }} 个
+          </template>
           <span v-if="activeHealthText"> · {{ activeHealthText }}</span>
         </small>
         <el-button size="small" :loading="acting" @click="deactivate">停用场景</el-button>
       </div>
       <div class="active-items">
         <span
-          v-for="item in activeScenario.items || []"
+          v-for="(item, idx) in activeScenario.items || []"
           :key="item.ruleId"
           class="item-chip"
           :class="{ warn: !item.enabled || item.expired }"
           :title="item.enabled && !item.expired ? '场景将回答该 Case' : '成员已停用/过期：该接口回落默认 Case'"
         >
+          <b v-if="activeScenario.orchestration && activeScenario.orchestration.mode === 'ordered'" class="step-no">{{ idx + 1 }}.</b>
           <el-tag size="small" :type="methodType(item.method)" disable-transitions>{{ item.method }}</el-tag>
           <code>{{ item.path }}</code>
           → <b>{{ item.caseName }}</b>
           <em v-if="item.extract && item.extract.length" class="extract-tag"
               :title="`命中后抽取：${item.extract.map((e) => `${e.var} ← ${e.from}`).join('，')}`">
             抽取 {{ item.extract.length }} 个
+          </em>
+          <em v-if="item.when && item.when.var" class="cond-tag" :title="`仅当 ${conditionText(item.when)} 时才注入`">
+            当 {{ conditionText(item.when) }}
           </em>
           <i v-if="item.expired">已过期</i>
           <i v-else-if="!item.enabled">已停用</i>
@@ -390,7 +487,8 @@ async function remove(row) {
         </header>
         <p v-if="row.description" class="desc">{{ row.description }}</p>
         <ul class="members">
-          <li v-for="item in row.items || []" :key="item.ruleId" :class="{ warn: !item.enabled || item.expired }">
+          <li v-for="(item, idx) in row.items || []" :key="item.ruleId" :class="{ warn: !item.enabled || item.expired }">
+            <b v-if="row.orchestration && row.orchestration.mode === 'ordered'" class="step-no">{{ idx + 1 }}.</b>
             <el-tag size="small" :type="methodType(item.method)" disable-transitions>{{ item.method }}</el-tag>
             <code>{{ item.path }}</code>
             → <b>{{ item.caseName }}</b>
@@ -398,6 +496,9 @@ async function remove(row) {
             <em v-if="item.extract && item.extract.length" class="extract-tag"
                 :title="`命中后抽取：${item.extract.map((e) => `${e.var} ← ${e.from}`).join('，')}`">
               抽取 {{ item.extract.length }} 个
+            </em>
+            <em v-if="item.when && item.when.var" class="cond-tag" :title="`仅当 ${conditionText(item.when)} 时才注入`">
+              当 {{ conditionText(item.when) }}
             </em>
             <i v-if="item.expired">已过期</i>
             <i v-else-if="!item.enabled">已停用</i>
@@ -411,6 +512,12 @@ async function remove(row) {
             </template>
             <template v-if="extractCount(row.items)">
               · 抽取 {{ extractCount(row.items) }} 个字段
+            </template>
+            <template v-if="orchestrationSummary(row)">
+              · {{ orchestrationSummary(row) }}
+            </template>
+            <template v-if="conditionCount(row.items)">
+              · 条件 {{ conditionCount(row.items) }} 个
             </template>
             · 更新于 {{ formatDateTime(row.updatedAt) }}
           </small>
@@ -502,6 +609,48 @@ async function remove(row) {
             <p v-if="!visibleEndpoints.length" class="pick-empty">
               {{ endpoints.length ? '没有匹配的接口，换个关键词试试。' : '当前环境还没有可切换的 Case 规则。' }}
             </p>
+          </div>
+        </el-form-item>
+        <el-form-item>
+          <template #label>
+            步骤编排与成员条件（可选）
+            <small class="pick-hint">
+              自由模式任意成员随时命中；顺序编排按下方顺序依次命中，未轮到/已走过时回落默认 Case
+            </small>
+          </template>
+          <div class="orchestration-bar">
+            <el-radio-group v-model="form.orchestrationMode" size="small">
+              <el-radio-button value="free">自由（默认）</el-radio-button>
+              <el-radio-button value="ordered">按步骤顺序</el-radio-button>
+            </el-radio-group>
+            <el-checkbox v-model="form.loop" :disabled="form.orchestrationMode !== 'ordered'">
+              循环（走完最后一步回到第 1 步）
+            </el-checkbox>
+          </div>
+          <div v-if="form.orchestrationMode === 'ordered'" class="step-list">
+            <div v-for="(endpoint, index) in orderedEndpoints" :key="endpoint.key" class="step-row">
+              <span class="step-index">{{ index + 1 }}</span>
+              <el-tag size="small" :type="methodType(endpoint.method)" disable-transitions>{{ endpoint.method }}</el-tag>
+              <code>{{ endpoint.path }}</code>
+              <span class="step-case">→ {{ caseNameOf(endpoint) }}</span>
+              <el-button size="small" text :disabled="index === 0" @click="moveMember(index, -1)">上移</el-button>
+              <el-button size="small" text :disabled="index === orderedEndpoints.length - 1"
+                @click="moveMember(index, 1)">下移</el-button>
+            </div>
+            <p v-if="!orderedEndpoints.length" class="pick-empty">先在上方勾选接口成员，再调整步骤顺序。</p>
+          </div>
+          <div v-if="orderedEndpoints.length" class="when-list">
+            <div class="when-title">成员条件：满足才注入该成员的 Case（留空表示无条件）</div>
+            <div v-for="endpoint in orderedEndpoints" :key="endpoint.key" class="when-row">
+              <code class="when-member">{{ endpoint.method }} {{ endpoint.path }} → {{ caseNameOf(endpoint) }}</code>
+              <el-input v-model="form.whens[endpoint.key].var" size="small" placeholder="变量名，如 orderId" class="when-var" />
+              <el-select v-model="form.whens[endpoint.key].op" size="small" class="when-op">
+                <el-option v-for="op in CONDITION_OPS" :key="op.value" :value="op.value" :label="op.label" />
+              </el-select>
+              <el-input v-if="conditionOpNeedsValue(form.whens[endpoint.key].op)"
+                v-model="form.whens[endpoint.key].value" size="small" placeholder="比较值，如 gold" class="when-value" />
+              <span v-else class="when-na">无需比较值</span>
+            </div>
           </div>
         </el-form-item>
         <el-form-item>
@@ -774,5 +923,84 @@ async function remove(row) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.step-no {
+  font-size: 12px;
+  color: var(--pt-text-2, #4b5563);
+  margin-right: 2px;
+}
+.cond-tag {
+  font-style: normal;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--el-color-primary-light-9, #ecf5ff);
+  color: var(--el-color-primary, #409eff);
+}
+.orchestration-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.step-list,
+.when-list {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--pt-border, #e4e7ed);
+  border-radius: 8px;
+  background: var(--pt-bg-soft, #f7f8fa);
+}
+.step-row,
+.when-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+.step-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--el-color-primary, #409eff);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+.step-case {
+  color: var(--pt-text-2, #4b5563);
+}
+.when-list {
+  margin-top: 8px;
+}
+.when-title {
+  font-size: 12px;
+  color: var(--pt-text-2, #4b5563);
+}
+.when-member {
+  min-width: 190px;
+  font-size: 11.5px;
+}
+.when-var {
+  width: 150px;
+}
+.when-op {
+  width: 120px;
+}
+.when-value {
+  width: 140px;
+}
+.when-na {
+  font-size: 11px;
+  color: var(--pt-faint, #9ca3af);
 }
 </style>

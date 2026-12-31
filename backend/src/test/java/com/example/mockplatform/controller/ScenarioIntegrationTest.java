@@ -517,6 +517,247 @@ class ScenarioIntegrationTest {
     // ------------------------------------------------------------------ helpers
 
     /** 兜底 + 一个额外接口（验证注入只影响成员接口）；返回 id 便于断言。 */
+    // ------------------------------------------------------------------ R26 步骤编排
+
+    @Test
+    void orderedStepsEnforceSequenceLoopAndResetOnActivate() throws Exception {
+        Fixture f = fixture("SCORD");
+        long fast = caseRule(f, "/api/sc", "fast", 10, "{\"tier\":\"fast\"}");
+        long payQuick = caseRule(f, "/api/pay", "quick", 10, "{\"tier\":\"quick\"}");
+        long doneOk = caseRule(f, "/api/done", "ok", 10, "{\"tier\":\"done\"}");
+        // 三个接口各自的兜底应答（未轮到/走完时回落这里，而不是 404）
+        long payBase = rule(f.project(), f.dev(), "{\"name\":\"pay-base\",\"path\":\"/api/pay\",\"method\":\"GET\","
+                + "\"statusCode\":200,\"contentType\":\"application/json\","
+                + "\"responseBody\":\"{\\\"tier\\\":\\\"pay-base\\\"}\",\"priority\":0,"
+                + "\"enabled\":true,\"environmentId\":" + f.dev().getId() + ",\"permanent\":true}");
+        rule(f.project(), f.dev(), "{\"name\":\"done-base\",\"path\":\"/api/done\",\"method\":\"GET\","
+                + "\"statusCode\":200,\"contentType\":\"application/json\","
+                + "\"responseBody\":\"{\\\"tier\\\":\\\"done-base\\\"}\",\"priority\":0,"
+                + "\"enabled\":true,\"environmentId\":" + f.dev().getId() + ",\"permanent\":true}");
+        long scenario = create(f.project(), f.dev(), "{\"name\":\"顺序循环\",\"items\":["
+                + "{\"ruleId\":" + fast + "},{\"ruleId\":" + payQuick + "},{\"ruleId\":" + doneOk + "}],"
+                + "\"orchestration\":{\"mode\":\"ordered\",\"loop\":true}}");
+
+        // 编排配置回读
+        mockMvc.perform(get("/api/projects/{id}/scenarios", f.project().getId())
+                        .header("Host", "localhost").param("environment", "dev"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].orchestration.mode").value("ordered"))
+                .andExpect(jsonPath("$[0].orchestration.loop").value(true));
+
+        activate(f, scenario, "dev");
+        // 还没走第 1 步就请求第 2 步：不注入、回落兜底、回显 waiting 与期望步
+        hit(f, "/api/pay").andExpect(jsonPath("$.tier").value("pay-base"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "2/3:waiting"))
+                .andExpect(header().doesNotExist("X-Mock-Case"));
+        // 第 1 步：注入 fast
+        hit(f, "/api/sc").andExpect(jsonPath("$.tier").value("fast"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "1/3:injected"))
+                .andExpect(header().string("X-Mock-Case", "fast"));
+        // 重复第 1 步：已走过 → handed back to fallback
+        hit(f, "/api/sc").andExpect(jsonPath("$.tier").value("base"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "1/3:passed"));
+        // 跳过第 2 步直接第 3 步：waiting
+        hit(f, "/api/done").andExpect(jsonPath("$.tier").value("done-base"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "3/3:waiting"));
+        // 第 2、3 步按顺序命中
+        hit(f, "/api/pay").andExpect(jsonPath("$.tier").value("quick"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "2/3:injected"));
+        hit(f, "/api/done").andExpect(jsonPath("$.tier").value("done"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "3/3:injected"));
+        // loop=true：最后一步后游标回到第 1 步，可以再走一轮
+        hit(f, "/api/sc").andExpect(jsonPath("$.tier").value("fast"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "1/3:injected"));
+        // 显式 X-Mock-Case 头优先，且不推进游标（此刻期望第 2 步 pay）
+        hit(f, "/api/done", "ok").andExpect(jsonPath("$.tier").value("done"));
+        hit(f, "/api/pay").andExpect(jsonPath("$.tier").value("quick"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "2/3:injected"));
+
+        // 日志证据：waiting 的一次记录了步骤下标/总数/期望步/结果
+        Thread.sleep(150);
+        JsonNode payBaseLog = JSON.readTree(hitLogFor(f, payBase).getDiagnostics());
+        assertThat(payBaseLog.at("/scenario/step/outcome").asText()).isEqualTo("waiting");
+        assertThat(payBaseLog.at("/scenario/step/index").asInt()).isEqualTo(2);
+        assertThat(payBaseLog.at("/scenario/step/total").asInt()).isEqualTo(3);
+        assertThat(payBaseLog.at("/scenario/step/expected").asInt()).isEqualTo(1);
+        assertThat(payBaseLog.at("/scenario/step/loop").asBoolean()).isTrue();
+        assertThat(payBaseLog.path("scenario").path("injectedCase").isMissingNode()).isTrue();
+
+        // 停用后再启用：游标清空，回到第 1 步一切从新开始
+        activate(f, null, "dev");
+        activate(f, scenario, "dev");
+        hit(f, "/api/pay").andExpect(jsonPath("$.tier").value("pay-base"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "2/3:waiting"));
+        // config 下发编排块与步骤序号
+        config(f).andExpect(jsonPath("$.scenario.orchestration.mode").value("ordered"))
+                .andExpect(jsonPath("$.scenario.orchestration.loop").value(true))
+                .andExpect(jsonPath("$.scenario.items[0].step").value(1))
+                .andExpect(jsonPath("$.scenario.items[2].step").value(3));
+    }
+
+    @Test
+    void orderedWithoutLoopCompletesThenFallsBack() throws Exception {
+        Fixture f = fixture("SCFIN");
+        long fast = caseRule(f, "/api/sc", "fast", 10, "{\"tier\":\"fast\"}");
+        long payQuick = caseRule(f, "/api/pay", "quick", 10, "{\"tier\":\"quick\"}");
+        rule(f.project(), f.dev(), "{\"name\":\"pay-base\",\"path\":\"/api/pay\",\"method\":\"GET\","
+                + "\"statusCode\":200,\"contentType\":\"application/json\","
+                + "\"responseBody\":\"{\\\"tier\\\":\\\"pay-base\\\"}\",\"priority\":0,"
+                + "\"enabled\":true,\"environmentId\":" + f.dev().getId() + ",\"permanent\":true}");
+        long scenario = create(f.project(), f.dev(), "{\"name\":\"一次到底\",\"items\":["
+                + "{\"ruleId\":" + fast + "},{\"ruleId\":" + payQuick + "}],"
+                + "\"orchestration\":{\"mode\":\"ordered\",\"loop\":false}}");
+        activate(f, scenario, "dev");
+        hit(f, "/api/sc").andExpect(jsonPath("$.tier").value("fast"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "1/2:injected"));
+        hit(f, "/api/pay").andExpect(jsonPath("$.tier").value("quick"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "2/2:injected"));
+        // 走完且不循环：后续成员请求一律回落兜底，回显 done
+        hit(f, "/api/sc").andExpect(jsonPath("$.tier").value("base"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "1/2:done"));
+        hit(f, "/api/pay").andExpect(jsonPath("$.tier").value("pay-base"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "2/2:done"));
+        // 编辑场景保存会重置游标（顺序重排后不能沿用旧进度）
+        mockMvc.perform(put("/api/projects/{id}/scenarios/{sid}", f.project().getId(), scenario)
+                        .header("Host", "localhost").contentType("application/json")
+                        .content("{\"name\":\"一次到底\",\"items\":[{\"ruleId\":" + payQuick
+                                + "},{\"ruleId\":" + fast + "}],"
+                                + "\"orchestration\":{\"mode\":\"ordered\",\"loop\":false}}"))
+                .andExpect(status().isOk());
+        hit(f, "/api/pay").andExpect(jsonPath("$.tier").value("quick"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "1/2:injected"));
+    }
+
+    @Test
+    void memberConditionsGateInjectionOnMergedVariables() throws Exception {
+        Fixture f = fixture("SCCND");
+        long fast = caseRule(f, "/api/sc", "fast", 10, "{\"tier\":\"fast\"}");
+        long payQuick = caseRule(f, "/api/pay", "quick", 10, "{\"tier\":\"quick\"}");
+        rule(f.project(), f.dev(), "{\"name\":\"pay-base\",\"path\":\"/api/pay\",\"method\":\"GET\","
+                + "\"statusCode\":200,\"contentType\":\"application/json\","
+                + "\"responseBody\":\"{\\\"tier\\\":\\\"pay-base\\\"}\",\"priority\":0,"
+                + "\"enabled\":true,\"environmentId\":" + f.dev().getId() + ",\"permanent\":true}");
+        // 自由模式 + 条件：只有 tier=vip 时才注入 fast，且 pay 仅在存在 orderId 时注入
+        long scenario = create(f.project(), f.dev(), "{\"name\":\"带条件\",\"items\":["
+                + "{\"ruleId\":" + fast + ",\"when\":{\"var\":\"tier\",\"op\":\"equals\",\"value\":\"gold\"}},"
+                + "{\"ruleId\":" + payQuick + ",\"when\":{\"var\":\"orderId\",\"op\":\"exists\"}}],"
+                + "\"variables\":{\"tier\":\"vip\",\"orderId\":\"O-9\"}}");
+        // 条件随场景持久化回读
+        mockMvc.perform(get("/api/projects/{id}/scenarios", f.project().getId())
+                        .header("Host", "localhost").param("environment", "dev"))
+                .andExpect(jsonPath("$[0].items[0].when.var").value("tier"))
+                .andExpect(jsonPath("$[0].items[0].when.op").value("equals"))
+                .andExpect(jsonPath("$[0].items[0].when.value").value("gold"))
+                .andExpect(jsonPath("$[0].items[1].when.op").value("exists"))
+                .andExpect(jsonPath("$[0].items[1].when.value").doesNotExist());
+
+        activate(f, scenario, "dev");
+        // 条件不满足：不注入、回落兜底，回显 condition-false
+        hit(f, "/api/sc").andExpect(jsonPath("$.tier").value("base"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "1/2:condition-false"))
+                .andExpect(header().doesNotExist("X-Mock-Case"));
+        // 条件满足（exists）：注入
+        hit(f, "/api/pay").andExpect(jsonPath("$.tier").value("quick"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "2/2:injected"));
+
+        // 改条件为 equals 且值匹配 → 注入；再改成不匹配的值 → 不注入
+        mockMvc.perform(put("/api/projects/{id}/scenarios/{sid}", f.project().getId(), scenario)
+                        .header("Host", "localhost").contentType("application/json")
+                        .content("{\"name\":\"带条件\",\"items\":["
+                                + "{\"ruleId\":" + fast
+                                + ",\"when\":{\"var\":\"tier\",\"op\":\"equals\",\"value\":\"vip\"}},"
+                                + "{\"ruleId\":" + payQuick
+                                + ",\"when\":{\"var\":\"tier\",\"op\":\"notEquals\",\"value\":\"vip\"}}],"
+                                + "\"variables\":{\"tier\":\"vip\"}}"))
+                .andExpect(status().isOk());
+        hit(f, "/api/sc").andExpect(jsonPath("$.tier").value("fast"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "1/2:injected"));
+        hit(f, "/api/pay").andExpect(jsonPath("$.tier").value("pay-base"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "2/2:condition-false"));
+        // notExists：变量不存在时为真（这里 orderId 未定义）
+        mockMvc.perform(put("/api/projects/{id}/scenarios/{sid}", f.project().getId(), scenario)
+                        .header("Host", "localhost").contentType("application/json")
+                        .content("{\"name\":\"带条件\",\"items\":["
+                                + "{\"ruleId\":" + fast
+                                + ",\"when\":{\"var\":\"tier\",\"op\":\"notExists\"}},"
+                                + "{\"ruleId\":" + payQuick
+                                + ",\"when\":{\"var\":\"orderId\",\"op\":\"notExists\"}}],"
+                                + "\"variables\":{\"tier\":\"vip\"}}"))
+                .andExpect(status().isOk());
+        hit(f, "/api/sc").andExpect(jsonPath("$.tier").value("base"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "1/2:condition-false"));
+        hit(f, "/api/pay").andExpect(jsonPath("$.tier").value("quick"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "2/2:injected"));
+
+        // 条件可以用「前一步抽取」出来的动态变量：有序 + 第 2 步 when orderId == O-77
+        long src = rule(f.project(), f.dev(), "{\"name\":\"src\",\"path\":\"/api/src\",\"method\":\"GET\","
+                + "\"statusCode\":200,\"contentType\":\"application/json\","
+                + "\"responseBody\":\"{\\\"orderId\\\":\\\"O-77\\\"}\","
+                + "\"matchHeaders\":{\"X-Mock-Case\":\"src\"},\"priority\":10,\"enabled\":true,"
+                + "\"environmentId\":" + f.dev().getId() + ",\"permanent\":true}");
+        long chained = create(f.project(), f.dev(), "{\"name\":\"抽取条件联动\",\"items\":["
+                + "{\"ruleId\":" + src + ",\"extract\":[{\"var\":\"orderId\",\"from\":\"orderId\"}]},"
+                + "{\"ruleId\":" + payQuick
+                + ",\"when\":{\"var\":\"orderId\",\"op\":\"equals\",\"value\":\"O-77\"}}],"
+                + "\"orchestration\":{\"mode\":\"ordered\",\"loop\":false}}");
+        activate(f, chained, "dev");
+        hit(f, "/api/src").andExpect(header().string("X-Mock-Scenario-Step", "1/2:injected"));
+        hit(f, "/api/pay").andExpect(jsonPath("$.tier").value("quick"))
+                .andExpect(header().string("X-Mock-Scenario-Step", "2/2:injected"))
+                .andExpect(header().string("X-Mock-Scenario-Vars", "orderId"));
+    }
+
+    @Test
+    void orchestrationAndConditionValidationRejectsBadInput() throws Exception {
+        Fixture f = fixture("SCVAL");
+        long fast = caseRule(f, "/api/sc", "fast", 10, "{\"tier\":\"fast\"}");
+        long scenario = create(f.project(), f.dev(), "{\"name\":\"默认自由\",\"items\":[{\"ruleId\":"
+                + fast + "}]}");
+        // 未配置编排：视图返回规范化默认 free / loop=false
+        mockMvc.perform(get("/api/projects/{id}/scenarios", f.project().getId())
+                        .header("Host", "localhost").param("environment", "dev"))
+                .andExpect(jsonPath("$[0].orchestration.mode").value("free"))
+                .andExpect(jsonPath("$[0].orchestration.loop").value(false));
+
+        // 非法编排模式
+        mockMvc.perform(put("/api/projects/{id}/scenarios/{sid}", f.project().getId(), scenario)
+                        .header("Host", "localhost").contentType("application/json")
+                        .content("{\"name\":\"默认自由\",\"items\":[{\"ruleId\":" + fast
+                                + "}],\"orchestration\":{\"mode\":\"weird\"}}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("步骤编排模式")));
+        // free + loop 被拒
+        mockMvc.perform(put("/api/projects/{id}/scenarios/{sid}", f.project().getId(), scenario)
+                        .header("Host", "localhost").contentType("application/json")
+                        .content("{\"name\":\"默认自由\",\"items\":[{\"ruleId\":" + fast
+                                + "}],\"orchestration\":{\"mode\":\"free\",\"loop\":true}}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("循环")));
+        // 条件非法：变量名 / 算子 / 缺值 / exists 带值
+        String[][] bad = {
+                {"{\"var\":\"1bad\",\"op\":\"exists\"}", "条件变量名"},
+                {"{\"var\":\"tier\",\"op\":\"like\",\"value\":\"v\"}", "条件算子"},
+                {"{\"var\":\"tier\",\"op\":\"equals\"}", "需要提供比较值"},
+                {"{\"var\":\"tier\",\"op\":\"exists\",\"value\":\"x\"}", "不接受比较值"}
+        };
+        for (String[] row : bad) {
+            mockMvc.perform(put("/api/projects/{id}/scenarios/{sid}", f.project().getId(), scenario)
+                            .header("Host", "localhost").contentType("application/json")
+                            .content("{\"name\":\"默认自由\",\"items\":[{\"ruleId\":" + fast
+                                    + ",\"when\":" + row[0] + "}]}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value(
+                            org.hamcrest.Matchers.containsString(row[1])));
+        }
+        // 失败请求不改动已存场景
+        mockMvc.perform(get("/api/projects/{id}/scenarios", f.project().getId())
+                        .header("Host", "localhost").param("environment", "dev"))
+                .andExpect(jsonPath("$[0].name").value("默认自由"))
+                .andExpect(jsonPath("$[0].orchestration.mode").value("free"));
+    }
+
     private record Fixture(Project project, Environment dev, long fallbackId) {
     }
 

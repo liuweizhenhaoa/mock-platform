@@ -1,25 +1,37 @@
 package com.example.mockplatform.service;
 
+import com.example.mockplatform.common.ConflictException;
 import com.example.mockplatform.dto.HttpRuleRequest;
 import com.example.mockplatform.dto.RecordingsToRulesRequest;
 import com.example.mockplatform.entity.Environment;
 import com.example.mockplatform.entity.HttpMockRule;
 import com.example.mockplatform.entity.MockRecording;
+import com.example.mockplatform.entity.ToRulesIdempotencyRecord;
 import com.example.mockplatform.repository.HttpMockRuleRepository;
 import com.example.mockplatform.repository.MockRecordingRepository;
+import com.example.mockplatform.repository.ToRulesIdempotencyRepository;
+import com.fasterxml.jackson.core.type.TypeReference;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Batch-converts recorded traffic into disabled mock rule drafts (backlog #1 / R24).
@@ -48,6 +60,8 @@ public class RecordingsToRulesService {
 
     public static final int MAX_CONVERSION = 200;
     static final Set<String> STRATEGIES = Set.of("skip", "overwrite", "duplicate");
+    /** 幂等键字符集：与 HTTP 头值友好，允许字母数字与 . _ : -，长度 1–128（DTO 已限 128）。 */
+    private static final Pattern IDEMPOTENCY_KEY_PATTERN = Pattern.compile("[A-Za-z0-9._:-]{1,128}");
 
     private static final List<String> BINARY_CONTENT_HINTS = List.of(
             "image/", "audio/", "video/", "application/pdf", "application/zip",
@@ -58,17 +72,20 @@ public class RecordingsToRulesService {
     private final HttpRuleService ruleService;
     private final JsonSupport jsonSupport;
     private final TransactionTemplate transaction;
+    private final ToRulesIdempotencyRepository idempotencyRepository;
 
     public RecordingsToRulesService(MockRecordingRepository recordingRepository,
                                     HttpMockRuleRepository ruleRepository,
                                     HttpRuleService ruleService,
                                     JsonSupport jsonSupport,
-                                    PlatformTransactionManager transactionManager) {
+                                    PlatformTransactionManager transactionManager,
+                                    ToRulesIdempotencyRepository idempotencyRepository) {
         this.recordingRepository = recordingRepository;
         this.ruleRepository = ruleRepository;
         this.ruleService = ruleService;
         this.jsonSupport = jsonSupport;
         this.transaction = new TransactionTemplate(transactionManager);
+        this.idempotencyRepository = idempotencyRepository;
     }
 
     /** Read-only plan: what would be created / merged / skipped and what got redacted. */
@@ -79,29 +96,141 @@ public class RecordingsToRulesService {
         return response(environment, plan, true);
     }
 
-    /** Runs the same plan and writes it atomically. Returns created/updated rule ids. */
+    /**
+     * Runs the same plan and writes it atomically. Returns created/updated rule ids.
+     *
+     * <p>R25 幂等键：请求带 {@code idempotencyKey} 时，首次提交在同一事务里写规则 + 落响应快照；
+     * 同项目+环境+键再次提交且请求指纹一致时直接回放快照（{@code idempotentReplay=true}），
+     * duplicate 策略重跑也不会重复生成。同键不同请求指纹返回 409，不覆盖首次快照。并发同键由
+     * 唯一约束兜底：失败一方回滚后重读快照回放。
+     */
     public Map<String, Object> commit(Long projectId, Environment environment,
                                       RecordingsToRulesRequest request) {
         ProductionGuard.requireMockAllowed(environment, "录制批量转规则");
+        String key = normalizeIdempotencyKey(request == null ? null : request.idempotencyKey());
+        String fingerprint = key == null ? null : requestFingerprint(environment, request);
+        if (key != null) {
+            Optional<ToRulesIdempotencyRecord> existing = idempotencyRepository
+                    .findByProjectIdAndEnvironmentIdAndIdemKey(projectId, environment.getId(), key);
+            if (existing.isPresent()) {
+                return replay(existing.get(), fingerprint, key);
+            }
+        }
         Plan plan = plan(projectId, environment, request);
-        List<Map<String, Object>> results = new ArrayList<>();
-        transaction.executeWithoutResult(status -> {
-            for (PlannedUpdate update : plan.updates()) {
-                HttpMockRule rule = ruleService.update(update.ruleId(), update.request(), true,
-                        "录制批量转规则（覆盖响应）");
-                results.add(resultRow("updated", rule, update.view()));
+        Map<String, Object> body;
+        try {
+            body = transaction.execute(status -> {
+                List<Map<String, Object>> results = new ArrayList<>();
+                for (PlannedUpdate update : plan.updates()) {
+                    HttpMockRule rule = ruleService.update(update.ruleId(), update.request(), true,
+                            "录制批量转规则（覆盖响应）");
+                    results.add(resultRow("updated", rule, update.view()));
+                }
+                for (PlannedCreate create : plan.creates()) {
+                    HttpMockRule rule = ruleService.create(projectId, create.request(), true,
+                            "录制批量转规则（默认停用）");
+                    results.add(resultRow("created", rule, create.view()));
+                }
+                Map<String, Object> out = new LinkedHashMap<>(response(environment, plan, false));
+                out.put("results", results);
+                out.put("message", results.isEmpty()
+                        ? "没有需要写入的录制（全部被跳过），已有规则未被改动"
+                        : "已生成/更新 " + results.size() + " 条规则，敏感值已按模式脱敏；新规则默认停用");
+                if (key != null) {
+                    out.put("idempotencyKey", key);
+                    out.put("idempotentReplay", false);
+                    ToRulesIdempotencyRecord record = new ToRulesIdempotencyRecord();
+                    record.setProjectId(projectId);
+                    record.setEnvironmentId(environment.getId());
+                    record.setIdemKey(key);
+                    record.setFingerprint(fingerprint);
+                    record.setResponseJson(jsonSupport.write(out));
+                    record.setCreatedAt(Instant.now());
+                    idempotencyRepository.saveAndFlush(record);
+                }
+                return out;
+            });
+        } catch (DataIntegrityViolationException race) {
+            // 并发同键：另一个事务先落库，这里整批回滚后按快照回放（或指纹冲突 409）。
+            if (key != null) {
+                Optional<ToRulesIdempotencyRecord> existing = idempotencyRepository
+                        .findByProjectIdAndEnvironmentIdAndIdemKey(projectId, environment.getId(), key);
+                if (existing.isPresent()) {
+                    return replay(existing.get(), fingerprint, key);
+                }
             }
-            for (PlannedCreate create : plan.creates()) {
-                HttpMockRule rule = ruleService.create(projectId, create.request(), true,
-                        "录制批量转规则（默认停用）");
-                results.add(resultRow("created", rule, create.view()));
+            throw race;
+        }
+        return body == null ? Map.of() : body;
+    }
+
+    private static String normalizeIdempotencyKey(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String key = raw.trim();
+        if (!IDEMPOTENCY_KEY_PATTERN.matcher(key).matches()) {
+            throw new IllegalArgumentException("idempotencyKey 只允许 1–128 位字母、数字与 . _ : - 字符");
+        }
+        return key;
+    }
+
+    /** 请求指纹：环境 + 冲突策略 + 实际来源（勾选 id 去重排序 / selector 各条件）。 */
+    private static String requestFingerprint(Environment environment, RecordingsToRulesRequest request) {
+        StringBuilder canonical = new StringBuilder();
+        canonical.append("env=").append(environment.getId()).append('\n');
+        String strategy = request.conflictStrategy() == null || request.conflictStrategy().isBlank()
+                ? "skip" : request.conflictStrategy().trim().toLowerCase(Locale.ROOT);
+        canonical.append("strategy=").append(strategy).append('\n');
+        List<Long> ids = request.recordingIds() == null ? List.of()
+                : request.recordingIds().stream().filter(Objects::nonNull).distinct().sorted().toList();
+        if (!ids.isEmpty()) {
+            canonical.append("ids=");
+            for (int i = 0; i < ids.size(); i++) {
+                if (i > 0) {
+                    canonical.append(',');
+                }
+                canonical.append(ids.get(i));
             }
+            canonical.append('\n');
+        } else if (request.selector() != null) {
+            RecordingsToRulesRequest.Selector selector = request.selector();
+            canonical.append("selector.path=")
+                    .append(selector.path() == null ? "" : selector.path().trim()).append('\n');
+            String method = selector.method() == null ? "" : selector.method().trim().toUpperCase(Locale.ROOT);
+            canonical.append("selector.method=").append(method).append('\n');
+            canonical.append("selector.from=")
+                    .append(selector.from() == null ? "" : selector.from().toString()).append('\n');
+            canonical.append("selector.to=")
+                    .append(selector.to() == null ? "" : selector.to().toString()).append('\n');
+            canonical.append("selector.limit=")
+                    .append(selector.limit() == null ? "" : selector.limit()).append('\n');
+        }
+        return sha256Hex(canonical.toString());
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 不可用", e);
+        }
+    }
+
+    private Map<String, Object> replay(ToRulesIdempotencyRecord record, String fingerprint, String key) {
+        if (!record.getFingerprint().equals(fingerprint)) {
+            throw new ConflictException(
+                    "幂等键「" + key + "」已用于另一次不同的批量转换请求（来源或策略不同），请更换幂等键后重试",
+                    List.of(Map.of("idempotencyKey", key)));
+        }
+        Map<String, Object> stored = jsonSupport.read(record.getResponseJson(), new TypeReference<>() {
         });
-        Map<String, Object> body = new LinkedHashMap<>(response(environment, plan, false));
-        body.put("results", results);
-        body.put("message", results.isEmpty()
-                ? "没有需要写入的录制（全部被跳过），已有规则未被改动"
-                : "已生成/更新 " + results.size() + " 条规则，敏感值已按模式脱敏；新规则默认停用");
+        Map<String, Object> body = new LinkedHashMap<>(stored);
+        body.put("idempotencyKey", key);
+        body.put("idempotentReplay", true);
+        body.put("results", stored.getOrDefault("results", List.of()));
+        body.put("message", "幂等命中：该幂等键的提交已完成，已回放上次结果，未重复生成规则");
         return body;
     }
 

@@ -52,6 +52,9 @@ public class ScenarioService {
     private static final Pattern CASE_NAME_PATTERN = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:-]{0,63}");
     /** 变量名要能进 {{var.x}} 占位符且不与内置 token 前缀冲突：字母/下划线开头，允许 -。 */
     private static final Pattern VARIABLE_NAME_PATTERN = Pattern.compile("[A-Za-z_][A-Za-z0-9_.-]{0,63}");
+    /** R26 步骤条件算子：所有算子都作用在「静态+抽取后」的当前变量表上。 */
+    static final Set<String> CONDITION_OPS = Set.of("equals", "notEquals", "exists", "notExists");
+    private static final int MAX_CONDITION_VALUE_LENGTH = 2048;
 
     private final MockScenarioRepository scenarioRepository;
     private final EnvironmentRepository environmentRepository;
@@ -59,19 +62,22 @@ public class ScenarioService {
     private final JsonSupport jsonSupport;
     private final ActivityService activityService;
     private final ScenarioExtractionService extractionService;
+    private final ScenarioFlowService flowService;
 
     public ScenarioService(MockScenarioRepository scenarioRepository,
                            EnvironmentRepository environmentRepository,
                            HttpMockRuleRepository ruleRepository,
                            JsonSupport jsonSupport,
                            ActivityService activityService,
-                           ScenarioExtractionService extractionService) {
+                           ScenarioExtractionService extractionService,
+                           ScenarioFlowService flowService) {
         this.scenarioRepository = scenarioRepository;
         this.environmentRepository = environmentRepository;
         this.ruleRepository = ruleRepository;
         this.jsonSupport = jsonSupport;
         this.activityService = activityService;
         this.extractionService = extractionService;
+        this.flowService = flowService;
     }
 
     // ------------------------------------------------------------------ reads
@@ -124,6 +130,8 @@ public class ScenarioService {
         }
         Map<Long, String> cases = new LinkedHashMap<>();
         Map<Long, List<ExtractRule>> extracts = new LinkedHashMap<>();
+        Map<Long, StepConfig> steps = new LinkedHashMap<>();
+        int stepIndex = 0;
         for (Map<String, Object> item : parseItems(scenario.getItemsJson())) {
             Long ruleId = longOf(item.get("ruleId"));
             String caseName = textOf(item.get("caseName"));
@@ -133,20 +141,131 @@ public class ScenarioService {
                 if (!rules.isEmpty()) {
                     extracts.putIfAbsent(ruleId, rules);
                 }
+                if (!steps.containsKey(ruleId)) {
+                    // 步骤顺序 = itemsJson 数组顺序（与编辑器成员顺序一致）。
+                    steps.put(ruleId, new StepConfig(stepIndex++, parseCondition(item.get("when"))));
+                }
             }
         }
         return new ActiveScenario(scenario.getId(), scenario.getName(),
-                Map.copyOf(cases), parseVariables(scenario.getVariablesJson()), Map.copyOf(extracts));
+                Map.copyOf(cases), parseVariables(scenario.getVariablesJson()), Map.copyOf(extracts),
+                Map.copyOf(steps), parseOrchestration(scenario.getOrchestrationJson()));
     }
 
     /** 生效场景的运行时快照（不可变）。{@code injectedCase} 由命中链路按请求补记，不在这里算。 */
     public record ActiveScenario(Long id, String name,
                                  Map<Long, String> cases, Map<String, String> variables,
-                                 Map<Long, List<ExtractRule>> extracts) {
+                                 Map<Long, List<ExtractRule>> extracts,
+                                 Map<Long, StepConfig> steps,
+                                 Orchestration orchestration) {
     }
 
     /** 单条响应字段抽取规则（R23）：命中该成员时用 {@code from} 路径抽标量写入变量 {@code variable}。 */
     public record ExtractRule(String variable, String from) {
+    }
+
+    /** 步骤编排模式（R26）：free 自由（默认，兼容旧场景）或 ordered 按成员顺序依次命中。 */
+    public record Orchestration(String mode, boolean loop) {
+        public static final Orchestration FREE = new Orchestration("free", false);
+
+        public boolean ordered() {
+            return "ordered".equals(mode);
+        }
+    }
+
+    /** 成员条件（R26）：评估当前（静态 + 抽取后合并）变量表。 */
+    public record StepCondition(String var, String op, String value) {
+        public boolean test(Map<String, String> variables) {
+            String actual = variables == null ? null : variables.get(var);
+            return switch (op) {
+                case "exists" -> actual != null;
+                case "notExists" -> actual == null;
+                case "equals" -> actual != null && actual.equals(value);
+                case "notEquals" -> actual == null || !actual.equals(value);
+                default -> false;
+            };
+        }
+    }
+
+    /** 成员的步骤配置：0 基下标 + 可选条件。 */
+    public record StepConfig(int index, StepCondition when) {
+        public boolean conditioned() {
+            return when != null;
+        }
+    }
+
+    /**
+     * 一次请求针对场景成员的单步判定结果（R26）。
+     *
+     * <p>{@code outcome}：{@code injected} 注入 Case；{@code condition-false} 条件不满足不注入；
+     * {@code waiting} 有序模式下还没轮到这一步；{@code passed} 这一步已经走过；{@code done} 整套
+     * 步骤已走完且未开循环——后四种都不注入，请求回落默认应答。</p>
+     */
+    public record StepDecision(int index, int total, int expected, String outcome,
+                               boolean ordered, boolean loop, boolean conditioned) {
+        public boolean injected() {
+            return "injected".equals(outcome);
+        }
+
+        /** 是否值得在响应头/日志里留下步骤证据（有序模式或有条件时；纯自由无条件保持旧行为）。 */
+        public boolean reportable() {
+            return ordered || conditioned;
+        }
+
+        /** 响应头 X-Mock-Scenario-Step 的值：{@code <步骤序号1基>/<总数>:<outcome>}。 */
+        public String headerValue() {
+            return (index + 1) + "/" + total + ":" + outcome;
+        }
+
+        /** 注入成功后期望步的游标；自由模式或未注入返回 null。 */
+        public Integer nextCursor() {
+            if (!ordered || !injected()) {
+                return null;
+            }
+            int next = index + 1;
+            if (next >= total) {
+                return loop ? 0 : total;
+            }
+            return next;
+        }
+    }
+
+    /**
+     * 单步判定（R26）：自由模式只看条件；有序模式先看游标是否正指向这一步（且未走完），再看条件。
+     * {@code cursor} 是场景当前期望步下标（来自 {@link ScenarioFlowService}）。
+     */
+    public StepDecision decideStep(ActiveScenario active, Long ruleId, Map<String, String> variables,
+                                   int cursor) {
+        if (active == null || ruleId == null) {
+            return null;
+        }
+        StepConfig step = active.steps().get(ruleId);
+        if (step == null) {
+            return null;
+        }
+        int total = active.steps().size();
+        Orchestration orchestration = active.orchestration() == null
+                ? Orchestration.FREE : active.orchestration();
+        boolean conditionOk = !step.conditioned() || step.when().test(variables);
+        if (!orchestration.ordered()) {
+            return new StepDecision(step.index(), total, step.index(),
+                    conditionOk ? "injected" : "condition-false", false, false, step.conditioned());
+        }
+        int expected = Math.min(Math.max(cursor, 0), total);
+        String outcome;
+        if (cursor >= total) {
+            outcome = "done";
+        } else if (step.index() < cursor) {
+            outcome = "passed";
+        } else if (step.index() > cursor) {
+            outcome = "waiting";
+        } else if (!conditionOk) {
+            outcome = "condition-false";
+        } else {
+            outcome = "injected";
+        }
+        return new StepDecision(step.index(), total, expected, outcome,
+                true, orchestration.loop(), step.conditioned());
     }
 
     /** 配置下发的只读增量块（生产环境由调用方屏蔽）；无生效场景返回 null（non_null 序列化会省略）。 */
@@ -161,12 +280,26 @@ public class ScenarioService {
             return null;
         }
         List<Map<String, Object>> items = new ArrayList<>();
+        int stepIndex = 0;
         for (Map<String, Object> item : parseItems(scenario.getItemsJson())) {
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("ruleId", item.get("ruleId"));
             view.put("method", item.get("method"));
             view.put("path", item.get("path"));
             view.put("case", item.get("caseName"));
+            StepCondition when = parseCondition(item.get("when"));
+            if (when != null) {
+                Map<String, Object> whenView = new LinkedHashMap<>();
+                whenView.put("var", when.var());
+                whenView.put("op", when.op());
+                if (when.value() != null) {
+                    whenView.put("value", when.value());
+                }
+                view.put("when", whenView);
+            }
+            if (parseOrchestration(scenario.getOrchestrationJson()).ordered()) {
+                view.put("step", ++stepIndex);
+            }
             items.add(view);
         }
         Map<String, Object> block = new LinkedHashMap<>();
@@ -179,6 +312,13 @@ public class ScenarioService {
         if (!variables.isEmpty()) {
             // 变量随场景下发：前端 SDK / 脚本可以直接看到当前环境的场景上下文值。
             block.put("variables", variables);
+        }
+        Orchestration orchestration = parseOrchestration(scenario.getOrchestrationJson());
+        if (orchestration.ordered()) {
+            Map<String, Object> flow = new LinkedHashMap<>();
+            flow.put("mode", "ordered");
+            flow.put("loop", orchestration.loop());
+            block.put("orchestration", flow);
         }
         return block;
     }
@@ -198,6 +338,7 @@ public class ScenarioService {
         List<ScenarioRequest.Item> chosen = chooseItems(request.items());
         List<Map<String, Object>> items = snapshotItems(projectId, environment.getId(), chosen);
         String variablesJson = serializeVariables(request.variables());
+        String orchestrationJson = serializeOrchestration(request.orchestration());
 
         MockScenario scenario = new MockScenario();
         scenario.setProjectId(projectId);
@@ -206,6 +347,7 @@ public class ScenarioService {
         scenario.setDescription(description);
         scenario.setItemsJson(jsonSupport.write(items));
         scenario.setVariablesJson(variablesJson);
+        scenario.setOrchestrationJson(orchestrationJson);
         scenarioRepository.save(scenario);
         recordActivity(scenario, "SCENARIO_CREATED", "创建场景 " + name + "（" + items.size() + " 个成员）");
         return view(scenario, environment.getActiveScenarioId() != null
@@ -223,7 +365,10 @@ public class ScenarioService {
         scenario.setDescription(description);
         scenario.setItemsJson(jsonSupport.write(items));
         scenario.setVariablesJson(serializeVariables(request.variables()));
+        scenario.setOrchestrationJson(serializeOrchestration(request.orchestration()));
         scenarioRepository.save(scenario);
+        // 成员顺序/条件/编排可能变化：重置步骤游标与抽取状态，避免半旧半新。
+        flowService.clear(scenarioId);
         recordActivity(scenario, "SCENARIO_UPDATED", "更新场景 " + name + "（" + items.size() + " 个成员）");
         return view(scenario, isActive(scenario));
     }
@@ -240,6 +385,7 @@ public class ScenarioService {
                 });
         scenarioRepository.delete(scenario);
         extractionService.clear(scenario.getId());
+        flowService.clear(scenario.getId());
         recordActivity(scenario, "SCENARIO_DELETED", "删除场景 " + scenario.getName());
     }
 
@@ -252,6 +398,7 @@ public class ScenarioService {
         if (scenarioId == null) {
             // 停用同样清空联动状态：下次启用从干净开始（R23 的确定性语义）。
             extractionService.clear(environment.getActiveScenarioId());
+            flowService.clear(environment.getActiveScenarioId());
             environment.setActiveScenarioId(null);
             environmentRepository.save(environment);
             activityService.record(projectId, environment.getId(), "SCENARIO_DEACTIVATED",
@@ -265,6 +412,7 @@ public class ScenarioService {
         }
         ProductionGuard.requireMockAllowed(environment, "启用场景");
         extractionService.clear(scenario.getId());
+        flowService.clear(scenario.getId());
         environment.setActiveScenarioId(scenario.getId());
         environmentRepository.save(environment);
         activityService.record(projectId, environment.getId(), "SCENARIO_ACTIVATED",
@@ -385,6 +533,10 @@ public class ScenarioService {
             if (!extracts.isEmpty()) {
                 item.put("extract", extracts);
             }
+            Map<String, Object> when = validateCondition(chosenItem.when());
+            if (when != null) {
+                item.put("when", when);
+            }
             items.add(item);
         }
         return items;
@@ -462,6 +614,115 @@ public class ScenarioService {
             }
         }
         return List.copyOf(out);
+    }
+
+    /** 编排配置保存时校验与规范化（R26）；null / free 且不循环 → 存 null（兼容旧行）。 */
+    private String serializeOrchestration(ScenarioRequest.Orchestration orchestration) {
+        if (orchestration == null) {
+            return null;
+        }
+        String rawMode = orchestration.mode() == null ? "" : orchestration.mode().trim().toLowerCase(Locale.ROOT);
+        String mode = rawMode.isEmpty() ? "free" : rawMode;
+        if (!"free".equals(mode) && !"ordered".equals(mode)) {
+            throw new IllegalArgumentException("步骤编排模式只支持 free（自由）或 ordered（按步骤顺序）");
+        }
+        boolean loop = Boolean.TRUE.equals(orchestration.loop());
+        if ("free".equals(mode)) {
+            if (loop) {
+                throw new IllegalArgumentException("循环（loop）只在步骤编排模式 ordered 下可用");
+            }
+            return null;
+        }
+        Map<String, Object> stored = new LinkedHashMap<>();
+        stored.put("mode", "ordered");
+        stored.put("loop", loop);
+        return jsonSupport.write(stored);
+    }
+
+    /** 运行时读编排：存储被外部改坏时退回 free，不让 /mock 报错。 */
+    private Orchestration parseOrchestration(String orchestrationJson) {
+        if (orchestrationJson == null || orchestrationJson.isBlank()) {
+            return Orchestration.FREE;
+        }
+        try {
+            Map<String, Object> parsed = jsonSupport.read(orchestrationJson,
+                    new TypeReference<Map<String, Object>>() {
+                    });
+            if (parsed == null) {
+                return Orchestration.FREE;
+            }
+            String mode = textOf(parsed.get("mode"));
+            boolean loop = Boolean.TRUE.equals(parsed.get("loop"));
+            if ("ordered".equals(mode)) {
+                return new Orchestration("ordered", loop);
+            }
+            return Orchestration.FREE;
+        } catch (RuntimeException e) {
+            return Orchestration.FREE;
+        }
+    }
+
+    /** 成员条件保存时校验（R26）：变量名同变量口径、算子白名单、值约束。全空返回 null。 */
+    private Map<String, Object> validateCondition(ScenarioRequest.When when) {
+        if (when == null) {
+            return null;
+        }
+        String var = when.var() == null ? "" : when.var().trim();
+        String op = when.op() == null ? "" : when.op().trim();
+        String value = when.value();
+        if (var.isEmpty() && op.isEmpty() && (value == null || value.isEmpty())) {
+            return null; // 前端未填完的空行不阻塞保存
+        }
+        if (!VARIABLE_NAME_PATTERN.matcher(var).matches()) {
+            throw new IllegalArgumentException("条件变量名「" + var + "」不合法："
+                    + "需以字母或下划线开头，仅含字母/数字/_.-，长度 1–64");
+        }
+        if (!CONDITION_OPS.contains(op)) {
+            throw new IllegalArgumentException("条件算子「" + op + "」不支持：只支持 "
+                    + "equals / notEquals / exists / notExists");
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("var", var);
+        out.put("op", op);
+        if ("exists".equals(op) || "notExists".equals(op)) {
+            if (value != null && !value.isEmpty()) {
+                throw new IllegalArgumentException("条件算子 " + op + " 不接受比较值 value（判断变量是否存在）");
+            }
+        } else {
+            if (value == null) {
+                throw new IllegalArgumentException("条件算子 " + op + " 需要提供比较值 value");
+            }
+            if (value.length() > MAX_CONDITION_VALUE_LENGTH) {
+                throw new IllegalArgumentException("条件比较值不能超过 " + MAX_CONDITION_VALUE_LENGTH + " 字符");
+            }
+            out.put("value", value);
+        }
+        return out;
+    }
+
+    /** 运行时读条件：存储被改坏时忽略条件（视为无条件），不让 /mock 报错。 */
+    private StepCondition parseCondition(Object raw) {
+        if (!(raw instanceof Map<?, ?> map)) {
+            return null;
+        }
+        String var = textOf(map.get("var"));
+        String op = textOf(map.get("op"));
+        String value = map.get("value") == null ? null : String.valueOf(map.get("value"));
+        if (var == null || op == null) {
+            return null;
+        }
+        var = var.trim();
+        op = op.trim();
+        if (!VARIABLE_NAME_PATTERN.matcher(var).matches() || !CONDITION_OPS.contains(op)) {
+            return null;
+        }
+        boolean presenceOnly = "exists".equals(op) || "notExists".equals(op);
+        if (presenceOnly) {
+            value = null;
+        } else if (value == null || value.length() > MAX_CONDITION_VALUE_LENGTH) {
+            return null;
+        }
+        return new StepCondition(var, op, value);
     }
 
     private String serializeVariables(Map<String, Object> variables) {
@@ -551,6 +812,9 @@ public class ScenarioService {
             for (ExtractRule rule2 : parseExtracts(item.get("extract"))) {
                 extracts.add(new ScenarioView.Extract(rule2.variable(), rule2.from()));
             }
+            StepCondition condition = parseCondition(item.get("when"));
+            ScenarioView.When whenView = condition == null ? null
+                    : new ScenarioView.When(condition.var(), condition.op(), condition.value());
             items.add(new ScenarioView.Item(
                     ruleId,
                     textOf(item.get("method")),
@@ -560,7 +824,8 @@ public class ScenarioService {
                     rule == null ? null : rule.isEnabled(),
                     rule == null ? null
                             : rule.getExpiresAt() != null && !rule.getExpiresAt().isAfter(now),
-                    extracts));
+                    extracts,
+                    whenView));
         }
         Map<String, Object> variables = null;
         if (scenario.getVariablesJson() != null && !scenario.getVariablesJson().isBlank()) {
@@ -572,8 +837,10 @@ public class ScenarioService {
                 variables = null;
             }
         }
+        Orchestration orchestration = parseOrchestration(scenario.getOrchestrationJson());
         return new ScenarioView(scenario.getId(), scenario.getProjectId(), scenario.getEnvironmentId(),
                 scenario.getName(), scenario.getDescription(), active, items, variables,
+                new ScenarioView.Orchestration(orchestration.mode(), orchestration.loop()),
                 scenario.getCreatedBy(), scenario.getCreatedAt(), scenario.getUpdatedAt());
     }
 

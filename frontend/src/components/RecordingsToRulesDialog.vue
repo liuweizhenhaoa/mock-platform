@@ -9,6 +9,7 @@ import {
   buildToRulesPayload,
   conversionSummary,
   maskedKindsText,
+  newIdempotencyKey,
   reasonTitle,
   summarizeMaskings
 } from '../utils/recordingsToRules'
@@ -37,6 +38,8 @@ const previewLoading = ref(false)
 const commitLoading = ref(false)
 const commitError = ref('')
 const result = ref(null)
+// 幂等键：一次「预检 → 提交」意图一个键；提交失败重试复用同键，重新预检换新键（R25）
+const idempotencyKey = ref('')
 
 const envId = computed(() => props.environment?.id ?? null)
 const envLabel = computed(() =>
@@ -70,6 +73,7 @@ function reset() {
   commitLoading.value = false
   commitError.value = ''
   result.value = null
+  idempotencyKey.value = newIdempotencyKey()
 }
 
 function currentPayload() {
@@ -78,13 +82,16 @@ function currentPayload() {
       mode: mode.value,
       ids: props.checkedIds,
       selector: { path: form.path, method: form.method, hours: form.hours, limit: form.limit },
-      strategy: strategy.value
+      strategy: strategy.value,
+      idempotencyKey: idempotencyKey.value
     },
     envId.value
   )
 }
 
 async function runPreview() {
+  // 每次预检开启一次新的「转换意图」：换新幂等键，提交重试仍复用此键
+  idempotencyKey.value = newIdempotencyKey()
   const { payload, error } = currentPayload()
   if (error) {
     previewError.value = error
@@ -247,6 +254,9 @@ function maskingsOf(row) {
     <!-- step 2：结果 -->
     <div v-else class="r2r-result">
       <p class="r2r-result-line">{{ result?.message || '批量转换完成' }}</p>
+      <p v-if="result?.idempotentReplay" class="r2r-replay-tip">
+        幂等命中（键 {{ result.idempotencyKey }}）：同一提交不会重复生成规则，下面回放的是上次的结果。
+      </p>
       <p class="r2r-muted">{{ conversionSummary(result) }}</p>
       <div class="r2r-list">
         <div v-for="row in result?.results || []" :key="row.ruleId" class="r2r-row">
@@ -338,6 +348,12 @@ function maskingsOf(row) {
 
 .r2r-limit {
   width: 110px;
+}
+
+.r2r-replay-tip {
+  margin: 2px 0 4px;
+  font-size: 12px;
+  color: var(--pt-warning);
 }
 
 .r2r-muted {

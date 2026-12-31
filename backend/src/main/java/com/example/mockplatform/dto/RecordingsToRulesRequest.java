@@ -20,7 +20,12 @@ public record RecordingsToRulesRequest(
         @NotNull Long environmentId,
         @Size(max = 200) List<Long> recordingIds,
         Selector selector,
-        String conflictStrategy) {
+        String conflictStrategy,
+        /**
+         * Commit-only idempotency key（R25）：同一项目+环境下同键同请求重放上次结果、不重复生成；
+         * 同键不同请求拒绝 409。预检忽略此字段（预检本身零写入）。缺省保持无幂等旧行为。
+         */
+        @Size(max = 128) String idempotencyKey) {
 
     public record Selector(
             /** Case-insensitive substring of the recorded path. */

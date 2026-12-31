@@ -135,6 +135,14 @@ public class SchemaMigrations implements ApplicationRunner {
             log.warn("mock_method_rules annotation key index skipped: {}", e.getMessage());
         }
 
+        // R26 步骤编排列：老库没有这一列时补上，Hibernate ddl-auto=update 对新库会自动建。
+        try {
+            addColumnIfMissing("mock_scenarios", "orchestration_json",
+                    mysql ? "LONGTEXT" : "TEXT");
+        } catch (RuntimeException e) {
+            log.warn("mock_scenarios orchestration_json migration skipped: {}", e.getMessage());
+        }
+
         migrateEnvironments();
         migrateRuleQueryIndexes();
         migrateMqAndCacheEnvironments();
