@@ -1505,6 +1505,15 @@ HTTP Mock 支持可选的请求级幂等，**只有显式携带 `Idempotency-Key
 - 测试与门禁：`SampleProjectIntegrationTest`（创建返回结构、9 条规则内容与支付优先级 10/9/1、场景成员、动态模板与多 Case 与通配 / 延迟真实 `/mock` 命中、重复规则检测 clean、二次创建新编码且旧项目不变）；`scripts/verify-sample-project.sh` 45 项隔离验收；`scripts/ui_frontend_sample_project_smoke.sh` + `scripts/verify-frontend-sample-project-ui.mjs` 13 项 CDP 断言。脚本均已登记 `scripts/verify-all.sh`。
 - 已知边界：示例项目只生成 HTTP 规则 + 1 个场景，不包含方法级 / MQ 规则、录制、缓存或探针；场景默认不启用（避免一进项目就改变 `/api/pay` 默认响应）；规则统一 `statusCode=200`、`contentType=application/json`，未演示故障注入 / 响应序列 / 条件算子（这些在文档与模板页有示例）；示例项目只是普通项目，可改可删可导出。
 
+### 7.14 契约漂移主动提示（R35）
+
+契约同步只在上传那一刻发现漂移；之后规则被手改、被删、文档换了版本，没人再上传文档就永远不知道已经漂了。本轮给契约同步加「快照 + 主动复查」：每次同步成功都保存最近一份 OpenAPI/Swagger 原文，之后随时一键比对「快照契约 vs 当前环境规则」。
+
+- 后端：新实体 `OpenApiContractSnapshot`（一个项目 + 环境保留最新一份，`uk_contract_snapshot_target` 唯一约束；存原始文档、checksum、来源文件名、操作数、同步人与时间）。`OpenApiContractSyncService.sync` 事务内成功后调用 `OpenApiContractDriftService.saveSnapshot` 落快照——同步失败不会保存，快照始终对应最近一次成功同步。新端点 `GET /api/projects/{projectId}/http-rules/contract/status?environment=<code>`（`OpenApiContractDriftService.status`，只读，环境 VIEW 权限；缺 `environment` 400、未知环境 404）：用 `OpenApiImportService.preview` 同口径解析快照并分类——`missing`（契约有、当前环境没有规则能覆盖）、`drift`（同身份规则存在但响应内容与契约不一致，带 `ruleId` 可直接打开）、`ok`（一致）、`unsupported`（文档里平台无法模拟的操作）；文档外启用规则用与同步一致的 `methodMatches + pathCovers` 口径另算（限 50 条）。返回 `{hasSnapshot, snapshot{uploadedAt,uploadedBy,sourceName,checksum,operationCount}, summary{contractOperations,missing,drift,ok,unsupported,extra,clean}, missing[], drift[], extra[], checkedAt}`；无快照环境返回 `hasSnapshot=false` 与引导文案，不报错。
+- 前端：`frontend/src/api/httpRules.js` 新增 `getContractDriftStatus`；`frontend/src/components/ContractDriftDialog.vue`（`data-testid`：`drift-state/drift-summary/drift-refresh/drift-error/drift-empty/drift-snapshot/drift-missing/drift-missing-row/drift-drift/drift-drift-row/drift-extra/drift-extra-row/drift-open-rule/drift-open-extra/drift-clean`）。入口：规则页「规则分析」→「契约漂移检查」（`analyze-contract-drift`）；徽标 `契约一致` / `发现漂移：缺失 N · 不一致 N · 文档外 N` / `暂无契约快照`，每行可「打开规则」复用 `openDiagnosticRule` 进编辑器。
+- 测试与门禁：`ContractDriftIntegrationTest`（无快照引导、同步后 clean、改响应 / 删规则 / 加文档外后三类各 1、400/404、只读）；`scripts/verify-contract-drift.sh` 33 项隔离验收（multipart 同步 + status 全分支）；`scripts/ui_frontend_contract_drift_smoke.sh` + `scripts/verify-frontend-contract-drift-ui.mjs` 14 项 CDP 断言。脚本均已登记 `scripts/verify-all.sh`。
+- 已知边界：漂移只覆盖「文档里有的操作」的覆盖与响应内容，不做方法级规则、条件匹配或故障注入的比对；快照每个项目 + 环境只保留最新一份（重新同步即替换），不存历史；`extra` 只统计启用中的规则（停用 / 过期不算漂移）；生产环境沿用契约同步的生产门禁。
+
 ### 7.15 自监控端点（R36）
 
 此前的健康检查只有 `/api/health`（项目数）与 `/api/ready`（启动就绪），运维轮询看不到「数据库读得到吗、最近有没有流量、版本库多大、回收站堆积多少」。本轮补一个结构化自检端点。
@@ -1517,15 +1526,6 @@ HTTP Mock 支持可选的请求级幂等，**只有显式携带 `Idempotency-Key
   返回 `{status, service, checkedAt, checks{...}}`。未命中计数同时是「无命中候选提示」的运维视角补充：`lastHourUnmatched` 持续偏高说明规则覆盖跟不上真实流量。
 - 测试与门禁：`SelfCheckIntegrationTest`（结构、UP、真实 /mock 命中 + 未命中后 `lastHour` ≥ +2 且 `lastHourUnmatched` ≥ +1）；`scripts/verify-self-monitor.sh` 13 项隔离验收（免登录 200、四项检查 ok、基线 → 流量 → 计数增长）。脚本已登记 `scripts/verify-all.sh`。
 - 已知边界：不探测 mock-frontend-sdk 与 mock-agent（各自健康由各自部署保证）；不做历史趋势存储（趋势看 Overview 的 hit-trend）；建议运维侧按 30–60s 轮询并在连续 2 次 `DEGRADED` 时告警。
-
-### 7.14 契约漂移主动提示（R35）
-
-契约同步只在上传那一刻发现漂移；之后规则被手改、被删、文档换了版本，没人再上传文档就永远不知道已经漂了。本轮给契约同步加「快照 + 主动复查」：每次同步成功都保存最近一份 OpenAPI/Swagger 原文，之后随时一键比对「快照契约 vs 当前环境规则」。
-
-- 后端：新实体 `OpenApiContractSnapshot`（一个项目 + 环境保留最新一份，`uk_contract_snapshot_target` 唯一约束；存原始文档、checksum、来源文件名、操作数、同步人与时间）。`OpenApiContractSyncService.sync` 事务内成功后调用 `OpenApiContractDriftService.saveSnapshot` 落快照——同步失败不会保存，快照始终对应最近一次成功同步。新端点 `GET /api/projects/{projectId}/http-rules/contract/status?environment=<code>`（`OpenApiContractDriftService.status`，只读，环境 VIEW 权限；缺 `environment` 400、未知环境 404）：用 `OpenApiImportService.preview` 同口径解析快照并分类——`missing`（契约有、当前环境没有规则能覆盖）、`drift`（同身份规则存在但响应内容与契约不一致，带 `ruleId` 可直接打开）、`ok`（一致）、`unsupported`（文档里平台无法模拟的操作）；文档外启用规则用与同步一致的 `methodMatches + pathCovers` 口径另算（限 50 条）。返回 `{hasSnapshot, snapshot{uploadedAt,uploadedBy,sourceName,checksum,operationCount}, summary{contractOperations,missing,drift,ok,unsupported,extra,clean}, missing[], drift[], extra[], checkedAt}`；无快照环境返回 `hasSnapshot=false` 与引导文案，不报错。
-- 前端：`frontend/src/api/httpRules.js` 新增 `getContractDriftStatus`；`frontend/src/components/ContractDriftDialog.vue`（`data-testid`：`drift-state/drift-summary/drift-refresh/drift-error/drift-empty/drift-snapshot/drift-missing/drift-missing-row/drift-drift/drift-drift-row/drift-extra/drift-extra-row/drift-open-rule/drift-open-extra/drift-clean`）。入口：规则页「规则分析」→「契约漂移检查」（`analyze-contract-drift`）；徽标 `契约一致` / `发现漂移：缺失 N · 不一致 N · 文档外 N` / `暂无契约快照`，每行可「打开规则」复用 `openDiagnosticRule` 进编辑器。
-- 测试与门禁：`ContractDriftIntegrationTest`（无快照引导、同步后 clean、改响应 / 删规则 / 加文档外后三类各 1、400/404、只读）；`scripts/verify-contract-drift.sh` 33 项隔离验收（multipart 同步 + status 全分支）；`scripts/ui_frontend_contract_drift_smoke.sh` + `scripts/verify-frontend-contract-drift-ui.mjs` 14 项 CDP 断言。脚本均已登记 `scripts/verify-all.sh`。
-- 已知边界：漂移只覆盖「文档里有的操作」的覆盖与响应内容，不做方法级规则、条件匹配或故障注入的比对；快照每个项目 + 环境只保留最新一份（重新同步即替换），不存历史；`extra` 只统计启用中的规则（停用 / 过期不算漂移）；生产环境沿用契约同步的生产门禁。
 
 ## 8. 测试、构建与验收
 
