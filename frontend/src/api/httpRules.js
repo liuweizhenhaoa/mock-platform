@@ -120,3 +120,9 @@ export const validateOpenApiContract = (projectId, file, environmentId) => {
   return api.post(`/projects/${projectId}/http-rules/contract/openapi`, form,
     { timeout: 60000 })
 }
+
+// 规则影响范围（R30）：谁在依赖这条规则——场景引用、同接口接管规则、近 N 小时流量与最近命中证据。
+export const getHttpRuleImpact = (projectId, ruleId, hours) =>
+  api.get(`/projects/${projectId}/http-rules/${ruleId}/impact`, {
+    params: hours ? { hours } : {}
+  })

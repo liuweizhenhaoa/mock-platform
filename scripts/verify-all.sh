@@ -548,6 +548,20 @@ else
   tail -40 "$trace_log"
 fi
 
+echo "== Rule impact API (isolated) =="
+# Round-30 delivery: before disabling/editing/deleting a rule, answer "who depends on this rule" —
+# in-environment scenario references (current vs inactive), same-interface competitors ordered by
+# real match precedence (priority desc, id asc) with the takeover rule, recent N-hour hits with up
+# to 3 trace rows, deterministic risk level HIGH/MEDIUM/LOW/NONE, hours window echo/400, 404 guards
+# and read-only (no new invocation logs).
+rule_impact_log="$ROOT/logs/verify-rule-impact.log"
+if bash "$ROOT/scripts/verify-rule-impact.sh" > "$rule_impact_log" 2>&1; then
+  ok "规则影响范围：场景引用、同接口接管次序、近期命中、风险等级、窗口参数、只读校验 (isolated)"
+else
+  bad "规则影响范围：场景引用、同接口接管次序、近期命中、风险等级、窗口参数、只读校验 (isolated)"
+  tail -40 "$rule_impact_log"
+fi
+
 echo "== 录制批量转规则 API (isolated) =="
 # R24 delivery, permanent gate: isolated backend proving the recordings->rules contract end to
 # end — preview never writes, value-pattern masking (phone/ID/Luhn card/email) with wildcard path
@@ -612,6 +626,17 @@ if bash "$ROOT/scripts/ui_frontend_request_trace_smoke.sh" > "$trace_ui_log" 2>&
 else
   bad "命中追踪页：未命中候选提示、追踪解释弹窗（未命中/命中/校验）与调用日志入口一致 (CDP)"
   tail -30 "$trace_ui_log"
+fi
+
+echo "== HTTP Mock rule impact dialog (CDP) =="
+# Round-30 console half: 按接口 Case 行 / 按规则行菜单 / 编辑器「更多」三个入口打开同一影响范围弹窗，
+# 展示风险等级、结论、流量窗口切换、场景引用、同接口接管规则、最近命中证据与提示清单。
+rule_impact_ui_log="$ROOT/logs/verify-frontend-rule-impact-ui.log"
+if bash "$ROOT/scripts/ui_frontend_rule_impact_smoke.sh" > "$rule_impact_ui_log" 2>&1; then
+  ok "规则影响范围弹窗：按接口/按规则/编辑器三入口，风险等级、场景引用、接管规则与窗口切换一致 (CDP)"
+else
+  bad "规则影响范围弹窗：按接口/按规则/编辑器三入口，风险等级、场景引用、接管规则与窗口切换一致 (CDP)"
+  tail -30 "$rule_impact_ui_log"
 fi
 
 echo "== Frontend SDK unit tests =="

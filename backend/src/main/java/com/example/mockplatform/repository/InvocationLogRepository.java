@@ -106,6 +106,22 @@ public interface InvocationLogRepository extends JpaRepository<InvocationLog, Lo
 
     long countByProjectIdAndEnvironmentAndMatchedTrue(Long projectId, String environment);
 
+    @Query("select count(l.id) from InvocationLog l where l.projectId = :projectId and l.type = 'HTTP' "
+            + "and l.matched = true and l.ruleId = :ruleId and l.environment = :environment "
+            + "and l.createdAt >= :since")
+    long countHitsForRule(@Param("projectId") Long projectId,
+                          @Param("ruleId") Long ruleId,
+                          @Param("environment") String environment,
+                          @Param("since") Instant since);
+
+    @Query("select l from InvocationLog l where l.projectId = :projectId and l.type = 'HTTP' "
+            + "and l.matched = true and l.ruleId = :ruleId and l.environment = :environment "
+            + "order by l.id desc")
+    List<InvocationLog> recentHitsForRule(@Param("projectId") Long projectId,
+                                          @Param("ruleId") Long ruleId,
+                                          @Param("environment") String environment,
+                                          Pageable pageable);
+
     @Query("select l.ruleId, max(l.createdAt) from InvocationLog l "
             + "where l.projectId = :projectId and l.type = :type and l.environment = :environment "
             + "and l.ruleId is not null group by l.ruleId")

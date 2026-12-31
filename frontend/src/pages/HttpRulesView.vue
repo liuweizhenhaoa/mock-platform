@@ -82,6 +82,7 @@ import RuleTemplateManager from '../components/RuleTemplateManager.vue'
 import RuleVersionPanel from '../components/RuleVersionPanel.vue'
 import OpenApiImportDialog from '../components/OpenApiImportDialog.vue'
 import HttpRuleDiagnosticsDialog from '../components/HttpRuleDiagnosticsDialog.vue'
+import RuleImpactDialog from '../components/RuleImpactDialog.vue'
 import OpenApiCoverageDialog from '../components/OpenApiCoverageDialog.vue'
 import OpenApiContractDialog from '../components/OpenApiContractDialog.vue'
 import PlatformJumpLinks from '../components/PlatformJumpLinks.vue'
@@ -159,6 +160,8 @@ const batchUndoVisible = ref(false)
 const exactExceptionRule = ref(null)
 const exporting = ref(false)
 const diagnosticsVisible = ref(false)
+const impactVisible = ref(false)
+const impactRule = ref(null)
 const coverageVisible = ref(false)
 const contractVisible = ref(false)
 
@@ -2721,6 +2724,13 @@ function openVersionTab() {
   versionVisible.value = true
 }
 
+/** 影响范围（R30）：行菜单与编辑器「更多」共用，只传规则摘要，取数交给弹窗。 */
+function openImpact(rule) {
+  if (!rule?.id) return
+  impactRule.value = rule
+  impactVisible.value = true
+}
+
 async function onRolledBack() {
   await loadRules()
   if (editingId.value) {
@@ -3226,6 +3236,7 @@ function onRowCommand(command, rule) {
   else if (command === 'trend') openRuleTrend(rule)
   else if (command === 'debug') openDebug(rule)
   else if (command === 'history') openVersionTab()
+  else if (command === 'impact') openImpact(rule)
   else if (command === 'clone') cloneRule(rule)
   else if (command === 'activate-template') activateTemplate(rule)
   else if (command === 'delete') remove(rule)
@@ -3679,6 +3690,7 @@ function testStatusType(code) {
       @changed="loadRules"
       @refresh="loadRules"
       @open-rule="openRuleFromCases"
+      @open-impact="openImpact"
       @open-logs="openCaseEvidenceLogs"
       @open-trend="openCasesTrend"
       @edit-rule="(rule) => openEdit(rule, { editing: true })"
@@ -3866,6 +3878,12 @@ function testStatusType(code) {
                         <div class="row-menu-stack">
                           <span>加精确例外</span>
                           <small>为某个接口单独建精确规则</small>
+                        </div>
+                      </el-dropdown-item>
+                      <el-dropdown-item command="impact" data-testid="row-menu-impact">
+                        <div class="row-menu-stack">
+                          <span>影响范围</span>
+                          <small>谁在依赖这条规则、停用后谁接管</small>
                         </div>
                       </el-dropdown-item>
                       <el-dropdown-item command="trend">本规则时间趋势</el-dropdown-item>
@@ -4110,6 +4128,7 @@ function testStatusType(code) {
                       {{ currentRule.enabled ? '停用规则' : '启用规则' }}
                     </el-dropdown-item>
                     <el-dropdown-item command="version">版本历史</el-dropdown-item>
+                    <el-dropdown-item command="impact" data-testid="editor-menu-impact">影响范围</el-dropdown-item>
                     <el-dropdown-item command="copy-rule-link" divided>复制规则链接</el-dropdown-item>
                     <el-dropdown-item command="copy-url">复制地址</el-dropdown-item>
                     <el-dropdown-item command="copy-curl">复制 curl</el-dropdown-item>
@@ -5683,6 +5702,12 @@ function testStatusType(code) {
         <el-button type="warning" :loading="saving" @click="confirmForceSave">仍然创建</el-button>
       </template>
     </el-dialog>
+
+    <RuleImpactDialog
+      v-model="impactVisible"
+      :project-id="store.currentId"
+      :rule="impactRule"
+    />
 
     <HttpRuleDiagnosticsDialog
       v-model:visible="diagnosticsVisible"

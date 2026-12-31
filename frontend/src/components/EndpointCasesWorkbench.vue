@@ -81,7 +81,7 @@ const props = defineProps({
   isProduction: { type: Boolean, default: false },
   loading: { type: Boolean, default: false }
 })
-const emit = defineEmits(['changed', 'open-rule', 'edit-rule', 'refresh', 'open-logs', 'open-trend'])
+const emit = defineEmits(['changed', 'open-rule', 'edit-rule', 'open-impact', 'refresh', 'open-logs', 'open-trend'])
 
 const keyword = ref('')
 const onlyIssues = ref(false)
@@ -1610,6 +1610,13 @@ function refreshAll() {
               {{ entry.enabled ? '停用' : '启用' }}
             </el-button>
             <el-button size="small" text @click="openEditCase(entry)">编辑</el-button>
+            <el-button
+              size="small"
+              text
+              data-testid="ecw-case-impact"
+              title="谁在依赖这条规则：场景引用、同接口接管规则、近期流量"
+              @click="emit('open-impact', entry.rule)"
+            >影响范围</el-button>
             <el-button size="small" text @click="cloneCase(entry)">复制为新 Case</el-button>
             <el-button size="small" text @click="emit('edit-rule', entry.rule)">完整编辑器</el-button>
             <el-button size="small" text type="danger" :disabled="isProduction" @click="removeCase(entry)">删除</el-button>
@@ -1665,6 +1672,11 @@ function refreshAll() {
           <div class="side-actions">
             <el-button size="small" @click="copyText(caseCurl(activeEndpoint, activeCase), 'curl')">curl</el-button>
             <el-button size="small" @click="emit('open-rule', activeCase.rule)">查看规则</el-button>
+            <el-button
+              size="small"
+              data-testid="ecw-side-impact"
+              @click="emit('open-impact', activeCase.rule)"
+            >影响范围</el-button>
           </div>
 
           <template v-if="caseExample">

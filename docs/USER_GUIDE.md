@@ -1057,6 +1057,23 @@ Case 工作台和规则行都能打开「时间趋势」弹窗（Case 卡片点�
 
 ---
 
+### 5.9 规则影响范围：停用 / 修改 / 删除前先看谁在依赖
+
+打开方式：按接口工作台的 Case 行「影响范围」（或 Case 侧栏「影响范围」）、按规则列表行菜单「影响范围」、编辑器「更多」→「影响范围」。
+
+弹窗只读汇总三类依赖，不写日志、不改规则：
+
+- **风险等级**：规则未生效（停用/过期）为「无流量影响」；生效且近期有命中或被当前生效场景引用为「影响较高」；生效但只有其他场景引用或同接口存在竞争规则为「有一定影响」；其余为「影响较低」。
+- **场景引用**：同环境哪些场景把这条规则列为成员，并标出是否当前生效；停用后当前生效场景的对应接口会回落到兜底 Case。
+- **同接口其他规则**：同环境同 `method + path + targetHost` 的规则按平台真实匹配次序（优先级高先匹配，同优先级 ID 小先匹配）列出，注明「先于它匹配 / 停用后接管 / 排在后面 / 已停用 / 已过期」；没有后续生效规则时明确说明未命中会回落真实服务（`/mock` 入口返回 404）。
+- **近期流量**：近 1 小时 / 近 24 小时 / 近 7 天窗口内命中次数、故障注入次数、最近命中时间与最近 3 条 trace 证据；窗口可切换。
+
+```bash
+curl -sS "http://localhost:8081/api/projects/${PROJECT_ID}/http-rules/${RULE_ID}/impact?hours=24"
+```
+
+`hours` 取值 1–168，越界返回 400；规则不存在或不属于该项目返回 404。统计口径为已落库 HTTP 调用日志命中（`matched=true`），关闭日志记录时只能看到场景与竞争规则依赖。
+
 ## 6. 代理录制 / 回放
 
 录制用于把业务应用真实发出的出站 HTTP 调用抓下来，再一键生成一条停用的 HTTP Mock 草稿规则。
@@ -1252,6 +1269,7 @@ Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制�
 | 序列查看 / 重置 | `GET /api/http-rules/{ruleId}/sequence`、`POST /api/http-rules/{ruleId}/sequence/reset` |
 | 导出 OpenAPI / Postman | `GET /api/projects/{projectId}/http-rules/export/openapi?environment=dev`、`GET /api/projects/{projectId}/http-rules/export/postman?environment=dev` |
 | 规则体检 | `GET /api/projects/{projectId}/http-rules/diagnostics?environment=dev` |
+| 规则影响范围 | `GET /api/projects/{projectId}/http-rules/{ruleId}/impact?hours=24`（`hours` 1–168；返回风险等级、场景引用、同接口接管规则、近期命中与 trace 证据，只读） |
 | 覆盖率 / 契约校验 | `POST /api/projects/{projectId}/http-rules/coverage/openapi`、`POST /api/projects/{projectId}/http-rules/contract/openapi`（multipart：`file`、`environmentId`） |
 | 契约差异一键同步 | `POST /api/projects/{projectId}/http-rules/contract/sync`（multipart：`file`、`environmentId`、`createMissing`/`updateChanged`/`disableExtra`；需 EDIT，生产环境拒绝） |
 | 场景 CRUD / 整套切换 / 变量 / 抽取 / 步骤编排 | `GET/POST /api/projects/{projectId}/scenarios?environment=dev`、`PUT/DELETE /api/projects/{projectId}/scenarios/{id}`（body 可带 `variables:{名:字符串值}`；成员可带 `extract:[{var,from}]` 响应字段抽取、`when:{var,op,value?}` 条件；顶层可带 `orchestration:{mode:"ordered",loop}`；非法路径/变量名/算子/超条数/循环组合 400）、`PUT /api/projects/{projectId}/scenarios/active?environment=dev`（body `{"scenarioId":N\|null}`；「当前生效」是环境级，显式 `X-Mock-Case` 头只豁免注入不豁免变量/抽取，生产禁止启用；重新启用即清空抽取状态与步骤游标） |
