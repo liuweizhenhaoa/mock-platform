@@ -246,6 +246,38 @@ const conditionOperators = [
 const conditionValueRequired = (operator) => !['exists', 'notExists'].includes(operator)
 
 const jsonFormat = useJsonFormat()
+const TOKEN_CHIPS = Object.freeze([
+  '{{random.uuid}}',
+  '{{random.int:1:100}}',
+  '{{now}}',
+  '{{seq}}',
+  '{{request.method}}',
+  '{{request.path}}',
+  '{{request.header.X-Demo}}',
+  '{{request.body}}'
+])
+
+/** 把占位符插入响应体光标位置（无光标时追加到末尾）。 */
+async function insertToken(token) {
+  const current = form.responseBody || ''
+  const host = document.querySelector('[data-field="response-body"]')
+  const area = host?.matches('textarea') ? host : host?.querySelector('textarea')
+  let start = current.length
+  let end = current.length
+  if (area) {
+    start = area.selectionStart ?? current.length
+    end = area.selectionEnd ?? start
+  }
+  form.responseBody = current.slice(0, start) + token + current.slice(end)
+  errors.responseBody = ''
+  if (area) {
+    await nextTick()
+    area.focus()
+    area.selectionStart = start + token.length
+    area.selectionEnd = start + token.length
+  }
+}
+
 const responseBodyJson = jsonFormat.bind(
   () => form.responseBody,
   (text) => { form.responseBody = text },
@@ -4832,6 +4864,20 @@ function testStatusType(code) {
                       请求上下文：{{request.method}} {{request.path}} {{request.pathvar.id}}
                       {{request.query.x}} {{request.header.X-Demo}} {{request.body}}
                     </p>
+                    <div class="token-chips" data-testid="token-chips">
+                      <span class="muted">点击插入：</span>
+                      <button
+                        v-for="chip in TOKEN_CHIPS"
+                        :key="chip"
+                        type="button"
+                        class="token-chip mono"
+                        :data-token="chip"
+                        data-testid="token-chip"
+                        title="插入到响应体光标位置"
+                        @mousedown.prevent
+                        @click="insertToken(chip)"
+                      >{{ chip }}</button>
+                    </div>
                   </el-form-item>
 
                   <el-collapse v-model="responseMoreOpen" class="form-collapse">
@@ -8750,5 +8796,30 @@ function testStatusType(code) {
     animation: none;
   }
 }
+
+.token-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+
+.token-chip {
+  border: 1px solid var(--el-border-color);
+  border-radius: 3px;
+  background: var(--el-fill-color-blank);
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+  padding: 1px 7px;
+  cursor: pointer;
+}
+
+.token-chip:hover {
+  color: var(--el-color-primary);
+  border-color: var(--el-color-primary);
+}
+
 </style>
 

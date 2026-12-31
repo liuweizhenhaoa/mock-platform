@@ -735,6 +735,18 @@ else
 fi
 
 
+
+echo "== Dynamic token insert chips (CDP) =="
+# Round-39 console half: 新建规则向导第 2 步的占位符速查与一键插入 chips——速查覆盖
+# random/now/seq/request 上下文，点击 chip 把占位符插入响应体光标位置。
+token_ui_log="$ROOT/logs/verify-frontend-template-tokens-ui.log"
+if bash "$ROOT/scripts/ui_frontend_template_tokens_smoke.sh" > "$token_ui_log" 2>&1; then
+  ok "动态占位符速查与一键插入：chips 8 个、点击插入响应体 (CDP)"
+else
+  bad "动态占位符速查与一键插入：chips 8 个、点击插入响应体 (CDP)"
+  tail -30 "$token_ui_log"
+fi
+
 echo "== Contract drift dialog (CDP) =="
 # Round-35 console half: 规则分析 → 契约漂移检查：同步后契约一致 → 经 API 制造漂移后「重新检查」
 # 三类问题 → 不一致行「打开规则」进编辑器。
