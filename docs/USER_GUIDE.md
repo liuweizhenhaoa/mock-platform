@@ -1134,6 +1134,14 @@ curl -sS -X POST "http://localhost:8081/mock/sample-shop/api/pay" \
 
 - 再点一次「创建示例项目」会生成 `sample-shop-2` 这样的新项目，不会改动已有的示例项目；示例项目就是普通项目，可以随意修改、导出或删除。到「规则分析」→「重复规则检测」看它，会显示「未发现重复或遮蔽」。
 
+### 5.14 契约漂移检查
+
+契约同步只在上传那一刻发现问题；之后有人手改了规则、删了规则、文档换了版本，没人再上传就发现不了。规则页「规则分析」→「契约漂移检查」随时把最近一次同步保存的契约快照和当前规则比一遍。
+
+- **三类问题**：契约里有、当前环境却没有规则能覆盖（缺失）；规则在，但响应内容和契约示例不一样（不一致）；契约里没有、却在启用状态的规则（文档外）。
+- 每条不一致和文档外的规则都能「打开规则」直接去改；全部一致时显示「契约一致」。
+- 没做过契约同步的环境会提示先去同步一次；重新同步会覆盖快照（只保留最近一份）。检查是只读的，不会改任何规则。
+
 ## 6. 代理录制 / 回放
 
 录制用于把业务应用真实发出的出站 HTTP 调用抓下来，再一键生成一条停用的 HTTP Mock 草稿规则。
@@ -1335,6 +1343,7 @@ Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制�
 | 配置对齐源 | `GET /api/mock-client/config?projectCode=…&envCode=…`（返回 `enabled`、`paths` 字面量、`patterns` 通配、生产 / 未知目标时 `enabled=false` 与 `message`；「mock.config.json 校验与导入向导」的对齐数据来源，只读） |
 | 重复规则检测 | `GET /api/projects/{projectId}/http-rules/duplicates?environment=dev`（返回完全重复、被遮蔽、响应相同三类问题分组与建议，只读） |
 | 示例项目 | `POST /api/projects/sample`（一键创建 `sample-shop` 示例项目：9 条规则 + 1 个场景，返回规则清单与上手步骤；重复调用生成 `sample-shop-2`…） |
+| 契约漂移检查 | `GET /api/projects/{projectId}/http-rules/contract/status?environment=dev`（用最近一次契约同步的快照对比当前规则：缺失 / 不一致 / 文档外，只读） |
 | 覆盖率 / 契约校验 | `POST /api/projects/{projectId}/http-rules/coverage/openapi`、`POST /api/projects/{projectId}/http-rules/contract/openapi`（multipart：`file`、`environmentId`） |
 | 契约差异一键同步 | `POST /api/projects/{projectId}/http-rules/contract/sync`（multipart：`file`、`environmentId`、`createMissing`/`updateChanged`/`disableExtra`；需 EDIT，生产环境拒绝） |
 | 场景 CRUD / 整套切换 / 变量 / 抽取 / 步骤编排 | `GET/POST /api/projects/{projectId}/scenarios?environment=dev`、`PUT/DELETE /api/projects/{projectId}/scenarios/{id}`（body 可带 `variables:{名:字符串值}`；成员可带 `extract:[{var,from}]` 响应字段抽取、`when:{var,op,value?}` 条件；顶层可带 `orchestration:{mode:"ordered",loop}`；非法路径/变量名/算子/超条数/循环组合 400）、`PUT /api/projects/{projectId}/scenarios/active?environment=dev`（body `{"scenarioId":N\|null}`；「当前生效」是环境级，显式 `X-Mock-Case` 头只豁免注入不豁免变量/抽取，生产禁止启用；重新启用即清空抽取状态与步骤游标） |
