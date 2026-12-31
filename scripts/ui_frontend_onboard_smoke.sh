@@ -187,6 +187,7 @@ log "browser $BROWSER ($("$BROWSER" --version 2>/dev/null || echo unknown))"
 
 "$BROWSER" \
   --headless=new \
+  --no-sandbox \
   --disable-gpu \
   --no-first-run \
   --no-default-browser-check \

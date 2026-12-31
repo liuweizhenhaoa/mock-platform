@@ -622,6 +622,15 @@ else
   tail -40 logs/verify-sdk-tests.log
 fi
 
+echo "== Frontend SDK npx scaffold + framework proxy templates + upgrade hint =="
+sdk_scaffold_log="$ROOT/logs/verify-sdk-scaffold.log"
+if bash "$ROOT/scripts/verify-sdk-scaffold.sh" > "$sdk_scaffold_log" 2>&1; then
+  ok "npx mock-frontend-sdk init/check: offline+online paths, proxy templates, upgrade hint (97 checks)"
+else
+  bad "npx mock-frontend-sdk init/check: offline+online paths, proxy templates, upgrade hint"
+  tail -40 "$sdk_scaffold_log"
+fi
+
 echo "== Frontend SDK production build smoke =="
 sdk_build_log="$ROOT/logs/verify-sdk-build-smoke.log"
 if bash "$ROOT/scripts/verify-frontend-sdk-build.sh" > "$sdk_build_log" 2>&1; then

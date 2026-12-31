@@ -300,6 +300,119 @@ export function onboardingChecklist({
   return steps.map((step, index) => ({ ...step, index: index + 1 }))
 }
 
+/** 框架代理模板：npx 脚手架按所选框架生成对应文件（vite 的同时支持 plugin 路线）。 */
+export const SDK_FRAMEWORKS = Object.freeze([
+  { key: 'vite', label: 'Vite', template: 'mock.vite.config.mjs' },
+  { key: 'next', label: 'Next.js', template: 'mock.proxy.mjs + mock.next.config.mjs' },
+  { key: 'webpack', label: 'Webpack', template: 'mock.webpack.proxy.cjs' }
+])
+
+export function frameworkTemplate(framework = 'vite') {
+  const found = SDK_FRAMEWORKS.find((item) => item.key === cleanText(framework))
+  return found ? found.template : SDK_FRAMEWORKS[0].template
+}
+
+/** npx 一键接入命令：与 mock-frontend-sdk/bin/cli.mjs 的参数名一一对应。 */
+export function scaffoldCommand({
+  projectCode,
+  envCode,
+  framework = 'vite',
+  route = 'sdk',
+  platformBase = ''
+} = {}) {
+  const code = cleanText(projectCode) || '<projectCode>'
+  const env = cleanText(envCode) || '<envCode>'
+  const key = SDK_FRAMEWORKS.some((item) => item.key === cleanText(framework)) ? cleanText(framework) : 'vite'
+  const parts = [`npx ${SDK_PACKAGE_NAME} init`, `--project ${code}`, `--env ${env}`, `--framework ${key}`]
+  if (key === 'vite') {
+    parts.push(`--route ${route === 'plugin' ? 'plugin' : 'sdk'}`)
+  }
+  const platform = cleanText(platformBase)
+  if (platform) {
+    parts.push(`--platform ${platform}`)
+  }
+  return parts.join(' ')
+}
+
+function parseVersion(value) {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(cleanText(value))
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null
+}
+
+function compareVersions(a, b) {
+  const left = parseVersion(a)
+  const right = parseVersion(b)
+  if (!left || !right) return null
+  for (let index = 0; index < 3; index += 1) {
+    if (left[index] !== right[index]) return left[index] < right[index] ? -1 : 1
+  }
+  return 0
+}
+
+/**
+ * 本地 SDK 版本与平台声明对比，给出升级提示。规则与 mock-frontend-sdk/src/sdk-version.js 一致：
+ * 平台不可达（release 为空）只能说「未读取」，绝不能误报「已是最新」。
+ */
+export function classifySdkVersion(installed, release) {
+  const latest = cleanText(release?.latestVersion)
+  const minimum = cleanText(release?.minimumVersion)
+  const upgradeCommand = latest ? `npm i -D ${SDK_PACKAGE_NAME}@${latest}` : ''
+  const base = { latestVersion: latest, minimumVersion: minimum, upgradeCommand }
+  if (!latest) {
+    return {
+      ...base,
+      status: 'unknown',
+      tone: 'neutral',
+      label: '未读取',
+      message: '未读取到平台 SDK 版本声明（/api/mock-client/sdk），升级检查暂不可用'
+    }
+  }
+  const current = cleanText(installed)
+  if (!current) {
+    return {
+      ...base,
+      status: 'unchecked',
+      tone: 'neutral',
+      label: '未填写本地版本',
+      message: `平台最新 ${latest}；安装或升级命令：${upgradeCommand}`
+    }
+  }
+  if (!parseVersion(current)) {
+    return {
+      ...base,
+      status: 'unknown',
+      tone: 'neutral',
+      label: '版本号无法识别',
+      message: `「${current}」不是 x.y.z 形式，无法与平台最新 ${latest} 比较`
+    }
+  }
+  if (minimum && parseVersion(minimum) && compareVersions(current, minimum) === -1) {
+    return {
+      ...base,
+      status: 'unsupported',
+      tone: 'danger',
+      label: '低于最低支持版本',
+      message: `当前 ${current} 低于平台最低支持版本 ${minimum}，请升级：${upgradeCommand}`
+    }
+  }
+  if (compareVersions(current, latest) === -1) {
+    return {
+      ...base,
+      status: 'outdated',
+      tone: 'warn',
+      label: '建议升级',
+      message: `当前 ${current}，平台最新 ${latest}，建议升级：${upgradeCommand}`
+    }
+  }
+  return {
+    ...base,
+    status: 'up-to-date',
+    tone: 'ok',
+    label: '已是最新',
+    message: `当前 ${current} 已是平台最新版本（${latest}）`
+  }
+}
+
 /** 生产构建护栏一句话：接入者最容易漏的那条。 */
 export const PRODUCTION_NOTE =
   'vite build 默认 productionStrategy:"strip"，产物里既没有拦截代码，也没有项目/环境编码和 mock 路径清单；'

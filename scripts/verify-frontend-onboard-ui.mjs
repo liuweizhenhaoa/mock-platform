@@ -161,6 +161,85 @@ check('platform badge says enabled=true',
   (await evaluate(`document.querySelector('[data-testid="onboard-platform-state"]')?.innerText || ''`))
     .includes('enabled=true'))
 
+// 2b) One-click scaffold command + framework proxy template + SDK upgrade hint.
+await waitFor(`(() => {
+  const version = document.querySelector('[data-testid="onboard-sdk-version"]')?.innerText || ''
+  const cmd = document.querySelector('[data-testid="onboard-scaffold-cmd"]')?.innerText || ''
+  const v = version.trim()
+  return cmd.includes('npx mock-frontend-sdk init') && v !== '' && v !== '—' && v.split('.').length === 3
+})()`, 15000, 'scaffold card and sdk release loaded')
+const scaffoldViteCmd = await evaluate(`document.querySelector('[data-testid="onboard-scaffold-cmd"]').innerText`)
+const scaffoldViteTemplate = await evaluate(`document.querySelector('[data-testid="onboard-scaffold-template"]').innerText`)
+check('scaffold command carries scope, framework and route',
+  scaffoldViteCmd.includes(`--project ${projectCode}`) && scaffoldViteCmd.includes('--env dev')
+  && scaffoldViteCmd.includes('--framework vite') && scaffoldViteCmd.includes('--route sdk'),
+  scaffoldViteCmd)
+check('vite scaffold template is named in the card',
+  scaffoldViteTemplate === 'mock.vite.config.mjs', scaffoldViteTemplate)
+const sdkVersionText = await evaluate(`document.querySelector('[data-testid="onboard-sdk-version"]').innerText.trim()`)
+const sdkMinimumText = await evaluate(`document.querySelector('[data-testid="onboard-sdk-minimum"]').innerText.trim()`)
+const sdkUpgradeText = await evaluate(`document.querySelector('[data-testid="onboard-sdk-upgrade"]').innerText.trim()`)
+const sdkLatestBadge = await evaluate(`document.querySelector('[data-testid="onboard-sdk-latest"]').innerText`)
+check('platform announces the latest SDK version',
+  /^\d+\.\d+\.\d+$/.test(sdkVersionText) && /^\d+\.\d+\.\d+$/.test(sdkMinimumText),
+  { sdkVersionText, sdkMinimumText })
+check('latest SDK badge and upgrade command match the release',
+  sdkLatestBadge.includes(`平台最新 ${sdkVersionText}`)
+  && sdkUpgradeText === `npm i -D mock-frontend-sdk@${sdkVersionText}`,
+  { sdkLatestBadge, sdkUpgradeText })
+const sdkFeatureCount = await evaluate(`document.querySelectorAll('[data-testid="onboard-sdk-feature"]').length`)
+const sdkFeatureText = await evaluate(`[...document.querySelectorAll('[data-testid="onboard-sdk-feature"]')].map((n) => n.innerText).join('\\n')`)
+check('SDK changelog lists the npx scaffold release',
+  sdkFeatureCount >= 3 && sdkFeatureText.includes('一键接入脚手架'), { sdkFeatureCount })
+
+const pickFramework = (label) => evaluate(`(() => {
+  const button = [...document.querySelectorAll('[data-testid="onboard-framework"] label, [data-testid="onboard-framework"] .el-radio-button')]
+    .find((node) => node.innerText.includes(${JSON.stringify(label)}))
+  if (!button) return false
+  ;(button.querySelector('input') || button).click()
+  return true
+})()`)
+check('framework selector offered all three frameworks',
+  (await evaluate(`document.querySelector('[data-testid="onboard-framework"]').innerText`)).includes('Webpack'))
+await pickFramework('Next.js')
+await new Promise((resolve) => setTimeout(resolve, 300))
+const nextCmd = await evaluate(`document.querySelector('[data-testid="onboard-scaffold-cmd"]').innerText`)
+const nextTemplate = await evaluate(`document.querySelector('[data-testid="onboard-scaffold-template"]').innerText`)
+check('next framework switches command and template',
+  nextCmd.includes('--framework next') && !nextCmd.includes('--route')
+  && nextTemplate === 'mock.proxy.mjs + mock.next.config.mjs', { nextCmd, nextTemplate })
+await pickFramework('Webpack')
+await new Promise((resolve) => setTimeout(resolve, 300))
+const webpackTemplate = await evaluate(`document.querySelector('[data-testid="onboard-scaffold-template"]').innerText`)
+check('webpack framework shows its proxy template',
+  webpackTemplate === 'mock.webpack.proxy.cjs', webpackTemplate)
+await pickFramework('Vite')
+await new Promise((resolve) => setTimeout(resolve, 300))
+
+const localSdkStatus = () => evaluate(`document.querySelector('[data-testid="onboard-sdk-status"]').innerText.trim()`)
+const localSdkMessage = () => evaluate(`document.querySelector('[data-testid="onboard-sdk-message"]').innerText`)
+const typeLocalSdk = (value) => evaluate(`(() => {
+  const host = document.querySelector('[data-testid="onboard-local-sdk"]')
+  const input = host.matches('input') ? host : host.querySelector('input')
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+  setter.call(input, ${JSON.stringify(value)})
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  return input.value
+})()`)
+check('empty local version says nothing is compared yet',
+  (await localSdkStatus()) === '未填写本地版本', await localSdkMessage())
+await typeLocalSdk('1.1.0')
+await new Promise((resolve) => setTimeout(resolve, 250))
+check('older local version is flagged with an upgrade command',
+  (await localSdkStatus()) === '建议升级'
+  && (await localSdkMessage()).includes(`npm i -D mock-frontend-sdk@${sdkVersionText}`),
+  { status: await localSdkStatus(), message: await localSdkMessage() })
+await typeLocalSdk(sdkVersionText)
+await new Promise((resolve) => setTimeout(resolve, 250))
+check('latest local version reports up to date',
+  (await localSdkStatus()) === '已是最新', await localSdkMessage())
+await shot('01b-scaffold-sdk')
+
 // 3) Five steps, each with the real scope in its command.
 const steps = await evaluate(`(${textOf('[data-testid="onboard-step"]')}).join('\\n---\\n')`)
 const stepCount = await evaluate(`document.querySelectorAll('[data-testid="onboard-step"]').length`)

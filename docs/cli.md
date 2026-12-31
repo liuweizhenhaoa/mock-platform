@@ -38,6 +38,8 @@
 | `probe <project>` | 运行时 `/mock/{code}{path}` 调试；HIT=0、MISS/错误=1（MISS 详情照常展示） | `--path`（必填）、`--method`（默认 POST）、`--env`（X-Mock-Env，默认 dev）、`--header K:V`（可重复）、`--scenario`（X-Mock-Scenario）、`--batch`（X-Trade-Batch）、`--body JSON\|@file` |
 
 | `frontend init <project>` | 生成前端 `mock.config.json`（路径取自平台真实规则）+ 打印可复制的接入片段；只读平台，不写业务数据 | `--env CODE`（缺省默认环境）、`--out DIR`、`--force`、`--print-only`、`--sdk-path P`、`--config-token T` |
+
+> SDK 1.2.0 起 `mock-frontend-sdk` 包内自带 `npx mock-frontend-sdk init/check`（不依赖本仓库 CLI 与平台可达性之外的环境，另支持 Next.js/Webpack 代理模板与 SDK 升级提示）；本仓库 CLI 的 `frontend init/check` 继续保留，两者生成同一字段结构的 `mock.config.json`。
 | `frontend check <project>` | 原样打印 SDK 会看到的配置答案（含 `code`/`hint`/`message`），用于接入排障；`enabled=true` 退出 0 | `--env CODE`、`--config-token T` |
 
 命令行之外，管理台左侧「前端接入」页（「探针接入」下方）用同一份平台答案生成 `mock.config.json`、Vite/入口片段与 5 步清单，可直接粘贴；接入报错的处置见 [docs/mock-client-errors.md](mock-client-errors.md)。

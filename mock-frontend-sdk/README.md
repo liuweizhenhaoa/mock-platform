@@ -1,11 +1,29 @@
 # mock-frontend-sdk
 
 让业务前端「按平台配置」决定哪些接口走 mock：浏览器 SDK（`installMockClient`）+ Vite 插件（`mockPlatformPlugin`）+ 一份 `mock.config.json`。
-零运行时依赖，纯 ESM，Node ≥ 18。
+零运行时依赖，纯 ESM，Node ≥ 18。1.2.0 起包内自带 `npx mock-frontend-sdk` 接入脚手架（`init` / `check`）与版本升级提示。
 
 安全前提（v1.1 起）：**默认不拦截**。只有同时满足「显式 `enabled: true` + 开发许可 + 平台没有下发 `enabled: false`」才会改写请求；生产构建默认把 SDK 整段剔除。
 
-## 5 步接入
+## 一键接入（npx 脚手架，1.2.0+）
+
+```bash
+# 在业务前端项目根目录：生成 mock.config.json + 对应框架代理模板
+npx mock-frontend-sdk init --project PAY --env dev --framework vite --route sdk
+#   Next.js： --framework next    生成 mock.proxy.mjs + mock.next.config.mjs
+#   Webpack： --framework webpack 生成 mock.webpack.proxy.cjs
+
+# 校验配置，并对比平台 GET /api/mock-client/sdk 声明的最新版本给出升级命令
+npx mock-frontend-sdk check
+npx mock-frontend-sdk check --strict   # SDK 过期或低于最低支持版本时退出码 1（适合 CI）
+```
+
+- `init` 平台可达时按 `/api/mock-client/config` 的真实路径清单生成（只读 token 用 `--token` 传入并写入 `configToken`）；平台不可达或 `enabled=false` 时回退 `--paths`（缺省 `/api/**`）或 `--offline` 完全离线。已有同名且内容不同的文件默认跳过，`--force` 覆盖；`--json` 输出机器可读结果。
+- `check` 读取 `mock.config.json` 并按 SDK 自身 `validateConfig` 校验；已装版本从 `node_modules/mock-frontend-sdk/package.json` 读取（或 `--sdk-version`），与平台声明比较输出 `up-to-date` / `outdated` / `unsupported` / `missing` / `unknown`；平台不可达时不会误报「已是最新」。
+- 未发布公共 npm 时：已通过 `file:` / 内部私服安装后直接 `npx mock-frontend-sdk ...`；未安装时用 `node <repo>/mock-platform/mock-frontend-sdk/bin/cli.mjs init ...`。平台端对应的浏览器入口在管理台「前端接入」页「一键接入与 SDK 版本」卡片。
+- 退出码：`0` 成功；`1` `check` 校验失败（或 `--strict` 下过期/低于最低版本）；`2` 用法、目录、平台鉴权（401/403）或读写错误。
+
+## 5 步接入（手工接入 / 需要定制时）
 
 ```bash
 # 0) 平台侧先有规则：mockctl rules <project> --env dev

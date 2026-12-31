@@ -14,3 +14,13 @@ export const getMockClientConfig = (projectCode, envCode) =>
     timeout: READ_TIMEOUT_MS,
     skipGlobalError: true
   })
+
+/**
+ * 平台声明的前端 SDK 最新版本与升级命令（公开接口，不需要 configToken）。
+ * 前端接入页用它显示「最新版本 / 升级命令 / 变更说明」，并和用户填写的本地版本做对比。
+ */
+export const getMockClientSdk = () =>
+  api.get('/mock-client/sdk', {
+    timeout: READ_TIMEOUT_MS,
+    skipGlobalError: true
+  })

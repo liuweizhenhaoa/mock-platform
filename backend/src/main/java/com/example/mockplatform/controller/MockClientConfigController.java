@@ -1,6 +1,7 @@
 package com.example.mockplatform.controller;
 
 import com.example.mockplatform.dto.MockClientConfigView;
+import com.example.mockplatform.dto.MockClientSdkView;
 import com.example.mockplatform.security.AuthMode;
 import com.example.mockplatform.service.MockClientConfigService;
 import jakarta.servlet.http.HttpServletResponse;
@@ -19,6 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -41,6 +43,11 @@ public class MockClientConfigController {
     public static final String INVALID_TOKEN_CODE = "MOCK_CLIENT_TOKEN_INVALID";
     public static final String TOKEN_NOT_CONFIGURED_CODE = "MOCK_CLIENT_TOKEN_NOT_CONFIGURED";
 
+    /** 前端 SDK 最新版本 / 最低支持版本：与 mock-frontend-sdk/package.json 的 version 同步发版。 */
+    public static final String SDK_PACKAGE_NAME = "mock-frontend-sdk";
+    public static final String SDK_LATEST_VERSION = "1.2.0";
+    public static final String SDK_MINIMUM_VERSION = "1.0.0";
+
     private final MockClientConfigService configService;
     private final AuthMode authMode;
     private final String clientToken;
@@ -54,6 +61,37 @@ public class MockClientConfigController {
         this.authMode = authMode;
         this.clientToken = clientToken == null ? "" : clientToken.trim();
         this.requireToken = requireToken;
+    }
+
+    /**
+     * 前端 SDK 版本声明：公开可读（不校验 configToken），因为接入项目在拿到 token 之前就要用它
+     * 判断本地 SDK 是否过期；返回里只有版本号与命令模板，不含任何项目数据。
+     */
+    @GetMapping("/sdk")
+    public MockClientSdkView sdk(HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        String install = "npm i -D " + SDK_PACKAGE_NAME + "@" + SDK_LATEST_VERSION;
+        return new MockClientSdkView(
+                SDK_PACKAGE_NAME,
+                SDK_LATEST_VERSION,
+                SDK_MINIMUM_VERSION,
+                "npx " + SDK_PACKAGE_NAME + " init --project <projectCode> --env <envCode>",
+                install,
+                install,
+                List.of("mock.config.json", "mock.vite.config.mjs",
+                        "mock.proxy.mjs", "mock.next.config.mjs", "mock.webpack.proxy.cjs"),
+                List.of(
+                        new MockClientSdkView.Feature(SDK_LATEST_VERSION,
+                                "npx 一键接入脚手架 + 框架代理模板",
+                                "npx mock-frontend-sdk init 按平台真实规则生成 mock.config.json，并按 Vite / Next.js / Webpack 生成代理模板；"
+                                        + "npx mock-frontend-sdk check 校验配置并对比平台最新版本给出升级提示。"),
+                        new MockClientSdkView.Feature("1.1.0",
+                                "生产防线与运行期守卫",
+                                "vite build 默认剥离 SDK 与配置，运行期只允许 loopback / allowedHosts 拦截请求。"),
+                        new MockClientSdkView.Feature("1.0.0",
+                                "配置化接入",
+                                "mock.config.json 单一配置、按接口 Case 切换与浏览器调试浮窗。")
+                ));
     }
 
     @GetMapping("/config")

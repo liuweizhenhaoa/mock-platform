@@ -1,7 +1,7 @@
 {
   "name": "mock-frontend-sdk",
-  "version": "1.1.0",
-  "description": "Mock 平台前端配置化接入：浏览器 SDK 与 Vite 插件",
+  "version": "1.2.0",
+  "description": "Mock 平台前端配置化接入：浏览器 SDK、Vite 插件与 npx 一键接入脚手架",
   "type": "module",
   "main": "./src/index.js",
   "types": "./types/index.d.ts",
@@ -22,9 +22,13 @@
     "./matcher": "./src/matcher.js",
     "./marker-labels": "./src/marker-labels.js",
     "./no-op": "./src/no-op.js",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./version": "./src/version.js",
+    "./sdk-version": "./src/sdk-version.js",
+    "./scaffold": "./src/scaffold.js"
   },
   "files": [
+    "bin",
     "src",
     "types",
     "README.md"
@@ -42,5 +46,8 @@
     "frontend",
     "dev-server"
   ],
-  "dependencies": {}
+  "dependencies": {},
+  "bin": {
+    "mock-frontend-sdk": "./bin/cli.mjs"
+  }
 }

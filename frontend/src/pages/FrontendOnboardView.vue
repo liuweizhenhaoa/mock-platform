@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from '../element'
 import { useProjectStore } from '../store/project'
-import { getMockClientConfig } from '../api/mockClient'
+import { getMockClientConfig, getMockClientSdk } from '../api/mockClient'
 import { describeApiError } from '../api/client'
 import {
   CONFIG_FILE_NAME,
@@ -11,13 +11,17 @@ import {
   HELP_LINKS,
   ONBOARD_ROUTES,
   PRODUCTION_NOTE,
+  SDK_FRAMEWORKS,
   buildMockConfig,
+  classifySdkVersion,
   entrySnippet,
   fieldRows,
   formatMockConfig,
+  frameworkTemplate,
   generateCommand,
   installCommand,
   onboardingChecklist,
+  scaffoldCommand,
   statusSnippet,
   tsSnippet,
   viteSnippet
@@ -40,6 +44,11 @@ const onboardRoute = ref('sdk')
 const realBackend = ref(DEFAULT_REAL_BACKEND)
 const sdkPath = ref('')
 const configToken = ref('')
+const framework = ref('vite')
+const localSdkVersion = ref('')
+const sdkRelease = ref(null)
+const sdkLoading = ref(false)
+const sdkError = ref('')
 
 const project = computed(() => store.currentProject)
 const envCode = computed(() => store.currentEnvironmentCode || '')
@@ -77,6 +86,18 @@ const steps = computed(() =>
 )
 const rows = computed(() => fieldRows({ config: built.value.config, platformOrigin }))
 const activeTab = ref('config')
+
+const scaffoldCmd = computed(() =>
+  scaffoldCommand({
+    projectCode: project.value?.code,
+    envCode: envCode.value,
+    framework: framework.value,
+    route: onboardRoute.value
+  })
+)
+const scaffoldTemplate = computed(() => frameworkTemplate(framework.value))
+const sdkSummary = computed(() => classifySdkVersion(localSdkVersion.value, sdkRelease.value))
+const sdkFeatures = computed(() => sdkRelease.value?.features || [])
 
 // 平台答案就是 SDK 会拿到的答案：把它的状态原样摊开，接入者不用猜。
 const platformState = computed(() => {
@@ -180,7 +201,24 @@ async function load() {
   }
 }
 
-onMounted(load)
+async function loadSdk() {
+  sdkLoading.value = true
+  sdkError.value = ''
+  try {
+    const { data } = await getMockClientSdk()
+    sdkRelease.value = data
+  } catch (error) {
+    sdkRelease.value = null
+    sdkError.value = describeApiError(error, 'SDK 版本声明读取失败')
+  } finally {
+    sdkLoading.value = false
+  }
+}
+
+onMounted(() => {
+  load()
+  loadSdk()
+})
 watch(
   () => [route.params.projectCode, route.params.envCode, store.currentEnvironmentId],
   load
@@ -277,6 +315,68 @@ watch(
           <span class="muted field-hint">只写进本地 {{ CONFIG_FILE_NAME }}，不要提交、不要打进 bundle。</span>
         </el-form-item>
       </el-form>
+    </el-card>
+
+    <el-card shadow="never" class="section-card" data-testid="onboard-scaffold-card">
+      <template #header>
+        <div class="card-head">
+          <b>一键接入与 SDK 版本</b>
+          <PtBadge :tone="sdkSummary.tone" data-testid="onboard-sdk-latest">
+            {{ sdkSummary.latestVersion ? `平台最新 ${sdkSummary.latestVersion}` : '未读取' }}
+          </PtBadge>
+        </div>
+      </template>
+      <div class="scaffold-grid">
+        <div class="scaffold-col">
+          <div class="scaffold-label">npx 一键接入：生成 {{ CONFIG_FILE_NAME }} 与对应框架代理模板</div>
+          <el-radio-group v-model="framework" size="small" data-testid="onboard-framework">
+            <el-radio-button v-for="item in SDK_FRAMEWORKS" :key="item.key" :value="item.key">
+              {{ item.label }}
+            </el-radio-button>
+          </el-radio-group>
+          <pre class="command-box scaffold-cmd" data-testid="onboard-scaffold-cmd">{{ scaffoldCmd }}</pre>
+          <div class="scaffold-actions">
+            <el-button size="small" plain data-testid="onboard-scaffold-copy" @click="copyText(scaffoldCmd, '接入命令')">
+              复制命令
+            </el-button>
+            <span class="muted">代理模板：<code class="mono" data-testid="onboard-scaffold-template">{{ scaffoldTemplate }}</code></span>
+          </div>
+          <div class="muted scaffold-note">
+            平台可达时按平台真实规则生成 paths，不可达回退到 --paths（缺省 /api/**）；加 --offline 完全离线生成。
+            生成后运行 <code class="mono">npx mock-frontend-sdk check</code> 自检并对比平台最新版本。
+          </div>
+        </div>
+        <div class="scaffold-col">
+          <div class="scaffold-label">SDK 升级提示</div>
+          <div v-if="sdkError" class="sdk-error" data-testid="onboard-sdk-error">{{ sdkError }}</div>
+          <div class="sdk-meta">
+            <span class="muted">平台最新</span>
+            <b data-testid="onboard-sdk-version">{{ sdkSummary.latestVersion || '—' }}</b>
+            <span class="muted">最低支持</span>
+            <b data-testid="onboard-sdk-minimum">{{ sdkSummary.minimumVersion || '—' }}</b>
+            <span class="muted">升级命令</span>
+            <code class="mono" data-testid="onboard-sdk-upgrade">{{ sdkSummary.upgradeCommand || '—' }}</code>
+          </div>
+          <div class="sdk-check-row">
+            <el-input
+              v-model="localSdkVersion"
+              size="small"
+              placeholder="本地已装版本，如 1.1.0"
+              class="sdk-input"
+              data-testid="onboard-local-sdk"
+            />
+            <PtBadge :tone="sdkSummary.tone" data-testid="onboard-sdk-status">{{ sdkSummary.label }}</PtBadge>
+          </div>
+          <div class="muted sdk-message" data-testid="onboard-sdk-message">{{ sdkSummary.message }}</div>
+          <ul v-if="sdkFeatures.length" class="sdk-features" data-testid="onboard-sdk-features">
+            <li v-for="item in sdkFeatures" :key="item.version + item.title" data-testid="onboard-sdk-feature">
+              <code class="mono">{{ item.version }}</code>
+              <b>{{ item.title }}</b>
+              <span class="muted">{{ item.detail }}</span>
+            </li>
+          </ul>
+        </div>
+      </div>
     </el-card>
 
     <el-row :gutter="16">
@@ -616,5 +716,91 @@ watch(
 
 .field-table {
   font-size: 12px;
+}
+
+.scaffold-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 16px 28px;
+}
+
+.scaffold-col {
+  min-width: 0;
+}
+
+.scaffold-label {
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.scaffold-cmd {
+  margin-top: 8px;
+}
+
+.scaffold-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.scaffold-note {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.sdk-meta {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 10px;
+  align-items: baseline;
+  font-size: 12px;
+}
+
+.sdk-meta code {
+  overflow-wrap: anywhere;
+}
+
+.sdk-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 6px;
+}
+
+.sdk-input {
+  max-width: 200px;
+}
+
+.sdk-message {
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.sdk-error {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--el-color-danger, #dc2626);
+}
+
+.sdk-features {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.sdk-features li {
+  margin-bottom: 4px;
+}
+
+@media (max-width: 960px) {
+  .scaffold-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

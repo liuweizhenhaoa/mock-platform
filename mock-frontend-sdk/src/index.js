@@ -24,7 +24,8 @@ import {
 } from './matcher.js';
 
 const STATE_KEY = Symbol.for('mock-platform.frontend-sdk.state');
-export const SDK_VERSION = '1.1.0';
+import { SDK_VERSION } from './version.js';
+export { SDK_VERSION };
 const XHR_EVENT_TYPES = [
   'readystatechange', 'loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend'
 ];

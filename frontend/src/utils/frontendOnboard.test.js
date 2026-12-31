@@ -7,7 +7,11 @@ import { DEFAULT_CONFIG, findCatchAllPaths, validateConfig } from '../../../mock
 import {
   CONFIG_FIELDS,
   ONBOARD_ROUTES,
+  SDK_FRAMEWORKS,
   buildMockConfig,
+  classifySdkVersion,
+  frameworkTemplate,
+  scaffoldCommand,
   entrySnippet,
   fieldRows,
   formatMockConfig,
@@ -196,4 +200,36 @@ test('the checklist offers the token flag when a token is in play', () => {
 test('install command prefers the in-repo package over a registry lookup', () => {
   assert.equal(installCommand('/repo/mock-frontend-sdk/'), 'npm i -D file:/repo/mock-frontend-sdk')
   assert.equal(installCommand(''), 'npm i -D mock-frontend-sdk')
+})
+
+test('scaffold command mirrors the CLI flags for each framework', () => {
+  assert.equal(
+    scaffoldCommand({ projectCode: 'trade', envCode: 'dev' }),
+    'npx mock-frontend-sdk init --project trade --env dev --framework vite --route sdk'
+  )
+  assert.equal(
+    scaffoldCommand({ projectCode: 'trade', envCode: 'dev', framework: 'next', route: 'plugin' }),
+    'npx mock-frontend-sdk init --project trade --env dev --framework next'
+  )
+  assert.equal(
+    scaffoldCommand({ projectCode: '', envCode: '', framework: 'webpack', platformBase: 'http://10.0.0.5:8081' }),
+    'npx mock-frontend-sdk init --project <projectCode> --env <envCode> --framework webpack --platform http://10.0.0.5:8081'
+  )
+  assert.equal(frameworkTemplate('next'), 'mock.proxy.mjs + mock.next.config.mjs')
+  assert.equal(frameworkTemplate('unknown'), 'mock.vite.config.mjs')
+  assert.equal(SDK_FRAMEWORKS.length, 3)
+})
+
+test('classifySdkVersion mirrors the SDK rules and never reports unknown as up-to-date', () => {
+  const release = { latestVersion: '1.2.0', minimumVersion: '1.1.0' }
+  assert.equal(classifySdkVersion('', release).status, 'unchecked')
+  assert.equal(classifySdkVersion('1.1.0', release).status, 'outdated')
+  assert.equal(classifySdkVersion('1.1.0', release).label, '建议升级')
+  assert.match(classifySdkVersion('1.1.0', release).message, /npm i -D mock-frontend-sdk@1\.2\.0/)
+  assert.equal(classifySdkVersion('1.0.5', release).status, 'unsupported')
+  assert.equal(classifySdkVersion('1.0.5', release).tone, 'danger')
+  assert.equal(classifySdkVersion('1.2.0', release).status, 'up-to-date')
+  assert.equal(classifySdkVersion('1.3.0', release).status, 'up-to-date')
+  assert.equal(classifySdkVersion('1.2.0', null).status, 'unknown')
+  assert.equal(classifySdkVersion('abc', release).status, 'unknown')
 })

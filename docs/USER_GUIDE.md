@@ -156,7 +156,22 @@ curl -i -X POST 'http://localhost:8081/mock/PAY/api/pay/orders' \
 - **Vite 插件**：读取 `mock.config.json` 自动注入 `server.proxy`，业务代码零改动，且浏览器全程同源（不涉及 CORS）。
 - **浏览器 SDK**：应用启动最早期调用一次 `installMockClient(config)`，自动拦截 `fetch` 和 `XMLHttpRequest`，从平台拉取该环境的规则路径，mock MISS 时回退真实后端。
 
-最省事的起步方式是用 CLI 生成配置（路径清单直接来自平台真实规则，并打印可复制片段）：
+最省事的起步方式是用 npx 脚手架一条命令生成配置与框架代理模板（SDK ≥ 1.2.0 自带 CLI，路径清单直接来自平台真实规则）：
+
+```bash
+# Vite（SDK 路线；插件路线加 --route plugin）
+npx mock-frontend-sdk init --project PAY --env dev --framework vite --route sdk
+# Next.js / Webpack
+npx mock-frontend-sdk init --project PAY --env dev --framework next
+npx mock-frontend-sdk init --project PAY --env dev --framework webpack
+
+# 校验配置并对比平台最新 SDK 版本（过期给升级命令；--strict 时退出码 1，适合 CI）
+npx mock-frontend-sdk check --strict
+```
+
+- 生成物：`mock.config.json` + 对应框架模板（`mock.vite.config.mjs` / `mock.proxy.mjs` + `mock.next.config.mjs` / `mock.webpack.proxy.cjs`）；已存在且内容不同的文件默认跳过，`--force` 才覆盖。平台不可达时用 `--paths /api/pay/**,/api/refund` 或 `--offline` 生成（缺省 `/api/**`）。
+- 平台声明最新/最低支持版本在 `GET /api/mock-client/sdk`；管理台「前端接入」页的「一键接入与 SDK 版本」卡片可切换框架复制命令、查看升级提示并输入本地已装版本即时比对。
+- `mock-frontend-sdk` 尚未发布公共 npm：已通过 `file:`/内部私服安装时直接 `npx mock-frontend-sdk ...`；未安装时用 `node <repo>/mock-platform/mock-frontend-sdk/bin/cli.mjs init ...`，或继续用仓库 CLI：
 
 ```bash
 <repo>/mock-platform/bin/mockctl frontend init PAY --env dev --out .
@@ -1225,6 +1240,7 @@ Spring RestTemplate、Spring 6.1+ RestClient（由 `resttemplate` 开关控制�
 | Mock 入口 | `http://localhost:8081/mock/{projectCode}{path}` |
 | 前端配置下发 | `GET /api/mock-client/config?projectCode=PAY&envCode=dev`（无需登录；生产环境返回 `enabled: false`） |
 | 前端接入模块 | `mock-frontend-sdk/`：`mock.config.json` + Vite 插件（`mock-frontend-sdk/vite`）或浏览器 SDK（`installMockClient`） |
+| 一键接入脚手架 / SDK 升级检查 | `npx mock-frontend-sdk init --project PAY --env dev --framework vite --route sdk`（Next.js/Webpack 加 `--framework next|webpack`；生成 `mock.config.json` + 框架代理模板，已存在默认跳过、`--force` 覆盖）；`npx mock-frontend-sdk check [--strict]`（校验配置并对比最新版本，过期给升级命令）；未发布 npm 时用 `node mock-frontend-sdk/bin/cli.mjs`。版本声明：`GET /api/mock-client/sdk`（公开，返回 `latestVersion`/`minimumVersion`/升级命令/变更列表） |
 | 必填环境头 | `X-Mock-Env: <envCode>`（默认环境也必须带） |
 | 演示规则 | `curl -i 'http://localhost:8081/mock/DEMO/api/users/1' -H 'X-Mock-Env: default'` |
 | JSON 请求示例 | `curl -i -X POST 'http://localhost:8081/mock/PAY/api/pay/orders' -H 'X-Mock-Env: dev' -H 'Content-Type: application/json' --data-raw '{"order":{"amount":1000}}'` |
