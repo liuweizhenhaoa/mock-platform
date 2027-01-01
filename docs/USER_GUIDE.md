@@ -1154,6 +1154,10 @@ curl -sS -X POST "http://localhost:8081/mock/sample-shop/api/pay" \
 
 GraphQL 接口直接按普通 HTTP 规则配：路径填 `/graphql`，条件来源选「GraphQL 操作」，比较值填操作名（如 `CreateOrder`）。平台会从请求里解析操作名——POST 请求体里 `operationName` 字段优先，其次解析 `query` 文本；GET 请求用 `operationName` / `query` 参数。匿名操作（不写名字的 `query { ... }`）算「空名」，`equals` 留空可命中；非 GraphQL 请求只有选「不存在」算子时命中。解析不出操作名的请求会进 404 诊断，并告诉你实际解析到的操作名。
 
+### 5.18 SSE 流式 mock
+
+把规则的 Content-Type 配成 `text/event-stream`，响应体里用空行分隔多个事件块，平台就会按 SSE 流式逐帧推给调用方：每帧独立渲染（`{{seq}}` / `{{now}}` 每帧新值），默认按体里的块数决定事件数、每 200ms 一帧。想自己控制，就在规则的自定义响应头里加 `X-Mock-Sse-Count`（总事件数，帧模板循环复用）和 `X-Mock-Sse-Interval`（间隔毫秒，上限 5000），这两个头会作为生效值回显。裸文本块会自动包成 `data:` 帧；已经写了 `event:` / `id:` / `data:` 的块原样保留。
+
 ## 6. 代理录制 / 回放
 
 录制用于把业务应用真实发出的出站 HTTP 调用抓下来，再一键生成一条停用的 HTTP Mock 草稿规则。

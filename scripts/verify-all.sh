@@ -669,6 +669,19 @@ else
   tail -40 "$rec2rules_log"
 fi
 
+echo "== SSE 流式 mock API (isolated) ==" # R42
+# R42 delivery: rules with Content-Type text/event-stream stream real SSE — the body splits into
+# event frame templates on blank lines, each frame re-rendered per event ({{seq}}/{{now}} fresh),
+# flushed per frame. X-Mock-Sse-Count / X-Mock-Sse-Interval are the allowlisted rule headers;
+# defaults echo back; non-SSE rules stay single-shot; faults still take precedence.
+sse_log="$ROOT/logs/verify-sse-mock.log"
+if bash "$ROOT/scripts/verify-sse-mock.sh" > "$sse_log" 2>&1; then
+  ok "SSE 流式 mock：逐帧渲染 flush、事件数循环取模、间隔计时、默认回显、非 SSE 单帧、404 不受影响 (isolated)"
+else
+  bad "SSE 流式 mock：逐帧渲染 flush、事件数循环取模、间隔计时、默认回显、非 SSE 单帧、404 不受影响 (isolated)"
+  tail -40 "$sse_log"
+fi
+
 echo "== GraphQL mock API (isolated) ==" # R41
 # R41 delivery: the new GRAPHQL_OPERATION match condition selects rules by the request's GraphQL
 # operation name — POST body operationName field takes precedence, then the query text; GET uses

@@ -13,8 +13,9 @@ import java.util.regex.Pattern;
  * Validates user-configured response headers and applies them to a mock response.
  *
  * <p>Hop-by-hop and framing headers are rejected at save time and filtered again at
- * response time. Platform-owned headers (X-Mock-*) and Content-Type are ignored:
- * the platform sets X-Mock-Rule-Id / X-Mock-Delay-Ms itself, and content type always
+ * response time. Platform-owned headers (X-Mock-*) and Content-Type are ignored, except the
+ * SSE stream config pair X-Mock-Sse-Count / X-Mock-Sse-Interval which the platform reads and
+ * echoes back. The platform sets X-Mock-Rule-Id / X-Mock-Delay-Ms itself, and content type always
  * comes from the rule's dedicated contentType field.</p>
  */
 public final class ResponseHeaderPolicy {
@@ -113,7 +114,15 @@ public final class ResponseHeaderPolicy {
         }
     }
 
+    /**
+     * SSE 流式配置头（R42）显式放行：它们是平台读取的规则配置（事件数 / 事件间隔），
+     * 同时作为证据头回显给调用方；其余 X-Mock-* 仍归平台独占。
+     */
+    private static final Set<String> SSE_CONFIG_HEADERS = Set.of(
+            "x-mock-sse-count", "x-mock-sse-interval");
+
     private static boolean isPlatformOwned(String lowerName) {
-        return lowerName.startsWith("x-mock-") || "content-type".equals(lowerName);
+        return (lowerName.startsWith("x-mock-") && !SSE_CONFIG_HEADERS.contains(lowerName))
+                || "content-type".equals(lowerName);
     }
 }

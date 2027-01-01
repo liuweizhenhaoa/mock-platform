@@ -1571,6 +1571,17 @@ GraphQL 请求（POST `/graphql`，body `{query, operationName?, variables?}`，
 - 门禁：`GraphqlMockIntegrationTest` 6 组（POST 字段优先/query 文本、匿名 equals ""、GET 参数两种、notEquals/contains/regex、非 GraphQL notExists、诊断含操作名且不回落、normalize 校验）；`scripts/verify-graphql-mock.sh` 25 项隔离验收（含未知来源保存 400）；`scripts/ui_frontend_graphql_condition_smoke.sh` + `scripts/verify-frontend-graphql-condition-ui.mjs` 20 项 CDP（条件源下拉、自动解析、保存落库 field=null、GET operationName/query 文本与 POST 孪生规则真实命中）。均已登记 `scripts/verify-all.sh`。
 - 已知边界：`subscription` 操作名可被解析与匹配，但平台返回的是一次性 HTTP 响应（无事件流）；多操作文档请求须带 `operationName`，否则按 query 文本里第一个命名操作匹配。
 
+### 7.20 SSE 流式 mock（R42）
+
+规则的 Content-Type 配成 `text/event-stream` 即成为 SSE 流式应答：渲染前的响应体按「空行分隔」切成事件帧模板，平台逐帧渲染（`{{seq}}` / `{{now}}` / 场景变量每帧重新取值）、逐帧 `flush`，真实分块推给调用方，最后一帧发出后由服务端收尾（不保活）。
+
+- 配置（走规则的自定义响应头，`ResponseHeaderPolicy` 对这对头显式放行——其余 `X-Mock-*` 仍归平台独占）：`X-Mock-Sse-Count` 总事件数（缺省 = 体里的帧数，上限 1000，帧模板循环取模复用）；`X-Mock-Sse-Interval` 事件间隔毫秒（缺省 200，上限 5000）。生效值作为证据头回显（`X-Mock-Sse-Count` / `X-Mock-Sse-Interval`），无配置时也能看到实际值。
+- 帧格式：块内已有 `data:` / `event:` / `id:` / `retry:` / `:` 前缀的原样保留；裸块整块包成 `data: <行>` 帧并保证帧尾空行。`delayMs` / 响应序列 / 场景变量 / 抽取在进入流之前照常生效。
+- 优先级与降级：故障注入优先于流（命中断连走 R21 既有路径）；无真实 servlet 通道的调用方（探针内部转发 `handle(projectCode, request)` 两参形态）退化为单帧折叠应答并回显 `X-Mock-Sse-Folded: true`。流式期间客户端断开按已发出帧数记账，不抛 500。
+- 日志：调用日志 responseSummary 记「200 SSE 流：N/总数 个事件，间隔 X ms，流式耗时 Y ms，首帧：…」；`X-Mock-Trace-Id` 写在流上。
+- 门禁：`SseMockIntegrationTest` 4 组（count 循环取模 + interval 计时 + data: 包装 + seq 逐帧递增、默认块数/间隔与已有字段不重包、非 SSE 不进流、无 servlet 折叠）；`scripts/verify-sse-mock.sh` 19 项隔离验收（curl -N 真读流，帧数 / 回显头 / 帧间递增 / 耗时下限 / 非 SSE / 404）。已登记 `scripts/verify-all.sh`。本轮无 UI 改动（向导原本即可配 text/event-stream 与自定义响应头）。
+- 已知边界：平台在最后一帧后关闭连接，不实现无限保活流；HTTP/1.1 分块语义由容器处理；`subscription` 类 GraphQL 订阅建议用本能力循环帧替代。
+
 ## 8. 测试、构建与验收
 
 ### 8.1 构建验证
@@ -1796,6 +1807,7 @@ RUN_UI_SMOKE=1 ./scripts/verify-annotation-mock.sh
 - `ui_frontend_expiry_reminder_smoke.sh` + `verify-frontend-expiry-reminder-ui.mjs`：过期提醒弹窗 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP；R31，29 项）——规则页面 hover「规则分析」点「到期提醒」；默认 7 天汇总（环境、窗口、共 3 条 · 已过期 1 · 即将到期 2）、3 条规则按到期时间升序且已过期/即将到期徽标、已过期与剩余时长文案、环境责任人与规则责任人回退文案、分组 2 组（环境责任人 2 条在前、alice 1 条）、20 天后与永久规则不出现；切 1 天 2 条、切 30 天 4 条并纳入 20 天后规则与 bob 分组；点「打开规则」弹窗关闭且编辑器责任人输入框带出 alice；改为 carol 点「保存并试跑」后接口责任人变为 carol；重新打开弹窗条目与分组显示 carol（alice 不再出现）。
 - `verify-rule-impact.sh`：规则影响范围 API 隔离门禁（随机端口 + 临时 file db，R30，68 项）——造 5 条 /pay 规则（Case / 兜底 / 低优先级 / 停用高优先级 / 独立接口）与引用 Case 规则的生效场景并真实命中，校验 Case 规则 `riskLevel=HIGH`、`summary` 带场景引用与 24h 命中次数及接管规则、`traffic.recent` 2 条 trace、`scenarios[0].current=true`、`competitors` 3 条按 `priority desc, id asc` 排列且停用规则不算 `evaluatedBefore`、`nextActive` 指向兜底；兜底规则 HIGH 且被 Case 先匹配（`evaluatedBefore=true`）、停用后由低优先级接管；低优先级 MEDIUM 且无 `nextActive`、`warnings` 点名 2 条更高优先级规则；停用规则 NONE 与「规则已停用」；独立接口 LOW 且提示同环境没有同接口规则；`hours=1/168` 回显且 `summary` 随窗口改写、`hours=0/169` 400、未知与跨项目规则 404；影响范围查询前后调用日志总数不变。
 - `ui_frontend_rule_impact_smoke.sh` + `verify-frontend-rule-impact-ui.mjs`：规则影响范围 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP；R30，47 项）——按接口视图 `/pay` Case 行「影响范围」入口打开同一弹窗；按规则视图行菜单「影响范围」展示「影响较高」徽标、当前生效状态、含场景与接管规则的结论、24h 命中次数与最近命中时间、接管说明、需要留意清单（含停用后果）、1 个当前生效场景、3 条同接口规则（已停用 / 停用后接管 / 排在后面）与 2 条 trace 证据；切「近 1 小时」重算命中并刷新保持结果；低优先级规则显示「有一定影响」、0 命中、无后续规则可接管、2 条更高优先级规则提示与空场景说明；停用规则显示「无流量影响 / 已停用 / 当前未生效」；独立接口显示「影响较低」与空同接口/空命中说明；编辑器「更多」→「影响范围」打开的是当前编辑规则。
+- `verify-sse-mock.sh`：SSE 流式 mock API 隔离门禁（随机端口 + 临时 file db，R42，19 项）——`text/event-stream` 规则 curl -N 真读流：`X-Mock-Sse-Count/Interval` 回显、帧数 4（3 帧模板循环取模）、裸块包成 `data:` 帧、`{{seq}}` 帧间连续递增、流式总耗时 ≥ 2 次间隔；缺省规则事件数 = 块数 2、间隔 200、已有 `event:`/`id:` 字段的块不重包、耗时 ≥ 1 次间隔；普通 JSON 规则单帧应答且空行原样；未命中 404 不受影响。
 - `verify-graphql-mock.sh`：GraphQL mock API 隔离门禁（随机端口 + 临时 file db，R41，25 项）——`GRAPHQL_OPERATION` equals 规则（无字段名）创建、匿名空名规则、notExists 规则与未知来源 `GQL` 保存 400；POST /mock 操作名选规则（体 `operationName` 字段优先、无字段时解析 query 文本的 mutation/query 命名操作）；匿名 `{ orders { id } }` 命中空名规则；非 GraphQL JSON 与非 JSON 体命中 notExists；GET `?operationName=` 与 `?query=`（URL 编码）命中 GET 规则；`mutation CancelOrder` 不满足时 404 `CONDITIONS_MISMATCH` 且诊断含解析出的操作名与最接近候选 gql-create。
 - `ui_frontend_graphql_condition_smoke.sh` + `verify-frontend-graphql-condition-ui.mjs`：GraphQL 操作条件 CDP 常备门禁（隔离后端 + vite preview + 无头 Chrome；无 Chrome 时 SKIP；R41，20 项）——新建规则向导第 1 步展开「匹配条件」→「条件匹配（逐项填）」+ 添加 → 来源下拉选「GraphQL 操作」→ 字段输入被「操作名自动解析」取代 → 填比较值与规则名 → 第 2 步填响应体 → 第 3 步保存并试跑 → API 复核 `matchConditions[0]` source=GRAPHQL_OPERATION、field 缺省、value=QueryOrders → GET `?operationName=` 与 `?query=`（文本参数）真实命中 UI 建的规则、API 建的 POST 孪生规则命中 POST 体 query 文本。
 - `verify-recording-method-rule.sh`：录制转方法级规则 API 隔离门禁（随机端口 + 临时 file db，R40，35 项）——预检正常草稿（dryRun、draft 类名/停用/RECORDING、响应体长度 28、无冲突）且零写入；无响应体 / 非 JSON 响应体 400、不存在的录制 404；提交生成 source=RECORDING 停用 UNVERIFIED 规则并带幂等键；同键同指纹回放 `idempotentReplay=true` 不重复生成、同键不同指纹 409、非法键 400 且零写入；生产环境预检与提交均 400「生产环境禁止」且零写入；规则 returnJson 等于录制响应体、paramTypes 取请求值。

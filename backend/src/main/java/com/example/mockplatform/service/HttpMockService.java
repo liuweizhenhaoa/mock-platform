@@ -925,9 +925,159 @@ public class HttpMockService {
             return ResponseEntity.status(statusCode).headers(responseHeaders).body(new byte[0]);
         }
 
+        if (fault == null && contentType != null
+                && contentType.toLowerCase(Locale.ROOT).contains("text/event-stream")) {
+            // 传原始模板（未渲染）：每个事件帧独立渲染，{{seq}}/{{now}} 每帧取新值。
+            return streamSse(project, environmentCode, rule, request, method, path, queryString,
+                    headers, body, startedAt, diagnostics, clientTraceId, tradeBatch, ruleVersion,
+                    servletResponse, responseHeaders, statusCode,
+                    bodySource == null ? "" : bodySource, delayMs, scenarioVars);
+        }
+
         return ResponseEntity.status(statusCode)
                 .headers(responseHeaders)
                 .body(responseBytes);
+    }
+
+    /** SSE 事件数与事件间隔的内部上限，防止配置失误把连接挂死。 */
+    private static final int SSE_MAX_EVENTS = 1000;
+    private static final int SSE_MAX_INTERVAL_MS = 5000;
+    private static final int SSE_DEFAULT_INTERVAL_MS = 200;
+
+    /**
+     * SSE 流式应答（R42）：规则的 Content-Type 为 {@code text/event-stream} 时，渲染后的响应体
+     * 按「空行分隔」切成事件帧模板，逐帧渲染（{@code {{seq}}}/`{{now}}` 每帧重新取值）、逐帧
+     * flush，真实流式推给调用方。配置走规则的自定义响应头：{@code X-Mock-Sse-Count} 总事件数
+     * （缺省为体里的帧数，至少 1）、{@code X-Mock-Sse-Interval} 事件间隔毫秒（缺省 200，上限
+     * 5000）。故障注入优先于流（命中故障时走既有断连路径不进流）。仅在带真实 servlet 的入口
+     * 生效；无 servlet 的调用方回退单帧应答。响应结束后连接由服务端收尾（不保活）。
+     */
+    private ResponseEntity<byte[]> streamSse(Project project, String environmentCode,
+                                             HttpMockRule rule, HttpServletRequest request,
+                                             String method, String path, String queryString,
+                                             String headers, String body, long startedAt,
+                                             String diagnostics, String clientTraceId,
+                                             String tradeBatch, RuleVersion ruleVersion,
+                                             HttpServletResponse servletResponse,
+                                             HttpHeaders responseHeaders, int statusCode,
+                                             String renderedBody, int delayMs,
+                                             Map<String, String> scenarioVars) {
+        int intervalMs = sseHeaderInt(responseHeaders, "X-Mock-Sse-Interval", SSE_DEFAULT_INTERVAL_MS);
+        intervalMs = Math.max(0, Math.min(intervalMs, SSE_MAX_INTERVAL_MS));
+        int blockCount = Math.max(1, sseBlocks(renderedBody).size());
+        int count = sseHeaderInt(responseHeaders, "X-Mock-Sse-Count", blockCount);
+        count = Math.max(1, Math.min(count, SSE_MAX_EVENTS));
+        // 生效值作为证据头回显（缺省配置时调用方也能看到实际事件数 / 间隔）。
+        responseHeaders.set("X-Mock-Sse-Count", String.valueOf(count));
+        responseHeaders.set("X-Mock-Sse-Interval", String.valueOf(intervalMs));
+
+        // 无真实 servlet（探针内部转发等）：退化为一次性应答，内容为第一帧，头里说明流被折叠。
+        if (servletResponse == null) {
+            responseHeaders.set("X-Mock-Sse-Folded", "true");
+            String first = ensureSseFrame(templateRenderer.render(
+                    sseBlocks(renderedBody).get(0), templateContext(request, method, path, body, rule),
+                    scenarioVars));
+            byte[] folded = first.getBytes(StandardCharsets.UTF_8);
+            String foldedSummary = statusCode + " SSE 折叠应答（无流式通道）：1/" + count + " 个事件，"
+                    + folded.length + " 字节";
+            String traceId = logService.recordDetailed(project.getId(), environmentCode, "HTTP",
+                    method + " " + path, true, rule.getId(), rule.getName(), null,
+                    requestSummary(method, path, queryString), headers, body,
+                    foldedSummary, elapsedMsCeil(startedAt),
+                    method, path, sanitizeQuery(queryString), diagnostics,
+                    ruleVersion == null ? null : ruleVersion.getId(),
+                    ruleVersion == null ? null : ruleVersion.getVersionNumber(),
+                    request.getRemoteAddr(), clientTraceId, tradeBatch);
+            responseHeaders.set("X-Mock-Trace-Id", traceId);
+            return ResponseEntity.status(statusCode).headers(responseHeaders).body(folded);
+        }
+
+        Map<String, String> ctx = templateContext(request, method, path, body, rule);
+        long streamStarted = System.nanoTime();
+        int written = 0;
+        try {
+            servletResponse.setStatus(statusCode);
+            for (Map.Entry<String, List<String>> entry : responseHeaders.entrySet()) {
+                for (String value : entry.getValue()) {
+                    servletResponse.addHeader(entry.getKey(), value);
+                }
+            }
+            servletResponse.setContentType("text/event-stream;charset=UTF-8");
+            java.io.PrintWriter writer = servletResponse.getWriter();
+            for (int i = 1; i <= count; i++) {
+                List<String> blocks = sseBlocks(renderedBody);
+                String template = blocks.get((i - 1) % blocks.size());
+                String rendered = templateRenderer.render(template, ctx, scenarioVars);
+                writer.write(ensureSseFrame(rendered));
+                writer.flush();
+                servletResponse.flushBuffer();
+                written = i;
+                if (i < count && intervalMs > 0) {
+                    Thread.sleep(intervalMs);
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            // 客户端提前断开等 IO 异常：记录已发出的事件数，不再抛错（连接已不可用）。
+        }
+        long streamMs = (System.nanoTime() - streamStarted) / 1_000_000;
+        String firstEvent = sseBlocks(renderedBody).get(0);
+        String summary = statusCode + " SSE 流：" + written + "/" + count + " 个事件，间隔 "
+                + intervalMs + " ms，流式耗时 " + streamMs + " ms，首帧："
+                + snippet(ensureSseFrame(firstEvent));
+        String traceId = logService.recordDetailed(project.getId(), environmentCode, "HTTP",
+                method + " " + path, true, rule.getId(), rule.getName(), null,
+                requestSummary(method, path, queryString), headers, body,
+                summary, elapsedMsCeil(startedAt),
+                method, path, sanitizeQuery(queryString), diagnostics,
+                ruleVersion == null ? null : ruleVersion.getId(),
+                ruleVersion == null ? null : ruleVersion.getVersionNumber(),
+                request.getRemoteAddr(), clientTraceId, tradeBatch);
+        servletResponse.setHeader("X-Mock-Trace-Id", traceId);
+        // 响应已提交（流已写出），Spring 不得再追加任何内容。
+        return ResponseEntity.status(statusCode).headers(responseHeaders).body(null);
+    }
+
+    /** 按空行（\n\n 或 \r\n\r\n）把 SSE 模板切成事件帧模板；没有空行时整块算一帧。 */
+    private static List<String> sseBlocks(String body) {
+        if (body == null || body.isBlank()) {
+            return List.of("");
+        }
+        List<String> blocks = new ArrayList<>();
+        for (String block : body.split("\\r?\\n\\r?\\n")) {
+            if (!block.isBlank()) {
+                blocks.add(block);
+            }
+        }
+        return blocks.isEmpty() ? List.of(body) : blocks;
+    }
+
+    /** 单帧必须是合法 SSE 帧：无字段前缀的内容包成 data: 行，帧尾保证空行结束。 */
+    private static String ensureSseFrame(String rendered) {
+        String text = rendered == null ? "" : rendered.stripTrailing();
+        boolean framed = text.lines().anyMatch(line -> {
+            String trimmed = line.trim();
+            return trimmed.startsWith("data:") || trimmed.startsWith("event:")
+                    || trimmed.startsWith("id:") || trimmed.startsWith("retry:")
+                    || trimmed.startsWith(":");
+        });
+        String frame = framed ? text : text.lines()
+                .map(line -> "data: " + line)
+                .collect(java.util.stream.Collectors.joining("\n"));
+        return frame + "\n\n";
+    }
+
+    private static int sseHeaderInt(HttpHeaders headers, String name, int defaultValue) {
+        String raw = headers.getFirst(name);
+        if (raw == null || raw.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            return Integer.parseInt(raw.trim());
+        } catch (NumberFormatException e) {
+            return defaultValue;
+        }
     }
 
     /**
