@@ -13,6 +13,10 @@
     <artifactId>mock-platform-backend</artifactId>
     <name>mock-platform-backend</name>
 
+    <properties>
+        <grpc.version>1.65.1</grpc.version>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -59,6 +63,17 @@
             <groupId>org.springdoc</groupId>
             <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
             <version>2.6.0</version>
+        </dependency>
+        <!-- R44 gRPC mock：只引 netty 传输与 stub（自定义字节编组，不依赖 protobuf 运行时） -->
+        <dependency>
+            <groupId>io.grpc</groupId>
+            <artifactId>grpc-netty</artifactId>
+            <version>${grpc.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.grpc</groupId>
+            <artifactId>grpc-stub</artifactId>
+            <version>${grpc.version}</version>
         </dependency>
         <dependency>
             <groupId>org.projectlombok</groupId>

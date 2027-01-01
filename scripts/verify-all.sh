@@ -669,6 +669,20 @@ else
   tail -40 "$rec2rules_log"
 fi
 
+echo "== gRPC mock API (isolated) ==" # R44
+# R44 delivery: opt-in gRPC server (mock.grpc.enabled=true, port mock.grpc.port) on a separate
+# port serves /pkg.Service/Method HTTP rules as byte-marshalled unary gRPC methods (no proto
+# needed). Text and base64: payloads, priority/path/method matching, grpc-status header errors,
+# bad base64, disabled/unregistered methods, project/env/production guards, refresh after rule
+# deletion, and GRPC invocation logs.
+grpc_log="$ROOT/logs/verify-grpc-mock.log"
+if bash "$ROOT/scripts/verify-grpc-mock.sh" > "$grpc_log" 2>&1; then
+  ok "gRPC mock：文本/base64 响应、优先级与方法过滤、grpc-status 错误、守卫状态码、刷新重建、调用日志 (isolated)"
+else
+  bad "gRPC mock：文本/base64 响应、优先级与方法过滤、grpc-status 错误、守卫状态码、刷新重建、调用日志 (isolated)"
+  tail -40 "$grpc_log"
+fi
+
 echo "== WebSocket mock API (isolated) ==" # R43
 # R43 delivery: /mock-ws/{projectCode}/{env}?path=/room/1 serves WebSocket via tomcat-embed-websocket
 # (no new dependency). Unmatched messages echo; ANY/GET rules render the response body as a message

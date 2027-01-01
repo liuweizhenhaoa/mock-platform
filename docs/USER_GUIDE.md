@@ -1162,7 +1162,13 @@ GraphQL 接口直接按普通 HTTP 规则配：路径填 `/graphql`，条件来�
 
 WebSocket 接口用 `/mock-ws/{项目编码}/{环境}?path=/房间/1` 连接，路径放在 `path` 参数里。规则照常建：方法选 `ANY` 或 `GET`，路径填 WS 路径（支持通配，如 `/room/**`），响应体就是发给客户端的那条消息——里面可以用 `{{request.body}}`（收到的消息）、`{{request.path}}`、`{{request.method}}`。没命中任何规则时原样把消息回显（echo）。单条消息超过 64KB 会被断开；生产环境的连接直接拒绝；未知项目、未知环境也会被关闭并给出原因码。
 
-## 6. 代理录制 / 回放
+### 5.20 gRPC mock
+
+gRPC mock 默认关闭，启动时加 `--mock.grpc.enabled=true`（端口默认 9091，可用 `--mock.grpc.port=9091` 改）。开启后，HTTP 规则页里路径写成 `/包名.服务名/方法名`（如 `/demo.Greeter/SayHello`）、方法选 `POST` 或 `ANY` 的规则就是该 gRPC 方法的 mock，不用写 proto。调用方在 gRPC 元数据里带 `x-mock-project`（项目编码）和 `x-mock-env`（环境编码，缺省 `default`）。
+
+规则响应体直接作为返回消息：普通文本按 UTF-8 发回；要返回二进制（比如 protobuf 字节）就在响应体里写 `base64:` 加 base64 串。要模拟 gRPC 报错，在规则响应头里加 `grpc-status`（数字状态码，如 5）和可选的 `grpc-message`。没有命中规则的调用返回 UNIMPLEMENTED，并带上 `MOCK_GRPC_NO_RULE`。
+
+
 
 录制用于把业务应用真实发出的出站 HTTP 调用抓下来，再一键生成一条停用的 HTTP Mock 草稿规则。
 
