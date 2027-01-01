@@ -18,6 +18,7 @@ import PtBadge from '../components/ui/PtBadge.vue'
 import PtIcon from '../components/ui/PtIcon.vue'
 import RecordingsToRulesDialog from '../components/RecordingsToRulesDialog.vue'
 import HarImportDialog from '../components/HarImportDialog.vue'
+import RecordingMethodRuleDialog from '../components/RecordingMethodRuleDialog.vue'
 import { MAX_BATCH_CONVERSION } from '../utils/recordingsToRules'
 import { formatDateTime } from '../utils/time'
 
@@ -55,6 +56,24 @@ const batchChecked = computed(() => [...batchIds.value].map(Number))
 const toRulesVisible = ref(false)
 // HAR 流量文件导入（R27）：任意环境（生产除外）可打开，不依赖当前录制列表
 const harVisible = ref(false)
+// 录制转方法规则（R40）：单条录制 → JVM 方法级规则草稿
+const methodRuleVisible = ref(false)
+
+function openMethodRuleDialog() {
+  if (isProduction.value) return
+  if (!selected.value) return
+  methodRuleVisible.value = true
+}
+
+function onMethodRuleCreated({ ruleId }) {
+  methodRuleVisible.value = false
+  if (project.value && environment.value && ruleId) {
+    router.push({
+      path: `/p/${project.value.code}/e/${environment.value.code}/method-rules`,
+      query: { editRuleId: String(ruleId) }
+    })
+  }
+}
 
 function toggleBatchMode() {
   batchMode.value = !batchMode.value
@@ -486,6 +505,15 @@ function methodType(method) {
               :loading="generatingId === selected.id"
               @click="generate(selected)"
             >生成停用规则</el-button>
+            <el-button
+              size="small"
+              :disabled="isProduction || selected.responseSkipped || !selected.responseBody"
+              :title="isProduction
+                ? '生产环境不允许录制转方法规则'
+                : '把这条录制的响应体变成 JVM 方法级规则草稿（类名/方法名由你指定）'"
+              data-testid="open-method-rule"
+              @click="openMethodRuleDialog"
+            >转方法规则</el-button>
             <el-button size="small" type="danger" plain @click="removeItem(selected)">删除</el-button>
           </div>
         </div>
@@ -575,6 +603,14 @@ function methodType(method) {
       :project-id="store.currentId"
       :environment="environment"
       @done="onHarImported"
+    />
+
+    <RecordingMethodRuleDialog
+      v-model="methodRuleVisible"
+      :project-id="store.currentId"
+      :recording="selected"
+      :environment="environment"
+      @done="onMethodRuleCreated"
     />
   </div>
 </template>

@@ -29,6 +29,7 @@ import java.util.regex.PatternSyntaxException;
 public class MethodRuleService {
 
     public static final String RESOURCE_TYPE = "METHOD_RULE";
+    public static final String SOURCE_RECORDING = "RECORDING";
     private static final long DEFAULT_TTL_SECONDS = 24L * 3600;
 
     private final MethodMockRuleRepository ruleRepository;
@@ -139,6 +140,7 @@ public class MethodRuleService {
     private void applyOrigin(MethodMockRule rule, RuleOrigin origin) {
         boolean annotation = AnnotationRuleService.SOURCE_ANNOTATION.equals(origin.source());
         rule.setSource(annotation ? AnnotationRuleService.SOURCE_ANNOTATION
+                : SOURCE_RECORDING.equals(origin.source()) ? SOURCE_RECORDING
                 : AnnotationRuleService.SOURCE_MANUAL);
         rule.setAgentId(blankToNull(origin.agentId()));
         rule.setParamTypes(blankToNull(origin.paramTypes()));

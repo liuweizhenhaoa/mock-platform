@@ -28,3 +28,9 @@ export const previewHarImport = (projectId, payload) =>
 
 export const commitHarImport = (projectId, payload) =>
   api.post(`/projects/${projectId}/recordings/har/import`, payload)
+
+export const previewRecordingMethodRule = (projectId, recordingId, payload) =>
+  api.post(`/projects/${projectId}/recordings/${recordingId}/method-rule/preview`, payload)
+
+export const commitRecordingMethodRule = (projectId, recordingId, payload) =>
+  api.post(`/projects/${projectId}/recordings/${recordingId}/method-rule`, payload)

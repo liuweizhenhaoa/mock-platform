@@ -669,6 +669,19 @@ else
   tail -40 "$rec2rules_log"
 fi
 
+echo "== 录制转方法级规则 API (isolated) ==" # R40
+# R40 delivery: one recording's response body becomes a JVM method-level rule draft
+# (source=RECORDING, disabled, UNVERIFIED). Preview validates ownership/body usability and never
+# writes; commit honors the R25-style idempotency key (replay / fingerprint 409); production
+# environments are refused on both endpoints; method-rule list confirms returnJson provenance.
+r2m_log="$ROOT/logs/verify-recording-method-rule.log"
+if bash "$ROOT/scripts/verify-recording-method-rule.sh" > "$r2m_log" 2>&1; then
+  ok "录制转方法规则：预检零写入、无响应体/非 JSON 拒绝、停用草稿、幂等回放与指纹 409、生产拒绝 (isolated)"
+else
+  bad "录制转方法规则：预检零写入、无响应体/非 JSON 拒绝、停用草稿、幂等回放与指纹 409、生产拒绝 (isolated)"
+  tail -40 "$r2m_log"
+fi
+
 echo "== 批量转规则提交端点幂等键 (isolated) =="
 # Round-25 delivery: the commit endpoint accepts an optional idempotencyKey. First keyed commit
 # stores the response snapshot in the same transaction as the rule writes; same-key reruns replay
@@ -693,6 +706,18 @@ if bash "$ROOT/scripts/ui_frontend_recordings_to_rules_smoke.sh" > "$rec2rules_u
 else
   bad "录制转规则向导：批量勾选、预检脱敏、草稿停用、skip/覆盖、selector 与生产禁用一致 (CDP)"
   tail -30 "$rec2rules_ui_log"
+fi
+
+echo "== Admin console 录制转方法规则对话框 (CDP) ==" # R40
+# Round-40 console half: the 流量录制 page detail gains 转方法规则 → wizard (class/method/args) →
+# preview draft without writes → commit creates the source=RECORDING disabled rule and jumps to
+# the method-rules page. Disabled button for skipped-body recordings and in production.
+r2m_ui_log="$ROOT/logs/verify-frontend-recording-method-rule-ui.log"
+if bash "$ROOT/scripts/ui_frontend_recording_method_rule_smoke.sh" > "$r2m_ui_log" 2>&1; then
+  ok "录制转方法规则对话框：填类名/方法名、预检、生成跳转、无响应体与生产禁用一致 (CDP)"
+else
+  bad "录制转方法规则对话框：填类名/方法名、预检、生成跳转、无响应体与生产禁用一致 (CDP)"
+  tail -30 "$r2m_ui_log"
 fi
 
 echo "== Admin console 导入 HAR 生成规则 (CDP) =="
