@@ -1080,6 +1080,35 @@ public class HttpMockService {
         }
     }
 
+    /** WebSocket mock（R43）：按环境选「ANY/GET + 路径匹配」的生效规则；找不到返回 null。 */
+    public HttpMockRule matchWebSocketRule(Project project, Environment environment, String path) {
+        Instant now = Instant.now();
+        return ruleRepository
+                .findByProjectIdAndEnabledTrueAndEnvironmentIdOrderByPriorityDescIdAsc(
+                        project.getId(), environment.getId())
+                .stream()
+                .filter(rule -> rule.getExpiresAt() == null || rule.getExpiresAt().isAfter(now))
+                .filter(rule -> "ANY".equalsIgnoreCase(rule.getMethod())
+                        || "GET".equalsIgnoreCase(rule.getMethod()))
+                .filter(rule -> pathMatches(rule.getPath(), path))
+                .findFirst()
+                .orElse(null);
+    }
+
+    /** WebSocket 消息的模板上下文：request.body 为收到的消息文本，request.path 为 WS 路径。 */
+    public Map<String, String> webSocketTemplateContext(String path, String messageText) {
+        Map<String, String> ctx = new LinkedHashMap<>();
+        ctx.put("request.method", "WS");
+        ctx.put("request.path", path);
+        ctx.put("request.body", messageText);
+        return ctx;
+    }
+
+    /** WebSocket mock 的项目解析：按编码找项目，找不到返回 null。 */
+    public Project findWebSocketProject(String projectCode) {
+        return projectRepository.findByCode(projectCode).orElse(null);
+    }
+
     /**
      * 场景响应字段抽取（backlog #2 / R23）：本请求命中的成员若配了抽取规则，就从「最终渲染后的
      * 响应体」按 from 路径抽标量写入场景动态变量。每条规则产出一行审计记录 {var, from, status}：

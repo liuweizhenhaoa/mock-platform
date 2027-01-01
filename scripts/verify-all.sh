@@ -669,6 +669,20 @@ else
   tail -40 "$rec2rules_log"
 fi
 
+echo "== WebSocket mock API (isolated) ==" # R43
+# R43 delivery: /mock-ws/{projectCode}/{env}?path=/room/1 serves WebSocket via tomcat-embed-websocket
+# (no new dependency). Unmatched messages echo; ANY/GET rules render the response body as a message
+# template ({{request.body}}/{{request.path}}/{{request.method}}); wildcard paths cover sub-paths;
+# POST-only rules stay HTTP; unknown project/env and production env close with 1003 + reason codes;
+# >64KB closes with 1009 MOCK_MESSAGE_TOO_LARGE; invocation logs record matched/miss WS rows.
+ws_log="$ROOT/logs/verify-websocket-mock.log"
+if bash "$ROOT/scripts/verify-websocket-mock.sh" > "$ws_log" 2>&1; then
+  ok "WebSocket mock：模板回复与回显、通配路径、方法过滤、守卫关闭码与原因、超限 1009、调用日志 (isolated)"
+else
+  bad "WebSocket mock：模板回复与回显、通配路径、方法过滤、守卫关闭码与原因、超限 1009、调用日志 (isolated)"
+  tail -40 "$ws_log"
+fi
+
 echo "== SSE 流式 mock API (isolated) ==" # R42
 # R42 delivery: rules with Content-Type text/event-stream stream real SSE — the body splits into
 # event frame templates on blank lines, each frame re-rendered per event ({{seq}}/{{now}} fresh),

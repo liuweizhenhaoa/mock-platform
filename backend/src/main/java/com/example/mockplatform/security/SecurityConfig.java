@@ -132,6 +132,8 @@ public class SecurityConfig {
                             .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                             .requestMatchers("/api/health", "/api/ready", "/api/self-check", "/api/auth/login", "/api/auth/me").permitAll()
                             .requestMatchers("/mock/**").permitAll()
+                            // WebSocket mock（R43）与 /mock 同一信任边界：环境编码在 URL 段里。
+                            .requestMatchers("/mock-ws/**").permitAll()
                             // Agent endpoints are registration-based, not session based: they declare
                             // project/environment and no credential is required.
                             .requestMatchers("/api/agent/**").permitAll()
