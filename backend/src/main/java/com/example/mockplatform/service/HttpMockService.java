@@ -1125,12 +1125,15 @@ public class HttpMockService {
             return true;
         }
         JsonNode json = null;
-        if (MatchConditionMatcher.needsBody(conditions)) {
+        if (MatchConditionMatcher.needsBody(conditions)
+                || MatchConditionMatcher.needsGraphql(conditions)) {
             if (body.tooLarge) {
                 return false;
             }
             json = body.json();
-            if (json == null) {
+            // GraphQL 操作条件允许 GET（仅查询参数）与非 JSON 体：body 为 null 时由
+            // MatchConditionMatcher 回退到查询参数；BODY 条件仍然严格要求合法 JSON。
+            if (json == null && MatchConditionMatcher.needsBody(conditions)) {
                 return false;
             }
         }
@@ -1778,18 +1781,21 @@ public class HttpMockService {
                         "规则 matchConditions 不是合法 JSON，请重新保存该规则"));
             } else if (!matchConditions.isEmpty()) {
                 JsonNode conditionBody = null;
-                if (MatchConditionMatcher.needsBody(matchConditions)) {
+                boolean needsBody = MatchConditionMatcher.needsBody(matchConditions);
+                boolean needsGraphql = MatchConditionMatcher.needsGraphql(matchConditions);
+                if (needsBody || needsGraphql) {
                     conditionBody = body.tooLarge ? null : body.json();
-                    if (body.tooLarge) {
-                        failures.add(condition("CONDITION", "body", "≤ 1MB", "> 1MB",
-                                "请求体超过 1MB 匹配上限"));
-                    } else if (conditionBody == null) {
-                        failures.add(condition("CONDITION", "body", "JSON body",
-                                snippet(body.text), "条件要求按 JSON 字段匹配，但请求体不是合法 JSON"));
-                    }
                 }
-                if (!body.tooLarge && (conditionBody != null
-                        || !MatchConditionMatcher.needsBody(matchConditions))) {
+                boolean conditionsEvaluable = !body.tooLarge
+                        && (!needsBody || conditionBody != null);
+                if (body.tooLarge) {
+                    failures.add(condition("CONDITION", "body", "≤ 1MB", "> 1MB",
+                            "请求体超过 1MB 匹配上限"));
+                } else if (needsBody && conditionBody == null) {
+                    failures.add(condition("CONDITION", "body", "JSON body",
+                            snippet(body.text), "条件要求按 JSON 字段匹配，但请求体不是合法 JSON"));
+                }
+                if (conditionsEvaluable) {
                     for (MatchConditionMatcher.Failure failure : MatchConditionMatcher.evaluate(
                             matchConditions, requestHeaders(request),
                             queryValues(request.getQueryString()), conditionBody)) {

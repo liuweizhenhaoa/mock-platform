@@ -669,6 +669,19 @@ else
   tail -40 "$rec2rules_log"
 fi
 
+echo "== GraphQL mock API (isolated) ==" # R41
+# R41 delivery: the new GRAPHQL_OPERATION match condition selects rules by the request's GraphQL
+# operation name — POST body operationName field takes precedence, then the query text; GET uses
+# query params. Anonymous operations resolve to an empty name, non-GraphQL payloads only match
+# notExists, mismatches surface CONDITIONS_MISMATCH with the parsed operation name.
+gql_log="$ROOT/logs/verify-graphql-mock.log"
+if bash "$ROOT/scripts/verify-graphql-mock.sh" > "$gql_log" 2>&1; then
+  ok "GraphQL mock：操作名选规则（POST 字段/query 文本、GET 参数）、匿名操作、非 GraphQL notExists、诊断与保存校验 (isolated)"
+else
+  bad "GraphQL mock：操作名选规则（POST 字段/query 文本、GET 参数）、匿名操作、非 GraphQL notExists、诊断与保存校验 (isolated)"
+  tail -40 "$gql_log"
+fi
+
 echo "== 录制转方法级规则 API (isolated) ==" # R40
 # R40 delivery: one recording's response body becomes a JVM method-level rule draft
 # (source=RECORDING, disabled, UNVERIFIED). Preview validates ownership/body usability and never
@@ -706,6 +719,18 @@ if bash "$ROOT/scripts/ui_frontend_recordings_to_rules_smoke.sh" > "$rec2rules_u
 else
   bad "录制转规则向导：批量勾选、预检脱敏、草稿停用、skip/覆盖、selector 与生产禁用一致 (CDP)"
   tail -30 "$rec2rules_ui_log"
+fi
+
+echo "== Admin console GraphQL 操作条件 (CDP) ==" # R41
+# Round-41 console half: the rule create wizard gains a GRAPHQL_OPERATION condition source —
+# the field input collapses to 操作名自动解析, the value saves with field=null, and real /mock
+# traffic hits the UI-created rule via GET operationName / query text and a POST twin rule.
+gql_ui_log="$ROOT/logs/verify-frontend-graphql-condition-ui.log"
+if bash "$ROOT/scripts/ui_frontend_graphql_condition_smoke.sh" > "$gql_ui_log" 2>&1; then
+  ok "GraphQL 操作条件：条件源下拉、操作名自动解析、保存落库、真实 /mock 命中 (CDP)"
+else
+  bad "GraphQL 操作条件：条件源下拉、操作名自动解析、保存落库、真实 /mock 命中 (CDP)"
+  tail -30 "$gql_ui_log"
 fi
 
 echo "== Admin console 录制转方法规则对话框 (CDP) ==" # R40

@@ -31,9 +31,15 @@ public final class MatchConditionMatcher {
     private static final int MAX_REGEX_LENGTH = 512;
 
     private static final Set<String> SOURCES = new LinkedHashSet<>(List.of(
-            "HEADER", "QUERY", "BODY"));
+            "HEADER", "QUERY", "BODY", "GRAPHQL_OPERATION"));
     private static final Set<String> OPERATORS = new LinkedHashSet<>(List.of(
             "equals", "notEquals", "contains", "regex", "exists", "notExists"));
+
+    /** 匿名操作（无名字）解析为空串，isPresent 与 equals "" 可区分「非 GraphQL」。 */
+    private static final Pattern GRAPHQL_NAMED_OPERATION = Pattern.compile(
+            "(?:^|\\}\\s*)(?:query|mutation|subscription)\\s+([A-Za-z_][A-Za-z0-9_]*)");
+    private static final Pattern GRAPHQL_ANONYMOUS = Pattern.compile(
+            "^\\s*(?:query|mutation|subscription)?\\s*\\{");
 
     private MatchConditionMatcher() {
     }
@@ -134,6 +140,10 @@ public final class MatchConditionMatcher {
     }
 
     private static String normalizeField(String source, String raw, String label) {
+        if ("GRAPHQL_OPERATION".equals(source)) {
+            // 操作名来自请求本身，字段名不参与比较。
+            return null;
+        }
         if (raw == null || raw.isBlank()) {
             throw new IllegalArgumentException(label + ".field must not be blank");
         }
@@ -367,6 +377,57 @@ public final class MatchConditionMatcher {
         return false;
     }
 
+    /** True when any condition needs the GraphQL operation name (body parsed leniently). */
+    public static boolean needsGraphql(List<MatchCondition> conditions) {
+        if (conditions == null) {
+            return false;
+        }
+        for (MatchCondition condition : conditions) {
+            if (condition != null && "GRAPHQL_OPERATION".equalsIgnoreCase(condition.source())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * GraphQL 操作名：GET 走查询参数（{@code operationName} 优先，其次解析 {@code query} 文本）；
+     * POST 走请求体 JSON（{@code operationName} 字段优先，其次解析 {@code query} 文本）。
+     * 返回 null 表示「不是 GraphQL 请求」；匿名操作返回空串。
+     */
+    public static String graphqlOperation(Map<String, List<String>> query, JsonNode body) {
+        List<String> named = valuesOf(query, "operationName");
+        if (named != null && !named.isEmpty() && !named.get(0).isBlank()) {
+            return named.get(0).trim();
+        }
+        List<String> queryText = valuesOf(query, "query");
+        if (queryText != null && !queryText.isEmpty() && !queryText.get(0).isBlank()) {
+            return parseOperationName(queryText.get(0));
+        }
+        if (body != null && body.isObject()) {
+            JsonNode operationName = body.get("operationName");
+            if (operationName != null && operationName.isTextual() && !operationName.asText().isBlank()) {
+                return operationName.asText().trim();
+            }
+            JsonNode queryNode = body.get("query");
+            if (queryNode != null && queryNode.isTextual() && !queryNode.asText().isBlank()) {
+                return parseOperationName(queryNode.asText());
+            }
+        }
+        return null;
+    }
+
+    private static String parseOperationName(String queryText) {
+        java.util.regex.Matcher named = GRAPHQL_NAMED_OPERATION.matcher(queryText);
+        if (named.find()) {
+            return named.group(1);
+        }
+        if (GRAPHQL_ANONYMOUS.matcher(queryText).find()) {
+            return "";
+        }
+        return null;
+    }
+
     private static Failure evaluate(MatchCondition condition,
                                     Map<String, List<String>> headers,
                                     Map<String, List<String>> query,
@@ -387,6 +448,37 @@ public final class MatchConditionMatcher {
                         "规则字段路径不合法：" + e.getMessage());
             }
             return evaluateBody(operator, field, expected, actual);
+        }
+        if ("GRAPHQL_OPERATION".equals(source)) {
+            String actual = graphqlOperation(query, body);
+            if (actual == null) {
+                if ("notExists".equals(operator)) {
+                    return null;
+                }
+                return failure(source, field, operator, expected, null,
+                        "请求不是 GraphQL 请求（没有可解析的 operationName/query）");
+            }
+            if ("exists".equals(operator)) {
+                return null;
+            }
+            if ("notExists".equals(operator)) {
+                return failure(source, field, operator, expected, actual,
+                        "请求是 GraphQL 操作「" + actual + "」，条件要求非 GraphQL 请求");
+            }
+            String needle = textOf(expected);
+            boolean matched;
+            switch (operator) {
+                case "equals" -> matched = equalsIgnoreCase(actual, needle);
+                case "notEquals" -> matched = !equalsIgnoreCase(actual, needle);
+                case "contains" -> matched = containsIgnoreCase(actual, needle);
+                case "regex" -> matched = regexFind(actual, needle);
+                default -> matched = false;
+            }
+            if (matched) {
+                return null;
+            }
+            return failure(source, field, operator, expected, actual,
+                    "GraphQL 操作名「" + actual + "」不满足 " + operator + " 条件");
         }
         Map<String, List<String>> sourceMap = "HEADER".equals(source) ? headers : query;
         List<String> values = valuesOf(sourceMap, field);

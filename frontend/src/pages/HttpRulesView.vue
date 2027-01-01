@@ -233,7 +233,8 @@ const showConditionErrors = ref(false)
 const conditionSources = [
   { value: 'HEADER', label: 'Header' },
   { value: 'QUERY', label: 'Query' },
-  { value: 'BODY', label: 'Body' }
+  { value: 'BODY', label: 'Body' },
+  { value: 'GRAPHQL_OPERATION', label: 'GraphQL 操作' }
 ]
 const conditionOperators = [
   { value: 'equals', label: '等值' },
@@ -1627,7 +1628,7 @@ function conditionRowsPayload() {
   if (!conditionRows.value.length) return null
   return conditionRows.value.map((row) => ({
     source: row.source || 'HEADER',
-    field: (row.field || '').trim(),
+    field: row.source === 'GRAPHQL_OPERATION' ? null : (row.field || '').trim(),
     operator: row.operator || 'equals',
     value: conditionValueRequired(row.operator || 'equals') ? (row.value ?? '') : null
   }))
@@ -1653,6 +1654,10 @@ function conditionPathError(raw) {
 
 function conditionRowError(row) {
   if (!row) return '条件不能为空'
+  if (row.source === 'GRAPHQL_OPERATION') {
+    // 操作名来自请求本身（operationName 字段或 query 文本），无需填字段名。
+    return conditionOperatorError(row)
+  }
   const field = (row.field || '').trim()
   if (!field) return '请填写字段名'
   if (row.source === 'BODY') {
@@ -1661,6 +1666,10 @@ function conditionRowError(row) {
   } else if (/\s/.test(field)) {
     return '字段名不能包含空白字符'
   }
+  return conditionOperatorError(row)
+}
+
+function conditionOperatorError(row) {
   const operator = row.operator || 'equals'
   if (operator === 'regex') {
     const value = row.value ?? ''
@@ -4733,10 +4742,12 @@ function testStatusType(code) {
                             />
                           </el-select>
                           <el-input
+                            v-if="row.source !== 'GRAPHQL_OPERATION'"
                             v-model="row.field"
                             placeholder="字段名 / JSONPath"
                             @input="errors.matchConditions = ''"
                           />
+                          <span v-else class="condition-field-skipped">操作名自动解析</span>
                           <el-select v-model="row.operator" size="small" @change="errors.matchConditions = ''">
                             <el-option
                               v-for="operator in conditionOperators"
@@ -4768,8 +4779,9 @@ function testStatusType(code) {
                         </div>
                         <div class="field-hint">
                           Header / Query 字段名不区分大小写；Body 使用 JSONPath 子集：
-                          $.order.amount、items[0].sku、$['a.b']。条件之间按 AND 组合，
-                          不满足时直接返回 404，不会回落到其他规则。
+                          $.order.amount、items[0].sku、$['a.b']；GraphQL 操作按请求里的
+                          operationName / query 文本解析（匿名操作为空名，无需填字段名）。
+                          条件之间按 AND 组合，不满足时直接返回 404，不会回落到其他规则。
                         </div>
                         <div v-if="errors.matchConditions || matchConditionsError()" class="field-error">
                           {{ errors.matchConditions || matchConditionsError() }}
@@ -6975,6 +6987,13 @@ function testStatusType(code) {
 
 .condition-row .el-input {
   min-width: 0;
+}
+
+.condition-field-skipped {
+  flex: 1;
+  align-self: center;
+  font-size: 11px;
+  color: var(--pt-muted);
 }
 
 .icon-btn {
